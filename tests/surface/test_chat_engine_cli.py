@@ -149,6 +149,24 @@ def test_setup_without_repair_does_not_issue_a_key_after_a_revoke(root, capsys):
     assert connection_keys.verify(key_on_disk(root))["id"] == "chat-engine"
 
 
+def test_setup_without_repair_goes_on_where_a_first_run_ended_before_the_key(root, capsys, monkeypatch):
+    """관리자 권한으로 켠 0.7.4 는 연결을 쓴 뒤 열쇠의 폴더에서 막혔다. 어떤 열쇠도 낸 적이 없으니 사람이 거둔 것이 아니고, 다음 준비가 첫 열쇠를 낸다."""
+    def not_ours(path, **kwargs):
+        raise OSError("Private storage must belong to this account")
+
+    with monkeypatch.context() as refused:
+        refused.setattr("backend.private_paths.private_directory", not_ours)
+        with pytest.raises(OSError):
+            chat_engine.setup(repair=False)
+    made = tasks.get_connection("chat-engine")
+    assert made is not None and connection_keys.status("chat-engine") is None and not connection_keys.store_path().exists()
+    code, _, err = run(capsys, "engine", "setup", "--no-repair")
+    assert code == 0, err
+    assert tasks.get_connection("chat-engine") == made
+    assert connection_keys.verify(key_on_disk(root))["id"] == "chat-engine"
+    assert audit_summaries(root, "connection_key_issued") == ["Connection key issued"]
+
+
 def test_the_resident_launcher_runs_setup_without_repair_and_refuses_on_its_refusal():
     """상주 띄우개(`scripts/windows/serve-engine.ps1`)는 사람 없이 돈다(`register-tasks.ps1 -IncludeEngine` - 로그온 + 1분 keep-alive). 그 setup 은 `--no-repair` 이고,
     setup 의 거절 코드(`EXIT_REFUSED`)를 스크립트가 같은 수로 읽어 엔진을 띄우지 않는 거절로 기록한다."""

@@ -923,6 +923,18 @@ def test_a_first_run_sets_up_the_connection_without_a_person(managed):
     assert "chat engine setup: connection, key, embed_secret" in w.log()
 
 
+def test_a_first_run_that_ended_before_the_key_is_finished_by_the_next_one(managed):
+    """관리자 권한으로 켠 0.7.4 는 연결만 쓰고 꺼졌다. 그 폴더를 이어받은 다음 시작이 첫 열쇠를 내고 엔진을 띄운다 - 거둔 열쇠로 읽지 않는다."""
+    w = managed
+    can = {name: name == chat_engine.CAPABILITY for name in groups.CAPABILITIES}
+    tasks.put_connection(chat_engine.CONNECTION_ID, {"kind": "local", "service": "other", "can": can, "allow": {}}, create_only=True)
+    assert not connection_keys.store_path().exists()
+    w.start()
+    w.wait("running")
+    assert chat_engine.key_file_valid()
+    assert "chat engine setup: key, embed_secret" in w.log()
+
+
 # ── 환경 · 기록 ───────────────────────────────────────────────────────────────
 #: Git 의 번호 붙은 실행 중 설정 - 부모의 `http.extraHeader` 가 인증 머리를 싣는다(R6-A A3). 소문자 이름도 Windows 에서는 같은 이름이다
 GIT_RUNTIME_CONFIG = (("GIT_CONFIG_COUNT", "2"), ("GIT_CONFIG_KEY_0", "http.extraHeader"),

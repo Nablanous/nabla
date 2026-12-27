@@ -1,6 +1,9 @@
 <h1 align="center">Nabla</h1>
 
+<p align="center"><b>Describe the job. Nabla builds the expert.</b></p>
+
 <p align="center">
+  <a href="https://nablanous.com">Download for Windows</a> ·
   <a href="docs/guide/getting-started.md">Getting started</a> ·
   <a href="#guides">Guides</a> ·
   <a href="docs/guide/cli.md">CLI</a>
@@ -14,44 +17,62 @@
   <img alt="Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-666666?labelColor=333333">
 </p>
 
-Nabla puts the agents you already pay for, such as Claude Code, Codex, Grok Build, Kimi, Antigravity, OpenCode, Hermes, API models and models on your own computer, in one app on your computer. Talk to any of them, make specialized agents, and let several of them finish work that one cannot.
-
-**Where this is going.** We want to make possible what no single model or agent can do today: hard open problems, demanding designs and real engineering, taken on by specialized agents, teams and swarms that check their own work.
+Nabla is an app on your computer that makes experts out of the AI you already use. Tell it what needs to be done, and it puts an agent together for that job, with the model, skills, tools and apps the job needs. You see why it picked each one, and you can change any of them. When one agent isn't enough, a team or a swarm takes the job.
 
 <p align="center">
-  <img src="docs/assets/web-project.png" alt="A project in Nabla: the agents' threads, a report and the assistant that manages it" width="100%">
+  <img src="docs/assets/agent-card.png" alt="A person asks for an agent that turns long videos into shorts. Nabla answers with a card: the agent's name and model, and each step of the job with the tool, skill or app for it and why it was picked" width="80%">
 </p>
+
+It works with Claude Code, Codex, Antigravity, OpenCode, DeepSeek and models on your own computer. Grok Build, GitHub Copilot, Kimi Code, Devin and Hermes Agent join in team runs. They use the plans and API keys you have, and Nabla adds no markup.
+
+## Where this is going
+
+**Hard problems deserve more than one mind.** We want to make possible what no single AI can do today: open questions in mathematics and science, very difficult designs, and real engineering that has to be simulated, checked and rebuilt until it holds.
+
+**You don't have to wait for AGI to start.** Today's models are strong. On a hard job they need what any expert needs: the right instructions, the right tools, and colleagues who check the work. That is what we are building, one step after another.
+
+1. **An expert for every job.** Nabla puts together the instructions, skills and tools that people in that job work with. Doing that by hand takes a long time. When a better model comes out, your expert can move to it and keeps everything else.
+2. **Every AI on one team.** Each of them is better at something, and Nabla belongs to none of the companies behind them. So Claude can build a change and Codex can review it. A lead hands out the work, and one agent checks what another one made.
+3. **As many minds as the problem needs.** A swarm splits one goal between as many agents as your computer and your plans can run. Another model checks the result against the goal, and the agents go on with what is still missing.
+
+We judge ourselves by one question: on the same problem and the same budget, does a Nabla team or swarm finish work that the strongest single agent does not? We have not measured that yet. It is what we work toward.
+
+We also want Nabla itself to get better through the agents, teams and swarms that are made in it, starting with our own.
+
+### What we hold to
+
+- **One agent when one is enough.** Teams and swarms are for work that one agent cannot finish.
+- **You decide.** An agent can design another agent, a team or a routine. You create it, turn it on and choose what it may do.
+- **Proof before praise.** A result counts when something other than its author has checked it. Failed or unchecked work is never shown as success, and every number says whether it was measured or estimated.
+- **Your work stays with you.** Agents, teams and runs are files on your computer, and chats and memory are local databases. What an agent reads goes to the company of its AI. Every agent keeps its own login, settings and skills.
 
 ## What it does
 
+| [A team](docs/guide/teams.md) works it out together | [A swarm](docs/guide/swarms.md) splits one goal |
+|---|---|
+| <img src="docs/assets/web-team.png" alt="The Development team: a lead, a developer, a test engineer and a code reviewer"> | <img src="docs/assets/web-swarm.png" alt="A running swarm: an orchestrator, three agents with their pieces of the work, and the merged result"> |
+| **[One channel](docs/guide/workspace.md) for each project** | **[Draw the steps](docs/guide/teams.md#draw-the-steps-in-studio) yourself** |
+| <img src="docs/assets/workspace-room.png" alt="The room of a project, where every agent says what it did and one waits for an answer"> | <img src="docs/assets/web-studio.png" alt="The Studio canvas"> |
+
+<sub>Pictures show sample agents, teams, conversations and runs.</sub>
+
 - **Chat.** Talk to any connected agent in a project folder or a worktree of its own, and see its steps, its changes and its terminals. Agents can ask each other for work.
 - **Browser and computer use.** Let an agent work on a web page or, on Windows, in an app you allow, while you watch and step in.
-- **Agent Hub.** Connect the agents this computer has, sign in to them, and make a specialized agent with instructions, skills, tools and apps. Eight ready-made teams, such as **Development**, **Code Review** and **Research**, are there to add and change.
+- **Agent Hub.** Connect the agents this computer has, sign in to them, and make your own. Eight ready-made teams, such as **Development**, **Code Review** and **Research**, are there to add and change.
 - **Studio.** Draw a workflow with loops, parallel branches and approval steps, write skills, and test an agent on tasks with known answers.
-- **Swarms.** Give a large goal to many agents over every plan and account you have. The swarm splits the work, checks the result and merges it.
 - **Workspace, Inbox and Tasks.** Keep one room per project, answer what agents ask, and follow the work you handed out.
 - **Personal assistants.** Let Claude Duet, ChatGPT dots, Gemini, Grok Bot or Muse manage a project on this computer, with the permissions you choose. By invitation for now.
 - **Routines.** Start an agent or a team on a schedule, by a webhook or by an event from GitHub.
-- **Runs and Usage.** Reopen, resume and compare past runs, and see calls, tokens and what is left on each plan. Every number says whether it was measured or estimated.
+- **Runs and Usage.** Reopen, resume and compare past runs, and see calls, tokens and what is left on each plan.
 - **Memory.** Keep decisions and facts for yourself, a project or an organization. Agents look them up when they need them, and no memory text goes to a model by itself.
 - **Labs.** Run and teach models on this computer or a rented one, and use them as agents or tools.
 - **Other computers.** Use Nabla on one computer from another. The relay in between cannot read what passes through it.
 
-Every agent keeps its own login, settings and skills. Agents, teams, runs and conversations are files on your computer, and memory is a local database.
-
-| Draw a workflow | Choose your agents |
-|---|---|
-| <img src="docs/assets/web-studio.png" alt="The Studio canvas"> | <img src="docs/assets/web-agents.png" alt="Agents, teams and personal agents in Agent Hub"> |
-| **Pick a team in the terminal** | **Run it from the terminal** |
-| <img src="docs/assets/cli-workflows.png" alt="Picking a team with /workflows"> | <img src="docs/assets/cli-run.png" alt="A team run in the terminal chat"> |
-
-<sub>Pictures show sample agents, teams, conversations and runs.</sub>
-
 ## Get it
 
-**Windows (x64).** Download the app from [nablanous.com](https://nablanous.com). It has everything on this page, and it tells you when a new version is out.
+**Windows (x64).** Download the app from [nablanous.com](https://nablanous.com). It has everything on this page, it is free for one person, and it tells you when a new version is out.
 
-**From source, on Windows or Linux.** The source here is the app without the parts we keep closed: swarms, Labs, personal assistants, Nabla's tools for agents (MCP), the automatic choice of models and tools, agent tests, and the features for several people. The app you download has them.
+**From source, on Windows or Linux.** The source here is the app without the parts we keep closed: the automatic choice of models and tools, swarms, Labs, personal assistants, Nabla's tools for agents (MCP), agent tests, and the features for several people. From source you choose the model, skills and tools of an agent yourself. The app you download has it all.
 
 You need **Python 3.11+**, **Node.js 26.13.1** (the version Chat runs on), **pnpm**, **Git**, and one agent you are signed in to or an API key.
 

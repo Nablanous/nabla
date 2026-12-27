@@ -37,7 +37,7 @@ export const SUBSCRIPTIONS = Object.freeze([
     blurb: 'Your Kimi account through Kimi Code',
     signIn: 'Your browser opens to authorize your Kimi account.' },
   { id: 'deepseek', name: 'DeepSeek', harness: 'dsh', tool: 'DeepSeek Harness', method: 'key', key: 'DEEPSEEK_API_KEY',
-    blurb: 'DeepSeek models with your API key', ready: 'API key saved' },
+    blurb: 'Your DeepSeek API key through DeepSeek Harness', ready: 'API key saved' },
   { id: 'muse', name: 'Muse', harness: null, tool: null, method: 'unsupported',
     blurb: 'No supported sign-in for a Muse plan',
     why: 'Nabla has no supported way to use a Muse plan. Connect Muse as a bot below.' },

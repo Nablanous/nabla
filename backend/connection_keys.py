@@ -600,6 +600,18 @@ def status(conn_id: Any) -> Optional[dict[str, Any]]:
     return {"issued_at": _str_or_none(record.get("issued_at")), "rotated_at": _str_or_none(record.get("rotated_at"))}
 
 
+def none_issued() -> bool:
+    """이 데이터 폴더에서 아직 어느 연결의 열쇠도 낸 적이 없는가. 처음 내는 열쇠가 저장소를 만들고 거두기(`revoke`)는 레코드만 지우므로, 저장소가 없으면 거둔 열쇠도
+    없다. 볼 수 없으면 거짓이다(낸 적이 있을 수 있다)."""
+    try:
+        store_path().lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _key_stamp(conn_id: str, created_at: str, sha256_hex: str) -> str:
     """연결 생애 · 저장 해시에서 파생한 고유 세대 표지 — 원문도 저장 `sha256` 도 노출하지 않으면서 매 발급 · 회전마다 바뀐다."""
     return hashlib.sha256(f"nabla-key-stamp:{conn_id}:{created_at}:{sha256_hex}".encode("utf-8")).hexdigest()

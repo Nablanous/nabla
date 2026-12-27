@@ -203,7 +203,7 @@ test.describe('S10 build-canvas', () => {
         if (status.installed) await expect(list.locator(`[data-agent-id="${a.id}"]`), a.id).toHaveCount(1, { timeout: 10000 })
       }
       await expect(list.locator(`[data-agent-id="${id}"]`)).toHaveCount(0)         // 특화 에이전트는 공급자가 아니다
-      const detail = await pickProvider(page.getByTestId('agent-hub-setup'), 'key-DEEPSEEK_API_KEY')   // 씨앗의 API 에이전트는 제 키의 상세에 타일로 선다(D760 · D769)
+      const detail = await pickProvider(page.getByTestId('agent-hub-setup'), 'sub-deepseek')   // 씨앗의 API 에이전트는 제 키가 든 줄의 상세에 타일로 선다(D760 · D769 · D880)
       await expect(detail.getByTestId('connect-agents').getByTestId('connect-other-agent-deepseek-v4-flash-open')).toContainText('DeepSeek Flash', { timeout: 10000 })
       await expect(page.getByTestId('connect-panes')).not.toContainText('deepseek-api')
     } finally {

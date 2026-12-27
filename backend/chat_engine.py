@@ -4057,8 +4057,9 @@ def setup(*, rotate_key: bool = False, server: str = DEFAULT_CONTROL_PLANE, repa
     `repair=False`(`nabla engine setup --no-repair` - 사람 없이 도는 상주 띄우개 `serve-engine.ps1` 의 길)는 이미 있는 연결을 넓히지 않는다. 사람이 끈 능력을 다시
     켜지 않고(`engine_disabled`), 열쇠 레코드가 없는 연결(거둔 열쇠 - `connection_keys.revoke` 가 레코드를 지운다 - 이거나 아직 내지 않은 열쇠)에 새 열쇠를 내지
     않는다(`engine_key_revoked`). 둘 다 409 이고 아무것도 쓰지 않는다 - 끄기 · 거두기는 사람의 멈춤 스위치다(D655 2). 없는 연결을 처음 만들고 그 첫 열쇠를 내는
-    것, 레코드가 있는 열쇠의 파일을 회전으로 되살리는 것(사람이 이미 준 접근이다), embed 비밀은 `repair` 와 상관없이 한다. 사람이 손으로 돌리는 setup(`repair=True`)이
-    능력을 다시 켜면 감사 줄이 그 말(`REENABLED`)이다 - 보통의 연결 저장과 섞이지 않는다."""
+    것, 연결만 쓰고 끊긴 첫 준비를 잇는 것(어떤 열쇠도 낸 적이 없을 때뿐이다 - `connection_keys.none_issued`), 레코드가 있는 열쇠의 파일을 회전으로 되살리는
+    것(사람이 이미 준 접근이다), embed 비밀은 `repair` 와 상관없이 한다. 사람이 손으로 돌리는 setup(`repair=True`)이 능력을 다시 켜면 감사 줄이 그
+    말(`REENABLED`)이다 - 보통의 연결 저장과 섞이지 않는다."""
     from backend import connection_keys, tasks
 
     groups = _groups()
@@ -4092,7 +4093,8 @@ def setup(*, rotate_key: bool = False, server: str = DEFAULT_CONTROL_PLANE, repa
             if wrote:
                 changed.append("capability")
         if connection_keys.status(CONNECTION_ID) is None:
-            if not repair and conn is not None:
+            # 연결을 쓴 뒤 열쇠를 내기 전에 끊긴 첫 준비도 레코드가 없다(관리자 권한으로 켠 0.7.4 가 그랬다). 그것은 사람이 거둔 열쇠가 아니다
+            if not repair and conn is not None and not connection_keys.none_issued():
                 raise EngineError(409, "engine_key_revoked", "The chat engine connection has no key in Nabla. Its key was revoked or never issued",
                                   "To issue a new key, run nabla engine setup yourself")
             _write_key(connection_keys.issue(CONNECTION_ID)["key"])
