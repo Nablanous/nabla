@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import struct
+import sys
 import types
 
 import pytest
@@ -622,6 +624,28 @@ def test_a_named_browser_file_is_the_only_one_the_engine_looks_for(tmp_path, mon
     assert chromium.find_browser() == str(named)
     monkeypatch.setenv(chromium.BINARY_ENV, str(tmp_path / "missing-browser.exe"))
     assert chromium.find_browser() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows hands the pipes over by their handles")
+def test_the_browser_hears_a_server_that_holds_many_open_files(tmp_path):
+    """Ubuntu 의 `/bin/sh` 는 두 자리 파일 번호를 옮기지 못한다. 도는 서버의 파이프는 늘 두 자리다."""
+    browser = tmp_path / "browser"
+    browser.write_text("#!/bin/sh\nread -r line <&3\necho \"$line, heard\" >&4\n", encoding="utf-8")
+    browser.chmod(0o755)
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(12)]
+    try:
+        pipes = chromium._open_pipes()
+        assert min(pipes.child_read, pipes.child_write) > 9
+        proc = chromium._spawn_posix(str(browser), tmp_path / "profile", pipes, dict(os.environ))
+        os.close(pipes.child_read)
+        os.close(pipes.child_write)
+        with open(pipes.read, "rb") as answer, open(pipes.write, "wb", buffering=0) as ask:
+            ask.write(b"hello\n")
+            assert answer.read() == b"hello, heard\n"
+        assert proc.wait(20) == 0
+    finally:
+        for fd in held:
+            os.close(fd)
 
 
 def test_a_page_dialog_waits_on_a_bar_and_its_answer_goes_to_that_page(tmp_path, monkeypatch):

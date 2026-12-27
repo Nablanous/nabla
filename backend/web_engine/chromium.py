@@ -110,9 +110,10 @@ def _spawn_windows(exe: str, profile: Path, pipes: Pipes, env: dict[str, str]) -
 
 
 def _spawn_posix(exe: str, profile: Path, pipes: Pipes, env: dict[str, str]) -> subprocess.Popen:
-    # `--remote-debugging-pipe` 는 fd 3 · 4 를 읽는다. 셸이 그 번호로 옮긴 뒤 브라우저로 바뀐다(preexec 는 스레드가 있는 서버에서 쓰지 않는다)
+    # `--remote-debugging-pipe` 는 fd 3 · 4 를 읽는다. 셸이 그 번호로 옮긴 뒤 브라우저로 바뀐다(preexec 는 스레드가 있는 서버에서 쓰지 않는다).
+    # Ubuntu · Debian 의 `/bin/sh`(dash)는 `3<&12` 처럼 두 자리 번호를 옮기지 못한다. 도는 서버의 파이프는 늘 두 자리라 `/dev/fd` 의 이름으로 연다
     argv = [exe, *_LAUNCH_FLAGS, f"--user-data-dir={profile}", "--remote-debugging-pipe", "about:blank"]
-    script = f"exec {shlex.join(argv)} 3<&{pipes.child_read} 4>&{pipes.child_write}"
+    script = f"exec {shlex.join(argv)} 3</dev/fd/{pipes.child_read} 4>/dev/fd/{pipes.child_write}"
     return subprocess.Popen(["/bin/sh", "-c", script], pass_fds=(pipes.child_read, pipes.child_write), env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
