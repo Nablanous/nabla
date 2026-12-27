@@ -1,0 +1,219 @@
+{
+  "benchmarks": [
+    {
+      "id": "swe_bench_verified",
+      "name": "SWE-bench Verified",
+      "category": "agentic",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "Resolution rate on real GitHub issues — the headline agentic-coding metric"
+    },
+    {
+      "id": "livecodebench",
+      "name": "LiveCodeBench",
+      "category": "coding",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "Competitive programming pass@1 (rolling problem set, contamination-resistant)"
+    },
+    {
+      "id": "aime_2025",
+      "name": "AIME 2025",
+      "category": "math",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "US math olympiad qualifier — no tools"
+    },
+    {
+      "id": "gpqa_diamond",
+      "name": "GPQA Diamond",
+      "category": "reasoning",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "PhD-level science reasoning (near saturation — gaps at the top are noise)"
+    },
+    {
+      "id": "arc_agi_2",
+      "name": "ARC-AGI-2",
+      "category": "reasoning",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "Abstract pattern generalization — unsaturated, wide spread between models"
+    },
+    {
+      "id": "hle",
+      "name": "Humanity's Last Exam",
+      "category": "knowledge",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "Frontier knowledge exam — no-tools baseline"
+    },
+    {
+      "id": "mmlu_pro",
+      "name": "MMLU-Pro",
+      "category": "knowledge",
+      "unit": "%",
+      "higher_is_better": true,
+      "description": "Broad knowledge and reasoning (hardened MMLU)"
+    }
+  ],
+  "models": [
+    {
+      "model_id": "claude-code",
+      "submodel": "claude-fable-5",
+      "label": "Claude Fable 5",
+      "scores": {
+        "swe_bench_verified": {
+          "value": 95,
+          "source_url": "https://llm-stats.com/benchmarks/swe-bench-verified",
+          "as_of": "2026-07-11",
+          "notes": "리더보드 측정치(llm-stats 1위), 벤더 발표는 95.5"
+        },
+        "livecodebench": {
+          "value": 89.78,
+          "source_url": "https://www.vals.ai/benchmarks/lcb",
+          "as_of": "2026-07-09",
+          "notes": "vals.ai 리더보드 측정치, 전체 1위"
+        },
+        "gpqa_diamond": {
+          "value": 93.18,
+          "source_url": "https://www.vals.ai/benchmarks/gpqa",
+          "as_of": "2026-07-09",
+          "notes": "Vals AI 독립 측정치 — 적대검증 교정(공식 GPQA 미발표)"
+        },
+        "hle": {
+          "value": 53.3,
+          "source_url": "https://artificialanalysis.ai/evaluations/humanitys-last-exam",
+          "as_of": "2026-07-11",
+          "notes": "AA 리더보드 측정치(도구 없음), 벤더 발표는 59.0"
+        }
+      }
+    },
+    {
+      "model_id": "grok-api",
+      "submodel": "grok-4.5",
+      "label": "Grok 4.5",
+      "scores": {
+        "swe_bench_verified": {
+          "value": 86.6,
+          "source_url": "https://www.vals.ai/benchmarks/swebench",
+          "as_of": "2026-07-09",
+          "notes": "Vals AI 독립 측정치 (xAI 자체 발표는 SWE-bench Pro 64.7%만)"
+        },
+        "livecodebench": {
+          "value": 87.35,
+          "source_url": "https://www.vals.ai/benchmarks/lcb",
+          "as_of": "2026-07-09",
+          "notes": "Vals AI 리더보드 측정치"
+        },
+        "gpqa_diamond": {
+          "value": 92.93,
+          "source_url": "https://www.vals.ai/benchmarks/gpqa",
+          "as_of": "2026-07-09",
+          "notes": "Vals AI 리더보드 측정치 (벤더 미발표)"
+        },
+        "mmlu_pro": {
+          "value": 89.22,
+          "source_url": "https://www.vals.ai/benchmarks/mmlu_pro",
+          "as_of": "2026-07-09",
+          "notes": "Vals AI 리더보드 측정치 (벤더 미발표)"
+        },
+        "hle": {
+          "value": 40.3,
+          "source_url": "https://artificialanalysis.ai/evaluations/humanitys-last-exam",
+          "as_of": "2026-07-11",
+          "notes": "Artificial Analysis 측정치, (high) 설정"
+        }
+      }
+    },
+    {
+      "model_id": "deepseek-api",
+      "submodel": "deepseek-v4-flash",
+      "label": "DeepSeek V4-Flash",
+      "scores": {
+        "swe_bench_verified": {
+          "value": 78.6,
+          "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash",
+          "as_of": "2026-04-26",
+          "notes": "vendor 모델카드, Think(high) 모드 (API deepseek-reasoner 대응, max 모드는 79.0)"
+        },
+        "livecodebench": {
+          "value": 88.4,
+          "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash",
+          "as_of": "2026-04-26",
+          "notes": "vendor 모델카드, Think(high) pass@1 (max 91.6)"
+        },
+        "gpqa_diamond": {
+          "value": 87.4,
+          "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash",
+          "as_of": "2026-04-26",
+          "notes": "vendor 모델카드, Think(high) pass@1 (max 88.1)"
+        },
+        "mmlu_pro": {
+          "value": 86.4,
+          "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash",
+          "as_of": "2026-04-26",
+          "notes": "vendor 모델카드, Think(high) EM"
+        },
+        "hle": {
+          "value": 29.4,
+          "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash",
+          "as_of": "2026-04-26",
+          "notes": "vendor 모델카드, Think(high)·툴 없음 (max 34.8)"
+        }
+      },
+      "notes": "벤더 모델카드 Think(high) 모드 = deepseek-v4-flash 의 기본 동작(thinking 기본 ON). Non-Think 모드 점수는 SWE 68.0 / LCB 74.4 / GPQA 76.9 / MMLU-Pro 84.2 / HLE 17.1 이며 thinking 을 disabled 로 명시해야 나온다. 구 별칭 deepseek-chat(Non-Think)·deepseek-reasoner(Think)는 2026-07-24 은퇴해 행을 통합했다."
+    },
+    {
+      "model_id": "sakana-api",
+      "submodel": "fugu-ultra-v1.0",
+      "label": "Sakana Fugu Ultra",
+      "scores": {
+        "livecodebench": {
+          "value": 93.2,
+          "source_url": "https://sakana.ai/fugu/",
+          "as_of": "2026-06-22",
+          "notes": "벤더 발표치(기술보고서 LCB v6은 92.0), 제3자 미검증"
+        },
+        "gpqa_diamond": {
+          "value": 95.5,
+          "source_url": "https://sakana.ai/fugu/",
+          "as_of": "2026-06-22",
+          "notes": "벤더 발표치, 제3자 미검증 · 오케스트레이션 시스템 점수(단일 모델과 범주 다름)·제3자 미검증"
+        },
+        "hle": {
+          "value": 50,
+          "source_url": "https://arxiv.org/abs/2606.21228",
+          "as_of": "2026-06-19",
+          "notes": "벤더 발표치, 도구 미사용 평가"
+        }
+      }
+    },
+    {
+      "model_id": "qwen-local",
+      "submodel": "qwen3:14b",
+      "label": "Qwen3 14B",
+      "scores": {
+        "aime_2025": {
+          "value": 70.4,
+          "source_url": "https://arxiv.org/abs/2505.09388",
+          "as_of": "2025-05-13",
+          "notes": "Qwen3 기술보고서 Table 15, thinking 모드"
+        },
+        "livecodebench": {
+          "value": 63.5,
+          "source_url": "https://arxiv.org/abs/2505.09388",
+          "as_of": "2025-05-13",
+          "notes": "기술보고서, LiveCodeBench v5, thinking 모드"
+        },
+        "gpqa_diamond": {
+          "value": 64,
+          "source_url": "https://arxiv.org/abs/2505.09388",
+          "as_of": "2025-05-13",
+          "notes": "기술보고서 Table 15, thinking 모드"
+        }
+      }
+    }
+  ],
+  "updated_at": "2026-07-11"
+}

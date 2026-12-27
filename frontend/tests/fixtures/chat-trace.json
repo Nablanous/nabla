@@ -1,0 +1,949 @@
+{
+  "claude_live": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "running",
+    "live": true,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": null,
+    "seconds": 15.0,
+    "generated_at": "2026-11-06T03:00:15.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "claude-code",
+        "family": "claude",
+        "harness": "Claude Code",
+        "transport": "headless",
+        "status": "running",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": null,
+        "seconds": 15.0,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "Claude Code sent its thinking without text",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 6,
+          "thinking": 1,
+          "tools": 3,
+          "failed": 0,
+          "model_seconds": 8.5,
+          "tool_seconds": 6.5,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s6",
+          "s5",
+          "s2"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "start",
+            "title": "Starting",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:01.200Z",
+            "offset": 0.0,
+            "seconds": 1.2,
+            "status": "done",
+            "share": 0.08
+          },
+          {
+            "id": "s2",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "Text not provided",
+            "category": null,
+            "started_at": "2026-11-06T03:00:01.200Z",
+            "ended_at": "2026-11-06T03:00:04.100Z",
+            "offset": 1.2,
+            "text": "",
+            "source": "omitted",
+            "chars": 0,
+            "seconds": 2.9,
+            "status": "done",
+            "share": 0.1933
+          },
+          {
+            "id": "s3",
+            "kind": "tool",
+            "title": "Read",
+            "detail": "src/load.js",
+            "category": "read",
+            "started_at": "2026-11-06T03:00:04.100Z",
+            "ended_at": "2026-11-06T03:00:04.300Z",
+            "offset": 4.1,
+            "target": "src/load.js",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": 48,
+              "text": "import { readFile } from 'node:fs/promises'\nexport async function loadConfig(path) {"
+            },
+            "seconds": 0.2,
+            "status": "ok",
+            "share": 0.0133
+          },
+          {
+            "id": "s4",
+            "kind": "tool",
+            "title": "Grep",
+            "detail": "loadConfig",
+            "category": "search",
+            "started_at": "2026-11-06T03:00:04.300Z",
+            "ended_at": "2026-11-06T03:00:04.600Z",
+            "offset": 4.3,
+            "target": "loadConfig",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": 3,
+              "text": "src/load.js:2\nsrc/app.js:5\ntest/load.test.js:3"
+            },
+            "seconds": 0.3,
+            "status": "ok",
+            "share": 0.02
+          },
+          {
+            "id": "s5",
+            "kind": "model",
+            "title": "Model working",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:04.600Z",
+            "ended_at": "2026-11-06T03:00:09.000Z",
+            "offset": 4.6,
+            "seconds": 4.4,
+            "status": "done",
+            "share": 0.2933
+          },
+          {
+            "id": "s6",
+            "kind": "tool",
+            "title": "Bash",
+            "detail": "npm test",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:09.000Z",
+            "ended_at": null,
+            "offset": 9.0,
+            "target": "npm test",
+            "desc": "Run the tests",
+            "seconds": 6.0,
+            "status": "running",
+            "share": 0.4
+          }
+        ]
+      }
+    ]
+  },
+  "claude_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": "2026-11-06T03:00:36.500Z",
+    "seconds": 36.5,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "claude-code",
+        "family": "claude",
+        "harness": "Claude Code",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:36.400Z",
+        "seconds": 36.4,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "Claude Code sent its thinking without text",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 11,
+          "thinking": 2,
+          "tools": 5,
+          "failed": 1,
+          "model_seconds": 14.7,
+          "tool_seconds": 21.3,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s6",
+          "s10",
+          "s5"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "start",
+            "title": "Starting",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:01.200Z",
+            "offset": 0.0,
+            "seconds": 1.2,
+            "status": "done",
+            "share": 0.033
+          },
+          {
+            "id": "s2",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "Text not provided",
+            "category": null,
+            "started_at": "2026-11-06T03:00:01.200Z",
+            "ended_at": "2026-11-06T03:00:04.100Z",
+            "offset": 1.2,
+            "text": "",
+            "source": "omitted",
+            "chars": 0,
+            "seconds": 2.9,
+            "status": "done",
+            "share": 0.0797
+          },
+          {
+            "id": "s3",
+            "kind": "tool",
+            "title": "Read",
+            "detail": "src/load.js",
+            "category": "read",
+            "started_at": "2026-11-06T03:00:04.100Z",
+            "ended_at": "2026-11-06T03:00:04.300Z",
+            "offset": 4.1,
+            "target": "src/load.js",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": 48,
+              "text": "import { readFile } from 'node:fs/promises'\nexport async function loadConfig(path) {"
+            },
+            "seconds": 0.2,
+            "status": "ok",
+            "share": 0.0055
+          },
+          {
+            "id": "s4",
+            "kind": "tool",
+            "title": "Grep",
+            "detail": "loadConfig",
+            "category": "search",
+            "started_at": "2026-11-06T03:00:04.300Z",
+            "ended_at": "2026-11-06T03:00:04.600Z",
+            "offset": 4.3,
+            "target": "loadConfig",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": 3,
+              "text": "src/load.js:2\nsrc/app.js:5\ntest/load.test.js:3"
+            },
+            "seconds": 0.3,
+            "status": "ok",
+            "share": 0.0082
+          },
+          {
+            "id": "s5",
+            "kind": "model",
+            "title": "Model working",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:04.600Z",
+            "ended_at": "2026-11-06T03:00:09.000Z",
+            "offset": 4.6,
+            "seconds": 4.4,
+            "status": "done",
+            "share": 0.1209
+          },
+          {
+            "id": "s6",
+            "kind": "tool",
+            "title": "Bash",
+            "detail": "npm test",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:09.000Z",
+            "ended_at": "2026-11-06T03:00:21.500Z",
+            "offset": 9.0,
+            "target": "npm test",
+            "desc": "Run the tests",
+            "result": {
+              "ok": false,
+              "exit_code": 1,
+              "lines": 24,
+              "text": "  11 passing\n  1 failing\n\n  1) loads the config\n     Error: ENOENT: no such file, open 'config.json'"
+            },
+            "seconds": 12.5,
+            "status": "failed",
+            "share": 0.3434
+          },
+          {
+            "id": "s7",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "Text not provided",
+            "category": null,
+            "started_at": "2026-11-06T03:00:21.500Z",
+            "ended_at": "2026-11-06T03:00:24.000Z",
+            "offset": 21.5,
+            "text": "",
+            "source": "omitted",
+            "chars": 0,
+            "seconds": 2.5,
+            "status": "done",
+            "share": 0.0687
+          },
+          {
+            "id": "s8",
+            "kind": "tool",
+            "title": "Edit",
+            "detail": "src/load.js",
+            "category": "edit",
+            "started_at": "2026-11-06T03:00:24.000Z",
+            "ended_at": "2026-11-06T03:00:24.200Z",
+            "offset": 24.0,
+            "target": "src/load.js",
+            "desc": "",
+            "changes": {
+              "added": 3,
+              "removed": 1
+            },
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": 1,
+              "text": "The file src/load.js has been updated."
+            },
+            "seconds": 0.2,
+            "status": "ok",
+            "share": 0.0055
+          },
+          {
+            "id": "s9",
+            "kind": "model",
+            "title": "Model working",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:24.200Z",
+            "ended_at": "2026-11-06T03:00:26.000Z",
+            "offset": 24.2,
+            "seconds": 1.8,
+            "status": "done",
+            "share": 0.0495
+          },
+          {
+            "id": "s10",
+            "kind": "tool",
+            "title": "Bash",
+            "detail": "npm test",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:26.000Z",
+            "ended_at": "2026-11-06T03:00:34.100Z",
+            "offset": 26.0,
+            "target": "npm test",
+            "desc": "Run the tests again",
+            "result": {
+              "ok": true,
+              "exit_code": 0,
+              "lines": 1,
+              "text": "  12 passing"
+            },
+            "seconds": 8.1,
+            "status": "ok",
+            "share": 0.2225
+          },
+          {
+            "id": "s11",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "58 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:34.100Z",
+            "ended_at": "2026-11-06T03:00:36.000Z",
+            "offset": 34.1,
+            "chars": 58,
+            "seconds": 1.9,
+            "status": "done",
+            "share": 0.0522
+          }
+        ]
+      }
+    ]
+  },
+  "codex_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": null,
+    "seconds": null,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "codex",
+        "family": "codex",
+        "harness": "Codex",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:19.300Z",
+        "seconds": 19.3,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "Thinking summary — raw thinking is not provided by Codex",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 6,
+          "thinking": 2,
+          "tools": 3,
+          "failed": 1,
+          "model_seconds": 6.5,
+          "tool_seconds": 12.4,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s5",
+          "s2",
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "**Planning the fix** I'll run the failing test first, then read the loader.",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:03.000Z",
+            "offset": 0.0,
+            "text": "**Planning the fix**\n\nI'll run the failing test first, then read the loader.",
+            "source": "summary",
+            "chars": 76,
+            "seconds": 3.0,
+            "status": "done",
+            "share": 0.1554
+          },
+          {
+            "id": "s2",
+            "kind": "tool",
+            "title": "shell",
+            "detail": "pytest -q tests/test_load.py",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:03.000Z",
+            "ended_at": "2026-11-06T03:00:07.500Z",
+            "offset": 3.0,
+            "target": "pytest -q tests/test_load.py",
+            "desc": "",
+            "result": {
+              "ok": false,
+              "exit_code": 1,
+              "lines": 2,
+              "text": "F\n1 failed in 0.4s"
+            },
+            "seconds": 4.5,
+            "status": "failed",
+            "share": 0.2332
+          },
+          {
+            "id": "s3",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "**Patching the loader** The path is relative to the working folder; resolve it from the module.",
+            "category": null,
+            "started_at": "2026-11-06T03:00:07.500Z",
+            "ended_at": "2026-11-06T03:00:10.000Z",
+            "offset": 7.5,
+            "text": "**Patching the loader**\n\nThe path is relative to the working folder; resolve it from the module.",
+            "source": "summary",
+            "chars": 96,
+            "seconds": 2.5,
+            "status": "done",
+            "share": 0.1295
+          },
+          {
+            "id": "s4",
+            "kind": "tool",
+            "title": "patch",
+            "detail": "src/load.py",
+            "category": "edit",
+            "started_at": "2026-11-06T03:00:10.000Z",
+            "ended_at": "2026-11-06T03:00:10.300Z",
+            "offset": 10.0,
+            "target": "src/load.py",
+            "desc": "",
+            "changes": {
+              "added": 4,
+              "removed": 2
+            },
+            "result": {
+              "ok": true,
+              "exit_code": null,
+              "lines": null,
+              "text": ""
+            },
+            "seconds": 0.3,
+            "status": "ok",
+            "share": 0.0155
+          },
+          {
+            "id": "s5",
+            "kind": "tool",
+            "title": "shell",
+            "detail": "pytest -q",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:10.400Z",
+            "ended_at": "2026-11-06T03:00:18.000Z",
+            "offset": 10.4,
+            "target": "pytest -q",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": 0,
+              "lines": 1,
+              "text": "14 passed in 2.1s"
+            },
+            "seconds": 7.6,
+            "status": "ok",
+            "share": 0.3938
+          },
+          {
+            "id": "s6",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "56 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:18.000Z",
+            "ended_at": "2026-11-06T03:00:19.000Z",
+            "offset": 18.0,
+            "chars": 56,
+            "seconds": 1.0,
+            "status": "done",
+            "share": 0.0518
+          }
+        ]
+      }
+    ]
+  },
+  "approval_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": null,
+    "seconds": null,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "claude-code",
+        "family": "claude",
+        "harness": "Claude Code",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:49.200Z",
+        "seconds": 49.2,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "No thinking summary in this turn — raw thinking is not provided by Claude Code",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 4,
+          "thinking": 0,
+          "tools": 1,
+          "failed": 0,
+          "model_seconds": 3.0,
+          "tool_seconds": 46.0,
+          "waiting_seconds": 45.0
+        },
+        "slowest": [
+          "s2",
+          "s3",
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "start",
+            "title": "Starting",
+            "detail": "",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:02.000Z",
+            "offset": 0.0,
+            "seconds": 2.0,
+            "status": "done",
+            "share": 0.0407
+          },
+          {
+            "id": "s2",
+            "kind": "tool",
+            "title": "Bash",
+            "detail": "rm -rf build",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:02.000Z",
+            "ended_at": "2026-11-06T03:00:48.000Z",
+            "offset": 2.0,
+            "target": "rm -rf build",
+            "desc": "Remove the old build",
+            "result": {
+              "ok": true,
+              "exit_code": 0,
+              "lines": 0,
+              "text": ""
+            },
+            "seconds": 46.0,
+            "status": "ok",
+            "share": 0.935
+          },
+          {
+            "id": "s3",
+            "kind": "approval",
+            "title": "Waiting for approval",
+            "detail": "Bash rm -rf build",
+            "category": null,
+            "started_at": "2026-11-06T03:00:02.100Z",
+            "ended_at": "2026-11-06T03:00:47.100Z",
+            "offset": 2.1,
+            "seconds": 45.0,
+            "status": "allowed",
+            "share": 0.9146
+          },
+          {
+            "id": "s4",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "29 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:48.000Z",
+            "ended_at": "2026-11-06T03:00:49.000Z",
+            "offset": 48.0,
+            "chars": 29,
+            "seconds": 1.0,
+            "status": "done",
+            "share": 0.0203
+          }
+        ]
+      }
+    ]
+  },
+  "deepseek_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": null,
+    "seconds": null,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "deepseek-api",
+        "family": "api",
+        "harness": "DeepSeek API",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:05.900Z",
+        "seconds": 5.9,
+        "coverage": {
+          "thinking": "raw",
+          "thinking_label": "Thinking as streamed by DeepSeek API",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 2,
+          "thinking": 1,
+          "tools": 0,
+          "failed": 0,
+          "model_seconds": 5.7,
+          "tool_seconds": 0,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "The user asks when 2.4 shipped. The changelog says 2.4.0 on 14 October; 2.4.1 was a patch two days later. Answer with the minor release.",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:05.200Z",
+            "offset": 0.0,
+            "text": "The user asks when 2.4 shipped. The changelog says 2.4.0 on 14 October; 2.4.1 was a patch two days later. Answer with the minor release.",
+            "source": "raw",
+            "chars": 136,
+            "seconds": 5.2,
+            "status": "done",
+            "share": 0.8814
+          },
+          {
+            "id": "s2",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "34 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:05.200Z",
+            "ended_at": "2026-11-06T03:00:05.700Z",
+            "offset": 5.2,
+            "chars": 34,
+            "seconds": 0.5,
+            "status": "done",
+            "share": 0.0847
+          }
+        ]
+      }
+    ]
+  },
+  "hermes_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": null,
+    "seconds": null,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "agent",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "hermes",
+        "family": "external",
+        "harness": "Hermes",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:01.800Z",
+        "seconds": 1.8,
+        "coverage": {
+          "thinking": "none",
+          "thinking_label": "Hermes does not report its thinking",
+          "tools": "none",
+          "note": "Hermes does not report tool steps"
+        },
+        "totals": {
+          "steps": 1,
+          "thinking": 0,
+          "tools": 0,
+          "failed": 0,
+          "model_seconds": 1.5,
+          "tool_seconds": 0,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "20 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:01.500Z",
+            "offset": 0.0,
+            "chars": 20,
+            "seconds": 1.5,
+            "status": "done",
+            "share": 0.8333
+          }
+        ]
+      }
+    ]
+  },
+  "team_done": {
+    "schema": 1,
+    "run_id": "chips-run-1",
+    "chat_session_id": null,
+    "status": "completed",
+    "live": false,
+    "partial": false,
+    "started_at": "2026-11-06T03:00:00.000Z",
+    "ended_at": "2026-11-06T03:00:10.300Z",
+    "seconds": 10.3,
+    "generated_at": "2026-11-06T03:01:00.000Z",
+    "turns": [
+      {
+        "node": "plan",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "claude-code",
+        "family": "claude",
+        "harness": "Claude Code",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:00.000Z",
+        "ended_at": "2026-11-06T03:00:02.800Z",
+        "seconds": 2.8,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "No thinking summary in this turn — raw thinking is not provided by Claude Code",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 1,
+          "thinking": 0,
+          "tools": 0,
+          "failed": 0,
+          "model_seconds": 2.5,
+          "tool_seconds": 0,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "44 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:00.000Z",
+            "ended_at": "2026-11-06T03:00:02.500Z",
+            "offset": 0.0,
+            "chars": 44,
+            "seconds": 2.5,
+            "status": "done",
+            "share": 0.8929
+          }
+        ]
+      },
+      {
+        "node": "code",
+        "iteration": 1,
+        "agent_id": "claude",
+        "model": "codex",
+        "family": "codex",
+        "harness": "Codex",
+        "transport": "headless",
+        "status": "ok",
+        "started_at": "2026-11-06T03:00:03.000Z",
+        "ended_at": "2026-11-06T03:00:10.200Z",
+        "seconds": 7.2,
+        "coverage": {
+          "thinking": "summary",
+          "thinking_label": "Thinking summary — raw thinking is not provided by Codex",
+          "tools": "calls_results",
+          "note": null
+        },
+        "totals": {
+          "steps": 3,
+          "thinking": 1,
+          "tools": 1,
+          "failed": 0,
+          "model_seconds": 1.5,
+          "tool_seconds": 5.5,
+          "waiting_seconds": 0
+        },
+        "slowest": [
+          "s2",
+          "s1"
+        ],
+        "steps": [
+          {
+            "id": "s1",
+            "kind": "thinking",
+            "title": "Thinking",
+            "detail": "Run the failing test first.",
+            "category": null,
+            "started_at": "2026-11-06T03:00:03.000Z",
+            "ended_at": "2026-11-06T03:00:04.000Z",
+            "offset": 0.0,
+            "text": "Run the failing test first.",
+            "source": "summary",
+            "chars": 27,
+            "seconds": 1.0,
+            "status": "done",
+            "share": 0.1389
+          },
+          {
+            "id": "s2",
+            "kind": "tool",
+            "title": "shell",
+            "detail": "pytest -q",
+            "category": "shell",
+            "started_at": "2026-11-06T03:00:04.000Z",
+            "ended_at": "2026-11-06T03:00:09.500Z",
+            "offset": 1.0,
+            "target": "pytest -q",
+            "desc": "",
+            "result": {
+              "ok": true,
+              "exit_code": 0,
+              "lines": 1,
+              "text": "14 passed"
+            },
+            "seconds": 5.5,
+            "status": "ok",
+            "share": 0.7639
+          },
+          {
+            "id": "s3",
+            "kind": "answer",
+            "title": "Answer",
+            "detail": "6 characters",
+            "category": null,
+            "started_at": "2026-11-06T03:00:09.500Z",
+            "ended_at": "2026-11-06T03:00:10.000Z",
+            "offset": 6.5,
+            "chars": 6,
+            "seconds": 0.5,
+            "status": "done",
+            "share": 0.0694
+          }
+        ]
+      }
+    ]
+  }
+}

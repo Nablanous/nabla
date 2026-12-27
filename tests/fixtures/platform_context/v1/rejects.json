@@ -1,0 +1,3304 @@
+{
+  "about": "Inputs that both implementations must reject. Each case has no rendered text: from_json(input) must fail. Rejection messages carry only the field path and the error kind, never input values.",
+  "cases": [
+    {
+      "name": "unknown-top-field",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ],
+        "extra": 1
+      }
+    },
+    {
+      "name": "unknown-sub-field",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex",
+          "color": "red"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "missing-top-field",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "missing-sub-field",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "bad-state",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "state": "maybe",
+          "why": "x"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "missing-why",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "extra-missing-field",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "x",
+            "more": 1
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-empty",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": ""
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-semicolon",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "a; b"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-colon",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "a: b"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-parenthesis",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "see (this)"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-newline",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "a\nb"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-trailing-space",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "ends with space "
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-too-long",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-null",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": null,
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-empty",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-blank-spaces",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "  　",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-blank-format",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "\ufeff\u200b",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-blank-controls",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "\u001c\u0085\t",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-number",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": 5,
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-bool",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": true,
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-list",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": [
+            "a"
+          ],
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "bool-as-number",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": 1,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "bool-as-text",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": "yes",
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "bool-null",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": null
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "surface-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "terminal",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "kind-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "custom",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "mode-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "admin",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "enforced-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "yes",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "ceiling-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "Edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "cost-class-word",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "free",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "list-as-text",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": "solidworks",
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "list-item-number",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            1
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "list-item-empty",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            ""
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "list-item-missing",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            {
+              "state": "unknown",
+              "why": "x"
+            }
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "unavailable-as-text",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": "Connect"
+      }
+    },
+    {
+      "name": "group-as-text",
+      "input": {
+        "version": 1,
+        "platform": "Nabla",
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "version-2",
+      "input": {
+        "version": 2,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "version-text",
+      "input": {
+        "version": "1",
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "version-bool",
+      "input": {
+        "version": true,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "version-fraction",
+      "input": {
+        "version": 1.5,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "version-null",
+      "input": {
+        "version": null,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": "gpt-5.5-codex",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-not-listed",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "see /DemoHome"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-not-listed-case",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "Not collected yet"
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-not-listed-spaces",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": "not collected yet "
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-number",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": 5
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "why-null",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": {
+            "state": "unknown",
+            "why": null
+          },
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "text-blank-non-ascii-spaces",
+      "input": {
+        "version": 1,
+        "platform": {
+          "name": "Nabla Core",
+          "app_version": "0.4.0"
+        },
+        "surface": "task",
+        "agent": {
+          "id": "cad-reviewer",
+          "name": "CAD Reviewer",
+          "description": "Reviews plate drawings before release.",
+          "kind": "specialized",
+          "harness": "codex"
+        },
+        "workspace": {
+          "project": "plate-demo",
+          "repository": "example/plate-demo",
+          "branch": "nabla/run_42",
+          "worktree": true,
+          "cwd": "C:\\work\\plate-demo"
+        },
+        "tools": {
+          "nabla": [
+            "task"
+          ],
+          "mcp": [
+            "solidworks"
+          ],
+          "apps": [],
+          "skills": [
+            "drawing-check"
+          ],
+          "not_in_session": [
+            "delegation",
+            "preview",
+            "pull request"
+          ]
+        },
+        "permissions": {
+          "mode": "edits",
+          "enforced": "partial",
+          "ceiling": "edits",
+          "approval": "commands need approval; some actions need the owner's confirmation in Nabla"
+        },
+        "cost": {
+          "class": "subscription",
+          "basis": "the Codex account on this computer"
+        },
+        "model": {
+          "name": " 　    ",
+          "served_by": "the Codex CLI account",
+          "runtime": "codex"
+        },
+        "delegation": {
+          "parent": {
+            "state": "not_available",
+            "why": "not started by another agent"
+          },
+          "allowed": false
+        },
+        "unavailable": [
+          "Connect",
+          "remote environments"
+        ]
+      }
+    },
+    {
+      "name": "top-level-array",
+      "input": []
+    },
+    {
+      "name": "top-level-null",
+      "input": null
+    },
+    {
+      "name": "top-level-text",
+      "input": "context"
+    }
+  ]
+}

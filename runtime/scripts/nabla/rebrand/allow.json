@@ -1,0 +1,447 @@
+{
+  "comment": "The enforcement check's allow-list (spec section 2). Classes are rules; entries are counted literals.",
+  "license": {
+    "path": "LICENSE",
+    "sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43"
+  },
+  "ledgerMarker": "<!-- rebrand 2026-11 -->",
+  "classes": [
+    {
+      "id": "K1-COPYRIGHT",
+      "paths": [
+        "LICENSE",
+        "**/LICENSE",
+        "LICENSE*",
+        "**/LICENSE*",
+        "NOTICE*",
+        "**/NOTICE*",
+        "COPYING*",
+        "**/COPYING*"
+      ],
+      "mode": "skip",
+      "reason": "MIT notices are never re-attributed"
+    },
+    {
+      "id": "K2-VENDOR",
+      "paths": [".repos/**", "third-party-licenses/**"],
+      "mode": "skip",
+      "reason": "third-party bytes"
+    },
+    {
+      "id": "K2-LOCK",
+      "paths": ["pnpm-lock.yaml", "native/*/Cargo.lock"],
+      "mode": "skip",
+      "reason": "outside f; regenerated on main"
+    },
+    {
+      "id": "K2-PATCH-BLOB",
+      "paths": ["patches/@cursor__sdk@1.3.1.patch"],
+      "mode": "skip",
+      "reason": "third-party bytes"
+    },
+    {
+      "id": "K2-PATCH",
+      "paths": ["patches/*.patch"],
+      "mode": "patch",
+      "reason": "context and - lines are third-party bytes; only + lines get phrase rules"
+    },
+    {
+      "id": "CODEMOD",
+      "paths": ["scripts/nabla/rebrand/**"],
+      "mode": "skip",
+      "reason": "the map, allow-list and tests name the upstream forms by necessity"
+    },
+    {
+      "id": "K4-LEDGER",
+      "paths": ["FORK_PATCHES.md"],
+      "mode": "ledger",
+      "reason": "history above the rebrand marker stays byte for byte"
+    }
+  ],
+  "entries": [
+    {
+      "id": "K1-WEB-PORT-NOTICE",
+      "scope": "fork",
+      "paths": [
+        "apps/server/src/nabla/computer/ComputerDriverInstall.ts",
+        "apps/web/src/components/chat/ComposerStashMenu.tsx",
+        "apps/web/src/components/files/fileSaveCoordinator.ts",
+        "apps/web/src/components/pullRequest/pullRequestReviewStore.ts",
+        "apps/web/src/promptStashStore.ts",
+        "apps/web/src/questionAttachments.ts"
+      ],
+      "line": "// 상류 고지 — T3 Code \\(https://github\\.com/pingdotgg/t3code\\), MIT License, Copyright \\(c\\) 2026 T3 Tools Inc\\.",
+      "reason": "Preserve the original MIT attribution required by the monorepo's third-party notice tests (K1)",
+      "count": 6
+    },
+    {
+      "id": "K1-README",
+      "scope": "fork",
+      "paths": ["README.md"],
+      "line": ".*(?:T3 Code|pingdotgg/t3code|T3 Tools Inc\\.).*",
+      "tokens": [
+        "https://github.com/pingdotgg/t3code",
+        "pingdotgg/t3code",
+        "T3 Tools Inc.",
+        "T3 Tools, Inc.",
+        "T3 Code"
+      ],
+      "reason": "MIT credit (K1)",
+      "count": 3
+    },
+    {
+      "id": "K1-NOTICES-SCREEN",
+      "scope": "fork",
+      "paths": ["third-party-licenses.config.json"],
+      "line": "\\s*\"(?:name|sourceUrl)\": \"(?:T3 Code|https://github\\.com/pingdotgg/t3code)\",",
+      "tokens": ["https://github.com/pingdotgg/t3code", "pingdotgg/t3code", "T3 Code"],
+      "reason": "the app's notices screen names the upstream (K1)",
+      "count": 2
+    },
+    {
+      "id": "K1-CONTRACT",
+      "scope": "fork",
+      "paths": ["docs/nabla/interface.md", "docs/nabla/README.md"],
+      "line": "This (?:fork of T3 Code|repository is a fork of \\[T3 Code\\]).*",
+      "tokens": ["https://github.com/pingdotgg/t3code", "pingdotgg/t3code", "T3 Code"],
+      "reason": "credit and source (K1)",
+      "count": 2
+    },
+    {
+      "id": "K1-SYNC",
+      "scope": "fork",
+      "paths": ["docs/nabla/README.md"],
+      "line": "\\(`pingdotgg/t3code`\\), and `upstream-nabla` holds each snapshot after the rebrand codemod",
+      "tokens": ["pingdotgg/t3code"],
+      "reason": "sync procedure names the real upstream repository (K1, K4)",
+      "count": 1
+    },
+    {
+      "id": "K3-IDENTITY-CONST",
+      "scope": "fork",
+      "paths": ["packages/shared/src/nablaIdentity.ts"],
+      "line": "export const (?:LIVE_INSTALL_[A-Z_]+|UPSTREAM_REF_ROOT)(?:: [^=]+)? = .*",
+      "tokens": [
+        ".t3",
+        "T3CODE_",
+        "t3-code-direct",
+        "t3-code",
+        "mcp__claude_ai_T3_Code",
+        "refs/t3/"
+      ],
+      "reason": "the live install's home, env prefix, MCP names, connector and ref root (K3)",
+      "count": 5
+    },
+    {
+      "id": "K3-IDENTITY-DOC",
+      "scope": "fork",
+      "paths": [
+        "packages/shared/src/nablaIdentity.ts",
+        "packages/shared/src/nablaLiveInstallGuard.ts"
+      ],
+      "line": "\\s*(?:/\\*\\*|\\*|//).*(?:live T3 Code|/\\.t3|T3CODE_\\*).*",
+      "tokens": ["live T3 Code", ".t3", "T3CODE_*", "T3CODE_"],
+      "reason": "doc comments of those constants (K3)",
+      "count": 9
+    },
+    {
+      "id": "K3-GUARD",
+      "scope": "fork",
+      "paths": ["packages/shared/src/nablaLiveInstallGuard.ts"],
+      "within": {
+        "start": "const (?:INHERITED_T3_ENV_NAMES|LIVE_INSTALL_ENV_NAMES) = \\[",
+        "end": "\\] as const;"
+      },
+      "tokens": ["T3CODE_"],
+      "reason": "the seven names a live T3 Code server hands its agent shells (K3)",
+      "count": 7
+    },
+    {
+      "id": "K3-GUARD-MSG",
+      "scope": "fork",
+      "paths": ["packages/shared/src/nablaLiveInstallGuard.ts"],
+      "line": ".*live T3 Code.*",
+      "tokens": ["live T3 Code"],
+      "reason": "refusal messages name the live install (K3)",
+      "count": 3
+    },
+    {
+      "id": "K3-GUARD-TESTS",
+      "scope": "fork",
+      "paths": ["packages/shared/src/nablaLiveInstallGuard.test.ts"],
+      "line": ".*(?:T3CODE_|\\.t3|live T3).*",
+      "tokens": ["T3CODE_", ".t3", "t3.cmd", "live T3 server", "live T3"],
+      "reason": "tests of the guard (K3)",
+      "count": 27
+    },
+    {
+      "id": "K3-GUARD-TESTS-CONFIG",
+      "scope": "fork",
+      "paths": ["apps/server/src/cli/config.test.ts"],
+      "line": "\\s*const liveHome = path\\.join\\(home, \"\\.t3\"\\);",
+      "tokens": [".t3"],
+      "reason": "refusal test of the server CLI (K3)",
+      "count": 1
+    },
+    {
+      "id": "K3-GUARD-TESTS-DEVRUNNER",
+      "scope": "fork",
+      "paths": ["scripts/dev-runner.test.ts"],
+      "line": ".*\\.t3\\b.*",
+      "tokens": [".t3"],
+      "reason": "refusal and no-seed tests of the dev runner (K3)",
+      "count": 9
+    },
+    {
+      "id": "K3-GUARD-TESTS-BAKE",
+      "scope": "fork",
+      "paths": ["scripts/nabla/stage-engine-bundle.test.ts"],
+      "line": "\\s*(?:T3CODE_HOME: \"C:\\\\\\\\live\"|t3code_port: \"3773\"),",
+      "tokens": ["T3CODE_", "t3code_"],
+      "reason": "the bake scrubs the live install's names (K3)",
+      "count": 2
+    },
+    {
+      "id": "K3-GUARD-TESTS-SEED",
+      "scope": "fork",
+      "paths": ["scripts/seed-issue-21397.test.py"],
+      "line": ".*(?:fake_home / '\\.t3|live_link).*",
+      "tokens": [".t3"],
+      "reason": "refusal test of the seed script (K3)",
+      "count": 4
+    },
+    {
+      "id": "K3-OVERLAY-SNAPSHOTS",
+      "scope": "fork",
+      "paths": [
+        "apps/server/src/nabla/__snapshots__/claudeQueryOptions.basic.snap",
+        "apps/server/src/nabla/__snapshots__/codexParams.basic.snap"
+      ],
+      "line": "\\s*\"(?:mcp__claude_ai_T3_Code|mcp_servers\\.t3-code(?:-direct)?)\"(?:: \\{)?",
+      "tokens": ["mcp__claude_ai_T3_Code", "t3-code-direct", "t3-code"],
+      "reason": "basic-session golden snapshots record P5 live-install connector denial and MCP server shadows (K3, P5)",
+      "count": 3
+    },
+    {
+      "id": "K3-DEVRUNNER",
+      "scope": "fork",
+      "paths": ["scripts/dev-runner.ts"],
+      "line": ".*(?:live install's ~/\\.t3|the live ~/\\.t3).*",
+      "tokens": [".t3"],
+      "reason": "help text of the refusal (K3)",
+      "count": 3
+    },
+    {
+      "id": "K3-AGENTS",
+      "scope": "fork",
+      "paths": ["AGENTS.md"],
+      "line": "\\s*- Nabla: `~/\\.t3` and ports 3773 and 13773 belong to the live T3 Code install.*",
+      "tokens": [".t3", "live T3 Code"],
+      "reason": "fork boundary warning in AGENTS.md names the live install home (K3, P23)",
+      "count": 1
+    },
+    {
+      "id": "K3-SCRIPTS-PY",
+      "scope": "fork",
+      "paths": ["scripts/seed-issue-21397.py"],
+      "line": ".*(?:under the live ~/\\.t3|pathlib\\.Path\\.home\\(\\) / '\\.t3').*",
+      "tokens": [".t3"],
+      "reason": "the Python refusal (K3)",
+      "count": 2
+    },
+    {
+      "id": "K3-IGNORE",
+      "scope": "fork",
+      "paths": [".gitignore", "vite.config.ts"],
+      "line": "(?:\\.t3|\\s*\"\\*\\*/\\.t3/\\*\\*\",)",
+      "tokens": [".t3"],
+      "reason": "keep a live home inside a checkout out of git and tests (K3)",
+      "count": 2
+    },
+    {
+      "id": "K3-DOCS",
+      "scope": "fork",
+      "paths": ["docs/nabla/interface.md", "docs/nabla/README.md"],
+      "line": ".*(?:\\.t3\\b|T3CODE_|live T3|t3-code|mcp__claude_ai_T3_Code|refs/t3/|\"T3 Code\"|No \"T3\"|t3code[:.`]|t3-thread://|t3-citation:|t3McpApp|t3-chat|branchNamePrefix: \"t3\"|`t3_`).*",
+      "tokens": [
+        "mcp__claude_ai_T3_Code",
+        "mcp__t3-code-direct",
+        "mcp__t3-code",
+        "t3-code-direct",
+        "t3-code",
+        "t3-thread://",
+        "t3-citation:",
+        "t3-chat",
+        "t3McpApp",
+        "t3code:",
+        "t3code.",
+        "t3code",
+        "t3_",
+        "`t3.`",
+        "`t3`",
+        "\"t3\"",
+        "refs/t3/",
+        "T3CODE_*",
+        "T3CODE_",
+        "live T3 Code",
+        "live T3 install",
+        "live T3",
+        "T3 Connect",
+        "T3 Chat",
+        "T3 Code",
+        "T3",
+        ".t3"
+      ],
+      "reason": "contract of the live-install guard, shadows, and legacy readers (K3, §8.1-8.2, §14)",
+      "count": 46
+    },
+    {
+      "id": "FORK-ABSENCE-TESTS",
+      "scope": "fork",
+      "paths": [
+        "apps/server/src/nabla/externalServiceDefaults.test.ts",
+        "apps/server/src/nabla/liveInstallPaths.test.ts"
+      ],
+      "line": "\\s*(?:/[^/].*/,|/\\*\\*|\\s*\\*.*(?:\\.t3|t3code).*)",
+      "reason": "absence tests must name what they forbid",
+      "count": 9
+    },
+    {
+      "id": "LEGACY-STORAGE-BRIDGE-HTML",
+      "scope": "fork",
+      "paths": ["apps/web/index.html"],
+      "within": {
+        "start": "<!-- Nabla: legacy storage bridge -->",
+        "end": "<!-- /Nabla: legacy storage bridge -->"
+      },
+      "tokens": ["t3-acp-registry-icons-v1", "t3code:", "t3code.", "t3."],
+      "reason": "one-time browser storage migration inline in index.html reads pre-rename keys (P10)",
+      "count": 10
+    },
+    {
+      "id": "LEGACY-STORAGE-BRIDGE",
+      "scope": "fork",
+      "paths": [
+        "apps/web/src/nabla/legacyStorageBridge.ts",
+        "apps/web/src/nabla/legacyStorageBridge.test.ts"
+      ],
+      "line": ".*(?:t3-acp-registry-icons-v1|t3code[:.]|\"t3\\.).*",
+      "tokens": ["t3-acp-registry-icons-v1", "t3code:", "t3code.", "t3."],
+      "reason": "browser storage migration helper and unit tests name the pre-rename storage prefixes and stores (P10)",
+      "count": 26
+    },
+    {
+      "id": "LEGACY-SESSION-COOKIE",
+      "scope": "fork",
+      "paths": ["apps/server/src/auth/utils.ts"],
+      "line": "(?:// Nabla: pre-rename browser cookies.*|export const LEGACY_SESSION_COOKIE_NAME: string = \"t3_session\";)",
+      "tokens": ["t3_session"],
+      "reason": "server expires pre-rename session cookies once renamed (P11)",
+      "count": 2
+    },
+    {
+      "id": "LEGACY-THREAD-LINK",
+      "scope": "fork",
+      "paths": ["packages/shared/src/threadLinks.ts"],
+      "line": "(?:// Nabla: pre-rename message rows.*|export const LEGACY_THREAD_LINK_PROTOCOL: string = \"t3-thread\";)",
+      "tokens": ["t3-thread"],
+      "reason": "pre-rename stored messages keep t3-thread:// links readable (P12)",
+      "count": 2
+    },
+    {
+      "id": "LEGACY-CITATION",
+      "scope": "fork",
+      "paths": ["packages/shared/src/assistantCitations.ts"],
+      "line": "(?:// Nabla: pre-rename message rows.*|export const LEGACY_CITATION_PROTOCOL: string = \"t3-citation:\";)",
+      "tokens": ["t3-citation:"],
+      "reason": "pre-rename stored messages keep t3-citation:// links readable (P12)",
+      "count": 2
+    },
+    {
+      "id": "LEGACY-MCP-APP",
+      "scope": "fork",
+      "paths": ["packages/shared/src/mcpApp.ts"],
+      "line": "(?:// Nabla: pre-rename stored tool outputs.*|export const LEGACY_MCP_APP_OUTPUT_KEY: string = \"t3McpApp\";)",
+      "tokens": ["t3McpApp"],
+      "reason": "pre-rename stored tool outputs keep t3McpApp readable (P12)",
+      "count": 2
+    },
+    {
+      "id": "LEGACY-BLOSSOM-THEME",
+      "scope": "fork",
+      "paths": ["packages/shared/src/themePalettes.ts", "apps/web/index.html"],
+      "line": "\\s*(?:// Nabla: pre-rename settings may store \"t3-chat\".*|(?:export )?const LEGACY_BLOSSOM_THEME_ID(?:: string)? = \"t3-chat\";)",
+      "tokens": ["t3-chat"],
+      "reason": "pre-rename settings storing t3-chat stay reserved and alias to Blossom (P13)",
+      "count": 4
+    },
+    {
+      "id": "LEGACY-MCP-TOOLS",
+      "scope": "fork",
+      "paths": [
+        "packages/shared/src/t3McpToolPresentation.ts",
+        "packages/shared/src/engineMcpToolPresentation.ts"
+      ],
+      "within": {
+        "start": "// Nabla: pre-rename stored turn items",
+        "end": "export const LEGACY_ENGINE_TOOL_PREFIX"
+      },
+      "tokens": ["t3-code-direct", "t3_code_direct", "t3-code", "t3_code", "t3code", "t3_"],
+      "reason": "historical turn items keep presenting pre-rename MCP server aliases and tool prefixes (P19)",
+      "count": 7
+    },
+    {
+      "id": "LEGACY-BRANCH-SETTING",
+      "scope": "fork",
+      "paths": ["packages/contracts/src/settings.ts"],
+      "line": "(?:// Nabla: pre-rename settings\\.json may store \"t3\".*|export const LEGACY_BRANCH_NAME_PREFIX: string = \"t3\";)",
+      "tokens": ["\"t3\""],
+      "reason": "pre-rename settings.json storing default prefix t3 decodes as the current default (P21)",
+      "count": 2
+    },
+    {
+      "id": "LEGACY-THEMES-UPSTREAM",
+      "scope": "all",
+      "paths": ["**"],
+      "line": ".*\\bt3-(?:chat-dark|grove|ocean|ember|iris)\\b.*",
+      "tokens": ["t3-chat-dark", "t3-grove", "t3-ocean", "t3-ember", "t3-iris"],
+      "reason": "upstream's own legacy theme aliases",
+      "count": 27
+    },
+    {
+      "id": "LEGACY-BRANCH",
+      "scope": "fork",
+      "paths": ["packages/shared/src/git.ts"],
+      "line": "export const LEGACY_TEMP_WORKTREE_BRANCH_PREFIXES = .*",
+      "tokens": ["\"t3code\"", "\"t3\""],
+      "reason": "branches already in users' repositories keep counting as temporary (P21, K8)",
+      "count": 1
+    },
+    {
+      "id": "LEGACY-BRANCH-TESTS",
+      "scope": "fork",
+      "paths": ["packages/shared/src/git.test.ts"],
+      "line": ".*(?:\"t3code[-/][0-9a-f-]+\"|legacy t3code ).*",
+      "tokens": ["t3code"],
+      "reason": "tests of the upstream legacy recognizer (P21)",
+      "count": 9
+    },
+    {
+      "id": "LEGACY-MIGRATIONS",
+      "scope": "all",
+      "paths": ["apps/server/src/persistence/Migrations/**"],
+      "protectCtx": ["STRING"],
+      "reason": "applied migrations and their tests keep matching stored data",
+      "count": 8
+    },
+    {
+      "id": "ABI-PTY",
+      "scope": "all",
+      "paths": ["apps/web/scripts/ghostty-write-pty.zig", "apps/web/src/terminal/ghostty/**"],
+      "line": ".*\\bt3_write_pty\\b.*",
+      "tokens": ["t3_write_pty"],
+      "reason": "export of the committed wasm",
+      "count": 4
+    }
+  ]
+}

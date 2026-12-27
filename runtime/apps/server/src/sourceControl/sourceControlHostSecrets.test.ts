@@ -1,0 +1,179 @@
+import { assert, it } from "@effect/vitest";
+import { DeviceHostId, SecretProviderId, UsageLimitSourceId } from "@nabla-engine/contracts";
+import * as SecretResolver from "@nabla-engine/secret-provider-core/server/SecretResolver";
+import * as Effect from "effect/Effect";
+
+import {
+  collectSourceControlHostSecretReferences,
+  invalidateSettingsSecrets,
+  resolveSourceControlHostSecrets,
+} from "./sourceControlHostSecrets.ts";
+
+const source = (reference: string) => ({
+  provider: SecretProviderId.make("homelab"),
+  reference,
+});
+
+const secretsByReference = new Map([["github#token", "ghp_from_provider"]]);
+
+const literal = { github: { tokens: { "github.com": "ghp_literal" } } };
+const unreadable = { github: { tokens: { "github.com": source("missing#token") } } };
+
+/** Bitbucket was a host once. What an old settings file says about it stays there, unread. */
+const retired = { bitbucket: { email: "me@example.test", accessToken: source("bitbucket#token") } };
+const hosts = {
+  ...retired,
+  github: { tokens: { "github.com": source("github#token"), "ghe.acme.test": "ghp_literal" } },
+};
+
+function countingResolver() {
+  const reads: Array<string> = [];
+  const resolver = SecretResolver.SecretResolver.of({
+    label: (provider) => Effect.succeed(provider),
+    read: (references) =>
+      Effect.sync(() =>
+        references.map((reference) => {
+          reads.push(reference.reference);
+          return secretsByReference.get(reference.reference);
+        }),
+      ),
+    invalidate: () => Effect.void,
+  });
+  return { reads, resolver };
+}
+
+it.effect("replaces a per-host token reference and keeps the literal beside it", () =>
+  Effect.gen(function* () {
+    const { reads, resolver } = countingResolver();
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "github");
+    assert.deepEqual(resolved, {
+      ...retired,
+      github: { tokens: { "github.com": "ghp_from_provider", "ghe.acme.test": "ghp_literal" } },
+    });
+    assert.deepEqual(reads, ["github#token"]);
+  }),
+);
+
+it.effect("keeps a reference the provider cannot read, so it never passes for an unset one", () =>
+  Effect.gen(function* () {
+    const { reads, resolver } = countingResolver();
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, unreadable, "github");
+    assert.deepEqual(resolved, unreadable);
+    assert.deepEqual(reads, ["missing#token"]);
+  }),
+);
+
+it.effect("leaves the resolver unused for a kind that holds no reference", () =>
+  Effect.gen(function* () {
+    const { reads, resolver } = countingResolver();
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, literal, "github");
+    assert.strictEqual(resolved, literal);
+    assert.deepEqual(reads, []);
+  }),
+);
+
+it.effect("reads nothing for a host that is no longer offered", () =>
+  Effect.gen(function* () {
+    const { reads, resolver } = countingResolver();
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "bitbucket");
+    assert.strictEqual(resolved, hosts);
+    assert.deepEqual(reads, []);
+  }),
+);
+
+it("collects the references held in credential fields and skips literal values", () => {
+  assert.deepEqual(collectSourceControlHostSecretReferences(hosts), [source("github#token")]);
+  assert.deepEqual(collectSourceControlHostSecretReferences(literal), []);
+});
+
+it.effect("reads a collected reference again once it is invalidated", () =>
+  Effect.gen(function* () {
+    let current = "stale";
+    const cache = new Map<string, string>();
+    const resolver = SecretResolver.SecretResolver.of({
+      label: (provider) => Effect.succeed(provider),
+      read: (references) =>
+        Effect.sync(() =>
+          references.map((reference) => {
+            const hit = cache.get(reference.reference);
+            if (hit !== undefined) return hit;
+            cache.set(reference.reference, current);
+            return current;
+          }),
+        ),
+      invalidate: (references) =>
+        Effect.sync(() => {
+          if (references === undefined) cache.clear();
+          else for (const reference of references) cache.delete(reference.reference);
+        }),
+    });
+    const read = () => resolveSourceControlHostSecrets(resolver, hosts, "github");
+    const usageLimitSources = {
+      [UsageLimitSourceId.make("referenced")]: {
+        kind: "cliproxy",
+        url: "https://hub.test",
+        managementKey: source("cliproxy#key"),
+        enabled: true,
+      },
+      [UsageLimitSourceId.make("literal")]: {
+        kind: "cliproxy",
+        url: "https://hub.test",
+        managementKey: "plain-key",
+        enabled: true,
+      },
+    } as const;
+    const easDeviceHosts = [
+      {
+        kind: "eas" as const,
+        id: DeviceHostId.make("ref"),
+        label: "Ref",
+        maxSessionMinutes: 30,
+        idleMinutes: 10,
+        maxConcurrentSessions: 2,
+        accessToken: source("expo#token"),
+      },
+    ];
+    const simlockDeviceHosts = [
+      {
+        kind: "simlock" as const,
+        id: DeviceHostId.make("pool"),
+        label: "Pool",
+        gatewayUrl: "https://simlock.test:4700",
+        agentToken: source("simlock#token"),
+        maxLeases: 2,
+        maxLeaseMinutes: 60,
+      },
+    ];
+    cache.set("cliproxy#key", "stale");
+    cache.set("voice#key", "stale");
+    cache.set("expo#token", "stale");
+    cache.set("simlock#token", "stale");
+    assert.deepEqual((yield* read()).github, {
+      tokens: { "github.com": "stale", "ghe.acme.test": "ghp_literal" },
+    });
+    current = "rotated";
+    yield* invalidateSettingsSecrets(
+      resolver,
+      Effect.succeed({
+        sourceControlHosts: hosts,
+        cloudSpeechCredentials: { openai: source("voice#key"), xai: "", openrouter: "" },
+        usageLimitSources,
+        textGenerators: {},
+        easDeviceHosts,
+        simlockDeviceHosts,
+      }),
+    );
+    assert.isFalse(cache.has("cliproxy#key"));
+    assert.isFalse(cache.has("voice#key"));
+    assert.isFalse(cache.has("expo#token"));
+    assert.isFalse(cache.has("simlock#token"));
+    assert.deepEqual((yield* read()).github, {
+      tokens: { "github.com": "rotated", "ghe.acme.test": "ghp_literal" },
+    });
+    current = "rotated again";
+    yield* invalidateSettingsSecrets(resolver, Effect.fail("settings unreadable"));
+    assert.deepEqual((yield* read()).github, {
+      tokens: { "github.com": "rotated again", "ghe.acme.test": "ghp_literal" },
+    });
+  }),
+);

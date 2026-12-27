@@ -1,0 +1,912 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestra.local/agent.schema.json",
+  "title": "Nabla Agent Manifest",
+  "description": "가져온 에이전트 한 편(D94). registry/roster/<id>.json 에 파일당 하나. ⚠️ registry/agents.json 의 'agent' 는 named MoA 라서 여기와 반대 뜻이다 — 섞지 말 것(D92).",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "runtime",
+    "engine"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "profileIcon": {
+      "enum": ["bot", "code", "review", "research", "chart", "pen", "palette", "compass", "book", "chat", "megaphone", "calendar", "briefcase", "server", "flask", "globe", "squeeze", "bigdot", "brackets", "hearts", "equalizer", "nabla", "dots", "panes", "smile", "bolt", "monocle", "hash", "lids", "pulse", "forward", "partial", "braces", "ellipsis", "bigstar", "updown", "bigeyes", "sum", "scanner", "rank", "moons", "sight", "wink", "pi", "domes", "focus", "signal", "plus", "slider", "halves", "root", "angles", "checker", "uneven", "iris", "funnel", "gems", "dial", "lean", "integral", "quotes", "stairs", "power", "arches"]
+    },
+    "profileColor": {
+      "enum": ["white", "gray", "blue", "teal", "green", "amber", "rose", "pink", "magenta", "violet"]
+    },
+    "profileHead": {
+      "enum": ["classic", "cat", "antenna", "twin", "phones", "helmet", "cube", "console", "egg", "band", "port", "hexa"]
+    },
+    "studioToolIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 6,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+      "description": "로스터 안에서 유일. 파일명과 같아야 한다."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "화면에 뜨는 이름 — 영어"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "선택. 카드에 붙는 한 글자"
+    },
+    "description": {
+      "type": "string",
+      "description": "한 줄 설명 — 영어(표시면)"
+    },
+    "runtime": {
+      "type": "string",
+      "enum": [
+        "cli",
+        "openai_compat",
+        "anthropic",
+        "gemini_interactions",
+        "openai_responses",
+        "dsh"
+      ],
+      "description": "engine 을 어떻게 읽을지 정하는 판별자. dsh 도 argv 로 해소되므로 어댑터는 cli 와 같다(D96). HTTP 런타임의 낱말은 카탈로그의 api.format 과 같다 — 뒤의 둘은 작업형 API(D134)."
+    },
+    "engine": {
+      "$ref": "#/$defs/engine"
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor", "label", "config_dir", "credentials_ref"],
+      "properties": {
+        "vendor": {"enum": ["claude", "codex"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 80},
+        "config_dir": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "credentials_ref": {"type": "string", "minLength": 1, "maxLength": 1100}
+      },
+      "description": "로컬 계정. 자격은 경로 참조뿐이며 config/agent-accounts 에 저장한다."
+    },
+    "harness": {
+      "$ref": "#/$defs/harness"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilities"
+    },
+    "auth": {
+      "$ref": "#/$defs/auth"
+    },
+    "provenance": {
+      "$ref": "#/$defs/provenance"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "surface": {
+      "type": "string",
+      "enum": [
+        "headless",
+        "pty"
+      ],
+      "default": "headless",
+      "description": "기본 전송로(D108·M1). headless 는 한 번 묻고 텍스트를 받는 경로, pty 는 headless 가 없는 에이전트를 유사 터미널에 띄우고 화면을 긁는 경로(D107). 그래프 실행 기본은 headless 다."
+    },
+    "transport": {
+      "type": "string",
+      "enum": [
+        "headless",
+        "pty"
+      ],
+      "description": "노드가 transport 를 안 적었을 때의 전송로(S9, D111). 없으면 roster.default_transport 가 낸다 — 상속 데스크탑 에이전트에 카탈로그 launch 행이 있으면 pty, 그 밖은 headless. surface 와 다르다: surface 는 headless 가 없는 편의 표지(D110)다."
+    },
+    "harness_mode": {
+      "type": "string",
+      "enum": [
+        "inherit",
+        "isolated"
+      ],
+      "description": "이 에이전트가 기본으로 도는 하네스 모드(D111). inherit = 자기 하네스 그대로(개인 설정·훅·MCP·메모리, 역할만 그 호출에 얹는다) · isolated = 격리 홈·차단 플래그(불변식 7). 없으면 roster.default_harness_mode 가 출처로 정한다 — harness-catalog 는 inherit, 그 밖은 isolated. 노드의 같은 이름 칸이 이긴다."
+    },
+    "memory_provider": {
+      "type": "string",
+      "enum": [
+        "nabla",
+        "native",
+        "hybrid"
+      ],
+      "description": "에이전트 기억 공급자(Persistent Agent v2 Phase 2). nabla = Nabla Universal Memory(새 에이전트 기본값) · native = 에이전트 자체 메모리 · hybrid = 둘 다 병행. 기존 에이전트는 저장된 값을 보존한다."
+    },
+    "last_probe": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "마지막 프로브 결과 요약(M1). 값이 아니라 판정만 — 실측 argv 는 engine.headless 에 굳는다. 프로브는 모델 호출 한 번으로 headless 만 재고 engine.stream·resume·answer_source 는 이전 실측을 보존한다(version 은 이번 headless 의 판이다).",
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "이 실측을 낸 CLI 의 판(`<command> --version`, D130). engine 의 argv·스트림·재개는 그 판의 것이다 — 없으면 재지 못했거나 옛 기록이다."
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "usage_limited",
+            null
+          ]
+        },
+        "usage_limit": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "usage_limited"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "label_en": {
+              "type": "string"
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "email": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resets_at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "builtin",
+        "user"
+      ],
+      "default": "user",
+      "description": "사용자 등록의 기본값은 user이며 수정·삭제할 수 있다. builtin은 서버가 출하한 항목 전용으로 등록 API에서 지정할 수 없다."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "선택. false이면 새 실행에서 이 에이전트를 사용할 수 없다. 옛 문서는 생략하면 true이다."
+    },
+    "schema": {
+      "type": "integer",
+      "enum": [
+        2
+      ],
+      "description": "명세 v2(D195) — Builder Studio 의 쓰기 문(`agent_specs`)이 짓는 에이전트의 형식 판. 없으면 1(옛 파일 전부)이고, v2 칸(harness 의 soul_mode · permission · base_layer · tool_rules · harness_plugins · hooks · subagents · fanout_limits)은 이것이 2 일 때만 받는다."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "편집 판(D195 · D172 §5.3) — 저장소만 매긴다. 저장마다 +1, Undo 도 새 판이고 지우고 다시 만들어도 되풀이하지 않는다. schema 2 에서만."
+    }
+  },
+  "$defs": {
+    "engine": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "description": "runtime 별 분기. cli 는 D62 의 ExternalCLIAdapter 가 읽는 모양 그대로다 — 필드 이름을 바꾸면 어댑터를 같이 고쳐야 한다.",
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "registry/models.json 의 엔트리 id. 이게 있으면 command·args 는 그 엔트리에서 온다(내장 어댑터 재사용)."
+        },
+        "submodel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CLI 에 넘길 구체 모델명"
+        },
+        "model_source": {
+          "type": "string",
+          "enum": [
+            "cli"
+          ],
+          "description": "cli = 이 에이전트는 CLI 자기 설정으로 돈다(카탈로그 기본 default_submodel 을 싣지 않는다, D111 그대로). 없으면 카탈로그 기본. submodel 과 같이 둘 수 없다"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "argv 배열만 — 문자열 분해 금지(셸 인용 규칙이 되살아나 주입면이 된다, D62). {prompt} {model} {effort} {session} 자리표시자."
+        },
+        "model_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "effort_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "session_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "permission_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "권한 다이얼(full|edits|plan)을 벤더 플래그로 넘기는 자리. 선언 안 하면 capabilities.permission 이 unenforced 다(D94)."
+        },
+        "stdin": {
+          "type": "boolean",
+          "default": false
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "output": {
+          "type": "string",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "default": "text"
+        },
+        "text_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "type": "string",
+          "description": "runtime=openai_compat"
+        },
+        "api_key_env": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "키 이름만 — 값은 .env 에 있고 번들에 안 실린다"
+        },
+        "model": {
+          "type": "string",
+          "description": "runtime=openai_compat 의 모델명"
+        },
+        "submodels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "preset": {
+          "type": "string",
+          "description": "runtime=dsh 의 프리셋 이름"
+        },
+        "agent_preset": {
+          "type": "string",
+          "description": "runtime=dsh 의 에이전트 프리셋(cordis 등, D104) — harness.py 가 쓴다. 스키마에 없던 채 저장되고 있었다(2026-09-03 M1 실측)"
+        },
+        "plugins": {
+          "type": "object",
+          "description": "runtime=dsh 의 플러그인 선택 — dsh 실측 전까지 모양을 고정하지 않는다(D96)"
+        },
+        "headless": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "프로브가 **실측**한 한 번 묻기 argv(M1). 없으면 미측정이다 — 짐작해서 채우지 않는다(D106).",
+          "properties": {
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "command 뒤 argv. {prompt} 자리표시자 필수(stdin 이 아니면)"
+            },
+            "measured_with": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "실제로 돌린 전체 꼬리(격리·권한 플래그 포함). args 는 그중 의미 부분이다"
+            },
+            "measured_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "stream": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "라이브 출력 방식(M1). format 이 파서를 고른다.",
+          "properties": {
+            "format": {
+              "type": "string",
+              "enum": [
+                "text",
+                "claude-stream-json",
+                "codex-jsonl",
+                "kimi-stream-json",
+                "grok-acp-ndjson",
+                "grok-json",
+                "grok-messages-json",
+                "hermes-text",
+                "opencode-text",
+                "opencode-json",
+                "agy-stream-json",
+                "dsh-text"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "resume": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "세션 재개(M1). args 는 command 뒤 argv 전체이고 {session}·{prompt}·{cwd} 자리표시자를 쓴다. token_path 는 시작 호출의 출력에서 토큰을 읽는 키 경로, 또는 cwd(같은 작업 폴더가 곧 세션)·last(가장 최근 세션).",
+          "properties": {
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "token_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "answer_source": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "token"
+          ],
+          "description": "PTY 답을 읽을 자기 세션 저장소(S9). 예전 프로브가 resume 단계의 세션으로 재서 굳힌 값이고 지금 프로브는 재지 않고 보존한다 — dict 는 확인한 것, null 은 못 찾은 것(스크랩 폴백), 키 없음은 코드의 가족 기본. path 는 파일 kind 의 글롭 템플릿({config_dir}·{codex_home}·{kimi_home}·{cwd_slug}·{session}), command·list 는 명령 kind 의 argv 템플릿({session}·{cwd_name}).",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "claude-jsonl",
+                "codex-rollout",
+                "hermes-export",
+                "opencode-export",
+                "kimi-wire"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "command": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "token": {
+              "type": "string",
+              "enum": [
+                "argv",
+                "newest",
+                "list"
+              ]
+            },
+            "measured_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "wsl_distro": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Windows에서 사용할 WSL 배포판. 상속 PTY 에이전트만 지원하며 배포판 이름은 argv 한 칸이다."
+        }
+      }
+    },
+    "harness": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "에이전트에 붙는 것만. rubric·memory 는 배역의 것이라 노드에 남는다(D95 실측 보완). 스킬은 둘 다에 붙는다(D157) — 에이전트 스킬은 여기, 노드 스킬은 노드의 skills.",
+      "properties": {
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}\\.md$"
+          },
+          "maxItems": 3,
+          "uniqueItems": true,
+          "description": "에이전트 스킬(D157) — registry/skills/<name>.md. 역할과 무관한 전문성이라 이 에이전트가 도는 모든 노드에 실린다(노드 스킬이 합산 상한을 먼저 쓴다). 새로 붙이는 편은 저장소에 있고 초안이 아니어야 한다(skill_store.attachable)."
+        },
+        "soul": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "registry/souls/<name>.md — 인격"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dynamic_workflow": {
+          "enum": [
+            true,
+            false,
+            "on",
+            "default",
+            "off",
+            null
+          ]
+        },
+        "raw": {
+          "type": "boolean",
+          "default": false
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "registry/mcp.json 의 서버 id — 도구를 쥐는 주체는 에이전트다(D98)"
+        },
+        "fallback_models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4
+        },
+        "evals": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,64}$"
+          },
+          "description": "실행 뒤 판정할 단일 Eval id. 없으면 빈 배열이다."
+        },
+        "repository_bundles": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          },
+          "description": "설치한 혼합 Repository Bundle의 이름. 멤버를 개별 배열에 풀어 저장하지 않는다."
+        },
+        "soul_mode": {
+          "type": "string",
+          "enum": [
+            "append",
+            "replace"
+          ],
+          "description": "페르소나를 하네스의 지침에 덧붙일지(append, 기본) 바꿀지(replace) — schema 2. replace 는 행렬이 허락하는 하네스에서만 켜진다."
+        },
+        "permission": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "edits",
+            "full"
+          ],
+          "description": "권한 상한(D172 §2.3) — 이 에이전트로 도는 노드는 이보다 넓게 돌지 않는다. schema 2."
+        },
+        "base_layer": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "inherit"
+          ],
+          "description": "바탕(⟨결정 2⟩) — clean(기본)은 하네스의 공식 스위치로 계정 폴더의 사용자 층을 끈다, inherit 는 사용자 설정을 같이 읽는다. schema 2."
+        },
+        "tool_rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "deny": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            }
+          },
+          "description": "가드레일(⟨결정 6⟩) — 줄마다 그 하네스의 공식 규칙 문법 한 줄. 넓은 단은 permission 이 맡는다. schema 2."
+        },
+        "harness_plugins": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$"
+          },
+          "description": "하네스 자기 플러그인 · 확장(⟨결정 4⟩) — 그 계정에 사람이 이미 설치한 것의 이름 그대로(Claude Code 는 plugin-name@marketplace-name). 설치하지 않는다. Nabla 플러그인은 repository_bundles 다. schema 2."
+        },
+        "hooks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "command"
+            ],
+            "properties": {
+              "event": {
+                "type": "string",
+                "enum": [
+                  "session_start",
+                  "prompt_submit",
+                  "post_tool",
+                  "session_end"
+                ]
+              },
+              "matcher": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "command": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                }
+              },
+              "timeout_s": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600
+              }
+            }
+          },
+          "description": "프로필 훅(⟨결정 3⟩) — 닫힌 이벤트 넷, 명령은 셸을 거치지 않는 argv. 사람이 믿은 해시(바인딩)와 같을 때만 돈다(AP2). schema 2."
+        },
+        "subagents": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "description",
+              "prompt"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000
+              },
+              "tools": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
+          "description": "하네스의 네이티브 하위 에이전트 정의(PRD §6.8) — 하네스마다의 정의로 옮긴다. #93 의 플러그인 칸 agents · 로스터의 agent 와 다르다. schema 2."
+        },
+        "fanout_limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_concurrent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "max_depth": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            }
+          },
+          "description": "네이티브 팬아웃의 상한 — 노드의 fanout_limits 와 같은 꼴(깊이는 노드 스키마의 상한 8). 노드가 명시하면 노드가 이긴다. schema 2."
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agentic": {
+          "type": "boolean",
+          "default": false
+        },
+        "supports_session": {
+          "type": "boolean",
+          "default": false,
+          "description": "세션을 이어갈 수 있는가(능력). 여기서 이어갈지는 node.memory 가 정한다(D95)."
+        },
+        "workspace": {
+          "type": "string",
+          "enum": [
+            "none",
+            "optional",
+            "required"
+          ],
+          "default": "none"
+        },
+        "permission": {
+          "type": "string",
+          "enum": [
+            "enforced",
+            "unenforced"
+          ],
+          "default": "unenforced",
+          "description": "engine 이 권한 다이얼을 벤더 플래그로 넘기는가. unenforced 는 화면에 그대로 보여야 한다 — external 어댑터가 다이얼을 무시하는 것이 각주가 아니라 계약이다(D94)."
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strengths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auth_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "api_key_env": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auth_probe": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unauthenticated_marker": {
+              "oneOf": [
+                {"type": "string"},
+                {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "가져오기 경로가 채운다. 손으로 채우지 마라 — 비어 있으면 출처 불명이고 그것이 정보다(D94).",
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "scan",
+            "form",
+            "file",
+            "bundle",
+            "harness-catalog"
+          ]
+        },
+        "imported_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "URL 또는 읽어 온 파일 경로"
+        },
+        "checksum": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "made_as": {
+          "type": "string",
+          "enum": [
+            "base",
+            "custom"
+          ],
+          "description": "만든 길이 찍는 기반 · 커스텀 표지(D172 §5.5 · D195) — 이 PC 의 등록 길은 base, 짓는 길(Builder Studio · Del · 바깥 정의)은 custom. 요청 본문이 적은 값은 받지 않고, 고치기는 이 표지를 바꾸지 않는다. 없으면 옛 파일이라 출처의 표로 읽는다(roster.agent_class)."
+        }
+      }
+    }
+  }
+}

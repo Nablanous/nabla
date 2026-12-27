@@ -1,0 +1,95 @@
+{
+  "meta": {
+    "id": "map_reduce",
+    "name": "Map-Reduce (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'map_reduce' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "splitter",
+        "role": {
+          "title": "Splitter"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "items": "list",
+          "note": "str"
+        }
+      },
+      {
+        "id": "mapper",
+        "role": {
+          "title": "Mapper"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "done|blocked",
+          "item": "str",
+          "result": "str"
+        },
+        "is_template": true
+      },
+      {
+        "id": "reducer",
+        "role": {
+          "title": "Reducer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "splitter",
+        "to": "mapper",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "spawn": {
+          "from_field": "items",
+          "max_instances": 6
+        }
+      },
+      {
+        "from": "splitter",
+        "to": "reducer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "mapper",
+        "to": "reducer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "reducer"
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 3,
+    "max_total_calls": 16,
+    "on_node_failure": "skip",
+    "retry_per_node": 1
+  }
+}

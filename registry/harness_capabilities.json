@@ -1,0 +1,1360 @@
+{
+  "schema": 1,
+  "about": "Agent profile capability matrix (D195, D682). Documentation judgments only: a cell turns on only when its measurement says applied on the CLI version installed now. Each harness stage fills measured.",
+  "documented_on": "2026-11-20",
+  "fields": [
+    {
+      "id": "account_reuse",
+      "label": "Account sign-in"
+    },
+    {
+      "id": "persona_append",
+      "label": "Persona (append)"
+    },
+    {
+      "id": "persona_replace",
+      "label": "Persona (replace)"
+    },
+    {
+      "id": "model",
+      "label": "Model"
+    },
+    {
+      "id": "effort",
+      "label": "Effort"
+    },
+    {
+      "id": "permission",
+      "label": "Permission"
+    },
+    {
+      "id": "tool_rules",
+      "label": "Allowed and denied tools"
+    },
+    {
+      "id": "base_clean",
+      "label": "Clean base"
+    },
+    {
+      "id": "skills",
+      "label": "Skills"
+    },
+    {
+      "id": "mcp",
+      "label": "MCP servers"
+    },
+    {
+      "id": "hooks",
+      "label": "Hooks"
+    },
+    {
+      "id": "harness_plugins",
+      "label": "Harness plugins"
+    },
+    {
+      "id": "nabla_plugins",
+      "label": "Plugins"
+    },
+    {
+      "id": "subagents",
+      "label": "Subagents"
+    },
+    {
+      "id": "fanout_off",
+      "label": "Fan-out off"
+    },
+    {
+      "id": "fanout_on",
+      "label": "Fan-out on"
+    },
+    {
+      "id": "fanout_limits",
+      "label": "Fan-out limits"
+    }
+  ],
+  "harnesses": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "account_runs": {
+        "mode": "parallel",
+        "source_url": "https://code.claude.com/docs/en/troubleshoot-install",
+        "quote": "Parallel sessions on one machine share a saved login and coordinate its renewal so that only one process refreshes the token at a time."
+      },
+      "notes": [
+        "Runs the unmodified Claude Code binary with your own sign-in",
+        "On native Windows, Claude Code runs commands unsandboxed"
+      ]
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": "https://learn.chatgpt.com/docs/auth/ci-cd-auth",
+        "quote": "Do not share the same file across concurrent jobs or multiple machines."
+      },
+      "notes": [
+        "Runs one at a time on each account folder; add another account to run in parallel"
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": null,
+        "quote": null
+      },
+      "notes": [
+        "Don't choose an Anthropic subscription provider in OpenCode; Anthropic prohibits it",
+        "OpenCode 2 isn't supported for agents yet",
+        "OpenCode reads a .env file in your project"
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi Code",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": null,
+        "quote": null
+      },
+      "notes": [
+        "Kimi's guidelines limit subscriptions to interactive use; agents need an API key sign-in",
+        "Nabla doesn't change Kimi's client identity"
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": null,
+        "quote": null
+      },
+      "notes": [
+        "Needs a paid API key or a Code Assist Standard/Enterprise sign-in",
+        "Gemini CLI reads .env files from the project and your home folder"
+      ]
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": null,
+        "quote": null
+      },
+      "notes": [
+        "Runs Google's official agy CLI and agy acp agent with your own sign-in (Google account, Gemini Enterprise, Gemini API key, or Agent Platform)",
+        "Isolates profile state via GEMINI_HOME / agy acp --gemini-dir (or isolated HOME in print mode); runs one at a time per account until measured",
+        "Google's FAQ notes consumer-plan third-party wrapping is unsupported; sign in with an eligible account or API key under your own plan"
+      ]
+    },
+    {
+      "id": "prime-agent",
+      "name": "Prime Agent",
+      "account_runs": {
+        "mode": "one_at_a_time",
+        "source_url": null,
+        "quote": null
+      },
+      "notes": [
+        "Basic support: only the README and the help text document Prime Agent"
+      ]
+    }
+  ],
+  "cells": [
+    {
+      "harness": "claude",
+      "field": "account_reuse",
+      "status": "D",
+      "mechanism": "CLAUDE_CONFIG_DIR is the account folder; sessions share its sign-in",
+      "source_url": "https://code.claude.com/docs/en/troubleshoot-install",
+      "quote": "Parallel sessions on one machine share a saved login and coordinate its renewal so that only one process refreshes the token at a time.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "persona_append",
+      "status": "F",
+      "mechanism": "--append-system-prompt-file <call folder>/persona.md",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "All five work in both interactive and non-interactive modes.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "persona_replace",
+      "status": "F",
+      "mechanism": "--system-prompt-file <call folder>/persona.md, with Nabla's additions through --append-system-prompt",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "pass `--append-system-prompt` or `--append-system-prompt-file` together with `--system-prompt` or `--system-prompt-file`",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "model",
+      "status": "D",
+      "mechanism": "--model",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "Overrides the `model` setting and `ANTHROPIC_MODEL`",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "effort",
+      "status": "D",
+      "mechanism": "--effort, with CLAUDE_CODE_EFFORT_LEVEL in the env of --settings",
+      "source_url": "https://code.claude.com/docs/en/env-vars",
+      "quote": "Takes precedence over `--effort`, `/effort`, and the `modelSettings` and `effortLevel` settings.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "permission",
+      "status": "D",
+      "mechanism": "--permission-mode",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "Overrides `defaultMode` from settings files.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "tool_rules",
+      "status": "D",
+      "mechanism": "--allowedTools and --disallowedTools",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "A bare tool name removes the matching tools from Claude's context",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "base_clean",
+      "status": "D",
+      "mechanism": "--setting-sources without the user, project and local sources, --strict-mcp-config, and the off switches in --settings",
+      "source_url": "https://code.claude.com/docs/en/plugins/loading",
+      "quote": "A session you start with a `--setting-sources` list that leaves out `user`",
+      "limit_reason": "~/.claude.json is always read, and project CLAUDE.md files don't load in Clean",
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "mcp",
+      "status": "F",
+      "mechanism": "--mcp-config <call folder>/mcp.json --strict-mcp-config",
+      "source_url": "https://code.claude.com/docs/en/cli-reference",
+      "quote": "Only use MCP servers from `--mcp-config`, ignoring all other MCP configurations.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "hooks",
+      "status": "F",
+      "mechanism": "hooks in --settings (SessionStart, UserPromptSubmit, PostToolUse, SessionEnd)",
+      "source_url": "https://code.claude.com/docs/en/settings",
+      "quote": "can set any key your user settings file can set",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "harness_plugins",
+      "status": "D",
+      "mechanism": "enabledPlugins in --settings for plugins already installed on the account",
+      "source_url": "https://code.claude.com/docs/en/settings-reference",
+      "quote": "Turn individual plugins on or off per scope",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt; MCP declarations go through Nabla's Bundle relay",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "subagents",
+      "status": "D",
+      "mechanism": "--agents '<json>'",
+      "source_url": "https://code.claude.com/docs/en/sub-agents",
+      "quote": "They exist only for that session and aren't saved to disk",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "fanout_off",
+      "status": "D",
+      "mechanism": "--disallowedTools Agent,Workflow and CLAUDE_CODE_DISABLE_WORKFLOWS=1",
+      "source_url": "https://code.claude.com/docs/en/env-vars",
+      "quote": "Set to `1` to disable workflows.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "fanout_on",
+      "status": "D",
+      "mechanism": "Ultracode (--effort ultracode)",
+      "source_url": "https://code.claude.com/docs/en/workflows",
+      "quote": "To start a session with ultracode already on, launch with `claude --effort ultracode`, which also sets the effort level to `xhigh`.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "claude",
+      "field": "fanout_limits",
+      "status": "D",
+      "mechanism": "Max parallel sets both CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS and CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS; Max depth sets CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH",
+      "source_url": "https://code.claude.com/docs/en/env-vars",
+      "quote": "How many agents a single workflow run executes at once, from `1` to `256`.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "account_reuse",
+      "status": "D",
+      "mechanism": "CODEX_HOME is the account folder",
+      "source_url": "https://learn.chatgpt.com/docs/config-file/environment-variables",
+      "quote": "Sets the root for Codex state, including config, auth, logs, sessions, skills, and standalone package metadata.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "persona_append",
+      "status": "D",
+      "mechanism": "-c developer_instructions=...",
+      "source_url": "https://learn.chatgpt.com/docs/config-file/config-reference",
+      "quote": "Additional developer instructions injected into the session (optional).",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "persona_replace",
+      "status": "F",
+      "mechanism": "-c model_instructions_file=<call folder>/persona.md",
+      "source_url": "https://learn.chatgpt.com/docs/config-file/config-reference",
+      "quote": "Replacement for built-in instructions instead of `AGENTS.md`.",
+      "limit_reason": "Codex discourages replacing its built-in instructions",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "model",
+      "status": "D",
+      "mechanism": "-m",
+      "source_url": "https://learn.chatgpt.com/docs/models",
+      "quote": "You can also choose a model when you launch Codex with `--model` or its `-m` alias",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "effort",
+      "status": "D",
+      "mechanism": "-c model_reasoning_effort=...",
+      "source_url": "https://learn.chatgpt.com/docs/config-file/config-reference",
+      "quote": "Reasoning effort advertised by the selected model, such as `low`, `medium`, `high`, `xhigh`, `max`, or `ultra`. Available levels depend on the model and client.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "permission",
+      "status": "D",
+      "mechanism": "--sandbox and --ask-for-approval",
+      "source_url": "https://learn.chatgpt.com/docs/agent-approvals-security",
+      "quote": "Locally, Codex uses an OS-enforced sandbox that limits what it can touch (typically to the current workspace), plus an approval policy that controls when it must stop and ask you before acting.",
+      "limit_reason": "On Windows, Edits is partial: the sandbox blocks the shell",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "tool_rules",
+      "status": "P",
+      "mechanism": "Broad switches only: -c features.shell_tool, -c web_search, and an MCP server's enabled_tools and disabled_tools",
+      "source_url": "https://learn.chatgpt.com/docs/extend/mcp",
+      "quote": "`enabled_tools` (optional): Tool allow list.",
+      "limit_reason": "Per-command shell rules live in files under the account folder, so only broad switches apply",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "codex exec --ignore-user-config and -c project_doc_max_bytes=0",
+      "source_url": "https://learn.chatgpt.com/docs/non-interactive-mode",
+      "quote": "Use `--ignore-user-config` when you need a run that doesn't load `$CODEX_HOME/config.toml`",
+      "limit_reason": "Whether the account's AGENTS.md, hooks, rules and agents are skipped isn't documented",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "mcp",
+      "status": "D",
+      "mechanism": "-c mcp_servers.<id>.command, args and env_vars",
+      "source_url": "https://learn.chatgpt.com/docs/developer-commands",
+      "quote": "Any `-c key=value` overrides you pass at the command line take precedence for that invocation.",
+      "limit_reason": "Only the chosen servers run with Clean; with your Codex settings your own servers stay on",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Codex reads hooks only from your account folder — Nabla won't edit them",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "harness_plugins",
+      "status": "D",
+      "mechanism": "-c plugins.\"<name>@<marketplace>\".enabled=true",
+      "source_url": "https://learn.chatgpt.com/docs/config-file/config-reference",
+      "quote": "Enable or disable a local-marketplace plugin using a `plugin-name@marketplace-name` key.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt; MCP declarations go through Nabla's Bundle relay",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "subagents",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Codex reads subagent definitions only from files in your account or project folder",
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "fanout_off",
+      "status": "D",
+      "mechanism": "-c agents.enabled=false",
+      "source_url": "https://learn.chatgpt.com/docs/agent-configuration/subagents",
+      "quote": "`agents.enabled` defaults to `true`. Set it to `false` to disable multi-agent tools.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "fanout_on",
+      "status": "D",
+      "mechanism": "-c model_reasoning_effort=ultra on models that offer it",
+      "source_url": "https://learn.chatgpt.com/docs/models",
+      "quote": "It uses subagents to accelerate complex work, making it useful for larger tasks that can be split across subagents.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "codex",
+      "field": "fanout_limits",
+      "status": "D",
+      "mechanism": "-c agents.max_concurrent_threads_per_session and -c agents.max_depth",
+      "source_url": "https://learn.chatgpt.com/docs/agent-configuration/subagents",
+      "quote": "Cap concurrently open spawned-agent threads, excluding the primary.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "account_reuse",
+      "status": "D",
+      "mechanism": "The data folder's auth.json, one sign-in per PC",
+      "source_url": "https://opencode.ai/docs/providers/",
+      "quote": "When you add a provider's API keys with the `/connect` command, they are stored in `~/.local/share/opencode/auth.json`.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "persona_append",
+      "status": "F",
+      "mechanism": "instructions: [\"<call folder>/persona.md\"] in OPENCODE_CONFIG_CONTENT",
+      "source_url": "https://opencode.ai/docs/rules/",
+      "quote": "All instruction files are combined with your `AGENTS.md` files.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "persona_replace",
+      "status": "F",
+      "mechanism": "prompt: \"{file:<call folder>/persona.md}\" on the agent's inline definition",
+      "source_url": "https://opencode.ai/docs/agents/",
+      "quote": "Specify a custom system prompt file for this agent with the prompt config.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "model",
+      "status": "D",
+      "mechanism": "--model provider/model",
+      "source_url": "https://opencode.ai/docs/models/",
+      "quote": "Here the full ID is `provider_id/model_id`",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "effort",
+      "status": "D",
+      "mechanism": "--variant",
+      "source_url": "https://opencode.ai/docs/cli/",
+      "quote": "Model variant (provider-specific reasoning effort)",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "permission",
+      "status": "D",
+      "mechanism": "permission on the agent's inline definition, or OPENCODE_PERMISSION",
+      "source_url": "https://opencode.ai/docs/permissions/",
+      "quote": "Agent permissions are merged with the global config, and agent rules take precedence",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "tool_rules",
+      "status": "D",
+      "mechanism": "permission patterns on the agent's inline definition",
+      "source_url": "https://opencode.ai/docs/permissions/",
+      "quote": "Rules are evaluated by pattern match, with the last matching rule winning",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "OPENCODE_DISABLE_CLAUDE_CODE=1, a skill deny rule and --pure",
+      "source_url": "https://opencode.ai/docs/cli/",
+      "quote": "Disable reading from .claude (prompt + skills)",
+      "limit_reason": "Your global OpenCode config, AGENTS.md, agents and plugin folders still load",
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "mcp",
+      "status": "D",
+      "mechanism": "mcp.<id> with type local in OPENCODE_CONFIG_CONTENT",
+      "source_url": "https://opencode.ai/docs/mcp-servers/",
+      "quote": "Add local MCP servers using type to \"local\" within the MCP object.",
+      "limit_reason": "Your global OpenCode MCP servers stay merged in",
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "OpenCode hooks are plugin code, not settings — Nabla won't write code",
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "harness_plugins",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Turning on an OpenCode plugin installs it at startup — agents don't install anything",
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt; MCP declarations go through Nabla's Bundle relay",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "subagents",
+      "status": "D",
+      "mechanism": "Agents with mode subagent in OPENCODE_CONFIG_CONTENT",
+      "source_url": "https://opencode.ai/docs/agents/",
+      "quote": "Automatically by primary agents for specialized tasks based on their descriptions",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "fanout_off",
+      "status": "D",
+      "mechanism": "permission.task: deny",
+      "source_url": "https://opencode.ai/docs/agents/",
+      "quote": "When set to `deny`, the subagent is removed from the Task tool description entirely",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "fanout_on",
+      "status": "D",
+      "mechanism": "Same as Default: the Task tool and the built-in General, Explore and Scout subagents are on",
+      "source_url": "https://opencode.ai/docs/agents/",
+      "quote": "OpenCode comes with three built-in subagents, General, Explore, and Scout.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "opencode",
+      "field": "fanout_limits",
+      "status": "P",
+      "mechanism": "subagent_depth",
+      "source_url": "https://opencode.ai/docs/config/",
+      "quote": "You can control how deeply subagents can invoke other subagents using the `subagent_depth` option",
+      "limit_reason": "subagent_depth is marked deprecated in the public schema, and there is no concurrency cap",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "account_reuse",
+      "status": "D",
+      "mechanism": "KIMI_CODE_HOME is the account folder",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html",
+      "quote": "Once set, the config file, sessions, logs, OAuth credentials, and all other data land under the new path",
+      "limit_reason": "Agents need a Kimi Platform API key sign-in",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "persona_append",
+      "status": "F",
+      "mechanism": "--agent-file <call folder>/agent.md whose body is ${base_prompt} plus the persona",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents.html",
+      "quote": "the file body is its system prompt",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "persona_replace",
+      "status": "F",
+      "mechanism": "--agent-file <call folder>/agent.md without ${base_prompt}",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents.html",
+      "quote": "the file body is its system prompt",
+      "limit_reason": "Plugin instructions are dropped too",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "model",
+      "status": "D",
+      "mechanism": "-m <alias>",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html",
+      "quote": "Specify a model alias for this launch.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "effort",
+      "status": "D",
+      "mechanism": "KIMI_MODEL_THINKING_EFFORT",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html",
+      "quote": "Force a thinking effort (`thinking.effort`), bypassing the model's declared `support_efforts`; `kimi` provider only",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "permission",
+      "status": "P",
+      "mechanism": "tools and disallowedTools in the agent file",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html",
+      "quote": "`--prompt` cannot be used with `--yolo`, `--auto`, or `--plan` — non-interactive mode uses `auto` permission by default",
+      "limit_reason": "Print mode always runs in auto mode; Plan and Edits narrow the tool list instead",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "tool_rules",
+      "status": "F",
+      "mechanism": "tools and disallowedTools in the agent file",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents.html",
+      "quote": "`tools` and `disallowedTools` shape the tools shown to the model and are enforced again before execution.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "An empty --skills-dir, built-in product skills off, and disallowedTools mcp__*",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html",
+      "quote": "Load Skills from the specified directory, replacing the automatically discovered user and project directories.",
+      "limit_reason": "Your AGENTS.md, SYSTEM.md, hooks, plugins and mcp.json still apply",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "mcp",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Kimi adds MCP servers only from your mcp.json files — Nabla won't edit them",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Kimi reads hooks only from your config.toml — Nabla won't edit it",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "harness_plugins",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Kimi plugins are installed per user and apply to every project",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "MCP declarations aren't available on Kimi Code",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "subagents",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Kimi reads new subagent definitions only from agent folders",
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "fanout_off",
+      "status": "F",
+      "mechanism": "disallowedTools: [Agent, AgentSwarm] in the agent file",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents.html",
+      "quote": "both `Agent` and `AgentSwarm` re-check the allowlist before dispatching",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "fanout_on",
+      "status": "NB",
+      "mechanism": "Nabla adds the swarm reminder to the prompt; the official switch is the interactive /swarm command",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "kimi",
+      "field": "fanout_limits",
+      "status": "D",
+      "mechanism": "KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY, concurrency only",
+      "source_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html",
+      "quote": "Cap on AgentSwarm subagents running concurrently during the initial ramp; unset = no cap",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "account_reuse",
+      "status": "P",
+      "mechanism": "Your cached Gemini CLI sign-in: a paid API key or Code Assist Standard/Enterprise",
+      "source_url": "https://geminicli.com/docs/get-started/authentication/",
+      "quote": "Headless mode will use your existing authentication method, if an existing authentication credential is cached.",
+      "limit_reason": "Consumer Google sign-ins stopped working in Gemini CLI on 2026-06-18",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "persona_append",
+      "status": "P",
+      "mechanism": "GEMINI_WRITE_SYSTEM_MD exports the built-in prompt; Nabla appends the persona and points GEMINI_SYSTEM_MD at the result",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "Writes the current built-in system prompt to a file for review.",
+      "limit_reason": "There is no official append path, and the exported prompt changes with each version",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "persona_replace",
+      "status": "F",
+      "mechanism": "GEMINI_SYSTEM_MD=<call folder>/system.md",
+      "source_url": "https://geminicli.com/docs/cli/system-prompt/",
+      "quote": "This is a full replacement, not a merge.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "model",
+      "status": "D",
+      "mechanism": "-m",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "Specifies the Gemini model to use for this session.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "effort",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Gemini CLI sets thinking effort only in settings files, which Nabla doesn't write yet",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "permission",
+      "status": "D",
+      "mechanism": "--approval-mode",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "Sets the approval mode for tool calls.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "tool_rules",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Gemini CLI tool rules live in settings and policy files, which Nabla doesn't write yet",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "-e none and GEMINI_SYSTEM_MD",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "Use the special term `gemini -e none` to disable all extensions.",
+      "limit_reason": "Your GEMINI.md, settings and .env files still load",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "mcp",
+      "status": "D",
+      "mechanism": "--allowed-mcp-server-names",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "A comma-separated list of MCP server names to allow for the session.",
+      "limit_reason": "Filters your own servers; adding servers needs a settings file Nabla doesn't write yet",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Gemini CLI reads hooks only from settings files, which Nabla doesn't write yet",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "harness_plugins",
+      "status": "D",
+      "mechanism": "-e / --extensions <name>",
+      "source_url": "https://geminicli.com/docs/reference/configuration/",
+      "quote": "Specifies a list of extensions to use for the session.",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt; MCP declarations go through Nabla's Bundle relay",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "subagents",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Gemini CLI reads subagent definitions only from agent files",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "fanout_off",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Turning Gemini CLI subagents off is a settings field, which Nabla doesn't write yet",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "fanout_on",
+      "status": "P",
+      "mechanism": "Same as Default: subagents are on by default",
+      "source_url": "https://geminicli.com/docs/core/subagents/",
+      "quote": "Subagents are enabled by default.",
+      "limit_reason": "How subagents behave in headless mode isn't documented",
+      "measured": null
+    },
+    {
+      "harness": "gemini",
+      "field": "fanout_limits",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Gemini CLI documents no subagent limits",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "account_reuse",
+      "status": "D",
+      "mechanism": "Cached agy sign-in (Google account, Gemini Enterprise, Gemini API key, or Agent Platform); isolated profile via GEMINI_HOME / agy acp --gemini-dir",
+      "source_url": "https://antigravity.google/docs/ide/extensions/acp/",
+      "quote": "agy acp uses the credentials you cached with an interactive agy session.",
+      "limit_reason": "Isolated GEMINI_HOME profiles need separate sign-in; Google's FAQ notes consumer-plan wrapping is unsupported",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "persona_append",
+      "status": "NB",
+      "mechanism": "Nabla prepends the persona to the prompt (ACP runtimes advertising _meta.antigravity.systemPrompt.append also support session-level append)",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "No public CLI flag appends to the system prompt; custom rules live in workspace or global files",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "persona_replace",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity has no per-call system prompt replacement flag; custom agents live in global or workspace files",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "model",
+      "status": "D",
+      "mechanism": "--model in CLI print mode, or ACP session/set_model and model config option in agy acp",
+      "source_url": "https://antigravity.google/docs/cli/reference/",
+      "quote": "Select the model for the current CLI session (refer to agy models).",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "effort",
+      "status": "D",
+      "mechanism": "--effort in CLI print mode, or ACP thought_level session config option in agy acp",
+      "source_url": "https://antigravity.google/docs/cli/reference/",
+      "quote": "Set the reasoning effort for the current CLI session (low through max, depending on the model).",
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "permission",
+      "status": "P",
+      "mechanism": "ACP session/request_permission (default mode) or CLI --mode (accept-edits, plan), --sandbox, and --dangerously-skip-permissions",
+      "source_url": "https://antigravity.google/docs/ide/extensions/acp/",
+      "quote": "When the agent wants to run a command or change a file, the client shows a permission request with Allow and Deny options.",
+      "limit_reason": "Saved profile permission rules still take precedence over prompts; CLI --mode plan/accept-edits requires per-version measurement",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "tool_rules",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity reads allow, ask, and deny tool rules only from settings.json — Nabla doesn't edit user settings",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "Isolated profile via GEMINI_HOME / agy acp --gemini-dir (or isolated HOME) and --disable-slash-commands in print mode",
+      "source_url": "https://antigravity.google/docs/cli/reference/",
+      "quote": "Disable slash command and skill expansion in print mode.",
+      "limit_reason": "Workspace AGENTS.md, GEMINI.md, .agents/rules, hooks, and project MCP configs still load from the project directory",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "mcp",
+      "status": "P",
+      "mechanism": "ACP session/new mcpServers via agy acp (add --process-per-session for HTTP MCP servers)",
+      "source_url": "https://antigravity.google/docs/ide/extensions/acp/",
+      "quote": "Serve each session from an isolated worker process. Required for HTTP MCP servers that your editor configures.",
+      "limit_reason": "Works only through agy acp, not agy -p print mode; workspace .agents/mcp_config.json servers stay merged in",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity reads hooks only from .agents/hooks.json or ~/.gemini/config/hooks.json — Nabla won't edit them",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "harness_plugins",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity plugins are installed and toggled per user or workspace, with no per-call selection flag",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt; MCP declarations go through Nabla's Bundle relay over agy acp",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Bundle MCP declarations require agy acp rather than agy -p print mode",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "subagents",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity reads custom subagent definitions only from global, workspace, or plugin agent files",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "fanout_off",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity documents no per-call flag or setting to disable built-in subagents",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "fanout_on",
+      "status": "P",
+      "mechanism": "Same as Default: built-in subagents (invoke_subagent) are available by default; /teamwork and /swarm are slash commands",
+      "source_url": "https://antigravity.google/docs/subagents/",
+      "quote": "A parent agent can invoke multiple subagents concurrently.",
+      "limit_reason": "No dedicated CLI flag forces fan-out on; /teamwork requires a paid plan and headless/ACP fan-out behavior isn't measured",
+      "measured": null
+    },
+    {
+      "harness": "antigravity",
+      "field": "fanout_limits",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Antigravity documents no per-call subagent concurrency or depth limits",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "account_reuse",
+      "status": "P",
+      "mechanism": "Prime Agent's one settings folder; moving it moves the sign-in",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent",
+      "quote": "On first launch, run `/login` to choose a subscription or API-key provider.",
+      "limit_reason": "The settings folder can't be split per agent",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "persona_append",
+      "status": "P",
+      "mechanism": "--append-system-prompt",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/command_registry.rs",
+      "quote": "Append to the system prompt (repeatable)",
+      "limit_reason": "Only Prime Agent's help text lists this flag; until it is measured the persona can go in only as a prompt preamble",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "persona_replace",
+      "status": "P",
+      "mechanism": "--system-prompt",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/command_registry.rs",
+      "quote": "Replace the default system prompt",
+      "limit_reason": "Only Prime Agent's help text lists this flag",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "model",
+      "status": "P",
+      "mechanism": "--provider and --model",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/command_registry.rs",
+      "quote": "Select a model",
+      "limit_reason": "Only Prime Agent's help text lists these flags",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "effort",
+      "status": "P",
+      "mechanism": "--thinking",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/command_registry.rs",
+      "quote": "Set reasoning: off, minimal, low, medium, high, xhigh, max",
+      "limit_reason": "Only Prime Agent's help text lists this flag",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "permission",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent has no permission system — its README says its processes are not a security sandbox",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "tool_rules",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "base_clean",
+      "status": "P",
+      "mechanism": "-nc and -ns",
+      "source_url": "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/command_registry.rs",
+      "quote": "Disable AGENTS.md and CLAUDE.md discovery",
+      "limit_reason": "Only Prime Agent's help text lists these flags",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "skills",
+      "status": "NB",
+      "mechanism": "Nabla adds the skills to the prompt, the same for every harness",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": null,
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "mcp",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's MCP servers live only in its settings file",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "hooks",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "harness_plugins",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "nabla_plugins",
+      "status": "NB",
+      "mechanism": "Skills and instructions go in the prompt",
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "MCP declarations aren't available on Prime Agent",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "subagents",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "fanout_off",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "fanout_on",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    },
+    {
+      "harness": "prime-agent",
+      "field": "fanout_limits",
+      "status": "L",
+      "mechanism": null,
+      "source_url": null,
+      "quote": null,
+      "limit_reason": "Prime Agent's options for this aren't documented — Nabla can't verify them",
+      "measured": null
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+ "timestamp": "2026-11-27T02:00:00",
+ "call_executions": [
+  {
+   "agent_id": "alpha",
+   "model": "parity-api",
+   "tokens": {
+    "input": 250000,
+    "output": 1000,
+    "cached": 50000
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "parity-api",
+   "submodel": "parity-pro",
+   "tokens": {
+    "input": 1000,
+    "output": 1000
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "parity-api",
+   "tokens": {
+    "input": 150000,
+    "output": 10,
+    "cached": 0,
+    "requests": 2
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "parity-api",
+   "tokens": {
+    "input": 150000,
+    "output": 10,
+    "cached": 0,
+    "requests": 2,
+    "per_request": [
+     {
+      "input": 100000,
+      "output": 5
+     },
+     {
+      "input": 50000,
+      "output": 5
+     }
+    ]
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "parity-api",
+   "tokens": {
+    "input": 150000,
+    "output": 10,
+    "cached": 0,
+    "requests": 3,
+    "per_request": [
+     {
+      "input": 100000,
+      "output": 5
+     },
+     {
+      "input": 50000,
+      "output": 5
+     }
+    ]
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "parity-free",
+   "tokens": {
+    "input": 10,
+    "output": 10
+   }
+  }
+ ]
+}

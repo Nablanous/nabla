@@ -1,0 +1,20 @@
+{
+  "_note": "Hardened runtime rights of each executable in the macOS app (D832), read by seal.py: a pattern on the path under Contents, then the entitlements. Everything runs with the hardened runtime. allow-jit is what V8 needs in Electron and Node. The camera and microphone are for pages in web tabs, which Nabla asks about first (src/browser/policy.js) and then macOS; the process that captures is the plain helper. Apple events are for programs a person runs in Nabla, whose requests macOS attributes to the app. The bundled Python needs nothing. An ad hoc build also turns library validation off for every executable, which seal.py adds: ad hoc signatures have no team to compare. An executable no pattern names gets no rights.",
+  "MacOS/[^/]+": {
+    "com.apple.security.automation.apple-events": true,
+    "com.apple.security.cs.allow-jit": true,
+    "com.apple.security.device.audio-input": true,
+    "com.apple.security.device.camera": true
+  },
+  "Frameworks/[^/(]+ Helper\\.app/Contents/MacOS/[^/]+": {
+    "com.apple.security.cs.allow-jit": true,
+    "com.apple.security.device.audio-input": true,
+    "com.apple.security.device.camera": true
+  },
+  "Frameworks/[^/]+ Helper \\((?:GPU|Plugin|Renderer)\\)\\.app/Contents/MacOS/[^/]+": {
+    "com.apple.security.cs.allow-jit": true
+  },
+  "Resources/engine/node/node": {
+    "com.apple.security.cs.allow-jit": true
+  }
+}

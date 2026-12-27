@@ -1,0 +1,58 @@
+fastapi>=0.141.1
+uvicorn[standard]>=0.29
+jsonschema>=4.21
+python-multipart>=0.0.9
+httpx>=0.27
+authlib>=1.9.1,<2
+rich>=13.0
+# Hermes 의 config.yaml 을 읽는 두 곳(backend/harness_inventory/hermes.py · backend/agent_billing.py)이 import 한다.
+# 까닭은 pyproject.toml 의 같은 줄에 있다.
+PyYAML>=6.0
+# zoneinfo 는 **시스템 tz 데이터베이스**를 읽는다. 리눅스/macOS 에는 있지만 Windows 에는 없어서
+# ZoneInfo("America/Los_Angeles") 가 ZoneInfoNotFoundError 로 죽는다 — usage.py 의 일일
+# 창 계산이 그 자리다. 2026-08-20 Windows 실측에서 usage 관련 테스트 6개가 이것 하나로 깨졌다.
+# 리눅스에서는 설치돼도 무해하지만(zoneinfo 가 시스템 것을 먼저 본다) 마커로 의도를 남긴다.
+tzdata>=2024.1; sys_platform == "win32"
+
+# ── PTY 층 (D107) ────────────────────────────────────────────────────
+# 에이전트를 살아 있는 유사 터미널에 띄운다. 1회성 실행으로는 안 되는 둘을 연다 —
+# 도는 중에 보는 것과, 사람이 그 자리에 끼어드는 것.
+#
+# pywinpty 는 Windows 의 ConPTY 바인딩이다. POSIX 는 표준 `pty` 를 쓰므로 의존성이 없다.
+pywinpty>=2.0; sys_platform == "win32"
+# pyte 는 순수 파이썬 터미널 에뮬레이터다. **줄 기반 스크랩으로는 현대 TUI 를 못 읽는다** —
+# 절대 커서 위치로 셀 하나씩 칠하기 때문에 스트림에 줄이라는 것이 아예 없다(2026-08-26
+# opencode 실측). 화면 격자를 만들어야 사람이 보는 것과 같은 행이 나온다.
+pyte>=0.8
+
+# ── 인덱스·원장 DB (D114) ─────────────────────────────────────────────
+# 파일이 정본이고 Postgres 는 파생 인덱스다(backend/db.py). NABLA_DATABASE_URL 이 없으면 셋 다 임포트만 되고
+# 쓰이지 않는다. psycopg 3 는 동기 드라이버 — 라우트가 대부분 동기 def(스레드풀)라 그대로 맞는다.
+sqlalchemy>=2.0
+psycopg[binary]>=3.1
+alembic>=1.13
+
+# ── 채팅 TUI ──────────────────────────────────────────────────
+# 인자 없는 `nabla` 가 여는 전체 화면(backend/tui/app.py). rich 를 만든 쪽의 TUI 프레임워크 — 입력칸·목록·마크다운·명령 팔레트.
+textual>=8.2,<9
+
+# ── Nabla 계정 로그인 (D482) ───────────────────────────────────────────
+# Supabase 가 낸 접근 토큰을 JWKS 의 공개 키로만 검증한다(ES256 · RS256, 공유 비밀 없음). `[crypto]` 가 cryptography 를 끌어온다.
+# backend/account_login.py 가 늦게 임포트하므로 이 패키지가 없어도 서버는 뜨고 계정 로그인만 닫힌다.
+PyJWT[crypto]>=2.10.1
+# ── 앱 토큰 저장소 ──────────────────────────────────────────────
+# Apps 의 앱 토큰 · 키는 OS 키링에만 둔다(backend/app_secrets.py) — Windows Credential Manager · macOS Keychain · Secret Service.
+# 윗한계의 까닭은 pyproject.toml 의 같은 줄에 있다.
+keyring>=25.7,<26
+# ── 에이전트의 Nostr 신원 (D589) ─────────────────────────────────────────
+# backend/nostr_codec.py — coincurve(libsecp256k1: 열쇠 · x 전용 공개 키 · BIP-340), PyNaCl(libsodium: NIP-49 의 XChaCha20-Poly1305).
+# 비밀 열쇠(nsec)는 app_secrets 의 OS 키링 칸에만 둔다. 윗한계의 까닭은 pyproject.toml 의 같은 줄에 있다.
+coincurve>=21,<22
+PyNaCl>=1.6.2,<2
+# ── 화면 묶음의 Brotli (D685 M3) ─────────────────────────────────────────
+# 설치본의 `frontend/dist` 는 미리 압축한 `.br` 로 싣는다 — `br` 을 받지 않는 클라이언트에는 backend/static_ui.py 가 이것으로 풀어 낸다.
+# 까닭과 1.2 의 바닥은 pyproject.toml 의 같은 줄에 있다.
+brotli>=1.2,<2
+# ── Labs (backend/labs) ───────────────────────────────────────────────
+# 켠 엔진이 정말 우리가 띄운 것인지와 이 PC 의 메모리를 잰다. 까닭은 pyproject.toml 의 같은 줄에 있다.
+psutil>=7.0,<8

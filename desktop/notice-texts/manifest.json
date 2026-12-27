@@ -1,0 +1,646 @@
+{
+  "_note": "Notice texts the shipped packages do not carry themselves (A2-40). Each text is a file in this folder with LF line ends and one final newline: `sha256` is that file, `upstream_sha256` the bytes at `source` (or the archive `member`); they differ only where `lines` takes an excerpt, or the upstream file had CRLF line ends, no final newline or page-break (form feed) characters, which are left out. scripts/build_third_party_bundle.py uses an entry only while what ships matches it: the package version (python, npm), the runtime asset in `runtime` (runtime), the electron-builder version and NSIS bundle pins in `installer` (installer), and for the chat engine (engine, D659) the fork commit its T3 Code notice was checked for (`commit`), the Node.js version and the bytes of the engine's shipped `node/LICENSE` (`upstream_sha256`), and the name and version of an engine package whose license needs the owner's decision, in the engine layer or in the chat engine's web the screen bundle builds (D685 M3): `open` while it waits, `decision` (a decision number whose record in docs/decisions carries the line `Owner decision: <name> <version> approved for redistribution` in its owner decision block, the one fenced `nabla-owner-decisions` block right after the record's title line; the same line anywhere else counts for nothing) once the owner has decided; that line records the owner's decision, not a legal review. An entry with `open` is quoted but stays a gap. Do not edit a text by hand: when a version changes, fetch the upstream text of the new version.",
+  "runtime": {
+    "python": "3.12.14",
+    "sha256": "f38e68f4d612ade6dd50c894fc80b14c0be0c3b5201145d6fff5f20b9323204d"
+  },
+  "installer": {
+    "app-builder-lib": "26.17.0",
+    "bundles": {
+      "nsis-3.0.4.1": "9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa",
+      "nsis-resources-3.4.1": "593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103"
+    }
+  },
+  "entries": [
+    {
+      "part": "referenced",
+      "name": "GPL-3.0",
+      "version": "3",
+      "license": "GPL-3.0",
+      "texts": [
+        {
+          "file": "gpl-3.0.txt",
+          "source": "https://www.gnu.org/licenses/gpl-3.0.txt",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+          "upstream_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        }
+      ],
+      "note": "The full GNU GPL version 3 text, from the Free Software Foundation."
+    },
+    {
+      "part": "referenced",
+      "name": "MPL-2.0",
+      "version": "2.0",
+      "license": "MPL-2.0",
+      "texts": [
+        {
+          "file": "mpl-2.0.txt",
+          "source": "https://www.mozilla.org/media/MPL/2.0/index.txt",
+          "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+          "upstream_sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"
+        }
+      ],
+      "note": "The full Mozilla Public License 2.0 text, from Mozilla."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libpq",
+      "library_version": "18.4",
+      "library_sha256": "d7f14ef4e6b7281c799fa782252449c3998eb68f69de46d396db4b84841666be",
+      "license": "PostgreSQL",
+      "texts": [
+        {
+          "file": "postgresql-18.4-COPYRIGHT.txt",
+          "source": "https://raw.githubusercontent.com/postgres/postgres/REL_18_4/COPYRIGHT",
+          "sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
+          "upstream_sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd"
+        }
+      ],
+      "note": "`psycopg_binary.libs/libpq-*.dll` is PostgreSQL 18.4 (the DLL's version resource); its text is from PostgreSQL's source at that release tag."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libssl-3-x64",
+      "library_version": "3.6.4",
+      "library_sha256": "68eff5149d35e69f6f666c2afebc04dc746c9d966346d833ad47b903368b41ee",
+      "license": "Apache-2.0",
+      "texts": [
+        {
+          "file": "openssl-3.6.4-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.6.4/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "`psycopg_binary.libs/libssl-3-x64-*.dll` is OpenSSL 3.6.4 (the DLL's version resource); its text is from OpenSSL's source at that release tag."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libcrypto-3-x64",
+      "library_version": "3.6.4",
+      "library_sha256": "be130c995d77647726840da339a25e7ce1570004fc13646cbb80e7c7c8271df3",
+      "license": "Apache-2.0",
+      "texts": [
+        {
+          "file": "openssl-3.6.4-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.6.4/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "`psycopg_binary.libs/libcrypto-3-x64-*.dll` is OpenSSL 3.6.4 (the DLL's version resource); its text is from OpenSSL's source at that release tag."
+    },
+    {
+      "part": "npm",
+      "label": "screen bundle",
+      "name": "rehype-katex",
+      "version": "7.0.1",
+      "license": "MIT",
+      "texts": [
+        {
+          "file": "remark-math-license.txt",
+          "source": "https://raw.githubusercontent.com/remarkjs/remark-math/rehype-katex@7.0.1/license",
+          "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
+          "upstream_sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9"
+        }
+      ],
+      "note": "The package ships no license file. Its `package.json` names the remark-math repository; the repository's root `license` at the tag `rehype-katex@7.0.1` is quoted."
+    },
+    {
+      "part": "npm",
+      "label": "screen bundle",
+      "name": "remark-math",
+      "version": "6.0.0",
+      "license": "MIT",
+      "texts": [
+        {
+          "file": "remark-math-license.txt",
+          "source": "https://raw.githubusercontent.com/remarkjs/remark-math/6.0.0/license",
+          "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9",
+          "upstream_sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9"
+        }
+      ],
+      "note": "The package ships no license file. Its `package.json` names the remark-math repository; the repository's root `license` at the tag `6.0.0` (where `packages/remark-math` is 6.0.0) is quoted."
+    },
+    {
+      "part": "npm",
+      "label": "desktop shell",
+      "name": "lazy-val",
+      "version": "1.0.5",
+      "license": "MIT",
+      "texts": [
+        {
+          "file": "mit-spdx-3.29.0.txt",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MIT.txt",
+          "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "upstream_sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+        }
+      ],
+      "note": "lazy-val by Vladimir Krivosheev: its `package.json` declares `\"license\": \"MIT\"` and `\"author\": \"Vladimir Krivosheev\"`. Neither the package nor its repository (github.com/develar/lazy-val, every commit up to b69ad411 of 2021-05-14) carries a license file or a copyright line, so the MIT text is quoted from the SPDX License List with its template copyright line as it is; no copyright line is made up (D665, A2-40 PM question A option a)."
+    },
+    {
+      "part": "runtime",
+      "name": "CPython",
+      "version": "3.12.14",
+      "license": "PSF-2.0",
+      "files": [
+        "python.exe",
+        "pythonw.exe",
+        "python3.dll",
+        "python312.dll",
+        "DLLs/_asyncio.pyd",
+        "DLLs/_bz2.pyd",
+        "DLLs/_ctypes.pyd",
+        "DLLs/_decimal.pyd",
+        "DLLs/_elementtree.pyd",
+        "DLLs/_hashlib.pyd",
+        "DLLs/_lzma.pyd",
+        "DLLs/_multiprocessing.pyd",
+        "DLLs/_overlapped.pyd",
+        "DLLs/_queue.pyd",
+        "DLLs/_socket.pyd",
+        "DLLs/_sqlite3.pyd",
+        "DLLs/_ssl.pyd",
+        "DLLs/_uuid.pyd",
+        "DLLs/_wmi.pyd",
+        "DLLs/_zoneinfo.pyd",
+        "DLLs/pyexpat.pyd",
+        "DLLs/select.pyd",
+        "DLLs/unicodedata.pyd",
+        "DLLs/winsound.pyd"
+      ],
+      "shipped": [
+        {
+          "path": "LICENSE.txt"
+        }
+      ],
+      "texts": [
+        {
+          "file": "cpython-3.12.14-license.rst",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Doc/license.rst",
+          "sha256": "341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5",
+          "upstream_sha256": "341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5"
+        }
+      ],
+      "note": "python-build-standalone 20260929 (`install_only_stripped`) build of CPython 3.12.14. `LICENSE.txt` ships next to the interpreter: CPython's license with the notices its Windows build adds (Microsoft Distributable Code, bzip2, Tcl/Tk, Tix). `Doc/license.rst` of the same tag adds the notices of the software CPython incorporates (Mersenne Twister, SipHash24, strtod and dtoa, cfuhash and the others it lists), which `LICENSE.txt` does not carry."
+    },
+    {
+      "part": "runtime",
+      "name": "OpenSSL",
+      "version": "3.5.9",
+      "license": "Apache-2.0",
+      "files": [
+        "DLLs/libcrypto-3-x64.dll",
+        "DLLs/libssl-3-x64.dll"
+      ],
+      "texts": [
+        {
+          "file": "openssl-3.5.9-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "Used by `_ssl.pyd` and `_hashlib.pyd`. The version is the DLLs' version resource and `ssl.OPENSSL_VERSION`."
+    },
+    {
+      "part": "runtime",
+      "name": "libffi",
+      "version": "3.4.7",
+      "license": "MIT",
+      "files": [
+        "DLLs/libffi-8.dll"
+      ],
+      "texts": [
+        {
+          "file": "libffi-3.4.7-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython-source-deps/e7a5ad74ebde4c7fc7ba679875dc46bda35e2a15/LICENSE",
+          "sha256": "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195",
+          "upstream_sha256": "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195"
+        }
+      ],
+      "note": "Used by `_ctypes.pyd`. The DLL carries no version string. python-build-standalone builds it from the `libffi` branch of python/cpython-source-deps (`cpython-windows/build.py`), whose head since 2025-03-18 is e7a5ad74 \"Import libffi-3.4.7\"."
+    },
+    {
+      "part": "runtime",
+      "name": "SQLite",
+      "version": "3.53.1",
+      "license": "Public domain",
+      "files": [
+        "DLLs/sqlite3.dll"
+      ],
+      "texts": [
+        {
+          "file": "sqlite-3.53.1-LICENSE.md",
+          "source": "https://raw.githubusercontent.com/sqlite/sqlite/version-3.53.1/LICENSE.md",
+          "sha256": "ee6af51062b30d532991face5164136ae6f84e265ecf8abe89dc69dac45ca1e7",
+          "upstream_sha256": "ee6af51062b30d532991face5164136ae6f84e265ecf8abe89dc69dac45ca1e7"
+        }
+      ],
+      "note": "Used by `_sqlite3.pyd`. The version is the DLL's version resource and `sqlite3.sqlite_version`."
+    },
+    {
+      "part": "runtime",
+      "name": "zlib",
+      "version": "1.3.2",
+      "license": "Zlib",
+      "files": [
+        "python312.dll"
+      ],
+      "texts": [
+        {
+          "file": "zlib-1.3.2-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE",
+          "sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
+          "upstream_sha256": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2"
+        }
+      ],
+      "note": "Linked into `python312.dll`: the `zlib` module is built in, and `zlib.ZLIB_RUNTIME_VERSION` is 1.3.2."
+    },
+    {
+      "part": "runtime",
+      "name": "XZ Utils (liblzma)",
+      "version": "5.8.4",
+      "license": "0BSD",
+      "files": [
+        "DLLs/_lzma.pyd"
+      ],
+      "texts": [
+        {
+          "file": "xz-5.8.4-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/tukaani-project/xz/v5.8.4/COPYING",
+          "sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8",
+          "upstream_sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8"
+        },
+        {
+          "file": "xz-5.8.4-COPYING.0BSD.txt",
+          "source": "https://raw.githubusercontent.com/tukaani-project/xz/v5.8.4/COPYING.0BSD",
+          "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1",
+          "upstream_sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+        }
+      ],
+      "note": "Linked into `_lzma.pyd`, which carries no version string. The version is the `xz` entry of python-build-standalone 20260929 (`pythonbuild/downloads.json`), whose Windows build uses it in place of CPython's own copy."
+    },
+    {
+      "part": "runtime",
+      "name": "bzip2",
+      "version": "1.0.8",
+      "license": "bzip2-1.0.6",
+      "files": [
+        "DLLs/_bz2.pyd"
+      ],
+      "shipped": [
+        {
+          "path": "LICENSE.txt",
+          "contains": "bzip2/libbzip2 version 1.0.8 of 13 July 2019"
+        }
+      ],
+      "texts": [],
+      "note": "Linked into `_bz2.pyd` (its version string `1.0.8, 13-Jul-2019`). The bzip2 license is part of the runtime's `LICENSE.txt`."
+    },
+    {
+      "part": "runtime",
+      "name": "Expat",
+      "version": "2.8.3",
+      "license": "MIT",
+      "files": [
+        "DLLs/pyexpat.pyd"
+      ],
+      "texts": [
+        {
+          "file": "expat-2.8.3-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/expat/COPYING",
+          "sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+          "upstream_sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87"
+        }
+      ],
+      "note": "Linked into `pyexpat.pyd` from the copy CPython 3.12.14 bundles in `Modules/expat` (`pyexpat.EXPAT_VERSION` is `expat_2.8.3`)."
+    },
+    {
+      "part": "runtime",
+      "name": "mpdecimal (libmpdec)",
+      "version": "2.5.1",
+      "license": "BSD-2-Clause",
+      "files": [
+        "DLLs/_decimal.pyd"
+      ],
+      "texts": [
+        {
+          "file": "mpdecimal-2.5.1-header.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/_decimal/libmpdec/mpdecimal.h",
+          "lines": "1-26",
+          "sha256": "b07528d8b1dbf1e2d2741052996f0876e23342ce2d30d0effa39c5457716c25a",
+          "upstream_sha256": "ea0b9c6b296c13aed6ecaa50b463e39a9c1bdc059b84f50507fd8247b2e660f9"
+        }
+      ],
+      "note": "Linked into `_decimal.pyd` from the libmpdec copy CPython 3.12.14 bundles (`decimal.__libmpdec_version__` is 2.5.1). That copy has no license file, so the license header of its `mpdecimal.h` is quoted."
+    },
+    {
+      "part": "runtime",
+      "name": "HACL*",
+      "version": "bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0",
+      "license": "MIT",
+      "files": [
+        "python312.dll"
+      ],
+      "texts": [
+        {
+          "file": "hacl-star-header.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/_hacl/Hacl_Hash_SHA2.c",
+          "lines": "1-23",
+          "sha256": "998ce04fb8ad9dedb0bc1b44938f8c3dcf1089780fa105ce1c8c30fb5554d78c",
+          "upstream_sha256": "30638efb75c8b185bb09c3df6977e3f3c5d21a1e696218cf7ade6bc4d5201b31"
+        }
+      ],
+      "note": "The MD5, SHA-1, SHA-2 and SHA-3 code of the built-in `_md5`, `_sha1`, `_sha2` and `_sha3` modules, from the HACL* copy CPython 3.12.14 bundles (`Misc/sbom.spdx.json`). The four `Modules/_hacl/*.c` files carry this same header."
+    },
+    {
+      "part": "runtime",
+      "name": "BLAKE2 reference code (libb2)",
+      "version": "0.98.1",
+      "license": "CC0-1.0",
+      "files": [
+        "python312.dll"
+      ],
+      "texts": [
+        {
+          "file": "blake2-header.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/_blake2/impl/blake2b-ref.c",
+          "lines": "1-12",
+          "sha256": "071a570858ce312cfa2167828590e4926ad367e446d4f7774a89d2169e32123d",
+          "upstream_sha256": "07b257d44e9cc2d95d4911629c92138feafd16d63fef0a5fa7b38914dfd82349"
+        }
+      ],
+      "note": "The built-in `_blake2` module, from the BLAKE2 copy CPython 3.12.14 bundles in `Modules/_blake2/impl` (`Misc/sbom.spdx.json`: libb2 0.98.1)."
+    },
+    {
+      "part": "runtime",
+      "name": "macholib",
+      "version": "1.0",
+      "license": "MIT OR PSF-2.0",
+      "files": [
+        "Lib/ctypes/macholib/__init__.py",
+        "Lib/ctypes/macholib/dyld.py",
+        "Lib/ctypes/macholib/dylib.py",
+        "Lib/ctypes/macholib/framework.py"
+      ],
+      "shipped": [
+        {
+          "path": "Lib/ctypes/macholib/README.ctypes"
+        }
+      ],
+      "texts": [],
+      "note": "Pure Python files of `ctypes.macholib` (`Misc/sbom.spdx.json`: macholib 1.0). Their notice ships next to them."
+    },
+    {
+      "part": "runtime",
+      "name": "Microsoft Visual C++ runtime",
+      "version": "14.44.35211.0",
+      "license": "Microsoft Visual Studio 2022 Distributable Code",
+      "files": [
+        "vcruntime140.dll",
+        "vcruntime140_1.dll"
+      ],
+      "texts": [
+        {
+          "file": "cpython-3.12.14-crtlicense.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/PC/crtlicense.txt",
+          "sha256": "3c71b3ae243121f6f227374cd1ef7c59ed07b1969b330d0e947f91a3a1b3fd73",
+          "upstream_sha256": "3c71b3ae243121f6f227374cd1ef7c59ed07b1969b330d0e947f91a3a1b3fd73"
+        }
+      ],
+      "note": "Microsoft's C runtime DLLs, from the Visual Studio 2022 tools that built this runtime (version resource 14.44.35211.0). Microsoft lists the files under `VC\\redist` as Distributable Code (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution, \"Visual C++ Runtime Files\"). CPython's notice for Microsoft Distributable Code is quoted (it is also in `LICENSE.txt`); it describes the code a linker embeds and does not name these DLLs."
+    },
+    {
+      "part": "installer",
+      "name": "NSIS",
+      "version": "3.04",
+      "license": "Zlib",
+      "bundle": "nsis-3.0.4.1",
+      "components": [
+        "the stub of the installer and of the uninstaller it writes",
+        "plug-ins System.dll and nsExec.dll"
+      ],
+      "texts": [
+        {
+          "file": "nsis-3.04-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/kichik/nsis/v304/COPYING",
+          "sha256": "3c8de989f6504d52f5f8dfafedb6668cd47201f5d01f1319570727c091425dd6",
+          "upstream_sha256": "3c8de989f6504d52f5f8dfafedb6668cd47201f5d01f1319570727c091425dd6"
+        }
+      ],
+      "note": "electron-builder builds the installer and its uninstaller with makensis from `nsis-3.0.4.1` (NSIS 3.04) and `SetCompressor zlib`, so the stub is NSIS's zlib stub; the bzip2 and LZMA modules this text also covers are not in it. The same `COPYING` is in the pinned `nsis-3.0.4.1.7z`."
+    },
+    {
+      "part": "installer",
+      "name": "StdUtils",
+      "version": "1.14",
+      "license": "LGPL-2.1-or-later",
+      "bundle": "nsis-resources-3.4.1",
+      "components": [
+        "plug-in StdUtils.dll, in the installer and the uninstaller"
+      ],
+      "texts": [
+        {
+          "file": "stdutils-1.14-ReadMe.txt",
+          "source": "https://github.com/lordmulder/stdutils/releases/download/1.14/StdUtils.2018-10-27.zip",
+          "member": "ReadMe.txt",
+          "sha256": "7d1b40bfdf3d6ef857b361929f8bfa3de38f53968ab1c084fac50ce0086e23f1",
+          "upstream_sha256": "31b67e463c6e5695e9ffaf62dd077d9bd62df34026593c2f29bc9ea87fdac72f"
+        },
+        {
+          "file": "stdutils-1.14-LGPL.txt",
+          "source": "https://raw.githubusercontent.com/lordmulder/stdutils/1.14/LGPL.txt",
+          "sha256": "592987e8510228d546540b84a22444bde98e48d03078d3b2eefcd889bec5ce8c",
+          "upstream_sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551"
+        },
+        {
+          "file": "stdutils-1.14-LGPL_CLARIFICATION.txt",
+          "source": "https://raw.githubusercontent.com/lordmulder/stdutils/1.14/LGPL_CLARIFICATION.txt",
+          "sha256": "49287ffa37d51910a8cb595d7ab64ebd2d42525384b16d4322783a0e57a77194",
+          "upstream_sha256": "49287ffa37d51910a8cb595d7ab64ebd2d42525384b16d4322783a0e57a77194"
+        },
+        {
+          "file": "stdutils-1.14-rhash-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/lordmulder/stdutils/1.14/Contrib/StdUtils/src/rhash/COPYING.txt",
+          "sha256": "8cf876d3406a2eed6c17ae804c8958bd78d3a0f63c30d6e2e789ab575e9fde40",
+          "upstream_sha256": "8cf876d3406a2eed6c17ae804c8958bd78d3a0f63c30d6e2e789ab575e9fde40"
+        },
+        {
+          "file": "stdutils-1.14-blake2-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/lordmulder/stdutils/1.14/Contrib/StdUtils/src/blake2/COPYING.txt",
+          "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+          "upstream_sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+        }
+      ],
+      "note": "The DLL is byte for byte `Plugins/Unicode/StdUtils.dll` of the StdUtils 1.14 release (`StdUtils.2018-10-27.zip`). Its source is at https://github.com/lordmulder/stdutils/tree/1.14; the library includes code under the terms of its `src/rhash` and `src/blake2` folders."
+    },
+    {
+      "part": "installer",
+      "name": "Nsis7z",
+      "version": "19.00",
+      "license": "LGPL-2.1-or-later (the 7-Zip source code license the plug-in follows); LZMA SDK public domain",
+      "bundle": "nsis-resources-3.4.1",
+      "components": [
+        "plug-in nsis7z.dll, in the installer"
+      ],
+      "texts": [
+        {
+          "file": "nsis7z-19.00-License.txt",
+          "source": "https://nsis.sourceforge.io/mediawiki/images/6/69/Nsis7z_19.00.7z",
+          "member": "Contrib/nsis7z/DOC/License.txt",
+          "sha256": "5fb76e4c62cc3614d6f2d7907895745e0c9ed4f978f7203eb058028c96b5d3ea",
+          "upstream_sha256": "63fcfe54826809b5a9f9df8a8ff53c04330122319ec67a2dd815085586adaf0e"
+        },
+        {
+          "file": "nsis7z-19.00-nsis7z.txt",
+          "source": "https://nsis.sourceforge.io/mediawiki/images/6/69/Nsis7z_19.00.7z",
+          "member": "Contrib/nsis7z/DOC/nsis7z.txt",
+          "sha256": "6b9bb1d18c8615619da2d2326c0541e5f21479fb542171316ddf8ec0e8b40dae",
+          "upstream_sha256": "881f8ba4da0a0c30e281d324408baa596f14211b03d1f3bf99fe18c4621916c3"
+        },
+        {
+          "file": "7zip-19.00-License.txt",
+          "source": "https://www.7-zip.org/a/7z1900-src.7z",
+          "member": "DOC/License.txt",
+          "sha256": "ce1b78c504c4f3d51cc93bc4a8c7f487425361ee0b7df60949f443f9d092be0e",
+          "upstream_sha256": "8b726d14f08a7fe230ee17d26862712c1bf9a34fbca8d97609ec951148e9e27d"
+        },
+        {
+          "file": "stdutils-1.14-LGPL.txt",
+          "source": "https://www.7-zip.org/a/7z1900-src.7z",
+          "member": "DOC/copying.txt",
+          "sha256": "592987e8510228d546540b84a22444bde98e48d03078d3b2eefcd889bec5ce8c",
+          "upstream_sha256": "1e7e6bae5a5bde32f1ae5a7c37a082d1ab03cf89354f7f936ac40be9e39a6531"
+        }
+      ],
+      "note": "The DLL is byte for byte `Plugins/x86-unicode/nsis7z.dll` of `Nsis7z_19.00.7z` (archive sha256 6f2f3730049926f40442ee0c8b7d3e3dee7ace544d82467ff8059ea3f4201c58, the pin electron-builder-binaries uses); it unpacks the app during installation. Its readme says it is distributed under the LGPL \"(7z uses one)\" without naming a version, and its page (https://nsis.sourceforge.io/Nsis7z_plug-in) says \"This software follows 7-Zip source code license.\" That license is quoted from the 7-Zip 19.00 source archive (sha256 9ba70a5e8485cf9061b30a2a84fe741de5aeb8dd271aab8889da0e9b3bf1868e): `DOC/License.txt` (GNU LGPL version 2.1 or later) and the LGPL 2.1 text `DOC/copying.txt`, whose bytes with LF line ends and no page breaks are the StdUtils copy of the same text (D665, A2-40 PM question B)."
+    },
+    {
+      "part": "installer",
+      "name": "SpiderBanner",
+      "version": "no version stated",
+      "license": "no terms of its own; the NSIS plug-in API header it ships is Zlib",
+      "bundle": "nsis-resources-3.4.1",
+      "components": [
+        "plug-in SpiderBanner.dll, in the installer"
+      ],
+      "texts": [
+        {
+          "file": "spiderbanner-SpiderBanner.txt",
+          "source": "https://nsis.sourceforge.io/mediawiki/images/4/4c/SpiderBanner_plugin.zip",
+          "member": "Docs/SpiderBanner/SpiderBanner.txt",
+          "sha256": "f7f9a603c0bdb867a671d1670edad75d7be96891653f9c72eb2dfbf46ceb54e3",
+          "upstream_sha256": "3dad83e5e71427f9e46d54a915a6289413f82ff0c23e60f14bf0a14fdb348f4b"
+        },
+        {
+          "file": "spiderbanner-api-header.txt",
+          "source": "https://nsis.sourceforge.io/mediawiki/images/4/4c/SpiderBanner_plugin.zip",
+          "member": "Contrib/SpiderBanner/nsis/api.h",
+          "lines": "1-15",
+          "sha256": "b1f6650a59dbb2a7686184f3feac9867d22617e7170e312683ebb101350d7fdc",
+          "upstream_sha256": "98c9fb425c8f81cea1979f480b9192189b19843590185091761d2434ec9804a3"
+        }
+      ],
+      "note": "The DLL is byte for byte `Plugins/x86-unicode/SpiderBanner.dll` of `SpiderBanner_plugin.zip` (sha256 45c79a024e5122834a3473a87649757bc11958a11602a3ce2d9f7ce006f0e2b7, the pin electron-builder-binaries uses). The download names its authors (Jason Ross, MouseHelmet Software) and states no license terms of its own; the only license text it ships is the header of `api.h`, the NSIS plug-in API header it is built against, which NSIS licenses under the zlib/libpng license (NSIS's text is the NSIS entry). Its page on the NSIS wiki states \"Content is available under zlib/libpng license unless otherwise noted.\" electron-builder-binaries (`packages/nsis/assets/nsis-plugin-licenses.sh`, commit 987b1dbf1e) ships the same api.h header as this plug-in's terms (D665, A2-40 PM question B)."
+    },
+    {
+      "part": "installer",
+      "name": "WinShell",
+      "version": "no version stated",
+      "license": "no terms in its download (its NSIS wiki page says Freeware); the NSIS plug-in API header is Zlib",
+      "bundle": "nsis-resources-3.4.1",
+      "components": [
+        "plug-in WinShell.dll, in the uninstaller"
+      ],
+      "texts": [
+        {
+          "file": "nsis-3.04-api-header.txt",
+          "source": "https://raw.githubusercontent.com/kichik/nsis/v304/Source/exehead/api.h",
+          "lines": "1-15",
+          "sha256": "324eaf18646ff64b48510aa013bc6f54f3b7d4b9080672d8f9b6dabd1f4b6144",
+          "upstream_sha256": "a942caaf0b2239b26e3f259e1276d42113289c74d08882cf53af84d989d481cc"
+        }
+      ],
+      "note": "The DLL is byte for byte `Plugins/x86-unicode/WinShell.dll` of https://nsis.sourceforge.io/mediawiki/images/5/54/WinShell.zip (sha256 34e111f8aacf64c540d848fd06b9d6f3e2c10cb825ec9329a01d1141973e749b, the pin electron-builder-binaries uses). The download holds only its DLLs. Its page (https://nsis.sourceforge.io/WinShell_plug-in) names the author Anders and lists \"License: Freeware\", and the wiki states \"Content is available under zlib/libpng license unless otherwise noted.\" Like every NSIS plug-in it is built against the NSIS plug-in API header `api.h`, which NSIS licenses under the zlib/libpng license; that header is quoted from NSIS 3.04, the NSIS this installer is built with. electron-builder-binaries (`packages/nsis/assets/nsis-plugin-licenses.sh`, commit 987b1dbf1e) ships the same api.h header as this plug-in's terms (D665, A2-40 PM question B)."
+    },
+    {
+      "part": "installer",
+      "name": "Elevate",
+      "version": "1.0.0.2894",
+      "license": "MIT",
+      "bundle": "nsis-3.0.4.1",
+      "components": [
+        "resources/elevate.exe next to the app (electron-builder's elevation helper)"
+      ],
+      "texts": [
+        {
+          "file": "elevate-1.0-LICENSE.md",
+          "source": "https://raw.githubusercontent.com/jpassing/elevate/1.0/LICENSE.md",
+          "sha256": "11a2e1dd5fa4166a59aeda2acad19eca3c5709c8106ed4f2de896282ab7c32df",
+          "upstream_sha256": "9f72cd8204854a7c5049209eb4ae1552613f3116d97dd2e737f94c21c80d3fdf"
+        }
+      ],
+      "note": "Elevate by Johannes Passing. The file's version resource reads `Copyright (C) 2007` (company Johannes Passing, 1, 0, 0, 2894), as `Elevate/Elevate.rc` does at the tag 1.0. The author's page (https://jpassing.com/2007/12/08/launch-elevated-processes-from-the-command-line) says the source may be used under the terms of the MIT License; the repository's `LICENSE.md` is quoted as it is. That MIT text keeps the unfilled line `Copyright (c) <year> <copyright holders>`; the copyright line the shipped file carries is its version resource, `Copyright (C) 2007` by Johannes Passing, and no other line is made up. The shipped elevate.exe (sha256 9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37, from electron-builder's `nsis-3.0.4.1`) is not byte for byte either binary of the author's 1.0 release; its version resource is that tag's `Elevate.rc` (D665, A2-40 PM question A option a)."
+    },
+    {
+      "part": "engine",
+      "component": "fork",
+      "name": "T3 Code",
+      "version": "v0.1.10-nightly.20261116.4761",
+      "commit": "6f27651a0574ca6bd1552ed9285dbc579cc0f918",
+      "license": "MIT",
+      "texts": [
+        {
+          "file": "t3code-0.1.10-nightly.20261116.4761-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/pingdotgg/t3code/v0.1.10-nightly.20261116.4761/LICENSE",
+          "sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43",
+          "upstream_sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43"
+        }
+      ],
+      "note": "Nabla is an unofficial product that includes a fork of the T3 Code source code as its chat engine. T3 Tools, Inc. has no affiliation with Nabla and does not endorse or maintain it. See the [T3 Code Trademark and Branding Policy](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md). The engine is built from the fork commit named here on top of upstream tag v0.1.10-nightly.20261116.4761 (upstream commit 6b7027b1f43e). The engine layer does not carry the fork's `LICENSE`, so it is quoted byte for byte from here."
+    },
+    {
+      "part": "engine",
+      "component": "node",
+      "name": "Node.js",
+      "version": "26.13.1",
+      "license": "MIT, with the licenses of the libraries built into node.exe in the same text",
+      "files": [
+        "node/node.exe"
+      ],
+      "texts": [
+        {
+          "file": "node-26.13.1-LICENSE.txt",
+          "source": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
+          "member": "node-v26.13.1-win-x64/LICENSE",
+          "sha256": "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c",
+          "upstream_sha256": "cbc91dba25c546898544155e1c0fce897f00e3f1df0afc795b8da891d38f92d9"
+        }
+      ],
+      "note": "`node/node.exe` is the official Windows x64 build from the zip that `desktop/runtime.json` pins (zip sha256 e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7). Node.js is under the MIT License; its LICENSE also carries the notices of the libraries built into node.exe (V8, ICU, OpenSSL, libuv, llhttp, zlib and the others it lists). The engine layer ships the same file as `node/LICENSE`, with CRLF line ends."
+    },
+    {
+      "part": "engine",
+      "component": "package",
+      "name": "@anthropic-ai/claude-agent-sdk",
+      "version": "0.3.321",
+      "license": "SEE LICENSE IN README.md",
+      "decision": "D666"
+    },
+    {
+      "part": "engine",
+      "component": "package",
+      "name": "Liberation Sans (pdf.js standard fonts)",
+      "version": "1.07.4",
+      "license": "GPL-2.0-only WITH LicenseRef-Liberation-font-exception",
+      "decision": "D666"
+    }
+  ]
+}

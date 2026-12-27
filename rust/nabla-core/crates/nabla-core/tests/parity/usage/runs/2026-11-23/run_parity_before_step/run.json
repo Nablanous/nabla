@@ -1,0 +1,13 @@
+{
+ "timestamp": "2026-11-23T10:00:00+09:00",
+ "call_executions": [
+  {
+   "agent_id": "gamma",
+   "model": "parity-api",
+   "tokens": {
+    "input": 210000,
+    "output": 500
+   }
+  }
+ ]
+}

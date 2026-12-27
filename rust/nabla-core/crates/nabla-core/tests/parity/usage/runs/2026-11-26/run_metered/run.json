@@ -1,0 +1,67 @@
+{
+ "timestamp": "2026-11-26T09:15:00",
+ "call_executions": [
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "tokens": {
+    "input": 120000,
+    "output": 3400,
+    "cached": 20000
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "tokens": {
+    "input": 5,
+    "output": 0
+   }
+  },
+  {
+   "model": "gemini-api",
+   "tokens": {
+    "input": 1000,
+    "output": 1000
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "tokens": {
+    "input": null,
+    "output": 10,
+    "total": 50
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "tokens": {
+    "total": 77
+   }
+  },
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "prompt_composed": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+   "output_raw": "answer text"
+  },
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "visible_text_tokens": {
+    "input": 8,
+    "output": 2,
+    "total": 10
+   }
+  },
+  {
+   "model": "human",
+   "tokens": {
+    "input": 999,
+    "output": 999
+   }
+  }
+ ]
+}

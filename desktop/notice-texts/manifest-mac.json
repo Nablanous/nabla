@@ -1,0 +1,457 @@
+{
+  "_note": "The macOS app (D832) ships other native libraries than the Windows installer. scripts/build_third_party_bundle.py --target darwin takes the referenced texts, the npm packages, the T3 Code fork and the decided engine packages from manifest.json, and what differs from here: the libraries the Python packages carry, the parts of the bundled runtime and the engine's Node.js. The fields and the texts follow the rules manifest.json states; `runtime` names the macOS runtime asset (desktop/mac.json), and a `library_sha256` is the file in the wheel, before the app is signed.",
+  "runtime": {
+    "python": "3.12.14",
+    "sha256": "1bb3e53d231ee2c8881e8daf6426f4dd95bff0dda496af0f3af300357aa998d0"
+  },
+  "entries": [
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libpq.5",
+      "library_version": "18.6",
+      "library_sha256": "1ea8caf53acd564665c9bc12342c654549b2833011eaac6aa7595fc11b034d51",
+      "license": "PostgreSQL",
+      "texts": [
+        {
+          "file": "postgresql-18.4-COPYRIGHT.txt",
+          "source": "https://raw.githubusercontent.com/postgres/postgres/REL_18_6/COPYRIGHT",
+          "sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
+          "upstream_sha256": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd"
+        }
+      ],
+      "note": "PostgreSQL's libpq 18.6: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6) with `LIBPQ_VERSION` 18.6 (`.github/workflows/packages-bin.yml`)."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libssl.3",
+      "library_version": "3.5.8",
+      "library_sha256": "c6c865d93b10b06fb40f51d5b6d3a281dcfcca549ce69ded417dfa01c0db757d",
+      "license": "Apache-2.0",
+      "texts": [
+        {
+          "file": "openssl-3.5.9-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.8/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "OpenSSL 3.5.8: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6) with `OPENSSL_VERSION` 3.5.8 (`.github/workflows/packages-bin.yml`)."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libcrypto.3",
+      "library_version": "3.5.8",
+      "library_sha256": "a8042839794939c4eca6f74c1c623a9bfba2ca60dccd5671a5f4a01c4a5efb17",
+      "license": "Apache-2.0",
+      "texts": [
+        {
+          "file": "openssl-3.5.9-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.8/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "OpenSSL 3.5.8: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `OpenSSL 3.5.8 25 Aug 2026`."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libldap.2",
+      "library_version": "2.6.14",
+      "library_sha256": "0fc600ff592d8539b93f87215f3220353a45e70b29f719f1b23f7bdf726cbc59",
+      "license": "OLDAP-2.8",
+      "texts": [
+        {
+          "file": "openldap-2.6.14-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_14/LICENSE",
+          "sha256": "310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569",
+          "upstream_sha256": "310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569"
+        },
+        {
+          "file": "openldap-2.6.14-COPYRIGHT.txt",
+          "source": "https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_14/COPYRIGHT",
+          "sha256": "ab3cd0e8b735ed252674dbadff0e07255aa208e0876ea600b06b16f13a6770dc",
+          "upstream_sha256": "5b4dfc20608c4d5d75573e899569b8ee0e06658ebcf14fa14566e309bcbab14c"
+        }
+      ],
+      "note": "OpenLDAP 2.6.14: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), which names that version."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "liblber.2",
+      "library_version": "2.6.14",
+      "library_sha256": "6454c8298abf2a12e35cee459af9011d7366a960482d012659f3158654d81836",
+      "license": "OLDAP-2.8",
+      "texts": [
+        {
+          "file": "openldap-2.6.14-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_14/LICENSE",
+          "sha256": "310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569",
+          "upstream_sha256": "310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569"
+        },
+        {
+          "file": "openldap-2.6.14-COPYRIGHT.txt",
+          "source": "https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_14/COPYRIGHT",
+          "sha256": "ab3cd0e8b735ed252674dbadff0e07255aa208e0876ea600b06b16f13a6770dc",
+          "upstream_sha256": "5b4dfc20608c4d5d75573e899569b8ee0e06658ebcf14fa14566e309bcbab14c"
+        }
+      ],
+      "note": "OpenLDAP 2.6.14: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), which names that version."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libgssapi_krb5.2.2",
+      "library_version": "1.22.2",
+      "library_sha256": "849927fd36b1398b18305c9e4fe77bd91bb4992673a25cee361451d301ec8a49",
+      "license": "MIT, with the licenses of the code it includes in the same text",
+      "texts": [
+        {
+          "file": "krb5-1.22.2-NOTICE.txt",
+          "source": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.22.2-final/NOTICE",
+          "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+          "upstream_sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e"
+        }
+      ],
+      "note": "MIT Kerberos 5 1.22.2: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `krb5-1.22.2`."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libkrb5.3.3",
+      "library_version": "1.22.2",
+      "library_sha256": "50c349ea25621473df7f368ddf16482e8e1371340afd03d02d558314f3d0a925",
+      "license": "MIT, with the licenses of the code it includes in the same text",
+      "texts": [
+        {
+          "file": "krb5-1.22.2-NOTICE.txt",
+          "source": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.22.2-final/NOTICE",
+          "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+          "upstream_sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e"
+        }
+      ],
+      "note": "MIT Kerberos 5 1.22.2: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `krb5-1.22.2-final`."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libk5crypto.3.1",
+      "library_version": "1.22.2",
+      "library_sha256": "5fb04c51d79807040ce58cedb5c1a6c232a86e510791feafc440991cf6a4b3f2",
+      "license": "MIT, with the licenses of the code it includes in the same text",
+      "texts": [
+        {
+          "file": "krb5-1.22.2-NOTICE.txt",
+          "source": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.22.2-final/NOTICE",
+          "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+          "upstream_sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e"
+        }
+      ],
+      "note": "MIT Kerberos 5 1.22.2: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `krb5-1.22.2`."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libkrb5support.1.1",
+      "library_version": "1.22.2",
+      "library_sha256": "23c1cd2c8fa4ec0efdc702d961c6fb979b6b7b4fef4be587b010196e300a1894",
+      "license": "MIT, with the licenses of the code it includes in the same text",
+      "texts": [
+        {
+          "file": "krb5-1.22.2-NOTICE.txt",
+          "source": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.22.2-final/NOTICE",
+          "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+          "upstream_sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e"
+        }
+      ],
+      "note": "MIT Kerberos 5 1.22.2: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `krb5-1.22.2`."
+    },
+    {
+      "part": "python",
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "library": "libcom_err.3.0",
+      "library_version": "1.22.2",
+      "library_sha256": "b45a907fbd94d1a360fec5d48cedaf55fc7cdbfcb61a50ace33a8eb255f16cbd",
+      "license": "MIT, with the licenses of the code it includes in the same text",
+      "texts": [
+        {
+          "file": "krb5-1.22.2-NOTICE.txt",
+          "source": "https://raw.githubusercontent.com/krb5/krb5/krb5-1.22.2-final/NOTICE",
+          "sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e",
+          "upstream_sha256": "d37fcb886de2ad1c602f61c99c6893bcbd9a1949f54d9a6bb40d191204eb605e"
+        }
+      ],
+      "note": "MIT Kerberos 5 1.22.2: psycopg builds it from source for the wheel (`tools/ci/build_libpq.sh` at its tag 3.3.6), and the file says `krb5-1.22.2/src/util/et`."
+    },
+    {
+      "part": "runtime",
+      "name": "CPython",
+      "version": "3.12.14",
+      "license": "PSF-2.0",
+      "files": [
+        "python3.12",
+        "Lib/lib-dynload/_crypt.cpython-312-darwin.so",
+        "Lib/lib-dynload/_dbm.cpython-312-darwin.so"
+      ],
+      "shipped": [
+        {
+          "path": "Lib/LICENSE.txt"
+        }
+      ],
+      "texts": [
+        {
+          "file": "cpython-3.12.14-license.rst",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Doc/license.rst",
+          "sha256": "341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5",
+          "upstream_sha256": "341832873fd316a37927e79385093fbbfd40a467428480835fe435a80cadf4e5"
+        }
+      ],
+      "note": "python-build-standalone 20260929 (`install_only_stripped`) build of CPython 3.12.14 for macOS on Apple silicon. `Lib/LICENSE.txt` is CPython's license and ships in the runtime. `Doc/license.rst` of the same tag adds the notices of the software CPython incorporates (Mersenne Twister, SipHash24, strtod and dtoa, cfuhash and the others it lists). Its zlib, ncurses and libedit are the ones of macOS and do not ship."
+    },
+    {
+      "part": "runtime",
+      "name": "OpenSSL",
+      "version": "3.5.9",
+      "license": "Apache-2.0",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "openssl-3.5.9-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+          "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+          "upstream_sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+        }
+      ],
+      "note": "Linked into `python3.12`, which says `OpenSSL 3.5.9 29 Sep 2026`, for the `ssl` and `hashlib` modules."
+    },
+    {
+      "part": "runtime",
+      "name": "libffi",
+      "version": "3.4.8",
+      "license": "MIT",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "libffi-3.4.7-LICENSE.txt",
+          "source": "https://raw.githubusercontent.com/libffi/libffi/v3.4.8/LICENSE",
+          "sha256": "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195",
+          "upstream_sha256": "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195"
+        }
+      ],
+      "note": "Linked into `python3.12` for the `ctypes` module. The library carries no version string; the version is the `libffi` entry of python-build-standalone 20260929 (`pythonbuild/downloads.json`)."
+    },
+    {
+      "part": "runtime",
+      "name": "SQLite",
+      "version": "3.53.1",
+      "license": "Public domain",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "sqlite-3.53.1-LICENSE.md",
+          "source": "https://raw.githubusercontent.com/sqlite/sqlite/version-3.53.1/LICENSE.md",
+          "sha256": "ee6af51062b30d532991face5164136ae6f84e265ecf8abe89dc69dac45ca1e7",
+          "upstream_sha256": "ee6af51062b30d532991face5164136ae6f84e265ecf8abe89dc69dac45ca1e7"
+        }
+      ],
+      "note": "Linked into `python3.12`, for the `sqlite3` module: `sqlite3.sqlite_version` is 3.53.1."
+    },
+    {
+      "part": "runtime",
+      "name": "XZ Utils (liblzma)",
+      "version": "5.8.4",
+      "license": "0BSD",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "xz-5.8.4-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/tukaani-project/xz/v5.8.4/COPYING",
+          "sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8",
+          "upstream_sha256": "616a3ad264ce29b8f1cb97e53037b139d406899ca8d1f799651e17bfa09830b8"
+        },
+        {
+          "file": "xz-5.8.4-COPYING.0BSD.txt",
+          "source": "https://raw.githubusercontent.com/tukaani-project/xz/v5.8.4/COPYING.0BSD",
+          "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1",
+          "upstream_sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+        }
+      ],
+      "note": "Linked into `python3.12`, for the `lzma` module. The version is in the file and is the `xz` entry of python-build-standalone 20260929 (`pythonbuild/downloads.json`)."
+    },
+    {
+      "part": "runtime",
+      "name": "bzip2",
+      "version": "1.0.8",
+      "license": "bzip2-1.0.6",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "bzip2-1.0.8-LICENSE.txt",
+          "source": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+          "member": "bzip2-1.0.8/LICENSE",
+          "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+          "upstream_sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3"
+        }
+      ],
+      "note": "Linked into `python3.12`, which says `1.0.8, 13-Jul-2019`, for the `bz2` module."
+    },
+    {
+      "part": "runtime",
+      "name": "Expat",
+      "version": "2.8.5",
+      "license": "MIT",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "expat-2.8.3-COPYING.txt",
+          "source": "https://raw.githubusercontent.com/libexpat/libexpat/R_2_8_5/expat/COPYING",
+          "sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+          "upstream_sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87"
+        }
+      ],
+      "note": "Linked into `python3.12`, for the `pyexpat` module: `pyexpat.EXPAT_VERSION` is `expat_2.8.5`. python-build-standalone builds it in place of the copy CPython bundles."
+    },
+    {
+      "part": "runtime",
+      "name": "mpdecimal (libmpdec)",
+      "version": "4.0.0",
+      "license": "BSD-2-Clause",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "mpdecimal-4.0.0-COPYRIGHT.txt",
+          "source": "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz",
+          "member": "mpdecimal-4.0.0/COPYRIGHT.txt",
+          "sha256": "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2",
+          "upstream_sha256": "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2"
+        }
+      ],
+      "note": "Linked into `python3.12`, for the `decimal` module: `decimal.__libmpdec_version__` is 4.0.0. python-build-standalone builds it in place of the copy CPython bundles."
+    },
+    {
+      "part": "runtime",
+      "name": "libuuid",
+      "version": "1.0.3",
+      "license": "BSD-3-Clause",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "libuuid-1.0.3-header.txt",
+          "source": "https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz/download",
+          "member": "libuuid-1.0.3/gen_uuid.c",
+          "lines": "1-33",
+          "sha256": "cec46b50cb4759dce813452a14fd0450b9f1ff92e867ccb65f42aa8da201fc11",
+          "upstream_sha256": "59e4a6c644c3e653ba0c9a365aad8884a6a80b203021e6075cca1833cfc60414"
+        }
+      ],
+      "note": "Linked into `python3.12`, for the `uuid` module. The library carries no version string; the version is the `uuid` entry of python-build-standalone 20260929 (`pythonbuild/downloads.json`). Its `COPYING` points to a file the release does not carry, so the header of `gen_uuid.c` is quoted."
+    },
+    {
+      "part": "runtime",
+      "name": "HACL*",
+      "version": "bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0",
+      "license": "MIT",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "hacl-star-header.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/_hacl/Hacl_Hash_SHA2.c",
+          "lines": "1-23",
+          "sha256": "998ce04fb8ad9dedb0bc1b44938f8c3dcf1089780fa105ce1c8c30fb5554d78c",
+          "upstream_sha256": "30638efb75c8b185bb09c3df6977e3f3c5d21a1e696218cf7ade6bc4d5201b31"
+        }
+      ],
+      "note": "The MD5, SHA-1, SHA-2 and SHA-3 code of the built-in `_md5`, `_sha1`, `_sha2` and `_sha3` modules, from the HACL* copy CPython 3.12.14 bundles (`Misc/sbom.spdx.json`). The four `Modules/_hacl/*.c` files carry this same header."
+    },
+    {
+      "part": "runtime",
+      "name": "BLAKE2 reference code (libb2)",
+      "version": "0.98.1",
+      "license": "CC0-1.0",
+      "files": [
+        "python3.12"
+      ],
+      "texts": [
+        {
+          "file": "blake2-header.txt",
+          "source": "https://raw.githubusercontent.com/python/cpython/v3.12.14/Modules/_blake2/impl/blake2b-ref.c",
+          "lines": "1-12",
+          "sha256": "071a570858ce312cfa2167828590e4926ad367e446d4f7774a89d2169e32123d",
+          "upstream_sha256": "07b257d44e9cc2d95d4911629c92138feafd16d63fef0a5fa7b38914dfd82349"
+        }
+      ],
+      "note": "The built-in `_blake2` module, from the BLAKE2 copy CPython 3.12.14 bundles in `Modules/_blake2/impl` (`Misc/sbom.spdx.json`: libb2 0.98.1)."
+    },
+    {
+      "part": "runtime",
+      "name": "macholib",
+      "version": "1.0",
+      "license": "MIT OR PSF-2.0",
+      "files": [
+        "Lib/ctypes/macholib/__init__.py",
+        "Lib/ctypes/macholib/dyld.py",
+        "Lib/ctypes/macholib/dylib.py",
+        "Lib/ctypes/macholib/framework.py"
+      ],
+      "shipped": [
+        {
+          "path": "Lib/ctypes/macholib/README.ctypes"
+        }
+      ],
+      "texts": [],
+      "note": "Pure Python files of `ctypes.macholib` (`Misc/sbom.spdx.json`: macholib 1.0). Their notice ships next to them."
+    },
+    {
+      "part": "engine",
+      "component": "node",
+      "name": "Node.js",
+      "version": "26.13.1",
+      "license": "MIT, with the licenses of the libraries built into node in the same text",
+      "files": [
+        "node/node"
+      ],
+      "texts": [
+        {
+          "file": "node-26.13.1-LICENSE.txt",
+          "source": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz",
+          "member": "node-v26.13.1-darwin-arm64/LICENSE",
+          "sha256": "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c",
+          "upstream_sha256": "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c"
+        }
+      ],
+      "note": "`node/node` is the official macOS arm64 build from the archive that `desktop/mac.json` pins (archive sha256 aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735), signed again with the app. Node.js is under the MIT License; its LICENSE also carries the notices of the libraries built into node (V8, ICU, OpenSSL, libuv, llhttp, zlib and the others it lists). The engine layer ships the same file as `node/LICENSE`."
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+# `nabla` CLI · 터미널 채팅 TUI 의 Rust 판(PR-R1) — 파이썬 `backend/cli.py` · `backend/tui/` 와 나란히 선다(그쪽은 그대로다).
+# `--version` 이 말하는 앱 판은 이 파일의 version 이 아니라 `pyproject.toml` 의 `[project].version` 이다(D145, build.rs 가 싣는다).
+[package]
+name = "nabla-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+description = "Nabla command line and terminal chat"
+
+# 이 크레이트는 저장소 안의 다른 Cargo 작업 공간에 들지 않는다 - 상위 폴더에 작업 공간이 생겨도 이 폴더는 혼자 빌드된다
+[workspace]
+
+[[bin]]
+name = "nabla"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1.54", default-features = false, features = ["rt", "macros", "time", "net", "sync", "signal", "io-util"] }
+hyper = { version = "1.13", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "0.1.5"
+bytes = "1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"] }
+unicode-width = "0.2"
+# getrandom 0.4 는 UEFI 대상(`target_os = "uefi"` + `getrandom_backend = "efi_rng"`)에서만 r-efi 6 을 끌어온다(Cargo.lock 에는 있다).
+# r-efi 는 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 세 갈래 허가이고 이 크레이트는 MIT OR Apache-2.0 으로 받는다 - LGPL 이 아니다.
+# Windows · Linux · macOS 빌드에는 들지 않는다(`cargo tree -i r-efi --target x86_64-pc-windows-msvc` 가 빈다).
+getrandom = "0.4"
+sha2 = "0.11"
+
+# 토큰 회전이 `config/` 를 이 계정 전용 DACL 로 좁힌다(파이썬 `private_paths._windows_private` 와 같은 SDDL) - 이미 의존 그래프에 있는 판이다
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+regex = "1"
+sha1 = "0.11"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

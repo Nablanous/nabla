@@ -1,0 +1,147 @@
+{
+  "meta": {
+    "id": "plan_build_verify",
+    "name": "Plan, Build, Verify (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'plan_build_verify' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "planner",
+        "role": {
+          "title": "Planner"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "goal": "str",
+          "plan": "list",
+          "files": "list",
+          "acceptance_criteria": "list",
+          "risks": "list"
+        }
+      },
+      {
+        "id": "builder",
+        "role": {
+          "title": "Builder"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "verifier",
+        "role": {
+          "title": "Verifier"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "failed_items": "list",
+          "evidence": "list",
+          "feedback": "str"
+        }
+      },
+      {
+        "id": "reviewer",
+        "role": {
+          "title": "Reviewer"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "approve|replan",
+          "reasons": "list",
+          "final_answer": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "planner",
+        "to": "builder",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "approval": true
+      },
+      {
+        "from": "builder",
+        "to": "verifier",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "planner",
+        "to": "verifier",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "verifier",
+        "to": "builder",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 3
+      },
+      {
+        "from": "verifier",
+        "to": "reviewer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "planner",
+        "to": "reviewer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "reviewer",
+        "to": "planner",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'approve'",
+        "max_iterations": 1
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "reviewer"
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 1,
+    "max_total_calls": 24,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

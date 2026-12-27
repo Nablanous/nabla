@@ -1,0 +1,63 @@
+{
+  "meta": {
+    "id": "camel",
+    "name": "CAMEL (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'camel' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "instructor",
+        "role": {
+          "title": "Instructor"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "assistant",
+        "role": {
+          "title": "Assistant"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "instructor",
+        "to": "assistant",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "assistant",
+        "to": "instructor",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "text not contains '<<TASK_DONE>>'",
+        "max_iterations": 3
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "assistant"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1,
+    "workspace": "optional"
+  }
+}

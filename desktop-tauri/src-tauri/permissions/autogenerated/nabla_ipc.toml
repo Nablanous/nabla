@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-nabla-ipc"
+description = "Enables the nabla_ipc command without any pre-configured scope."
+commands.allow = ["nabla_ipc"]
+
+[[permission]]
+identifier = "deny-nabla-ipc"
+description = "Denies the nabla_ipc command without any pre-configured scope."
+commands.deny = ["nabla_ipc"]

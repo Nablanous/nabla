@@ -1,0 +1,183 @@
+{
+  "meta": {
+    "id": "majority_vote",
+    "name": "Majority Vote (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'majority_vote' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "solver_a",
+        "role": {
+          "title": "Solver A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "answer": "str",
+          "work": "str"
+        }
+      },
+      {
+        "id": "solver_b",
+        "role": {
+          "title": "Solver B"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "answer": "str",
+          "work": "str"
+        }
+      },
+      {
+        "id": "solver_c",
+        "role": {
+          "title": "Solver C"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "answer": "str",
+          "work": "str"
+        }
+      },
+      {
+        "id": "tally",
+        "kind": "function",
+        "role": {
+          "title": "Tally"
+        },
+        "function": {
+          "name": "vote",
+          "field": "answer"
+        }
+      },
+      {
+        "id": "reporter",
+        "role": {
+          "title": "Reporter"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "arbiter",
+        "role": {
+          "title": "Arbiter"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "answer",
+        "kind": "function",
+        "role": {
+          "title": "Answer"
+        },
+        "function": {
+          "name": "concat"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "solver_a",
+        "to": "tally",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "solver_b",
+        "to": "tally",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "solver_c",
+        "to": "tally",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "tally",
+        "to": "reporter",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.decided == 'yes'"
+      },
+      {
+        "from": "tally",
+        "to": "arbiter",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.decided == 'no'"
+      },
+      {
+        "from": "reporter",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "arbiter",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "solvers",
+        "nodes": [
+          "solver_a",
+          "solver_b",
+          "solver_c"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "answer",
+    "final_outputs": [
+      "answer"
+    ]
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 3,
+    "max_total_calls": 8,
+    "on_node_failure": "skip",
+    "retry_per_node": 1
+  }
+}

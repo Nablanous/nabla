@@ -1,0 +1,1609 @@
+{
+ "all": {
+  "query": {
+   "period": "all",
+   "start": null,
+   "end": null
+  },
+  "snapshot": {
+   "source": "files",
+   "period": {
+    "id": "all",
+    "start": null,
+    "end": null
+   },
+   "basis": {
+    "price": "model_catalog",
+    "time": "run_finished",
+    "cache_write": "counted_as_input"
+   },
+   "totals": {
+    "metered": {
+     "calls": 21,
+     "priced_calls": 11,
+     "unknown_calls": 10,
+     "unknown_reasons": {
+      "estimated": 2,
+      "no_price": 4,
+      "no_time": 1,
+      "no_tokens": 3
+     },
+     "cost_usd": 3.858344,
+     "tokens": {
+      "input": 1343124,
+      "cached_input": 70000,
+      "output": 13049,
+      "calls": 16
+     },
+     "estimated": {
+      "calls": 2,
+      "tokens": 44
+     }
+    },
+    "unmetered": {
+     "calls": 6,
+     "kinds": {
+      "local": 2,
+      "other": 2,
+      "subscription": 2
+     },
+     "measured_tokens": 5444,
+     "estimated_tokens": 0,
+     "token_unknown_calls": 0
+    }
+   },
+   "agents": [
+    {
+     "id": "alpha",
+     "name": "Alpha",
+     "platform": false,
+     "metered": {
+      "calls": 12,
+      "priced_calls": 5,
+      "unknown_calls": 7,
+      "unknown_reasons": {
+       "estimated": 2,
+       "no_price": 2,
+       "no_tokens": 3
+      },
+      "cost_usd": 2.418994,
+      "tokens": {
+       "input": 751005,
+       "cached_input": 70000,
+       "output": 5430,
+       "calls": 7
+      },
+      "estimated": {
+       "calls": 2,
+       "tokens": 44
+      }
+     },
+     "models": [
+      {
+       "model": "parity-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 1.25,
+        "cached_input_per_mtok": 0.125,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 5,
+       "priced_calls": 2,
+       "unknown_calls": 3,
+       "unknown_reasons": {
+        "no_price": 2,
+        "no_tokens": 1
+       },
+       "cost_usd": 2.28024,
+       "tokens": {
+        "input": 650000,
+        "cached_input": 50000,
+        "output": 1030,
+        "calls": 4
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 6,
+       "priced_calls": 2,
+       "unknown_calls": 4,
+       "unknown_reasons": {
+        "estimated": 2,
+        "no_tokens": 2
+       },
+       "cost_usd": 0.089254,
+       "tokens": {
+        "input": 100005,
+        "cached_input": 20000,
+        "output": 3400,
+        "calls": 2
+       },
+       "estimated": {
+        "calls": 2,
+        "tokens": 44
+       }
+      },
+      {
+       "model": "parity-api",
+       "submodel": "parity-pro",
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 3.0,
+        "cached_input_per_mtok": null,
+        "output_per_mtok": 30.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0495,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "other": 1
+      },
+      "measured_tokens": 20,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "gamma",
+     "name": "gamma",
+     "platform": false,
+     "metered": {
+      "calls": 3,
+      "priced_calls": 3,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": 1.41325,
+      "tokens": {
+       "input": 511000,
+       "cached_input": 0,
+       "output": 2500,
+       "calls": 3
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "parity-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 1.25,
+        "cached_input_per_mtok": 0.125,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.79875,
+       "tokens": {
+        "input": 210000,
+        "cached_input": 0,
+        "output": 500,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": "gemini-4-argon",
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 2.0,
+        "cached_input_per_mtok": 0.1,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.61,
+       "tokens": {
+        "input": 300000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0045,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "del",
+     "name": "Del",
+     "platform": true,
+     "metered": {
+      "calls": 3,
+      "priced_calls": 2,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0216,
+      "tokens": {
+       "input": 80010,
+       "cached_input": 0,
+       "output": 4010,
+       "calls": 3
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 2,
+       "priced_calls": 2,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0216,
+       "tokens": {
+        "input": 80000,
+        "cached_input": 0,
+        "output": 4000,
+        "calls": 2
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "deepseek-api",
+       "submodel": "not-a-listed-model",
+       "registered": true,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 10,
+        "cached_input": 0,
+        "output": 10,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "beta",
+     "name": "Beta",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 1,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_time": 1
+      },
+      "cost_usd": 0.0144,
+      "tokens": {
+       "input": 40100,
+       "cached_input": 0,
+       "output": 2100,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 2,
+       "priced_calls": 1,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_time": 1
+       },
+       "cost_usd": 0.0144,
+       "tokens": {
+        "input": 40100,
+        "cached_input": 0,
+        "output": 2100,
+        "calls": 2
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 2,
+      "kinds": {
+       "subscription": 2
+      },
+      "measured_tokens": 5312,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "solo",
+     "name": "Solo",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 1,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0072,
+      "tokens": {
+       "input": 40010,
+       "cached_input": 0,
+       "output": 2010,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0072,
+       "tokens": {
+        "input": 40000,
+        "cached_input": 0,
+        "output": 2000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "deepseek-api",
+       "submodel": "not-a-listed-model",
+       "registered": true,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 10,
+        "cached_input": 0,
+        "output": 10,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": null,
+     "name": "Unattributed",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 1,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0045,
+      "tokens": {
+       "input": 1009,
+       "cached_input": 0,
+       "output": 1009,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0045,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "unknown-model-xyz",
+       "submodel": null,
+       "registered": false,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 9,
+        "cached_input": 0,
+        "output": 9,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "other": 1
+      },
+      "measured_tokens": 2,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "delta",
+     "name": "Delta",
+     "platform": false,
+     "metered": {
+      "calls": 0,
+      "priced_calls": 0,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": null,
+      "tokens": {
+       "input": 0,
+       "cached_input": 0,
+       "output": 0,
+       "calls": 0
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [],
+     "unmetered": {
+      "calls": 2,
+      "kinds": {
+       "local": 2
+      },
+      "measured_tokens": 110,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    }
+   ]
+  }
+ },
+ "7d": {
+  "query": {
+   "period": "7d",
+   "start": null,
+   "end": null
+  },
+  "snapshot": {
+   "source": "files",
+   "period": {
+    "id": "7d",
+    "start": "2026-11-21",
+    "end": "2026-11-27"
+   },
+   "basis": {
+    "price": "model_catalog",
+    "time": "run_finished",
+    "cache_write": "counted_as_input"
+   },
+   "totals": {
+    "metered": {
+     "calls": 19,
+     "priced_calls": 11,
+     "unknown_calls": 8,
+     "unknown_reasons": {
+      "estimated": 2,
+      "no_price": 4,
+      "no_tokens": 2
+     },
+     "cost_usd": 3.858344,
+     "tokens": {
+      "input": 1343024,
+      "cached_input": 70000,
+      "output": 12949,
+      "calls": 15
+     },
+     "estimated": {
+      "calls": 2,
+      "tokens": 44
+     }
+    },
+    "unmetered": {
+     "calls": 5,
+     "kinds": {
+      "local": 1,
+      "other": 2,
+      "subscription": 2
+     },
+     "measured_tokens": 5430,
+     "estimated_tokens": 0,
+     "token_unknown_calls": 0
+    }
+   },
+   "agents": [
+    {
+     "id": "alpha",
+     "name": "Alpha",
+     "platform": false,
+     "metered": {
+      "calls": 11,
+      "priced_calls": 5,
+      "unknown_calls": 6,
+      "unknown_reasons": {
+       "estimated": 2,
+       "no_price": 2,
+       "no_tokens": 2
+      },
+      "cost_usd": 2.418994,
+      "tokens": {
+       "input": 751005,
+       "cached_input": 70000,
+       "output": 5430,
+       "calls": 7
+      },
+      "estimated": {
+       "calls": 2,
+       "tokens": 44
+      }
+     },
+     "models": [
+      {
+       "model": "parity-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 1.25,
+        "cached_input_per_mtok": 0.125,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 4,
+       "priced_calls": 2,
+       "unknown_calls": 2,
+       "unknown_reasons": {
+        "no_price": 2
+       },
+       "cost_usd": 2.28024,
+       "tokens": {
+        "input": 650000,
+        "cached_input": 50000,
+        "output": 1030,
+        "calls": 4
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 6,
+       "priced_calls": 2,
+       "unknown_calls": 4,
+       "unknown_reasons": {
+        "estimated": 2,
+        "no_tokens": 2
+       },
+       "cost_usd": 0.089254,
+       "tokens": {
+        "input": 100005,
+        "cached_input": 20000,
+        "output": 3400,
+        "calls": 2
+       },
+       "estimated": {
+        "calls": 2,
+        "tokens": 44
+       }
+      },
+      {
+       "model": "parity-api",
+       "submodel": "parity-pro",
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 3.0,
+        "cached_input_per_mtok": null,
+        "output_per_mtok": 30.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0495,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "other": 1
+      },
+      "measured_tokens": 20,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "gamma",
+     "name": "gamma",
+     "platform": false,
+     "metered": {
+      "calls": 3,
+      "priced_calls": 3,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": 1.41325,
+      "tokens": {
+       "input": 511000,
+       "cached_input": 0,
+       "output": 2500,
+       "calls": 3
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "parity-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 1.25,
+        "cached_input_per_mtok": 0.125,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.79875,
+       "tokens": {
+        "input": 210000,
+        "cached_input": 0,
+        "output": 500,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": "gemini-4-argon",
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 2.0,
+        "cached_input_per_mtok": 0.1,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.61,
+       "tokens": {
+        "input": 300000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0045,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "del",
+     "name": "Del",
+     "platform": true,
+     "metered": {
+      "calls": 3,
+      "priced_calls": 2,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0216,
+      "tokens": {
+       "input": 80010,
+       "cached_input": 0,
+       "output": 4010,
+       "calls": 3
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 2,
+       "priced_calls": 2,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0216,
+       "tokens": {
+        "input": 80000,
+        "cached_input": 0,
+        "output": 4000,
+        "calls": 2
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "deepseek-api",
+       "submodel": "not-a-listed-model",
+       "registered": true,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 10,
+        "cached_input": 0,
+        "output": 10,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "beta",
+     "name": "Beta",
+     "platform": false,
+     "metered": {
+      "calls": 1,
+      "priced_calls": 1,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": 0.0144,
+      "tokens": {
+       "input": 40000,
+       "cached_input": 0,
+       "output": 2000,
+       "calls": 1
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0144,
+       "tokens": {
+        "input": 40000,
+        "cached_input": 0,
+        "output": 2000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 2,
+      "kinds": {
+       "subscription": 2
+      },
+      "measured_tokens": 5312,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "solo",
+     "name": "Solo",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 1,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0072,
+      "tokens": {
+       "input": 40010,
+       "cached_input": 0,
+       "output": 2010,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0072,
+       "tokens": {
+        "input": 40000,
+        "cached_input": 0,
+        "output": 2000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "deepseek-api",
+       "submodel": "not-a-listed-model",
+       "registered": true,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 10,
+        "cached_input": 0,
+        "output": 10,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": null,
+     "name": "Unattributed",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 1,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": 0.0045,
+      "tokens": {
+       "input": 1009,
+       "cached_input": 0,
+       "output": 1009,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0045,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "unknown-model-xyz",
+       "submodel": null,
+       "registered": false,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 9,
+        "cached_input": 0,
+        "output": 9,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "other": 1
+      },
+      "measured_tokens": 2,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "delta",
+     "name": "Delta",
+     "platform": false,
+     "metered": {
+      "calls": 0,
+      "priced_calls": 0,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": null,
+      "tokens": {
+       "input": 0,
+       "cached_input": 0,
+       "output": 0,
+       "calls": 0
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "local": 1
+      },
+      "measured_tokens": 96,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    }
+   ]
+  }
+ },
+ "custom": {
+  "query": {
+   "period": "7d",
+   "start": "2026-11-01",
+   "end": "2026-11-22"
+  },
+  "snapshot": {
+   "source": "files",
+   "period": {
+    "id": "custom",
+    "start": "2026-11-01",
+    "end": "2026-11-22"
+   },
+   "basis": {
+    "price": "model_catalog",
+    "time": "run_finished",
+    "cache_write": "counted_as_input"
+   },
+   "totals": {
+    "metered": {
+     "calls": 5,
+     "priced_calls": 2,
+     "unknown_calls": 3,
+     "unknown_reasons": {
+      "no_price": 1,
+      "no_time": 1,
+      "no_tokens": 1
+     },
+     "cost_usd": 0.6145,
+     "tokens": {
+      "input": 301109,
+      "cached_input": 0,
+      "output": 2109,
+      "calls": 4
+     },
+     "estimated": {
+      "calls": 0,
+      "tokens": 0
+     }
+    },
+    "unmetered": {
+     "calls": 5,
+     "kinds": {
+      "local": 2,
+      "other": 1,
+      "subscription": 2
+     },
+     "measured_tokens": 5424,
+     "estimated_tokens": 0,
+     "token_unknown_calls": 0
+    }
+   },
+   "agents": [
+    {
+     "id": "gamma",
+     "name": "gamma",
+     "platform": false,
+     "metered": {
+      "calls": 2,
+      "priced_calls": 2,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": 0.6145,
+      "tokens": {
+       "input": 301000,
+       "cached_input": 0,
+       "output": 2000,
+       "calls": 2
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "gemini-api",
+       "submodel": "gemini-4-argon",
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 2.0,
+        "cached_input_per_mtok": 0.1,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.61,
+       "tokens": {
+        "input": 300000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      },
+      {
+       "model": "gemini-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.75,
+        "cached_input_per_mtok": 0.075,
+        "output_per_mtok": 3.75,
+        "peak_multiplier": null
+       },
+       "calls": 1,
+       "priced_calls": 1,
+       "unknown_calls": 0,
+       "unknown_reasons": {},
+       "cost_usd": 0.0045,
+       "tokens": {
+        "input": 1000,
+        "cached_input": 0,
+        "output": 1000,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "alpha",
+     "name": "Alpha",
+     "platform": false,
+     "metered": {
+      "calls": 1,
+      "priced_calls": 0,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_tokens": 1
+      },
+      "cost_usd": null,
+      "tokens": {
+       "input": 0,
+       "cached_input": 0,
+       "output": 0,
+       "calls": 0
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "parity-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 1.25,
+        "cached_input_per_mtok": 0.125,
+        "output_per_mtok": 10.0,
+        "peak_multiplier": 1.5
+       },
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_tokens": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 0,
+        "cached_input": 0,
+        "output": 0,
+        "calls": 0
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 0,
+      "kinds": {},
+      "measured_tokens": 0,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "beta",
+     "name": "Beta",
+     "platform": false,
+     "metered": {
+      "calls": 1,
+      "priced_calls": 0,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_time": 1
+      },
+      "cost_usd": null,
+      "tokens": {
+       "input": 100,
+       "cached_input": 0,
+       "output": 100,
+       "calls": 1
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "deepseek-api",
+       "submodel": null,
+       "registered": true,
+       "rates": {
+        "input_per_mtok": 0.15,
+        "cached_input_per_mtok": 0.003,
+        "output_per_mtok": 0.6,
+        "peak_multiplier": 2.0
+       },
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_time": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 100,
+        "cached_input": 0,
+        "output": 100,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 2,
+      "kinds": {
+       "subscription": 2
+      },
+      "measured_tokens": 5312,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": null,
+     "name": "Unattributed",
+     "platform": false,
+     "metered": {
+      "calls": 1,
+      "priced_calls": 0,
+      "unknown_calls": 1,
+      "unknown_reasons": {
+       "no_price": 1
+      },
+      "cost_usd": null,
+      "tokens": {
+       "input": 9,
+       "cached_input": 0,
+       "output": 9,
+       "calls": 1
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [
+      {
+       "model": "unknown-model-xyz",
+       "submodel": null,
+       "registered": false,
+       "rates": null,
+       "calls": 1,
+       "priced_calls": 0,
+       "unknown_calls": 1,
+       "unknown_reasons": {
+        "no_price": 1
+       },
+       "cost_usd": null,
+       "tokens": {
+        "input": 9,
+        "cached_input": 0,
+        "output": 9,
+        "calls": 1
+       },
+       "estimated": {
+        "calls": 0,
+        "tokens": 0
+       }
+      }
+     ],
+     "unmetered": {
+      "calls": 1,
+      "kinds": {
+       "other": 1
+      },
+      "measured_tokens": 2,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    },
+    {
+     "id": "delta",
+     "name": "Delta",
+     "platform": false,
+     "metered": {
+      "calls": 0,
+      "priced_calls": 0,
+      "unknown_calls": 0,
+      "unknown_reasons": {},
+      "cost_usd": null,
+      "tokens": {
+       "input": 0,
+       "cached_input": 0,
+       "output": 0,
+       "calls": 0
+      },
+      "estimated": {
+       "calls": 0,
+       "tokens": 0
+      }
+     },
+     "models": [],
+     "unmetered": {
+      "calls": 2,
+      "kinds": {
+       "local": 2
+      },
+      "measured_tokens": 110,
+      "estimated_tokens": 0,
+      "token_unknown_calls": 0
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "about": "What the public engine tree (and every release build made from it) leaves out of this fork, what it must keep byte for byte, and how its manifests are produced. scripts/nabla/public-tree.ts reads this file: `produce` writes the tree, `check` fails when a left-out item is still reachable or a kept file is missing or altered. The owner's decision behind each item is Nabla's D666 (2026-11-19).",
+  "items": [
+    {
+      "id": "heic-to",
+      "title": "heic-to (libheif and libde265 compiled to JavaScript)",
+      "why": "LGPL-3.0-or-later; conveying it needs the Combined Works terms (section 4) and a source offer, and an HEVC decoder.",
+      "paths": ["apps/web/src/nabla/heicDecoder.present.ts"],
+      "packages": ["heic-to"],
+      "dependencies": [
+        {
+          "manifest": "apps/web/package.json",
+          "field": "dependencies",
+          "name": "heic-to"
+        }
+      ],
+      "rewrites": [
+        {
+          "path": "apps/web/src/nabla/heicDecoder.ts",
+          "from": "export * from \"./heicDecoder.present\";\n",
+          "to": "export * from \"./heicDecoder.absent\";\n"
+        }
+      ],
+      "adds": [],
+      "build": {
+        "fileNames": ["heic-to-*.js"],
+        "contents": ["libheif", "libde265"],
+        "files": []
+      }
+    },
+    {
+      "id": "apple-device-models",
+      "title": "The five device models converted from Apple's AR files, and their sources.json",
+      "why": "sources.json itself says \"No open-source or redistribution license has been established.\"",
+      "paths": ["apps/web/src/components/device/models/"],
+      "packages": [],
+      "dependencies": [],
+      "rewrites": [],
+      "adds": [],
+      "build": {
+        "fileNames": ["*.glb"],
+        "contents": [],
+        "files": [
+          {
+            "path": "apps/web/src/components/device/models/iphone-duo.glb",
+            "size": 3097724,
+            "sha256": "a5bc9383d7d3ca33f740b6bc2f777cb7b3d88efc6332d4fc21ddf0d6010f0c1c"
+          },
+          {
+            "path": "apps/web/src/components/device/models/iphone-18-pro.glb",
+            "size": 2422548,
+            "sha256": "0e06364b768a9c2b779cc4dc1b0836ec6b8011de390d72e87d756ec9c0a99f9b"
+          },
+          {
+            "path": "apps/web/src/components/device/models/iphone-18-pro-max.glb",
+            "size": 2399028,
+            "sha256": "6a38c29b92d47e79cdc99bd193d4ee15e7a52961d0335c4321940ebfe774780d"
+          },
+          {
+            "path": "apps/web/src/components/device/models/ipad-pro-13-m5.glb",
+            "size": 1815876,
+            "sha256": "d50acb02311bdb5b29acdfe20bb07aff733cf2f806b86ac13a161d54a532b9ce"
+          },
+          {
+            "path": "apps/web/src/components/device/models/ipad-pro-13-m5-magic-keyboard.glb",
+            "size": 2341888,
+            "sha256": "0c6b6babf2fb2666509fca283241cee786a5529464f82a0bc39ddacd45a849a0"
+          },
+          {
+            "path": "apps/web/src/components/device/models/sources.json",
+            "size": 2942,
+            "sha256": "fdff2e937875a9fc81d5c53011ffd764c699ea5d0309c4ccab714357aa4ae425"
+          }
+        ],
+        "filesWhy": "The bytes of the left-out files, so the public tree, which no longer has them, can still prove no file and no build output carries them under another name."
+      }
+    }
+  ],
+  "kept": [
+    {
+      "id": "pdfjs-liberation-fonts",
+      "title": "Liberation Sans 1.07.4 as pdfjs-dist 6.4.299 ships it in standard_fonts (four .ttf files) and its LICENSE_LIBERATION",
+      "why": "The owner's decision (Nabla D666, 2026-11-19): these ship unmodified, as an exception to the repository's no-copyleft rule (D511). They are GPLv2 with Red Hat's font exception, not OFL. Their licence text ships next to them, and the corresponding source, fonts-liberation_1.07.4.orig.tar.gz, is attached to every release (scripts/nabla/liberation-source.ts).",
+      "files": [
+        {
+          "path": "apps/web/node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf",
+          "size": 139512,
+          "sha256": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f"
+        },
+        {
+          "path": "apps/web/node_modules/pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf",
+          "size": 137052,
+          "sha256": "361c61b82d575c5c35fd9157fda8b0194bcfcd0d88ea8521a4fb5dd53d33dddc"
+        },
+        {
+          "path": "apps/web/node_modules/pdfjs-dist/standard_fonts/LiberationSans-Italic.ttf",
+          "size": 162036,
+          "sha256": "832b4406dbef23628800d3aaad21048534ac84d7e3ad955be83b8172ed8ef512"
+        },
+        {
+          "path": "apps/web/node_modules/pdfjs-dist/standard_fonts/LiberationSans-BoldItalic.ttf",
+          "size": 135124,
+          "sha256": "a224075ac17495ad0a3af3bc0a419ac0704a8b3fd1095456201fb9b095fc281d"
+        },
+        {
+          "path": "apps/web/node_modules/pdfjs-dist/standard_fonts/LICENSE_LIBERATION",
+          "size": 22154,
+          "sha256": "d2c4d5b3e115a519cb58eb691aa64538397e2611f9ebe801392cf9667997e7dc"
+        }
+      ],
+      "filesWhy": "The bytes pdfjs-dist ships. check fails when an install of the tree, apps/web/dist (--built) or a baked layer (--layer) lacks a file with each of these bytes, so nobody subsets, alters or drops them without the recipe changing. A pdfjs-dist bump must update this list, or drop the item when pdf.js stops shipping these fonts.",
+      "source": {
+        "file": "fonts-liberation_1.07.4.orig.tar.gz",
+        "size": 2937949,
+        "sha1": "4201f3b77fd61608088f96aab9f2dd28388c8e55",
+        "urls": [
+          "https://deb.debian.org/debian/pool/main/f/fonts-liberation/fonts-liberation_1.07.4.orig.tar.gz",
+          "https://snapshot.debian.org/file/4201f3b77fd61608088f96aab9f2dd28388c8e55"
+        ],
+        "why": "The corresponding source of the four fonts (GPLv2 section 3): the upstream 1.07.4 tarball as Debian keeps it, with the FontForge sources src/LiberationSans-*.sfd, scripts/sfd2ttf.pe, License.txt and COPYING. It is attached to every release; scripts/nabla/liberation-source.ts fetches it from Debian's pool or its snapshot archive and checks its size and SHA-1. Nothing here commits it."
+      },
+      "fontNames": ["Liberation*.ttf", "Liberation*.otf", "Liberation*.woff", "Liberation*.woff2"],
+      "oflBytes": [
+        "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb",
+        "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130",
+        "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1",
+        "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1",
+        "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173",
+        "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee",
+        "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0",
+        "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8",
+        "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce",
+        "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7",
+        "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e",
+        "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74"
+      ],
+      "fontNamesWhy": "Any file with such a name in the tree, a build or a layer must be one of the files above or one of the twelve Liberation Sans, Serif and Mono 2.1.5 faces of @betteroffice/fonts 0.4.0 (SIL OFL 1.1) that the office viewers use, listed in oflBytes in this order: Mono Bold, BoldItalic, Italic, Regular; Sans the same; Serif the same. So a modified Liberation file cannot pass by name. A @betteroffice/fonts bump must update oflBytes."
+    }
+  ],
+  "upstreamOnly": {
+    "why": "Planned in the release packet (engine-options.md section 2) and not part of the owner's list: upstream's read-only reference clones, which the build never reads and whose long paths do not fit this PC.",
+    "paths": [".repos/"],
+    "rewrites": [],
+    "rewritesWhy": "Upstream workflows, hero image and scripts/notify-discord-release.test.ts were removed by the rebrand codemod, so only .repos/ remains upstream-only."
+  },
+  "preconditions": [
+    {
+      "id": "provider-login-reads-gate",
+      "why": "The owner shipped @anthropic-ai/claude-agent-sdk on the condition that the usage probes reading a provider CLI's stored login are off under Nabla (D666 item 1; fork branch nabla/plat-e4, NABLA_PROVIDER_LOGIN_READS). A public tree made from a commit without that gate is refused.",
+      "files": [
+        {
+          "path": "packages/shared/src/nablaProviderEnvironment.ts",
+          "contains": "export const providerLoginReadsAllowed"
+        },
+        {
+          "path": "apps/server/src/provider/claudeResetCredits.ts",
+          "contains": "providerLoginReadsAllowed()"
+        },
+        {
+          "path": "apps/server/src/provider/antigravityUsageLimits.ts",
+          "contains": "providerLoginReadsAllowed()"
+        },
+        {
+          "path": "packages/provider-opencode/src/server/usageLimits.ts",
+          "contains": "providerLoginReadsAllowed()"
+        }
+      ]
+    },
+    {
+      "id": "telemetry-identity-login-reads",
+      "why": "Telemetry Identify.ts reads ~/.codex/auth.json and ~/.claude.json at every server start (release packet V4). It must guard both reads with if (!providerLoginReadsAllowed()) before either login file path, and telemetryLoginReads.test.ts must remain present to verify that off skips both files; otherwise a public tree is refused.",
+      "files": [
+        {
+          "path": "apps/server/src/telemetry/Identify.ts",
+          "contains": "if (!providerLoginReadsAllowed())",
+          "before": [".codex", ".claude.json"]
+        },
+        {
+          "path": "apps/server/src/nabla/telemetryLoginReads.test.ts",
+          "contains": "getTelemetryIdentityForHome"
+        }
+      ],
+      "runtimeTests": ["apps/server/src/nabla/telemetryLoginReads.test.ts"]
+    }
+  ]
+}

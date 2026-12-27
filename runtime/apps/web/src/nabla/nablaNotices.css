@@ -1,0 +1,300 @@
+/*
+ * One notice (Nabla D723): inside Nabla the kit's alerts look like the shell's `Notice`. The first
+ * row is 24px and holds a 16px icon, a 13px title and small buttons; details are 12px and muted. The
+ * surface is neutral, and only the icon has a color (an error's title is red too).
+ */
+
+/* Attention is an outline circle, and an error (an icon in red text) a solid disc. Upstream's
+   triangle is redrawn through a mask, so every place that uses it follows without an edit. */
+:root[data-nabla-look] {
+  --nabla-notice-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 8v4M12 16h.01'/%3E%3C/svg%3E");
+}
+:root[data-nabla-look]
+  :is(
+    .text-destructive,
+    .text-destructive-foreground,
+    .text-error,
+    [data-nabla-error-state],
+    [data-slot="alert"][data-variant="error"],
+    [data-slot="composer-banner"][data-variant="error"],
+    [data-type="error"] [data-slot="toast-icon"]
+  ) {
+  --nabla-notice-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM11 7.5a1 1 0 0 1 2 0V13a1 1 0 0 1-2 0zM12 17.6a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4z'/%3E%3C/svg%3E");
+}
+:root[data-nabla-look] :is(.lucide-triangle-alert, .lucide-circle-alert) {
+  background: currentColor;
+  mask: var(--nabla-notice-glyph) center / contain no-repeat;
+
+  & > * {
+    display: none;
+  }
+}
+
+/* Alerts. The sidebar's compact variant keeps its own neutral surface. */
+:root[data-nabla-look] [data-slot="alert"]:not([data-variant="sidebar"]) {
+  --alert-glass-tint: transparent;
+  --background: var(--card);
+  padding: 0.375rem 0.5rem 0.375rem 0.75rem;
+  background: var(--card);
+  border-color: var(--input);
+  border-radius: 0.625rem;
+  color: var(--foreground);
+
+  & > div {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    min-height: 0;
+    padding: 0;
+  }
+  & > div > .shrink-0 {
+    align-self: flex-start;
+    height: 1.5rem;
+  }
+  & > div > .shrink-0 > svg {
+    width: 1rem;
+    height: 1rem;
+    color: var(--nabla-notice-icon, var(--muted-foreground));
+  }
+  & > div > .flex-1 {
+    flex-basis: min(12rem, 100% - 3.5rem);
+    gap: 0;
+    padding-block: 0.125rem;
+    overflow-wrap: anywhere;
+  }
+  & > div > .flex-1 + .shrink-0 {
+    margin-inline-start: auto;
+  }
+  & [data-slot="alert-action"] {
+    align-items: center;
+  }
+  & [data-slot="alert-description"] {
+    color: inherit;
+  }
+  & [data-slot="alert-title"] + [data-slot="alert-description"] {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+
+  &[data-variant="success"] {
+    --nabla-notice-icon: var(--success);
+  }
+  &[data-variant="warning"] {
+    --nabla-notice-icon: var(--warning);
+  }
+  &[data-variant="error"] {
+    --nabla-notice-icon: var(--destructive);
+  }
+  &[data-variant="error"]
+    :is([data-slot="alert-title"], [data-slot="alert-description"]:first-child) {
+    color: var(--destructive);
+  }
+}
+
+/* A banner over the timeline is as wide as its text. A short one still keeps its buttons in the first
+   row. */
+:root[data-nabla-look] .chat-banner-lane > .w-fit {
+  min-width: min(27rem, 100% - 2rem);
+}
+/* That banner lies on the timeline. A provider's stays until the person signs in, so the first message
+   starts below it. */
+:root[data-nabla-look]
+  [data-chat-canvas]:has(.chat-banner-lane [data-nabla-provider-banner])
+  [data-timeline-head] {
+  height: 6.5rem;
+}
+
+/* Toasts stand bottom right, above Chat's send button and the shell's own toast. As in the shell's
+   toast, only errors and attention have an icon, so progress has no spinner either. */
+:root[data-nabla-look] [data-slot="toast-viewport"] {
+  --toast-inset: 1.25rem;
+  bottom: 8rem;
+}
+:root[data-nabla-look] :is([data-slot="toast-viewport"] > *, [data-slot="toast-popup"]) {
+  background: var(--popover);
+  border: 0;
+  border-radius: 0.625rem;
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+
+  /* A toast is its X and then its content. */
+  & > :not(:last-child) {
+    top: 0.5rem;
+    right: 0.5rem;
+  }
+  & > :not(:first-child) {
+    align-items: flex-start;
+    gap: 0.25rem 0.5rem;
+    padding: 0.5rem 2.5rem 0.5rem 0.75rem;
+  }
+  & > :not(:first-child) > :first-child {
+    gap: 0;
+    padding: 0.125rem 0;
+  }
+  & > :not(:first-child) > :not(:first-child) {
+    min-height: 1.5rem;
+  }
+  /* Stacked actions stand in the first row while the text leaves them room. */
+  & > .flex-col {
+    flex-flow: row wrap;
+  }
+  & > .flex-col > :first-child {
+    flex: 1 1 auto;
+  }
+  & > .flex-col > :last-child {
+    width: auto;
+    margin-left: auto;
+  }
+  & [data-slot="toast-description"] {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+  & [data-slot="toast-icon"] {
+    display: none;
+  }
+
+  &:is([data-type="warning"], [data-type="error"]) {
+    & > :not(:first-child) {
+      padding-left: 2.25rem;
+    }
+    & [data-slot="toast-icon"] {
+      position: absolute;
+      top: 0.625rem;
+      left: 0.75rem;
+      display: block;
+    }
+  }
+  &[data-type="error"] [data-slot="toast-title"] {
+    color: var(--destructive);
+  }
+}
+:root[data-nabla-look] [data-slot="toast-close"] {
+  --tw-shadow: 0 0 #0000;
+  background: none;
+  border-color: transparent;
+  border-radius: var(--control-radius);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+
+  &:hover {
+    background: var(--accent);
+  }
+  & > svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    stroke-width: 1.75;
+  }
+}
+
+/* Banners attached to the composer keep its surface and outline, whatever their variant. */
+:root[data-nabla-look] [data-composer-banner-surface] {
+  --chat-composer-attached-tint: transparent;
+  --chat-composer-attached-outline: var(--chat-composer-outline, var(--input));
+}
+:root[data-nabla-look] [data-composer-banner-stack] > [data-slot="composer-banner"] {
+  padding-inline: 0.5rem;
+
+  &[data-composer-banner-surface="detached"]::before {
+    border-radius: 0.625rem;
+  }
+  & [data-slot="composer-banner-icon"] > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  & [data-slot="composer-banner-content"] > :first-child {
+    font-size: var(--text-sm);
+  }
+  & [data-slot="composer-banner-actions"] [data-slot="button"]:not([aria-label]) {
+    border-color: transparent;
+    border-radius: var(--control-radius);
+  }
+  &[data-variant="warning"] [data-slot="composer-banner-icon"] {
+    color: var(--warning);
+  }
+  &[data-variant="error"]
+    :is([data-slot="composer-banner-icon"], [data-slot="composer-banner-content"] > :first-child) {
+    color: var(--destructive);
+  }
+}
+
+/* The kit's warning button reads like a secondary button, in the body ink (D733). Its rest, pointer
+   and press faces come from the D742 button rules in nablaLook.css, which also give a notice's main
+   action and a toast's action the head ink at 600, like any primary. */
+:root[data-nabla-look]
+  :is(
+    [data-slot="button"],
+    [data-slot$="-trigger"],
+    [data-slot$="-close"],
+    [data-slot$="-action"]
+  ).bg-warning-surface {
+  color: var(--foreground);
+}
+
+/* `NablaErrorState` in running text has no surface of its own, and a short title keeps its button
+   in the first row. */
+:root[data-nabla-look] [data-slot="alert"][data-nabla-error-state="plain"] {
+  padding: 0;
+  background: none;
+  border: 0;
+
+  & > div > .flex-1 {
+    max-width: max-content;
+  }
+}
+
+/* Notices that upstream draws on their own tint stand on a neutral surface. An error's text is red. */
+:root[data-nabla-look]
+  :is(
+    .bg-destructive\/5,
+    .bg-destructive\/6,
+    :is(p, [role="alert"]).bg-destructive\/10,
+    :is(pre, span).bg-error-surface,
+    .border-destructive\/40,
+    div.bg-warning\/8,
+    :is(div, p).bg-warning-surface:not(.rounded-full)
+  ) {
+  --tw-ring-color: var(--input);
+  background: var(--card);
+  border-color: var(--input);
+}
+
+/* No brown or amber (Nabla D723). Upstream's hard-coded amber becomes the attention color; the amber
+   a person picks for a project has other classes and stays. */
+:root[data-nabla-look]
+  :is(
+    .text-amber-500,
+    .dark\:text-amber-300\/90,
+    .dark\:text-amber-400\/80,
+    .dark\:text-amber-400\/90,
+    .dark\:text-amber-500
+  ) {
+  color: var(--warning);
+}
+:root[data-nabla-look] .border-amber-500\/70 {
+  border-color: var(--warning);
+}
+:root[data-nabla-look] .dark\:bg-amber-300\/90 {
+  background: var(--warning);
+}
+
+/* Warm context chips take another chip's color, already readable on every surface. Upstream sets
+   these colors inline. */
+:root[data-nabla-look] {
+  --context-chip-element: var(--context-chip-citation) !important;
+  --context-chip-preview-annotation: var(--context-chip-citation) !important;
+  --context-chip-video: var(--context-chip-image) !important;
+  --context-chip-doc-slides: var(--context-chip-doc-pdf) !important;
+  --context-chip-model: var(--context-chip-thread) !important;
+}
+:root[data-nabla-look] [data-slot="context-chip"][style*="--context-chip-accent"] {
+  --context-chip-accent: currentColor !important;
+}
+
+/* Find matches in code and PDFs. A PDF page is white in both themes. */
+:root[data-nabla-look] diffs-container {
+  --diffs-bg-search-match-override: color-mix(in lab, var(--diffs-modified-base) 20%, transparent);
+}
+:root[data-nabla-look] .pdf-find-match {
+  background: rgb(0 100 209 / 0.4);
+}

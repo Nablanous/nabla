@@ -1,0 +1,1044 @@
+{
+ "schema": 1,
+ "apps": [
+  {
+   "id": "airtable",
+   "url": "https://mcp.airtable.com/mcp",
+   "resource": "https://mcp.airtable.com",
+   "scopes": [
+    "data.records:read",
+    "schema.bases:read",
+    "data.recordComments:read",
+    "workspacesAndBases:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "data.records:read",
+      "schema.bases:read",
+      "data.recordComments:read",
+      "workspacesAndBases:read"
+     ],
+     "page": "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+     "quote": "For a read-only connection, so your AI tool can view data but can't create, update, or delete records, include only these scopes: data.records:read schema.bases:read data.recordComments:read workspacesAndBases:read"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "amplitude",
+   "url": "https://mcp.amplitude.com/mcp",
+   "scopes": [
+    "all:read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "all:read"
+     ],
+     "page": "https://amplitude.com/docs/amplitude-ai/amplitude-mcp/service-accounts.md",
+     "quote": "| `ALL_READ` | `all:read` | Read and query tools, subject to the account's project permissions. |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "atlassian",
+   "url": "https://mcp.atlassian.com/v2/mcp",
+   "scopes": [
+    "read:jira:agent-interface",
+    "search:jira:agent-interface",
+    "read:confluence:agent-interface",
+    "search:confluence:agent-interface",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read:jira:agent-interface"
+     ],
+     "page": "https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/",
+     "quote": "read_jira Available using: OAuth 2.1 and API token authentication Required scope: read:jira:agent-interface Tool Description getJiraIssue (Primary) Get a Jira work item by ID or key."
+    },
+    {
+     "scopes": [
+      "search:jira:agent-interface"
+     ],
+     "page": "https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/",
+     "quote": "search_jira Available using: OAuth 2.1 and API token authentication Required scope: search:jira:agent-interface Tool Description searchJiraIssuesUsingJql (Primary) Search Jira work items using JQL."
+    },
+    {
+     "scopes": [
+      "read:confluence:agent-interface"
+     ],
+     "page": "https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/",
+     "quote": "read_confluence Available using: OAuth 2.1 and API token authentication Required scope: read:confluence:agent-interface Tool Description getConfluenceContent (Primary) Read any Confluence content such as page, blog, live doc, comment, whiteboard, embed, database, or folder."
+    },
+    {
+     "scopes": [
+      "search:confluence:agent-interface"
+     ],
+     "page": "https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/",
+     "quote": "search_confluence Available using: OAuth 2.1 and API token authentication Required scope: search:confluence:agent-interface Tool Description searchConfluence (Primary) Search Confluence content with CQL."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "brex",
+   "url": "https://api.brex.com/mcp",
+   "resource": "https://api.brex.com",
+   "scopes": [
+    "users.readonly",
+    "departments.readonly",
+    "locations.readonly",
+    "titles.readonly",
+    "legal_entities.readonly",
+    "cards.readonly",
+    "companies.readonly",
+    "accounts.cash.readonly",
+    "vendors.readonly",
+    "accounting.integration.read",
+    "accounting.record.read",
+    "fields.read",
+    "field_values.read",
+    "billing_groups.readonly",
+    "audit_logs.readonly",
+    "tasks.readonly",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "users.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `users.readonly` | View user data |"
+    },
+    {
+     "scopes": [
+      "departments.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `departments.readonly` | View department data |"
+    },
+    {
+     "scopes": [
+      "locations.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `locations.readonly` | View location data |"
+    },
+    {
+     "scopes": [
+      "titles.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `titles.readonly` | View title data |"
+    },
+    {
+     "scopes": [
+      "legal_entities.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `legal_entities.readonly` | View legal entity data |"
+    },
+    {
+     "scopes": [
+      "cards.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `cards.readonly` | View card data |"
+    },
+    {
+     "scopes": [
+      "companies.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `companies.readonly` | View company data |"
+    },
+    {
+     "scopes": [
+      "accounts.cash.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `accounts.cash.readonly` | View cash accounts |"
+    },
+    {
+     "scopes": [
+      "vendors.readonly"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `vendors.readonly` | View vendor data |"
+    },
+    {
+     "scopes": [
+      "accounting.integration.read"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `accounting.integration.read` | View accounting integration |"
+    },
+    {
+     "scopes": [
+      "accounting.record.read"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `accounting.record.read` | View accounting records |"
+    },
+    {
+     "scopes": [
+      "fields.read"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `fields.read` | View custom field definitions |"
+    },
+    {
+     "scopes": [
+      "field_values.read"
+     ],
+     "page": "https://developer.brex.com/guides/roles_permissions_scopes.md",
+     "quote": "| `field_values.read` | View custom field values |"
+    },
+    {
+     "scopes": [
+      "billing_groups.readonly"
+     ],
+     "page": "https://developer.brex.com/docs/mcp.md",
+     "quote": "| `list_billing_groups` | `billing_groups.readonly` | List the company's billing groups, including billed legal entity, product type, and billing currency. |"
+    },
+    {
+     "scopes": [
+      "audit_logs.readonly"
+     ],
+     "page": "https://developer.brex.com/docs/mcp.md",
+     "quote": "| `get_audit_logs` | `audit_logs.readonly` | List audit log activity for the account or a specific expense, card, user, limit, budget, or trip. |"
+    },
+    {
+     "scopes": [
+      "tasks.readonly"
+     ],
+     "page": "https://developer.brex.com/docs/mcp.md",
+     "quote": "| `list_tasks` | `tasks.readonly` | List tasks waiting on you, ordered by urgency, including your Brex task inbox and pending approvals. |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "buffer",
+   "url": "https://mcp.buffer.com/mcp",
+   "scopes": [
+    "posts:read",
+    "ideas:read",
+    "account:read",
+    "snippets:read",
+    "notes:read",
+    "assets:read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "posts:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `posts:read` | View posts and queue. |"
+    },
+    {
+     "scopes": [
+      "ideas:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `ideas:read` | View ideas. |"
+    },
+    {
+     "scopes": [
+      "account:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `account:read` | View account information. |"
+    },
+    {
+     "scopes": [
+      "snippets:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `snippets:read` | View snippets. |"
+    },
+    {
+     "scopes": [
+      "notes:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `notes:read` | View Notes and find selectable team members. |"
+    },
+    {
+     "scopes": [
+      "assets:read"
+     ],
+     "page": "https://developers.buffer.com/guides/authentication.md",
+     "quote": "| `assets:read` | View uploaded media. |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "buildkite",
+   "url": "https://mcp.buildkite.com/mcp",
+   "read_only_url": "https://mcp.buildkite.com/mcp/readonly",
+   "scopes": [
+    "read"
+   ],
+   "says": [
+    {
+     "scopes": [],
+     "page": "https://buildkite.com/docs/apis/mcp-server/remote/configuring-ai-tools.md",
+     "quote": "The `/readonly` endpoint and the `X-Buildkite-Readonly: true` header both hide write tools. The OAuth read-only endpoint also gives the agent a token that can only read."
+    },
+    {
+     "scopes": [
+      "read"
+     ],
+     "page": "https://buildkite.com/docs/apis/mcp-server.md",
+     "quote": "This remote MCP server version issues a short-lived OAuth access token for your Buildkite user account, along with _read-only_ access permission scopes pre-set by the Buildkite platform."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "canva",
+   "url": "https://mcp.canva.com/mcp",
+   "scopes": [
+    "asset:read",
+    "brandtemplate:content:read",
+    "brandtemplate:meta:read",
+    "comment:read",
+    "design:content:read",
+    "design:meta:read",
+    "folder:read",
+    "profile:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "asset:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`asset:read` View the metadata for the user's assets, such as uploaded images."
+    },
+    {
+     "scopes": [
+      "brandtemplate:content:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`brandtemplate:content:read` Read the content of the brand templates associated with the user's brand."
+    },
+    {
+     "scopes": [
+      "brandtemplate:meta:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`brandtemplate:meta:read` View the metadata of the brand templates associated with the user's brand."
+    },
+    {
+     "scopes": [
+      "comment:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`comment:read` View the comments on the user's designs, and the associated metadata."
+    },
+    {
+     "scopes": [
+      "design:content:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`design:content:read` View the contents of the user's designs."
+    },
+    {
+     "scopes": [
+      "design:meta:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`design:meta:read` View the metadata of the user's designs."
+    },
+    {
+     "scopes": [
+      "folder:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`folder:read` View the metadata and contents of the user's folders, including their **Projects** folder."
+    },
+    {
+     "scopes": [
+      "profile:read"
+     ],
+     "page": "https://www.canva.dev/docs/apps/rest-apis/scopes.md",
+     "quote": "`profile:read` Read a user's profile and account information."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "clerk",
+   "url": "https://mcp.clerk.com/mcp",
+   "scopes": [
+    "user:org:read",
+    "applications:read",
+    "application_logs:read",
+    "users:read",
+    "organizations:read",
+    "application_domains:read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "user:org:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "Identify the workspaces you selected"
+    },
+    {
+     "scopes": [
+      "applications:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "Read the applications in your selected workspaces, including their native apps, redirect URLs, agent feedback, and MCP server metrics"
+    },
+    {
+     "scopes": [
+      "application_logs:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "Read the individual events your MCP server reported"
+    },
+    {
+     "scopes": [
+      "users:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "List and get the users of an instance"
+    },
+    {
+     "scopes": [
+      "organizations:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "List Organizations, and list memberships when `users:read` is also granted"
+    },
+    {
+     "scopes": [
+      "application_domains:read"
+     ],
+     "page": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server.md",
+     "quote": "Read domains, the DNS records they need, and their verification status"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "close",
+   "url": "https://mcp.close.com/mcp",
+   "scopes": [
+    "mcp.read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "mcp.read"
+     ],
+     "page": "https://help.close.com/integrations/close-mcp-server.md",
+     "quote": "`mcp.read` is read-only, `mcp.write_safe` can read and write data, and `mcp.write_destructive` can read, write, and delete data in the Close organization."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "coderabbit",
+   "url": "https://mcp.coderabbit.ai/",
+   "scopes": [
+    "connection",
+    "account:read",
+    "usage:read",
+    "repositories:read",
+    "pull_requests:read",
+    "code:read",
+    "triage:read",
+    "security:read",
+    "knowledge:read",
+    "reports:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "connection"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Check which account and organization the connection uses."
+    },
+    {
+     "scopes": [
+      "account:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read your profile, the selected organization, and, where available, your organization memberships."
+    },
+    {
+     "scopes": [
+      "usage:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read usage and the credit balances your role can see."
+    },
+    {
+     "scopes": [
+      "repositories:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "List and read the repositories you can access."
+    },
+    {
+     "scopes": [
+      "pull_requests:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read pull requests, discussions, and review state; with the write scope, request reviews."
+    },
+    {
+     "scopes": [
+      "code:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read coding tasks; with the write scope, create tasks and make code changes through them."
+    },
+    {
+     "scopes": [
+      "triage:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read Triage changes and PR Automations; with the write scope"
+    },
+    {
+     "scopes": [
+      "security:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read security findings; with the write scope, update findings and start scans using existing credits."
+    },
+    {
+     "scopes": [
+      "knowledge:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read Learnings, connected knowledge repositories, and architecture documents; with the write scope"
+    },
+    {
+     "scopes": [
+      "reports:read"
+     ],
+     "page": "https://docs.coderabbit.ai/api/mcp/index.md",
+     "quote": "Read reports; with the write scope, generate and manage them."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "customer-io",
+   "url": "https://mcp.customer.io/mcp",
+   "scopes": [
+    "read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read"
+     ],
+     "page": "https://docs.customer.io/ai/mcp/get-started.md",
+     "quote": "Read automations, segments, people, content, and delivery metrics etc—excluding sensitive personal data."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "deel",
+   "url": "https://api.letsdeel.com/mcp",
+   "scopes": [
+    "contracts:read",
+    "people:read",
+    "timesheets:read",
+    "invoice-adjustments:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "contracts:read"
+     ],
+     "page": "https://developer.deel.com/mcp/authorization.md",
+     "quote": "| `contracts:read`            | Read contract data                    |"
+    },
+    {
+     "scopes": [
+      "people:read"
+     ],
+     "page": "https://developer.deel.com/mcp/authorization.md",
+     "quote": "| `people:read`               | Read people and HRIS data             |"
+    },
+    {
+     "scopes": [
+      "timesheets:read"
+     ],
+     "page": "https://developer.deel.com/mcp/authorization.md",
+     "quote": "| `timesheets:read`           | Read timesheet data                   |"
+    },
+    {
+     "scopes": [
+      "invoice-adjustments:read"
+     ],
+     "page": "https://developer.deel.com/mcp/authorization.md",
+     "quote": "| `invoice-adjustments:read`  | Read invoice adjustments              |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "fly-io",
+   "url": "https://mcp.fly.io",
+   "scopes": [
+    "fly:read",
+    "fly:certificates:read",
+    "fly:deployments:read",
+    "fly:machines:read",
+    "fly:network:read",
+    "fly:volumes:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "fly:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "List recent release versions, status, image references and timestamps. Defaults to 20 releases, up to 100. Requires explicit fly:read authorization."
+    },
+    {
+     "scopes": [
+      "fly:certificates:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "List TLS certificates configured for the named app, including hostnames and certificate status. Requires explicit fly:certificates:read authorization."
+    },
+    {
+     "scopes": [
+      "fly:deployments:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "Read the status, steps and failure summary of a GitHub launcher deployment. Requires explicit fly:deployments:read authorization."
+    },
+    {
+     "scopes": [
+      "fly:machines:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "List lifecycle events for the named Machine, including state transitions and their timestamps, to investigate starts, stops and failures. Requires explicit fly:machines:read authorization."
+    },
+    {
+     "scopes": [
+      "fly:network:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "List the named app's assigned IP addresses and their types for inspecting public and private networking. Requires explicit fly:network:read authorization."
+    },
+    {
+     "scopes": [
+      "fly:volumes:read"
+     ],
+     "page": "https://mcp.fly.io/guide.md",
+     "quote": "List snapshots for the named volume, including snapshot IDs, creation times and status. Use this after create_volume_snapshot to check asynchronous snapshot creation. Requires explicit fly:volumes:read authorization."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "honeycomb",
+   "url": "https://mcp.honeycomb.io/mcp",
+   "scopes": [
+    "mcp:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "mcp:read"
+     ],
+     "page": "https://docs.honeycomb.io/configure/teams/manage-api-keys",
+     "quote": "Grants read access through Honeycomb MCP to Boards, Environments, SLOs, Triggers, service maps, Recipients, queries, Markers, Canvas investigations, anomaly detection signals, and Findings."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "jotform",
+   "url": "https://mcp.jotform.com/",
+   "scopes": [
+    "readOnly"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "readOnly"
+     ],
+     "page": "https://www.jotform.com/developers/mcp/?tab=mcp",
+     "quote": "Request readOnly for lookups or full for edits."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "launchdarkly",
+   "url": "https://mcp.launchdarkly.com/mcp",
+   "read_only_url": "https://mcp.launchdarkly.com/mcp?writes=none",
+   "scopes": [
+    "reader",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [],
+     "page": "https://launchdarkly.com/docs/home/getting-started/mcp-hosted",
+     "quote": "The writes parameter sets the level of write access the tools provide: none : Only tools that read data."
+    },
+    {
+     "scopes": [
+      "reader"
+     ],
+     "page": "https://launchdarkly.com/docs/guides/integrations/build-eaas",
+     "quote": "The only two types of scoped permissions are currently reader and writer . An EaaS integration needs the writer scope so it can create and delete environments."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "mercury",
+   "url": "https://mcp.mercury.com/mcp",
+   "scopes": [
+    "read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read"
+     ],
+     "page": "https://docs.mercury.com/docs/connecting-mercury-mcp.md",
+     "quote": "Request the `read` scope for read tools. For write actions, request the specific scopes listed below and obtain the user's consent."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "miro",
+   "url": "https://mcp.miro.com/",
+   "scopes": [
+    "boards:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "boards:read"
+     ],
+     "page": "https://developers.miro.com/reference/scopes",
+     "quote": "boards:read Retrieve information about boards, board members, or items."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "neon",
+   "url": "https://mcp.neon.tech/mcp",
+   "read_only_url": "https://mcp.neon.tech/mcp?readonly=true",
+   "scopes": [
+    "read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read"
+     ],
+     "page": "https://neon.com/docs/ai/neon-mcp-server",
+     "quote": "Append ?readonly=true to restrict the server to read operations:"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "onshape",
+   "url": "https://fs-mcp.labs.onshape.app/mcp",
+   "scopes": [
+    "OAuth2Read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "OAuth2Read"
+     ],
+     "page": "https://cad.onshape.com/help/Content/Plans/developer-myaccount.htm",
+     "quote": "Application can read your documents (OAuth2Read) - Check to allow the application read access to your documents."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "pandadoc",
+   "url": "https://mcp.pandadoc.com/v1/mcp",
+   "scopes": [
+    "read",
+    "documents:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read",
+      "documents:read"
+     ],
+     "page": "https://developers.pandadoc.com/docs/mcp-authentication-and-permissions.md",
+     "quote": "| `read`, `documents:read`  | Viewing the account, documents and templates          |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "shortcut",
+   "url": "https://mcp.shortcut.com/mcp",
+   "scopes": [
+    "read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read"
+     ],
+     "page": "https://www.shortcut.com/help/integrations/mcp-server.md",
+     "quote": "| `read` | Read workspace data, including Stories, Epics, Iterations, Objectives, Teams, Members, Workflows, and Docs. |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "socket",
+   "url": "https://mcp.socket.dev/",
+   "scopes": [
+    "packages:list",
+    "alerts:list",
+    "threat-feed:list"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "packages:list"
+     ],
+     "page": "https://docs.socket.dev/docs/api-keys.md",
+     "quote": "List package metadata."
+    },
+    {
+     "scopes": [
+      "alerts:list"
+     ],
+     "page": "https://docs.socket.dev/docs/api-keys.md",
+     "quote": "List all alerts."
+    },
+    {
+     "scopes": [
+      "threat-feed:list"
+     ],
+     "page": "https://docs.socket.dev/docs/api-keys.md",
+     "quote": "List threat feed items."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "storyblok",
+   "url": "https://mcp.storyblok.com/mcp",
+   "scopes": [
+    "stories:read",
+    "spaces:read",
+    "components:read",
+    "assets:read",
+    "asset_folders:read",
+    "datasources:read",
+    "datasource_entries:read",
+    "tags:read",
+    "releases:read",
+    "workflows:read",
+    "comments:read",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "stories:read"
+     ],
+     "page": "https://www.storyblok.com/docs/concepts/oauth-scoped-grants.md",
+     "quote": "a `stories:read` token can only read stories."
+    },
+    {
+     "scopes": [
+      "stories:read",
+      "spaces:read",
+      "components:read",
+      "assets:read",
+      "asset_folders:read",
+      "datasources:read",
+      "datasource_entries:read",
+      "tags:read",
+      "releases:read",
+      "workflows:read",
+      "comments:read"
+     ],
+     "page": "https://www.storyblok.com/docs/concepts/oauth-scoped-grants.md",
+     "quote": "Actions follow a hierarchy: the `publish` action includes everything that `write` allows, and `write` includes everything that `read` allows."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "tiro",
+   "url": "https://mcp.tiro.ooo/mcp",
+   "scopes": [
+    "note:read",
+    "note_summary:read",
+    "note_document:read",
+    "note_document_template:read",
+    "folder:read",
+    "wiki:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "note:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `note:read` | Read note lists, metadata, and transcripts |"
+    },
+    {
+     "scopes": [
+      "note_summary:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `note_summary:read` | Read note summaries (one-page documents) |"
+    },
+    {
+     "scopes": [
+      "note_document:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `note_document:read` | Read generated documents |"
+    },
+    {
+     "scopes": [
+      "note_document_template:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `note_document_template:read` | List and read document templates |"
+    },
+    {
+     "scopes": [
+      "folder:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `folder:read` | Read folders |"
+    },
+    {
+     "scopes": [
+      "wiki:read"
+     ],
+     "page": "https://docs.tiro.ooo/en/developers/fundamentals/oauth.md",
+     "quote": "| `wiki:read` | Read and search the wiki |"
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "todoist",
+   "url": "https://ai.todoist.net/mcp",
+   "scopes": [
+    "data:read"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "data:read"
+     ],
+     "page": "https://developer.todoist.com/api/v1/authorization.md",
+     "quote": "Grants read-only access to application data, including tasks, projects, labels, and filters."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "trello",
+   "url": "https://mcp.trello.com/v1",
+   "scopes": [
+    "read:me",
+    "read:board:trello",
+    "read:organization:trello",
+    "read:member:trello",
+    "offline_access"
+   ],
+   "says": [
+    {
+     "scopes": [
+      "read:me"
+     ],
+     "page": "https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/",
+     "quote": "Identity API is used to retrieve the public profile of the authenticated user."
+    },
+    {
+     "scopes": [
+      "read:board:trello"
+     ],
+     "page": "https://developer.atlassian.com/cloud/trello/guides/rest-api/oauth-2-client-configuration/",
+     "quote": "read:board:trello Read cards, lists, and comments in boards."
+    },
+    {
+     "scopes": [
+      "read:organization:trello"
+     ],
+     "page": "https://developer.atlassian.com/cloud/trello/guides/rest-api/oauth-2-client-configuration/",
+     "quote": "read:organization:trello Read workspaces."
+    },
+    {
+     "scopes": [
+      "read:member:trello"
+     ],
+     "page": "https://developer.atlassian.com/cloud/trello/guides/rest-api/oauth-2-client-configuration/",
+     "quote": "read:member:trello Read email address, public name, public avatar, and memberships of boards, workspaces, and enterprises."
+    }
+   ],
+   "checked": "2026-12-25"
+  },
+  {
+   "id": "wistia",
+   "url": "https://api.wistia.com/mcp/api",
+   "read_only_url": "https://api.wistia.com/mcp/api?read_only=true",
+   "resource": "https://api.wistia.com",
+   "scopes": [
+    "media:read"
+   ],
+   "says": [
+    {
+     "scopes": [],
+     "page": "https://docs.wistia.com/docs/using-mcp-server",
+     "quote": "Tools that create, change, or delete anything are left out, including uploads and sending feedback."
+    },
+    {
+     "scopes": [
+      "media:read"
+     ],
+     "page": "https://docs.wistia.com/docs/authenticating-with-oauth2",
+     "quote": "All requests for media and folder data are allowed. This also extends to customization and captions data."
+    }
+   ],
+   "checked": "2026-12-25"
+  }
+ ]
+}

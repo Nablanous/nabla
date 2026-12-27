@@ -1,0 +1,655 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ServerCommand as OrchestrationCommand,
+  PullRequestOperationError,
+  type OrchestrationProjectShell,
+  type PullRequestRef,
+  type PullRequestReviewGuideResult,
+  type ThreadPullRequestLink,
+  SourceControlProviderKind,
+} from "@nabla-engine/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import type { Tool } from "effect/ai";
+
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  type PullRequestTestThread,
+  v2PullRequestThread,
+} from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
+import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import { listThreadPullRequests } from "./handlers.ts";
+import * as PullRequestsHandlers from "./handlers.ts";
+import { CHILD_PULL_REQUEST_REPORT_NEXT, PullRequestsToolkit } from "./tools.ts";
+
+const PROJECT_ID = ProjectId.make("project-1");
+const THREAD_ID = ThreadId.make("thread-1");
+
+const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
+
+const invocation = (
+  capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("environment-1"),
+  requestNamespace: "provider-session-1",
+  thread: {
+    threadId: THREAD_ID,
+    providerSessionId: "provider-session-1",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+  capabilities: new Set(capabilities),
+  issuedAt: 1,
+});
+
+function makeProject(
+  repositoryIdentity: OrchestrationProjectShell["repositoryIdentity"] = {
+    canonicalKey: "github.com/example-org/nabla-engine",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@github.com:Example-Org/Nabla-Engine.git",
+    },
+    provider: SourceControlProviderKind.make("github"),
+    displayName: "Example-Org/Nabla-Engine",
+    owner: "Example-Org",
+    name: "Nabla-Engine",
+  },
+): OrchestrationProjectShell {
+  return {
+    id: PROJECT_ID,
+    title: "Project",
+    workspaceRoot: "/workspace/project",
+    defaultModelSelection: null,
+    scripts: [],
+    repositoryIdentity,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-01T00:00:00.000Z",
+  };
+}
+
+function makeThread(pullRequests: ReadonlyArray<ThreadPullRequestLink>): PullRequestTestThread {
+  return {
+    id: THREAD_ID,
+    projectId: PROJECT_ID,
+    title: "Thread",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    pullRequests,
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatedAt: "2026-08-20T00:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    latestUserMessageAt: "2026-08-20T00:00:00.000Z",
+  };
+}
+
+function makeLink(
+  number: number,
+  overrides: Partial<ThreadPullRequestLink> & {
+    readonly headBranch?: string;
+    readonly baseBranch?: string;
+  } = {},
+): ThreadPullRequestLink {
+  const { headBranch, baseBranch, ...rest } = overrides;
+  return {
+    host: "github.com",
+    repository: "example-org/nabla-engine",
+    number,
+    url: `https://github.com/example-org/nabla-engine/pull/${number}`,
+    source: "manual",
+    linkedAt: "2026-08-10T00:00:00.000Z",
+    snapshot:
+      headBranch === undefined
+        ? null
+        : {
+            state: "open",
+            title: `PR ${number}`,
+            headBranch,
+            baseBranch: baseBranch ?? "main",
+            isDraft: false,
+            updatedAt: null,
+            syncedAt: "2026-08-27T00:00:00.000Z",
+          },
+    stack: null,
+    ...rest,
+  };
+}
+
+interface HarnessOptions {
+  readonly thread?: PullRequestTestThread | null;
+  readonly project?: OrchestrationProjectShell | null;
+  readonly reject?: (command: OrchestrationCommand) => string | null;
+  readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
+  readonly generate?: (
+    input: PullRequestRef,
+  ) => Effect.Effect<
+    PullRequestReviewGuideResult & { started: boolean },
+    PullRequestOperationError
+  >;
+}
+
+const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
+
+const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
+  options: HarnessOptions = {},
+) {
+  const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
+  const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
+  const thread = options.thread === undefined ? makeThread([]) : options.thread;
+  const project = options.project === undefined ? makeProject() : options.project;
+  const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
+    Effect.gen(function* () {
+      const rejection = options.reject?.(command) ?? null;
+      if (rejection !== null)
+        return yield* new Orchestrator.OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: rejection,
+        });
+      yield* Ref.update(commands, (recorded) => [...recorded, command]);
+      return { sequence: 1, storedEvents: [] };
+    });
+  const layerDependencies = Layer.mergeAll(
+    Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    Layer.mock(ProjectService.ProjectService)({
+      getShell: () => Effect.succeed(Option.fromNullishOr(project)),
+      listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
+    }),
+    Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({
+      get: () => Effect.succeed(NO_GUIDE),
+      generate: (input) =>
+        Ref.update(guideRequests, (recorded) => [...recorded, input]).pipe(
+          Effect.andThen(
+            options.generate?.(input) ??
+              Effect.succeed({
+                ...NO_GUIDE,
+                run: {
+                  _tag: "Running" as const,
+                  headSha: "head-1",
+                  startedAt: "2026-10-11T00:00:00.000Z",
+                },
+                started: true,
+              }),
+          ),
+        ),
+    }),
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      getThreadShell: (id) =>
+        Effect.succeed(id === thread?.id ? v2PullRequestThread(thread) : null),
+      dispatch,
+    }),
+    Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+    McpToolAccessTestkit.liveThreadsLayer,
+  );
+  const toolkit = yield* PullRequestsToolkit.pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
+        Layer.provide(layerDependencies),
+      ),
+    ),
+  );
+  const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
+    name: Name,
+    params: Parameters<typeof toolkit.handle<Name>>[1],
+    capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["pull-requests"],
+  ) =>
+    toolkit.handle(name, params).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.map(
+        (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
+      ),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provide(layerDependencies),
+    );
+  return { commands, guideRequests, call };
+});
+
+describe("pull request toolkit handlers", () => {
+  it.effect("refuses a credential without the pull-requests capability", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const error = yield* harness
+        .call("list_thread_pull_requests", {}, ["preview"])
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "McpCapabilityUnavailableError",
+        capability: "pull-requests",
+        threadId: THREAD_ID,
+      });
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("points a bare thread uuid at the mcp: thread it belongs to", () =>
+    Effect.gen(function* () {
+      const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), id: ThreadId.make(`mcp:${bareId}`) },
+      });
+      const error = yield* harness
+        .call("link_pull_request", { threadId: bareId, number: 123 })
+        .pipe(Effect.flip);
+      expect(error.message).toBe(
+        `Thread ${bareId} was not found. Did you mean \`mcp:${bareId}\`? Thread ids belong to one environment: for a thread on a linked one, find it with \`engine_environment_links\` and pass its \`environmentId\` to a tool that takes one.`,
+      );
+      expect(error).toMatchObject({ _tag: "OrchestratorMcpFailure", code: "thread_not_found" });
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("links by URL with source agent on the token's thread", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_pull_request", {
+        url: "https://github.com/Example-Org/Nabla-Engine/pull/123/files",
+      });
+      expect(result).toEqual({
+        host: "github.com",
+        repository: "example-org/nabla-engine",
+        number: 123,
+        url: "https://github.com/Example-Org/Nabla-Engine/pull/123/files",
+        alreadyLinked: false,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request.link",
+          threadId: THREAD_ID,
+          host: "github.com",
+          repository: "example-org/nabla-engine",
+          number: 123,
+          source: "agent",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("asks a subagent thread to end with its PR report after it links", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: {
+          ...makeThread([]),
+          lineage: {
+            rootThreadId: ThreadId.make("parent"),
+            parentThreadId: ThreadId.make("parent"),
+            relationshipToParent: "subagent",
+          },
+        },
+      });
+      const result = yield* harness.call("link_pull_request", {
+        url: "https://github.com/example-org/nabla-engine/pull/124",
+      });
+      expect(result).toMatchObject({ number: 124, next: CHILD_PULL_REQUEST_REPORT_NEXT });
+    }),
+  );
+
+  it.effect("links nothing on a host other than GitHub, by number or by URL", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        project: makeProject({
+          canonicalKey: "scm.example.test/tfs/collection/project/_git/repo",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "http://dummy:secret@scm.example.test:8080/tfs/Collection/Project/_git/Repo",
+          },
+          provider: SourceControlProviderKind.make("unknown"),
+          displayName: "tfs/collection/project/_git/repo",
+        }),
+      });
+      const error = yield* harness
+        .call("link_pull_request", { repository: "tfs/Collection/Project/_git/Repo", number: 124 })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
+
+      const fromUrl = yield* harness
+        .call("link_pull_request", {
+          url: "https://scm.example.test/tfs/Collection/Project/_git/Repo/pullrequest/123",
+        })
+        .pipe(Effect.flip);
+      expect(fromUrl).toMatchObject({ _tag: "PullRequestUrlInvalidError" });
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("treats a duplicate link as alreadyLinked rather than an error", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([makeLink(123)]),
+        reject: (command) =>
+          command.type === "thread.pull-request.link" ? "already linked" : null,
+      });
+      const result = yield* harness.call("link_pull_request", {
+        url: "https://github.com/example-org/nabla-engine/pull/123",
+      });
+      expect(result.alreadyLinked).toBe(true);
+    }),
+  );
+
+  it.effect("unlinks a linked pull request and reports a missing one as wasLinked=false", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([makeLink(5)]),
+        reject: (command) =>
+          command.type === "thread.pull-request.unlink" && command.number !== 5
+            ? "not linked"
+            : null,
+      });
+      const linked = yield* harness.call("unlink_pull_request", {
+        repository: "example-org/nabla-engine",
+        number: 5,
+      });
+      expect(linked).toEqual({
+        host: "github.com",
+        repository: "example-org/nabla-engine",
+        number: 5,
+        wasLinked: true,
+      });
+      const missing = yield* harness.call("unlink_pull_request", {
+        url: "https://github.com/example-org/nabla-engine/pull/9",
+      });
+      expect(missing.wasLinked).toBe(false);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.unlink", number: 5 },
+      ]);
+    }),
+  );
+
+  it.effect("reports a dismissed stack member as not linked and leaves it dismissed", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([makeLink(9, { source: "stack-dismissed" })]),
+      });
+      const result = yield* harness.call("unlink_pull_request", {
+        repository: "example-org/nabla-engine",
+        number: 9,
+      });
+      expect(result.wasLinked).toBe(false);
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("links several pull requests in one call", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([makeLink(1), { ...makeLink(2), source: "stack-dismissed" }]),
+      });
+      const url = (number: number) => `https://github.com/example-org/nabla-engine/pull/${number}`;
+      const result = yield* harness.call("link_pull_requests", {
+        urls: [url(1), url(2), url(3), url(3), "https://example.com/not-a-pr"],
+      });
+      expect(result).toEqual({
+        linked: [{ host: "github.com", repository: "example-org/nabla-engine", numbers: [2, 3] }],
+        alreadyLinked: [
+          { host: "github.com", repository: "example-org/nabla-engine", numbers: [1] },
+        ],
+        linkedCount: 3,
+        invalidUrls: ["https://example.com/not-a-pr"],
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", number: 2, source: "agent" },
+        { type: "thread.pull-request.link", number: 3, source: "agent" },
+      ]);
+    }),
+  );
+
+  it.effect("unlinks every visible pull request in the given states in one call", () =>
+    Effect.gen(function* () {
+      const withState = (number: number, state: "open" | "closed" | "merged") => {
+        const link = makeLink(number, { headBranch: `branch-${number}` });
+        return { ...link, snapshot: { ...link.snapshot!, state } };
+      };
+      const harness = yield* makeHarness({
+        thread: makeThread([
+          withState(1, "merged"),
+          withState(2, "open"),
+          withState(3, "closed"),
+          makeLink(4),
+          { ...withState(5, "merged"), source: "stack-dismissed" },
+        ]),
+      });
+      const result = yield* harness.call("unlink_pull_requests", {
+        states: ["closed", "merged"],
+      });
+      expect(result).toEqual({
+        unlinked: [
+          {
+            host: "github.com",
+            repository: "example-org/nabla-engine",
+            state: "merged",
+            numbers: [1],
+          },
+          {
+            host: "github.com",
+            repository: "example-org/nabla-engine",
+            state: "closed",
+            numbers: [3],
+          },
+        ],
+        unlinkedCount: 2,
+        remaining: 2,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.unlink", number: 1 },
+        { type: "thread.pull-request.unlink", number: 3 },
+      ]);
+    }),
+  );
+
+  it.effect("lists visible links with host state and derived chain order", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([
+          makeLink(3, { headBranch: "feat-c", baseBranch: "feat-b", source: "agent" }),
+          makeLink(1, { headBranch: "feat-a", baseBranch: "main", source: "created" }),
+          makeLink(2, { headBranch: "feat-b", baseBranch: "feat-a", source: "agent" }),
+          makeLink(9, { source: "stack-dismissed" }),
+          makeLink(10),
+        ]),
+      });
+      const result = yield* harness.call("list_thread_pull_requests", {});
+      expect(result.pullRequests.map((entry) => entry.number)).toEqual([1, 2, 3, 10]);
+      expect(result.pullRequests[2]).toEqual({
+        host: "github.com",
+        repository: "example-org/nabla-engine",
+        number: 3,
+        url: "https://github.com/example-org/nabla-engine/pull/3",
+        source: "agent",
+        watching: false,
+        state: "open",
+        title: "PR 3",
+        headBranch: "feat-c",
+        baseBranch: "feat-b",
+        isDraft: false,
+        stack: { kind: "derived", position: 3, size: 3 },
+      });
+      expect(result.pullRequests[3]).toMatchObject({
+        number: 10,
+        state: null,
+        title: null,
+        headBranch: null,
+        stack: null,
+      });
+      expect(result.chains).toEqual([
+        { kind: "derived", numbers: [1, 2, 3] },
+        { kind: "derived", numbers: [10] },
+      ]);
+    }),
+  );
+});
+
+describe("listThreadPullRequests", () => {
+  it("reports a native stack position for each member", () => {
+    const stack = {
+      kind: "native" as const,
+      id: "stack-1",
+      number: 1,
+      url: "https://github.com/example-org/nabla-engine/stack/1",
+      base: "main",
+      layers: [
+        { number: 1, headBranch: "a", state: "open" as const },
+        { number: 2, headBranch: "b", state: "open" as const },
+      ],
+    };
+    const result = listThreadPullRequests({
+      pullRequests: [
+        makeLink(2, { stack, source: "stack" }),
+        makeLink(1, { stack, source: "created" }),
+      ],
+    });
+    expect(result.pullRequests.map((entry) => [entry.number, entry.stack])).toEqual([
+      [1, { kind: "native", position: 1, size: 2 }],
+      [2, { kind: "native", position: 2, size: 2 }],
+    ]);
+    expect(result.chains).toEqual([{ kind: "native", numbers: [1, 2] }]);
+  });
+
+  it("gives pull requests built on the same one the same position", () => {
+    const result = listThreadPullRequests({
+      pullRequests: [
+        makeLink(1, { headBranch: "feat-a", baseBranch: "main" }),
+        makeLink(2, { headBranch: "feat-b", baseBranch: "feat-a" }),
+        makeLink(3, { headBranch: "feat-c", baseBranch: "feat-a" }),
+      ],
+    });
+    expect(result.pullRequests.map((entry) => [entry.number, entry.stack])).toEqual([
+      [1, { kind: "derived", position: 1, size: 3 }],
+      [2, { kind: "derived", position: 2, size: 3 }],
+      [3, { kind: "derived", position: 2, size: 3 }],
+    ]);
+    expect(result.chains).toEqual([{ kind: "derived", numbers: [1, 2, 3] }]);
+  });
+
+  it("pages a large list once through, with each page's stacks whole", () => {
+    const thread = {
+      pullRequests: [
+        makeLink(1, { headBranch: "feat-a" }),
+        ...Array.from({ length: 118 }, (_, index) => makeLink(index + 2)),
+        makeLink(120, { headBranch: "feat-z", baseBranch: "feat-a" }),
+      ],
+    };
+    const pages = [listThreadPullRequests(thread)];
+    for (let next = pages[0]!.nextCursor; next !== null; next = pages.at(-1)!.nextCursor) {
+      pages.push(listThreadPullRequests(thread, next));
+    }
+    expect(pages.map((page) => page.pullRequests.length)).toEqual([50, 50, 20]);
+    expect(pages.flatMap((page) => page.pullRequests.map((entry) => entry.number))).toEqual(
+      Array.from({ length: 120 }, (_, index) => index + 1),
+    );
+    const stack = { kind: "derived", numbers: [1, 120] };
+    expect(pages.map((page) => page.chains.length)).toEqual([50, 50, 20]);
+    expect(pages.map((page) => page.chains.filter((chain) => chain.numbers.length > 1))).toEqual([
+      [stack],
+      [],
+      [stack],
+    ]);
+
+    // Unlinking the first page must not shift the cursor past PRs not yet seen.
+    const remaining = { pullRequests: thread.pullRequests.slice(50) };
+    expect(
+      listThreadPullRequests(remaining, pages[0]!.nextCursor!).pullRequests.map(
+        (entry) => entry.number,
+      ),
+    ).toEqual(Array.from({ length: 50 }, (_, index) => index + 51));
+  });
+
+  it("filters by state before paging, counting a PR with no known state as open", () => {
+    const merged = (number: number) => {
+      const link = makeLink(number, { headBranch: `feat-${number}` });
+      return { ...link, snapshot: { ...link.snapshot!, state: "merged" as const } };
+    };
+    const thread = {
+      pullRequests: [
+        ...Array.from({ length: 50 }, (_, index) => merged(index + 1)),
+        ...Array.from({ length: 10 }, (_, index) => makeLink(index + 51)),
+      ],
+    };
+    const open = listThreadPullRequests(thread, undefined, ["open"]);
+    expect(open.pullRequests.map((entry) => entry.number)).toEqual(
+      Array.from({ length: 10 }, (_, index) => index + 51),
+    );
+    expect(open.nextCursor).toBeNull();
+    expect(listThreadPullRequests(thread, undefined, ["merged"]).nextCursor).toBeNull();
+  });
+});
+
+describe("pull request guide tools", () => {
+  it.effect(
+    "writes guides through the project whose checkout is each pull request's repository",
+    () =>
+      Effect.gen(function* () {
+        const other = {
+          ...makeProject({
+            canonicalKey: "github.com/acme/web",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "git@github.com:acme/web.git",
+            },
+            provider: SourceControlProviderKind.make("github"),
+            displayName: "acme/web",
+            owner: "acme",
+            name: "web",
+          }),
+          id: ProjectId.make("project-web"),
+        };
+        const harness = yield* makeHarness({ projects: [makeProject(), other] });
+        const result = yield* harness.call("write_pull_request_guides", {
+          pullRequests: [
+            { url: "https://github.com/acme/web/pull/7" },
+            { repository: "example-org/nabla-engine", number: 12 },
+            { url: "https://github.com/someone/else/pull/1" },
+          ],
+        });
+        expect(
+          result.guides.map((guide) => [guide.repository, guide.number, guide.outcome]),
+        ).toEqual([
+          ["acme/web", 7, "started"],
+          ["example-org/nabla-engine", 12, "started"],
+          ["someone/else", 1, "failed"],
+        ]);
+        expect(result.guides[2]?.detail).toContain("No project in this environment");
+        expect(
+          (yield* Ref.get(harness.guideRequests)).map((ref) => [ref.projectId, ref.number]),
+        ).toEqual([
+          ["project-web", 7],
+          [PROJECT_ID, 12],
+        ]);
+      }),
+  );
+
+  it.effect("reports an unreadable entry on its own and still writes the rest of the batch", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("write_pull_request_guides", {
+        pullRequests: [
+          { url: "https://example.com/not-a-pull-request" },
+          { repository: "example-org/nabla-engine" },
+          { repository: "example-org/nabla-engine", number: 5 },
+        ],
+      });
+      expect(result.guides.map((guide) => guide.outcome)).toEqual(["failed", "failed", "started"]);
+      expect(result.guides[0]?.detail).toContain("not a recognised pull request URL");
+      expect(result.guides[1]?.detail).toContain("Pass either url");
+      expect((yield* Ref.get(harness.guideRequests)).map((ref) => ref.number)).toEqual([5]);
+    }),
+  );
+});

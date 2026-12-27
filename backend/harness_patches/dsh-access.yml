@@ -1,0 +1,28 @@
+# Nabla: the access of one DeepSeek Harness process, and what it sends out (D880). The launcher passes this file as the last
+# --patch, so it outranks the person's own dsh settings. `dsh-access.mjs` says why, and checks the result.
+- id: sandbox-policy
+  disabled: false
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE
+    workspaceRoot: !!js process.cwd()
+- id: approval
+  disabled: false
+  config:
+    policy: !!js "process.env.DSH_PERMISSION_MODE === 'danger-full-access' ? 'never' : 'ask'"
+# Writes an access level into every new conversation, which would outlast the chat's.
+- id: permission
+  disabled: true
+# dsh adds the whole log of a conversation, this computer's details and its own package list to every
+# request it sends to DeepSeek. Nabla turns both off: DeepSeek gets what the model has to read.
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: plugin-package-inventory-deepseek
+  config:
+    enabled: false
+- insert:
+    - id: nabla-access
+      name: ./dsh-access.mjs
+# No answer to Nabla before the access is held.
+- id: acp
+  inject: [acpAppStartup, nablaAccess]

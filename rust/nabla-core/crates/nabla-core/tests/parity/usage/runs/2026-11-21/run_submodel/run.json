@@ -1,0 +1,22 @@
+{
+ "timestamp": "2026-11-21T12:00:00",
+ "call_executions": [
+  {
+   "agent_id": "gamma",
+   "model": "gemini-api",
+   "submodel": "gemini-4-argon",
+   "tokens": {
+    "input": 300000,
+    "output": 1000
+   }
+  },
+  {
+   "agent_id": "gamma",
+   "model": "gemini-api",
+   "tokens": {
+    "input": 1000,
+    "output": 1000
+   }
+  }
+ ]
+}

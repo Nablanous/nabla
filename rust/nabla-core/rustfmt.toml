@@ -1,0 +1,3 @@
+# 이 워크스페이스의 줄 너비 - 레포의 파이썬 · 자바스크립트와 같은 140자
+max_width = 140
+use_small_heuristics = "Max"

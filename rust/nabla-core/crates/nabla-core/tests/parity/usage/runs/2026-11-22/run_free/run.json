@@ -1,0 +1,40 @@
+{
+ "timestamp": "2026-11-22T08:00:00",
+ "node_executions": [
+  {
+   "agent_id": "beta",
+   "model": "claude-code",
+   "tokens": {
+    "input": 5000,
+    "output": 300
+   }
+  },
+  {
+   "model": "claude-code",
+   "tokens": {
+    "total": 12
+   }
+  },
+  {
+   "model": "qwen-local",
+   "tokens": {
+    "input": 64,
+    "output": 32
+   }
+  },
+  {
+   "model": "cli-bot",
+   "tokens": {
+    "input": 1,
+    "output": 1
+   }
+  },
+  {
+   "model": "unknown-model-xyz",
+   "tokens": {
+    "input": 9,
+    "output": 9
+   }
+  }
+ ]
+}

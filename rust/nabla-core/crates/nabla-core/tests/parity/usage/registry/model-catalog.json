@@ -1,0 +1,2710 @@
+{
+  "schema": 1,
+  "updated": "2026-11-05",
+  "efforts": [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra"
+  ],
+  "endpoints": {
+    "deepseek-openai": {
+      "label": "DeepSeek API (OpenAI format)",
+      "vendor": "deepseek",
+      "protocol": "openai",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "image_tokens": 1024,
+      "harness_providers": {
+        "dsh": "deepseek-official"
+      },
+      "peak": {
+        "multiplier": 2.0,
+        "utc_windows": [
+          [
+            "01:00",
+            "04:00"
+          ],
+          [
+            "06:00",
+            "10:00"
+          ]
+        ],
+        "weekdays": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "effort_aliases": {
+        "minimal": "low",
+        "medium": "high",
+        "xhigh": "high"
+      },
+      "effort_vendor_default": "high",
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/pricing",
+        "https://api-docs.deepseek.com/guides/thinking_mode",
+        "https://api-docs.deepseek.com/guides/vision"
+      ],
+      "verified": "2026-10-20"
+    },
+    "deepseek-anthropic": {
+      "label": "DeepSeek API (Anthropic format)",
+      "vendor": "deepseek",
+      "protocol": "anthropic",
+      "base_url": "https://api.deepseek.com/anthropic",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "peak": {
+        "multiplier": 2.0,
+        "utc_windows": [
+          [
+            "01:00",
+            "04:00"
+          ],
+          [
+            "06:00",
+            "10:00"
+          ]
+        ],
+        "weekdays": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "effort_aliases": {
+        "minimal": "low",
+        "medium": "high",
+        "xhigh": "high"
+      },
+      "effort_vendor_default": "high",
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/",
+        "https://api-docs.deepseek.com/guides/anthropic_api",
+        "https://api-docs.deepseek.com/quick_start/pricing"
+      ],
+      "verified": "2026-10-20"
+    },
+    "anthropic-subscription": {
+      "label": "Claude subscription (Claude Code sign-in)",
+      "vendor": "anthropic",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://code.claude.com/docs/en/legal-and-compliance",
+        "https://code.claude.com/docs/en/model-config"
+      ],
+      "verified": "2026-10-20"
+    },
+    "anthropic-api": {
+      "label": "Anthropic API",
+      "vendor": "anthropic",
+      "protocol": "anthropic",
+      "base_url": "https://api.anthropic.com/v1",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "image_tokens": 4784,
+      "harness_providers": {
+        "dsh": "anthropic"
+      },
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview",
+        "https://platform.claude.com/docs/en/build-with-claude/effort",
+        "https://platform.claude.com/docs/en/build-with-claude/vision"
+      ],
+      "verified": "2026-10-20"
+    },
+    "openai-subscription": {
+      "label": "ChatGPT subscription (Codex sign-in)",
+      "vendor": "openai",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://developers.openai.com/codex/models",
+        "https://developers.openai.com/codex/config-reference"
+      ],
+      "verified": "2026-10-20"
+    },
+    "openai-api": {
+      "label": "OpenAI API",
+      "vendor": "openai",
+      "protocol": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "harness_providers": {
+        "dsh": "openai"
+      },
+      "sources": [
+        "https://platform.openai.com/docs/models",
+        "https://platform.openai.com/docs/models/gpt-6.1-sol",
+        "https://platform.openai.com/docs/guides/images-vision"
+      ],
+      "verified": "2026-10-20"
+    },
+    "openai-responses": {
+      "label": "OpenAI Responses API (deep research jobs)",
+      "vendor": "openai",
+      "protocol": "openai_responses",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "sources": [],
+      "verified": null
+    },
+    "moonshot-subscription": {
+      "label": "Kimi Code subscription",
+      "vendor": "moonshot",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      ],
+      "verified": "2026-10-20"
+    },
+    "xai-subscription": {
+      "label": "Grok subscription (Grok Build sign-in)",
+      "vendor": "xai",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://docs.x.ai/build/overview"
+      ],
+      "verified": "2026-10-20"
+    },
+    "xai-api": {
+      "label": "xAI API",
+      "vendor": "xai",
+      "protocol": "openai",
+      "base_url": "https://api.x.ai/v1",
+      "api_key_env": "XAI_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "sources": [
+        "https://docs.x.ai/developers/models",
+        "https://docs.x.ai/developers/release-notes",
+        "https://docs.x.ai/developers/models/grok-4.7",
+        "https://docs.x.ai/docs/guides/image-understanding"
+      ],
+      "verified": "2026-10-20"
+    },
+    "google-subscription": {
+      "label": "Google plan (Antigravity sign-in)",
+      "vendor": "google",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://antigravity.google/docs/models/"
+      ],
+      "verified": "2026-10-20"
+    },
+    "gemini-api": {
+      "label": "Gemini API",
+      "vendor": "google",
+      "protocol": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "harness_providers": {
+        "dsh": "google"
+      },
+      "sources": [
+        "https://ai.google.dev/gemini-api/docs/deprecations",
+        "https://ai.google.dev/gemini-api/docs/thinking",
+        "https://ai.google.dev/gemini-api/docs/image-understanding",
+        "https://ai.google.dev/gemini-api/docs/openai"
+      ],
+      "verified": "2026-10-20"
+    },
+    "gemini-research": {
+      "label": "Gemini Interactions API (deep research jobs)",
+      "vendor": "google",
+      "protocol": "gemini_interactions",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "api_key_env": "GEMINI_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "sources": [],
+      "verified": null
+    },
+    "sakana-api": {
+      "label": "Sakana API",
+      "vendor": "sakana",
+      "protocol": "openai",
+      "base_url": "https://api.sakana.ai/v1",
+      "api_key_env": "SAKANA_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "sources": [],
+      "verified": null
+    },
+    "openrouter-api": {
+      "label": "OpenRouter API",
+      "vendor": "openrouter",
+      "protocol": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "sources": [
+        "https://openrouter.ai/api/v1/models"
+      ],
+      "verified": "2026-11-04"
+    },
+    "ollama-local": {
+      "label": "Ollama on this computer",
+      "vendor": "ollama",
+      "protocol": "openai",
+      "base_url": "http://localhost:11434/v1",
+      "api_key_env": null,
+      "auth_type": "none",
+      "metered": false,
+      "unattended_ok": true,
+      "sources": [],
+      "verified": null
+    },
+    "cursor-subscription": {
+      "label": "Cursor subscription",
+      "vendor": "cursor",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "subscription",
+      "metered": false,
+      "unattended_ok": false,
+      "sources": [
+        "https://cursor.com/docs/cli/reference/parameters"
+      ],
+      "verified": "2026-10-20"
+    },
+    "agent-managed": {
+      "label": "Whatever the agent's own profile uses",
+      "vendor": "external",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "none",
+      "metered": false,
+      "unverified": [
+        "auth_type",
+        "metered",
+        "unattended_ok"
+      ],
+      "sources": [
+        "https://opencode.ai/docs/zen/",
+        "https://hermes-agent.nousresearch.com/docs/reference/cli-commands"
+      ],
+      "verified": "2026-10-20"
+    }
+  },
+  "harnesses": {
+    "claude-code": {
+      "label": "Claude Code",
+      "command": "claude",
+      "endpoints": [
+        "anthropic-subscription",
+        "deepseek-anthropic"
+      ],
+      "custom_endpoints": true,
+      "protocols": [
+        "anthropic"
+      ],
+      "template": "claude-code",
+      "rows": {
+        "claude-code": "anthropic-subscription",
+        "claude-code-deepseek-anthropic": "deepseek-anthropic"
+      },
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview",
+        "https://code.claude.com/docs/en/model-config"
+      ],
+      "verified": "2026-10-20"
+    },
+    "codex": {
+      "label": "Codex CLI",
+      "command": "codex",
+      "endpoints": [
+        "openai-subscription"
+      ],
+      "rows": {
+        "codex": "openai-subscription"
+      },
+      "sources": [
+        "https://developers.openai.com/codex/models",
+        "https://developers.openai.com/codex/config-reference"
+      ],
+      "verified": "2026-10-20"
+    },
+    "kimi-cli": {
+      "label": "Kimi Code CLI",
+      "command": "kimi",
+      "endpoints": [
+        "moonshot-subscription"
+      ],
+      "rows": {
+        "kimi": "moonshot-subscription",
+        "kimi-acp": "moonshot-subscription"
+      },
+      "sources": [
+        "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      ],
+      "verified": "2026-10-20"
+    },
+    "grok": {
+      "label": "Grok Build CLI",
+      "command": "grok",
+      "endpoints": [
+        "xai-subscription"
+      ],
+      "rows": {
+        "grok-cli": "xai-subscription",
+        "grok-acp": "xai-subscription"
+      },
+      "sources": [
+        "https://docs.x.ai/developers/models"
+      ],
+      "verified": "2026-10-20"
+    },
+    "agy": {
+      "label": "Antigravity CLI",
+      "command": "agy",
+      "endpoints": [
+        "google-subscription"
+      ],
+      "rows": {
+        "antigravity": "google-subscription"
+      },
+      "sources": [
+        "https://antigravity.google/docs/models/"
+      ],
+      "verified": "2026-10-20"
+    },
+    "cursor": {
+      "label": "Cursor CLI",
+      "command": "agent",
+      "endpoints": [
+        "cursor-subscription"
+      ],
+      "rows": {},
+      "sources": [
+        "https://cursor.com/docs/cli/reference/parameters"
+      ],
+      "verified": "2026-10-20"
+    },
+    "hermes": {
+      "label": "Hermes Agent",
+      "command": "hermes",
+      "endpoints": [
+        "agent-managed"
+      ],
+      "rows": {
+        "hermes-acp": "agent-managed"
+      },
+      "sources": [
+        "https://hermes-agent.nousresearch.com/docs/reference/cli-commands"
+      ],
+      "verified": "2026-10-20"
+    },
+    "opencode": {
+      "label": "opencode",
+      "command": "opencode",
+      "endpoints": [
+        "agent-managed"
+      ],
+      "rows": {
+        "opencode-acp": "agent-managed"
+      },
+      "sources": [
+        "https://opencode.ai/docs/zen/"
+      ],
+      "verified": "2026-10-20"
+    },
+    "nabla-api": {
+      "label": "Nabla API client",
+      "endpoints": [
+        "anthropic-api",
+        "openai-api",
+        "openai-responses",
+        "xai-api",
+        "gemini-api",
+        "gemini-research",
+        "deepseek-openai",
+        "sakana-api",
+        "openrouter-api",
+        "ollama-local"
+      ],
+      "protocols": [
+        "anthropic",
+        "openai",
+        "openai_responses",
+        "gemini_interactions"
+      ],
+      "rows": {
+        "claude-api": "anthropic-api",
+        "openai-api": "openai-api",
+        "openai-deep-research": "openai-responses",
+        "grok-api": "xai-api",
+        "gemini-api": "gemini-api",
+        "gemini-deep-research": "gemini-research",
+        "deepseek-api": "deepseek-openai",
+        "sakana-api": "sakana-api",
+        "openrouter-api": "openrouter-api",
+        "qwen-local": "ollama-local"
+      },
+      "sources": [],
+      "verified": null
+    }
+  },
+  "combos": [
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-fable-5-1",
+      "status": "active",
+      "billing_note": "플랜에 따라 구독 쿼터가 아니라 usage credits 로 과금될 수 있다 — 헤드리스(-p) 호출은 동의 창 없이 바로 과금한다(Anthropic 공식 model-config 문서, 2026-09-28 갱신 기준). 비용이 걱정되면 claude-opus-5-5.",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-opus-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "medium",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-sonnet-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "medium",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-haiku-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "medium",
+      "thinking": true,
+      "context": 1000000,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-sonnet-5",
+      "status": "active",
+      "superseded_by": "claude-sonnet-5-5",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-haiku-4-5",
+      "status": "deprecated",
+      "superseded_by": "claude-haiku-5-5",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-fable-5",
+      "status": "active",
+      "superseded_by": "claude-fable-5-1",
+      "billing_note": "플랜에 따라 구독 쿼터가 아니라 usage credits 로 과금될 수 있다 — 헤드리스(-p) 호출은 동의 창 없이 바로 과금한다(Anthropic 공식 model-config 문서, 2026-09-28 갱신 기준). 비용이 걱정되면 claude-opus-5-5.",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "anthropic-subscription",
+      "model": "claude-opus-5",
+      "status": "active",
+      "superseded_by": "claude-opus-5-5",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-6.1-sol",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "effort_default": "medium",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-6-astra",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-6-sol",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-6-luna",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.6-sol",
+      "status": "active",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "model"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.6-terra",
+      "status": "active",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "model"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.6-luna",
+      "status": "active",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "model"
+      ]
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.5",
+      "status": "retired",
+      "retires_on": "2026-10-14",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.4",
+      "status": "retired",
+      "retires_on": "2026-08-31",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.4-mini",
+      "status": "retired",
+      "retires_on": "2026-08-31",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "codex",
+      "endpoint": "openai-subscription",
+      "model": "gpt-5.3-codex-spark",
+      "status": "retired",
+      "retires_on": "2026-09-14",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "kimi-cli",
+      "endpoint": "moonshot-subscription",
+      "model": "kimi-code/kimi-for-coding",
+      "label": "K2.8 Preview (1M ctx)",
+      "status": "active",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_default": "max",
+      "thinking": true,
+      "context": 1000000,
+      "price": null
+    },
+    {
+      "harness": "kimi-cli",
+      "endpoint": "moonshot-subscription",
+      "model": "kimi-code/kimi-for-coding-highspeed",
+      "label": "K2.7 Code Highspeed",
+      "status": "active",
+      "efforts": [],
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "kimi-cli",
+      "endpoint": "moonshot-subscription",
+      "model": "kimi-code/k3",
+      "label": "K3 (1M ctx)",
+      "status": "active",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "context": 1000000,
+      "price": null
+    },
+    {
+      "harness": "kimi-cli",
+      "endpoint": "moonshot-subscription",
+      "model": "kimi-code/k3-256k",
+      "label": "K3-256k (256k ctx)",
+      "status": "active",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "context": 262144,
+      "price": null
+    },
+    {
+      "harness": "grok",
+      "endpoint": "xai-subscription",
+      "model": "grok-4.7",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "context": 500000,
+      "price": null
+    },
+    {
+      "harness": "grok",
+      "endpoint": "xai-subscription",
+      "model": "grok-4.7-build-fast",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "model"
+      ]
+    },
+    {
+      "harness": "grok",
+      "endpoint": "xai-subscription",
+      "model": "grok-4.6",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "price": null
+    },
+    {
+      "harness": "grok",
+      "endpoint": "xai-subscription",
+      "model": "grok-4.5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "price": null,
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Hydrogen (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Hydrogen (XHigh)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Hydrogen (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Hydrogen (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Neon (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Neon (XHigh)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Neon (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Neon (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Carbon (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Carbon (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Carbon (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Argon (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Argon (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 4 Argon (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Orchestrator (Neon)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Orchestrator (Carbon)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Orchestrator (Argon)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.8 Flash (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.8 Flash (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.8 Flash (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.7 Flash (High)",
+      "status": "active",
+      "superseded_by": "Gemini 3.8 Flash (High)",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.7 Flash (Medium)",
+      "status": "active",
+      "superseded_by": "Gemini 3.8 Flash (Medium)",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.7 Flash (Low)",
+      "status": "active",
+      "superseded_by": "Gemini 3.8 Flash (Low)",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.6 Flash (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.6 Flash (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.6 Flash (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.1 Pro (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Gemini 3.1 Pro (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Opus 5.5 (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Opus 5.5 (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Opus 5.5 (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Sonnet 5.5 (High)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Sonnet 5.5 (Medium)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Sonnet 5.5 (Low)",
+      "status": "active",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Sonnet 4.6 (Thinking)",
+      "status": "deprecated",
+      "retires_on": "2026-11-02",
+      "superseded_by": "Claude Sonnet 5.5 (High)",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "Claude Opus 4.6 (Thinking)",
+      "status": "deprecated",
+      "retires_on": "2026-11-02",
+      "superseded_by": "Claude Opus 5.5 (High)",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "agy",
+      "endpoint": "google-subscription",
+      "model": "GPT-OSS 120B (Medium)",
+      "status": "deprecated",
+      "retires_on": "2026-11-02",
+      "efforts": [],
+      "price": null
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-4-argon",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.1,
+        "output": 10.0,
+        "steps": [
+          {
+            "from": "2026-12-01",
+            "input": 4.0,
+            "cached_input": 0.2,
+            "output": 20.0
+          }
+        ],
+        "note": "Google's pricing page announces this model's price doubles on 2026-12-01 (UTC).",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.8-flash",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 0.75,
+        "cached_input": 0.075,
+        "output": 3.75,
+        "steps": [
+          {
+            "from": "2027-01-01",
+            "input": 1.5,
+            "cached_input": 0.15,
+            "output": 7.5
+          }
+        ],
+        "note": "Google's pricing page announces this model's price doubles on 2027-01-01 (UTC).",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.7-flash",
+      "status": "deprecated",
+      "superseded_by": "gemini-3.8-flash",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "price": {
+        "input": 0.75,
+        "cached_input": 0.075,
+        "output": 3.75,
+        "note": "Secondary source: the model is no longer on Google's pricing page; cached_input comes from cursor.com/docs/models.",
+        "sources": [
+          "https://cursor.com/docs/models"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.6-flash",
+      "status": "active",
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 0.75,
+        "cached_input": 0.075,
+        "output": 3.75,
+        "steps": [
+          {
+            "from": "2027-01-01",
+            "input": 1.5,
+            "cached_input": 0.15,
+            "output": 7.5
+          }
+        ],
+        "note": "Google's pricing page announces this model's price doubles on 2027-01-01 (UTC). cursor.com/docs/models lists $1.50 / $7.50 for this model; Google's own page wins.",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.5-flash",
+      "status": "deprecated",
+      "superseded_by": "gemini-3.6-flash",
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "price": {
+        "input": 1.5,
+        "cached_input": 0.15,
+        "output": 9.0,
+        "note": "Secondary source: the model is no longer on Google's pricing page; cached_input comes from cursor.com/docs/models.",
+        "sources": [
+          "https://cursor.com/docs/models"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "efforts",
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.5-flash-lite",
+      "status": "active",
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 0.3,
+        "cached_input": 0.03,
+        "output": 2.5,
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.1-flash-lite",
+      "status": "deprecated",
+      "retires_on": "2027-05-07",
+      "efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "price": {
+        "input": 0.25,
+        "cached_input": 0.025,
+        "output": 1.5,
+        "note": "Text price. Audio input costs $0.50 per 1M tokens, which is not modeled here.",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-api",
+      "model": "gemini-3.1-pro-preview",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "tiers": [
+          {
+            "prompt_tokens_over": 200000,
+            "input": 4.0,
+            "cached_input": 0.4,
+            "output": 18.0
+          }
+        ],
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-research",
+      "model": "deep-research-preview-04-2026",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "status": "routed",
+        "note": "No separate per-token price: inference is charged at standard Gemini list rates for the underlying model, which the page does not name, plus tool fees (Search grounding).",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28",
+        "verify_after": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "gemini-research",
+      "model": "deep-research-max-preview-04-2026",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "status": "routed",
+        "note": "No separate per-token price: inference is charged at standard Gemini list rates for the underlying model, which the page does not name, plus tool fees (Search grounding).",
+        "sources": [
+          "https://ai.google.dev/gemini-api/docs/pricing"
+        ],
+        "verified": "2026-10-28",
+        "verify_after": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "deepseek-openai",
+      "model": "deepseek-flash",
+      "label": "DeepSeek Flash (V4.1-Flash-1017)",
+      "status": "active",
+      "efforts": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "images": true,
+      "context": 1000000,
+      "price": {
+        "input": 0.15,
+        "cached_input": 0.003,
+        "output": 0.6
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "deepseek-openai",
+      "model": "deepseek-v4-pro",
+      "label": "DeepSeek V4 Pro",
+      "status": "active",
+      "efforts": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "images": false,
+      "context": 1000000,
+      "price": {
+        "input": 0.66,
+        "cached_input": 0.022,
+        "output": 1.98
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "deepseek-openai",
+      "model": "deepseek-v4-flash",
+      "label": "DeepSeek V4 Flash (old name, routed to V4.1-Flash-1017)",
+      "status": "active",
+      "superseded_by": "deepseek-flash",
+      "efforts": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "context": 1000000,
+      "price": {
+        "input": 0.15,
+        "cached_input": 0.003,
+        "output": 0.6
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "deepseek-openai",
+      "model": "deepseek-chat",
+      "status": "retired",
+      "retires_on": "2026-07-24",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "deepseek-openai",
+      "model": "deepseek-reasoner",
+      "status": "retired",
+      "retires_on": "2026-07-24",
+      "efforts": null,
+      "price": null
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "ollama-local",
+      "model": "qwen3:14b",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 0,
+        "cached_input": null,
+        "output": 0
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "ollama-local",
+      "model": "qwen3:8b",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 0,
+        "cached_input": null,
+        "output": 0
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "ollama-local",
+      "model": "qwen3:4b",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 0,
+        "cached_input": null,
+        "output": 0
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-fable-5-1",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 10.0,
+        "cached_input": 0.25,
+        "output": 50.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-opus-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 4.0,
+        "cached_input": 0.2,
+        "output": 20.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-sonnet-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.1,
+        "output": 10.0,
+        "sources": [
+          "https://platform.claude.com/docs/en/about-claude/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-haiku-5-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "context": 1000000,
+      "price": {
+        "input": 0.1,
+        "cached_input": 0.01,
+        "output": 0.5,
+        "tiers": [
+          {
+            "prompt_tokens_over": 100000,
+            "input": 0.5,
+            "cached_input": 0.05,
+            "output": 2.5
+          }
+        ],
+        "sources": [
+          "https://platform.claude.com/docs/en/about-claude/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-sonnet-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 10.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-haiku-4-5",
+      "status": "deprecated",
+      "efforts": [],
+      "images": true,
+      "price": {
+        "input": 1.0,
+        "cached_input": 0.1,
+        "output": 5.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-fable-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 10.0,
+        "cached_input": 1.0,
+        "output": 50.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "anthropic-api",
+      "model": "claude-opus-5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 5.0,
+        "cached_input": 0.5,
+        "output": 25.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-6.1-sol",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.1,
+        "output": 10.0,
+        "tiers": [
+          {
+            "prompt_tokens_over": 272000,
+            "input": 4.0,
+            "cached_input": 0.2,
+            "output": 15.0
+          }
+        ],
+        "sources": [
+          "https://developers.openai.com/api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-6.1-terra",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 1.0,
+        "cached_input": 0.05,
+        "output": 5.0,
+        "tiers": [
+          {
+            "prompt_tokens_over": 272000,
+            "input": 2.0,
+            "cached_input": 0.1,
+            "output": 7.5
+          }
+        ],
+        "sources": [
+          "https://developers.openai.com/api/docs/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "efforts",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-6-astra",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 10.0,
+        "cached_input": 1.0,
+        "output": 50.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-6-sol",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 10.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-6-luna",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 0.1,
+        "cached_input": 0.01,
+        "output": 0.5
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-5.6-sol",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 4.0,
+        "cached_input": 0.4,
+        "output": 20.0,
+        "note": "Promotional price, at least through 2026-11-21 according to the OpenAI pricing page. Re-check after that day.",
+        "sources": [
+          "https://developers.openai.com/api/docs/pricing"
+        ],
+        "verified": "2026-10-28",
+        "verify_after": "2026-11-22"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-5.6-terra",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-api",
+      "model": "gpt-5.6-luna",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "images": true,
+      "price": {
+        "input": 0.2,
+        "cached_input": 0.02,
+        "output": 1.2
+      },
+      "unverified": [
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-responses",
+      "model": "o4-mini-deep-research",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.5,
+        "output": 8.0,
+        "note": "Not on the current OpenAI pricing page (checked 2026-10-28). The model may be delisted - check its model page.",
+        "verify_after": "2026-10-28"
+      },
+      "unverified": [
+        "price",
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openai-responses",
+      "model": "o3-deep-research",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 10.0,
+        "cached_input": 2.5,
+        "output": 40.0,
+        "note": "Not on the current OpenAI pricing page (checked 2026-10-28). The model may be delisted - check its model page.",
+        "verify_after": "2026-10-28"
+      },
+      "unverified": [
+        "price",
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "xai-api",
+      "model": "grok-4.7",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "thinking": true,
+      "images": true,
+      "context": 500000,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.5,
+        "output": 6.0,
+        "tiers": [
+          {
+            "prompt_tokens_at_least": 200000,
+            "input": 4.0,
+            "cached_input": 1.0,
+            "output": 12.0
+          }
+        ],
+        "sources": [
+          "https://docs.x.ai/developers/models"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "xai-api",
+      "model": "grok-4.6",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "thinking": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.5,
+        "output": 6.0,
+        "tiers": [
+          {
+            "prompt_tokens_at_least": 200000,
+            "input": 4.0,
+            "cached_input": 1.0,
+            "output": 12.0
+          }
+        ],
+        "sources": [
+          "https://docs.x.ai/developers/models"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "xai-api",
+      "model": "grok-4.5",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.3,
+        "output": 6.0,
+        "tiers": [
+          {
+            "prompt_tokens_at_least": 200000,
+            "input": 4.0,
+            "cached_input": 0.6,
+            "output": 12.0
+          }
+        ],
+        "sources": [
+          "https://docs.x.ai/developers/models"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "status": "routed",
+        "note": "No fixed per-token price: billed at the standard rate of the underlying model the router picks. With several agents, one rate for the top-tier model involved.",
+        "sources": [
+          "https://console.sakana.ai/pricing",
+          "https://sakana.ai/fugu/"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu-ultra-v2.0",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 5.0,
+        "cached_input": 0.5,
+        "output": 30.0,
+        "tiers": [
+          {
+            "prompt_tokens_over": 272000,
+            "input": 10.0,
+            "cached_input": 1.0,
+            "output": 45.0
+          }
+        ],
+        "note": "Sakana prices requests over 272K tokens of context at the higher rate; read here as the prompt length.",
+        "sources": [
+          "https://console.sakana.ai/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu-max-v1.0",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "input": 2.0,
+        "cached_input": 0.25,
+        "output": 6.0,
+        "sources": [
+          "https://console.sakana.ai/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu-ultra-v1.1",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "status": "unpublished",
+        "note": "Not on Sakana's pricing page, which prices only fugu-ultra-v2.0 and fugu-max-v1.0.",
+        "sources": [
+          "https://console.sakana.ai/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu-ultra-v1.0",
+      "status": "active",
+      "efforts": null,
+      "price": {
+        "status": "unpublished",
+        "note": "Not on Sakana's pricing page, which prices only fugu-ultra-v2.0 and fugu-max-v1.0.",
+        "sources": [
+          "https://console.sakana.ai/pricing"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "sakana-api",
+      "model": "fugu-ultra-20260615",
+      "status": "retired",
+      "retires_on": "2026-06-22",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "status",
+        "model"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "openrouter-api",
+      "model": "openai/gpt-6-luna",
+      "label": "GPT-6 Luna (OpenRouter)",
+      "status": "active",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "thinking": true,
+      "context": 1050000,
+      "price": {
+        "input": 0.1,
+        "cached_input": 0.01,
+        "output": 0.5,
+        "sources": [
+          "https://openrouter.ai/api/v1/models"
+        ],
+        "verified": "2026-11-04"
+      },
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "hermes",
+      "endpoint": "agent-managed",
+      "model": "agent-default",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "agent-default",
+      "label": "Agent default (opencode's own model setting)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/beam-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Beam (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/big-pickle",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Big Pickle",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "DeepSeek V4.1 Flash (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/glm-5.3-flash-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "GLM 5.3 Flash (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/longcat-2.5-preview-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "LongCat 2.5 Preview (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/mimo-v2.6-flash-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "MiMo V2.6 Flash (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/nemotron-3-ultra-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Nemotron 3 Ultra (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/nemotron-3.5-lightning-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Nemotron 3.5 Lightning (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/nemotron-3.5-super-vl-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Nemotron 3.5 Super VL (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "context",
+        "efforts",
+        "price",
+        "thinking"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/minimax-m3.1-flash-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "MiniMax M3.1 Flash (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/ll-alpha-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "LL Alpha (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/exo-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Exo (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/mimo-v2.5-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "MiMo V2.5 (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "opencode",
+      "endpoint": "agent-managed",
+      "model": "opencode/jev-1.13-free",
+      "rows": [
+        "opencode-acp"
+      ],
+      "label": "Jev 1.13 (free)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "xai-api",
+      "model": "grok-4.3",
+      "label": "Grok 4.3",
+      "status": "active",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking": true,
+      "context": 1000000,
+      "price": {
+        "input": 1.25,
+        "cached_input": 0.2,
+        "output": 2.5,
+        "tiers": [
+          {
+            "prompt_tokens_at_least": 200000,
+            "input": 2.5,
+            "cached_input": 0.4,
+            "output": 5.0
+          }
+        ],
+        "sources": [
+          "https://docs.x.ai/developers/models"
+        ],
+        "verified": "2026-10-28"
+      }
+    },
+    {
+      "harness": "nabla-api",
+      "endpoint": "xai-api",
+      "model": "grok-build-0.1",
+      "label": "Grok Build 0.1",
+      "status": "active",
+      "efforts": null,
+      "context": 256000,
+      "price": {
+        "input": 1.0,
+        "cached_input": 0.2,
+        "output": 2.0,
+        "tiers": [
+          {
+            "prompt_tokens_at_least": 200000,
+            "input": 2.0,
+            "cached_input": 0.4,
+            "output": 4.0
+          }
+        ],
+        "sources": [
+          "https://docs.x.ai/developers/models"
+        ],
+        "verified": "2026-10-28"
+      },
+      "unverified": [
+        "efforts"
+      ]
+    },
+    {
+      "harness": "cursor",
+      "endpoint": "cursor-subscription",
+      "model": "auto",
+      "label": "Auto (Cursor's router)",
+      "status": "active",
+      "efforts": null,
+      "price": null,
+      "unverified": [
+        "efforts",
+        "thinking",
+        "context",
+        "price"
+      ]
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "deepseek-anthropic",
+      "model": "deepseek-flash",
+      "label": "DeepSeek V4.1 Flash (via Claude Code)",
+      "status": "active",
+      "efforts": null,
+      "thinking": true,
+      "context": 1000000,
+      "price": {
+        "input": 0.15,
+        "cached_input": 0.003,
+        "output": 0.6
+      },
+      "unverified": [
+        "efforts",
+        "effort_default"
+      ]
+    },
+    {
+      "harness": "claude-code",
+      "endpoint": "deepseek-anthropic",
+      "model": "deepseek-v4-pro",
+      "label": "DeepSeek V4 Pro (via Claude Code)",
+      "status": "active",
+      "efforts": null,
+      "thinking": true,
+      "context": 1000000,
+      "price": {
+        "input": 0.66,
+        "cached_input": 0.022,
+        "output": 1.98
+      },
+      "unverified": [
+        "efforts",
+        "effort_default"
+      ]
+    }
+  ]
+}

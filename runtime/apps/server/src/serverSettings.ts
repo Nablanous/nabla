@@ -1,0 +1,1894 @@
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ModelSelection,
+  ProjectId,
+  ProjectScript,
+  keepUnknownOverrideKeys,
+  ProjectSettingsOverrides,
+  type ProviderInstanceConfig,
+  type ProviderInstanceMutation,
+  defaultInstanceIdForDriver,
+  isNablaInstanceId,
+  isProviderDriverKind,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  resolveProviderInstanceEnabled,
+  ResponseStreamingMode,
+  ServerSettings,
+  ServerSettingsError,
+  type ServerSettingsPatch,
+  type ManagedPolicySummary,
+  globalIdleCompaction,
+  isSecretReference,
+  type SecretReference,
+  textGeneratorForSelection,
+  withIdleCompaction,
+} from "@nabla-engine/contracts";
+import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Equal from "effect/Equal";
+import * as Effect from "effect/Effect";
+import * as NodeSqliteClient from "@nabla-engine/shared/nodeSqliteClient";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Semaphore from "effect/Semaphore";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import { writeFileStringAtomically } from "@nabla-engine/shared/atomicWrite";
+import { resolveSymlinkTarget } from "@nabla-engine/shared/symlink";
+import * as ServerConfig from "./config.ts";
+import { type DeepPartial, deepMerge } from "@nabla-engine/shared/Struct";
+import { fromJsonStringPretty, fromLenientJson } from "@nabla-engine/shared/schemaJson";
+import {
+  applyServerSettingsPatch,
+  deriveLegacyProjectOverrides,
+  fallbackTextGenerationModelSelection,
+  isModelSelectionProviderEnabled,
+} from "@nabla-engine/shared/serverSettings";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
+import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { keepStoredPinnedSettings, pinServerSettings } from "./nabla/pinnedServerSettings.ts";
+import { isKnownProviderDriver } from "./policy/managedProviders.ts";
+import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
+import {
+  readSecretFieldValues,
+  sourceControlHostSecretName,
+} from "./sourceControl/sourceControlHostSecrets.ts";
+
+import {
+  mapSettingsSecrets,
+  mapSettingsSecretValues,
+  withoutRemovedSecretProviderReferences,
+  SECRET_REDACTED,
+  type SettingsSecret,
+} from "./settingsSecrets.ts";
+
+export {
+  resolveReviewGuideModelSelection,
+  resolveSourceControlWriterModelSelection,
+} from "@nabla-engine/shared/serverSettings";
+
+const encodeServerSettings = Schema.encodeEffect(ServerSettings);
+const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
+const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+// Conflicting flags resolve to false to preserve user disables.
+const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSettings => {
+  let changed = false;
+  const providerInstances: Record<string, ProviderInstanceConfig> = {};
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    const config = instance.config;
+    // Leave malformed flags for driver schema validation rather than silently repairing them.
+    if (
+      config === null ||
+      typeof config !== "object" ||
+      Array.isArray(config) ||
+      typeof (config as { readonly enabled?: unknown }).enabled !== "boolean"
+    ) {
+      providerInstances[instanceId] = instance;
+      continue;
+    }
+    const { enabled: configEnabled, ...restConfig } = config as Record<string, unknown> & {
+      readonly enabled: boolean;
+    };
+    const resolved =
+      instance.enabled === false || configEnabled === false
+        ? false
+        : (instance.enabled ?? configEnabled);
+    changed = true;
+    providerInstances[instanceId] = {
+      ...instance,
+      enabled: resolved,
+      config: restConfig,
+    } satisfies ProviderInstanceConfig;
+  }
+  if (!changed) {
+    return settings;
+  }
+  return {
+    ...settings,
+    providerInstances: providerInstances as ServerSettings["providerInstances"],
+  };
+};
+
+const normalizeServerSettings = (
+  settings: ServerSettings,
+): Effect.Effect<ServerSettings, ServerSettingsError> =>
+  encodeServerSettings(settings).pipe(
+    Effect.flatMap(decodeServerSettings),
+    Effect.map(foldProviderInstanceEnabledFlags),
+    Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
+    Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
+    Effect.mapError(
+      (cause) =>
+        new ServerSettingsError({
+          settingsPath: "<memory>",
+          operation: "normalize",
+          cause,
+        }),
+    ),
+  );
+
+export function redactServerSettingsForClient(
+  settings: ServerSettings,
+  client: { readonly secretReferences: boolean },
+): ServerSettings {
+  const redacted = mapSettingsSecrets(settings, (secret) =>
+    secret.sensitive
+      ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
+      : { value: secret.value, redacted: false },
+  );
+  // Older clients decode secret fields as strings and fail on a reference, so they see a saved secret.
+  const shaped = client.secretReferences
+    ? redacted
+    : mapSettingsSecretValues(redacted, (value) =>
+        isSecretReference(value) ? SECRET_REDACTED : value,
+      );
+  return { ...shaped, secretProviders: withoutUnknownSecretProviderConfigs(shaped) };
+}
+
+/** A client shown a reference as a saved secret sends that marker back; it keeps the reference. */
+function withEchoedSecretReferences(current: ServerSettings, next: ServerSettings): ServerSettings {
+  const references = new Map<string, SecretReference>();
+  mapSettingsSecretValues(current, (value, secretName) => {
+    if (isSecretReference(value)) references.set(secretName, value);
+    return value;
+  });
+  if (references.size === 0) return next;
+  return mapSettingsSecretValues(next, (value, secretName) =>
+    value === SECRET_REDACTED ? (references.get(secretName) ?? value) : value,
+  );
+}
+
+// A newer kind's config may hold credentials this build cannot recognize, so it never leaves the server.
+function withoutUnknownSecretProviderConfigs(
+  settings: ServerSettings,
+): ServerSettings["secretProviders"] {
+  return Object.fromEntries(
+    Object.entries(settings.secretProviders).map(([id, entry]) => {
+      if (secretProviderConfigGuards.has(entry.kind)) return [id, entry];
+      const { config: _config, ...envelope } = entry;
+      return [id, envelope];
+    }),
+  ) as ServerSettings["secretProviders"];
+}
+
+export function applyProviderInstanceMutation(
+  settings: ServerSettings,
+  mutation: ProviderInstanceMutation,
+): ServerSettings {
+  const providerInstances = { ...settings.providerInstances };
+  if (mutation.operation === "upsert" || mutation.operation === "create") {
+    providerInstances[mutation.instanceId] = mutation.instance;
+  } else {
+    delete providerInstances[mutation.instanceId];
+  }
+  return { ...settings, providerInstances };
+}
+
+const secretProviderConfigGuards = new Map(
+  secretProviderDefinitions.definitions.map((definition) => [
+    definition.kind as string,
+    Schema.is(definition.configSchema),
+  ]),
+);
+
+// Rejects a kind this server has not loaded rather than storing a config it cannot check.
+function ensureSecretProviderWritesAllowed(
+  patch: ServerSettingsPatch,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  for (const [id, entry] of Object.entries(patch.secretProviders ?? {})) {
+    if (entry === null) continue;
+    const isConfig = secretProviderConfigGuards.get(entry.kind);
+    const problem =
+      isConfig === undefined
+        ? `Unsupported secret provider kind: ${entry.kind}.`
+        : isConfig(entry.config)
+          ? undefined
+          : `Invalid ${entry.kind} config for secret provider ${id}.`;
+    if (problem !== undefined) {
+      return Effect.fail(
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-secret-provider",
+          cause: new Error(problem),
+        }),
+      );
+    }
+  }
+  return Effect.void;
+}
+
+function ensureProviderInstanceMutationAllowed(
+  settings: ServerSettings,
+  mutation: ProviderInstanceMutation,
+  settingsPath: string,
+): Effect.Effect<void, ServerSettingsError> {
+  if (
+    mutation.operation === "create" &&
+    Object.hasOwn(settings.providerInstances, mutation.instanceId)
+  ) {
+    return Effect.fail(
+      new ServerSettingsError({
+        settingsPath,
+        operation: "create-provider-instance",
+        providerInstanceId: mutation.instanceId,
+      }),
+    );
+  }
+  return Effect.void;
+}
+
+export class ServerSettingsService extends Context.Service<
+  ServerSettingsService,
+  {
+    readonly start: Effect.Effect<void, ServerSettingsError>;
+
+    readonly ready: Effect.Effect<void, ServerSettingsError>;
+
+    /** The administrator's policy as clients see it; absent when unmanaged. */
+    readonly managedPolicy?: ManagedPolicySummary | undefined;
+
+    readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    readonly updateSettings: (
+      patch: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /**
+     * Reads fresh settings under the write lock, computes an optional patch from them, and persists
+     * atomically so concurrent user edits cannot be overwritten. Returns true when a patch landed.
+     */
+    readonly reconcileSettings?: (
+      computePatch: (current: ServerSettings) => ServerSettingsPatch | null,
+    ) => Effect.Effect<boolean, ServerSettingsError>;
+
+    readonly updateProviderInstance: (
+      mutation: ProviderInstanceMutation,
+      patch?: ServerSettingsPatch,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    readonly withSettingsSnapshot: <A, E, R>(
+      use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | ServerSettingsError, R>;
+
+    readonly streamChanges: Stream.Stream<ServerSettings>;
+
+    /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
+    readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /**
+     * Reads the authoritative in-memory `guestSharingEnabled` flag and disable epoch without
+     * materializing unrelated secrets from disk.
+     */
+    readonly getGuestSharingState?: Effect.Effect<
+      { readonly enabled: boolean; readonly disableEpoch: number },
+      ServerSettingsError
+    >;
+
+    /**
+     * Registers a synchronous in-memory callback invoked whenever the authoritative effective
+     * `guestSharingEnabled` state is updated (without secret file I/O). Returns an unsubscribe fn.
+     */
+    readonly onGuestSharingChange?: (listener: (enabled: boolean) => void) => () => void;
+
+    /**
+     * Reads the authoritative effective `linkedEnvironmentsEnabled` flag and monotonic transition
+     * epoch without materializing unrelated secrets from disk.
+     */
+    readonly getLinkedEnvironmentsState?: Effect.Effect<
+      { readonly enabled: boolean; readonly epoch: number },
+      ServerSettingsError
+    >;
+
+    /**
+     * Atomically updates `linkedEnvironmentsEnabled` under the settings write lock ONLY if the
+     * current transition epoch still matches `expectedEpoch` (undefined permits only a claim
+     * of an already-enabled setting). Serialized against all settings
+     * writers including WS `serverUpdateSettings` and file-watcher reloads. An already-enabled
+     * claim also advances the epoch, preventing rollback by an older enable.
+     *
+     * `onApplied` is invoked synchronously inside the uninterruptible commit section when a write
+     * lands so callers interrupted mid-write can still observe the committed epoch for rollback.
+     */
+    readonly compareAndSetLinkedEnvironments?: (input: {
+      readonly expectedEpoch: number | undefined;
+      readonly enabled: boolean;
+      readonly onApplied?: (applied: { readonly enabled: boolean; readonly epoch: number }) => void;
+    }) => Effect.Effect<
+      | { readonly status: "updated"; readonly enabled: boolean; readonly epoch: number }
+      | { readonly status: "already_desired"; readonly enabled: boolean; readonly epoch: number }
+      | { readonly status: "epoch_mismatch"; readonly enabled: boolean; readonly epoch: number },
+      ServerSettingsError
+    >;
+  }
+>()("@nabla-engine/server/serverSettings/ServerSettingsService") {
+  static readonly layerTest = (
+    overrides: DeepPartial<ServerSettings> = {},
+    managedPolicy?: ManagedPolicySummary,
+  ) => layerTest(overrides, managedPolicy);
+}
+
+const makeTest = Effect.fn("serverSettings.makeTest")(function* (
+  overrides: DeepPartial<ServerSettings> = {},
+  managedPolicy?: ManagedPolicySummary,
+) {
+  const { automaticGitFetchInterval, providerHealthRefreshInterval, ...overridesForMerge } =
+    overrides;
+  const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overridesForMerge);
+  const initialSettings = yield* normalizeServerSettings({
+    ...merged,
+    ...(automaticGitFetchInterval !== undefined
+      ? { automaticGitFetchInterval: automaticGitFetchInterval as Duration.Duration }
+      : {}),
+    ...(providerHealthRefreshInterval !== undefined
+      ? { providerHealthRefreshInterval: providerHealthRefreshInterval as Duration.Duration }
+      : {}),
+  });
+  const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  const writeSemaphore = yield* Semaphore.make(1);
+  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  let currentGuestSharingEnabled = initialSettings.guestSharingEnabled;
+  let guestSharingDisableEpoch = currentGuestSharingEnabled ? 0 : 1;
+  const guestSharingListeners = new Set<(enabled: boolean) => void>();
+  let currentLinkedEnvironmentsEnabled = initialSettings.linkedEnvironmentsEnabled;
+  let linkedEnvironmentsEpoch = 0;
+  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+
+  const updateTestSettingsLocked = (
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options?: {
+      readonly explicitLinkedEnvironmentsPatch?: boolean;
+      readonly onCommitted?: (committed: {
+        readonly settings: ServerSettings;
+        readonly linkedEnvironmentsEpoch: number;
+      }) => void;
+    },
+  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    Effect.uninterruptible(
+      Ref.get(currentSettingsRef).pipe(
+        Effect.flatMap(update),
+        Effect.flatMap(normalizeServerSettings),
+        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
+        Effect.tap((nextSettings) =>
+          Effect.sync(() => {
+            currentGuestSharingEnabled = nextSettings.guestSharingEnabled;
+            if (!currentGuestSharingEnabled) guestSharingDisableEpoch += 1;
+            for (const listener of Array.from(guestSharingListeners)) {
+              listener(currentGuestSharingEnabled);
+            }
+            const linkedChanged =
+              nextSettings.linkedEnvironmentsEnabled !== currentLinkedEnvironmentsEnabled;
+            currentLinkedEnvironmentsEnabled = nextSettings.linkedEnvironmentsEnabled;
+            if (linkedChanged || options?.explicitLinkedEnvironmentsPatch === true) {
+              linkedEnvironmentsEpoch += 1;
+            }
+          }),
+        ),
+        Effect.map(resolveTextGenerationProvider),
+        Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
+        Effect.tap((resolved) =>
+          Effect.sync(() => {
+            options?.onCommitted?.({ settings: resolved, linkedEnvironmentsEpoch });
+          }),
+        ),
+      ),
+    );
+
+  const updateTestSettings = (
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    options?: { readonly explicitLinkedEnvironmentsPatch?: boolean },
+  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    writeSemaphore.withPermits(1)(updateTestSettingsLocked(update, options));
+
+  return {
+    managedPolicy,
+    start: Effect.void,
+    ready: Effect.void,
+    getSettings,
+    updateSettings: (patch) =>
+      updateTestSettings(
+        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        { explicitLinkedEnvironmentsPatch: patch.linkedEnvironmentsEnabled !== undefined },
+      ),
+    updateProviderInstance: (mutation, patch = {}) =>
+      updateTestSettings(
+        (currentSettings) =>
+          Effect.gen(function* () {
+            yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
+            const patched = applyServerSettingsPatch(currentSettings, patch);
+            return applyProviderInstanceMutation(patched, mutation);
+          }),
+        { explicitLinkedEnvironmentsPatch: patch.linkedEnvironmentsEnabled !== undefined },
+      ),
+    withSettingsSnapshot: (use) =>
+      writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
+    get streamChanges() {
+      return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      );
+    },
+    getGuestSharingState: Effect.sync(() => ({
+      enabled: currentGuestSharingEnabled,
+      disableEpoch: guestSharingDisableEpoch,
+    })),
+    onGuestSharingChange: (listener) => {
+      guestSharingListeners.add(listener);
+      return () => {
+        guestSharingListeners.delete(listener);
+      };
+    },
+    getLinkedEnvironmentsState: Effect.sync(() => ({
+      enabled: currentLinkedEnvironmentsEnabled,
+      epoch: linkedEnvironmentsEpoch,
+    })),
+    compareAndSetLinkedEnvironments: ({ expectedEpoch, enabled, onApplied }) =>
+      writeSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* getSettings;
+          if (current.linkedEnvironmentsEnabled === enabled) {
+            if (enabled) linkedEnvironmentsEpoch += 1;
+            return {
+              status: "already_desired" as const,
+              enabled: current.linkedEnvironmentsEnabled,
+              epoch: linkedEnvironmentsEpoch,
+            };
+          }
+          if (linkedEnvironmentsEpoch !== expectedEpoch) {
+            return {
+              status: "epoch_mismatch" as const,
+              enabled: current.linkedEnvironmentsEnabled,
+              epoch: linkedEnvironmentsEpoch,
+            };
+          }
+          const next = yield* updateTestSettingsLocked(
+            (currentSettings) =>
+              Effect.succeed(
+                applyServerSettingsPatch(currentSettings, {
+                  linkedEnvironmentsEnabled: enabled,
+                }),
+              ),
+            {
+              explicitLinkedEnvironmentsPatch: true,
+              onCommitted: ({ settings, linkedEnvironmentsEpoch: nextEpoch }) => {
+                onApplied?.({
+                  enabled: settings.linkedEnvironmentsEnabled,
+                  epoch: nextEpoch,
+                });
+              },
+            },
+          );
+          return {
+            status: "updated" as const,
+            enabled: next.linkedEnvironmentsEnabled,
+            epoch: linkedEnvironmentsEpoch,
+          };
+        }),
+      ),
+  } satisfies ServerSettingsService["Service"];
+});
+
+/** Test settings; `managedPolicy` only tells consumers a policy applies, it does not lock values. */
+export const layerTest = (
+  overrides: DeepPartial<ServerSettings> = {},
+  managedPolicy?: ManagedPolicySummary,
+) => Layer.effect(ServerSettingsService, makeTest(overrides, managedPolicy));
+
+// Accept retired token delivery only on load so one old value cannot reset all settings.
+const PersistedResponseStreamingMode = Schema.Union([
+  ResponseStreamingMode,
+  Schema.Literal("token"),
+]).pipe(
+  Schema.decodeTo(
+    ResponseStreamingMode,
+    SchemaTransformation.transform({
+      decode: (mode) => (mode === "token" ? "paragraph" : mode),
+      encode: (mode) => mode,
+    }),
+  ),
+);
+const PersistedServerSettings = Schema.Struct({
+  ...ServerSettings.fields,
+  responseStreamingMode: PersistedResponseStreamingMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
+  ),
+  projectSettingsOverrides: Schema.Record(
+    ProjectId,
+    keepUnknownOverrideKeys(
+      Schema.Struct({
+        ...ProjectSettingsOverrides.fields,
+        responseStreamingMode: Schema.optionalKey(PersistedResponseStreamingMode),
+      }),
+    ),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
+// Parse first and decode second, so a managed policy can fill its defaults in between.
+const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
+const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings);
+const LegacyProviderSettingsJson = fromLenientJson(
+  Schema.Struct({
+    providers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    bitbucket: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    github: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+);
+const decodeLegacyProviderSettingsJsonExit = Schema.decodeUnknownExit(LegacyProviderSettingsJson);
+
+const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
+  accessToken: "bitbucket-access-token",
+  apiToken: "bitbucket-api-token",
+};
+const legacyGitHubTokenSecretName = (host: string) =>
+  `github-token-${Buffer.from(host.trim().toLowerCase(), "utf8").toString("base64url")}`;
+
+function migrateLegacySourceControlSettings(
+  settings: ServerSettings,
+  legacy: {
+    readonly bitbucket?: Readonly<Record<string, unknown>> | undefined;
+    readonly github?: Readonly<Record<string, unknown>> | undefined;
+  },
+): {
+  readonly settings: ServerSettings;
+  readonly secretMoves: ReadonlyArray<{ readonly from: string; readonly to: string }>;
+} {
+  const sourceControlHosts = { ...settings.sourceControlHosts };
+  const secretMoves: Array<{ readonly from: string; readonly to: string }> = [];
+  if (legacy.bitbucket !== undefined && sourceControlHosts.bitbucket === undefined) {
+    sourceControlHosts.bitbucket = legacy.bitbucket;
+    for (const [field, from] of Object.entries(LEGACY_BITBUCKET_SECRET_NAMES)) {
+      if (legacy.bitbucket[field] !== SECRET_REDACTED) continue;
+      secretMoves.push({
+        from,
+        to: sourceControlHostSecretName({ kind: "bitbucket", field, serverHost: null }),
+      });
+    }
+  }
+  if (legacy.github !== undefined && sourceControlHosts.github === undefined) {
+    sourceControlHosts.github = legacy.github;
+    for (const [serverHost, value] of readSecretFieldValues(legacy.github.tokens)) {
+      if (serverHost === null || value !== SECRET_REDACTED) continue;
+      secretMoves.push({
+        from: legacyGitHubTokenSecretName(serverHost),
+        to: sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost }),
+      });
+    }
+  }
+  return { settings: { ...settings, sourceControlHosts }, secretMoves };
+}
+
+const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
+  ["cursor", "grok", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
+);
+
+function migrateLegacyProviderSettings(
+  settings: ServerSettings,
+  legacyProviders: Readonly<Record<string, unknown>>,
+  providerHistory: ReadonlyArray<{
+    readonly providerName: string;
+    readonly providerInstanceId: string | null;
+  }>,
+): ServerSettings {
+  const usedProviders = new Set<string>(providerHistory.map(({ providerName }) => providerName));
+  const usedProviderInstances = new Set<string>(
+    providerHistory.map(
+      ({ providerName, providerInstanceId }) => providerInstanceId ?? providerName,
+    ),
+  );
+
+  const providerInstances: Record<ProviderInstanceId, ProviderInstanceConfig> = {};
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances) as Array<
+    [ProviderInstanceId, ProviderInstanceConfig]
+  >) {
+    providerInstances[instanceId] =
+      instance.enabled === undefined &&
+      HISTORY_RESTORED_DRIVERS.has(instance.driver) &&
+      usedProviderInstances.has(instanceId)
+        ? { ...instance, enabled: true }
+        : instance;
+  }
+
+  const legacyEntries = new Map(Object.entries(legacyProviders));
+  for (const driver of HISTORY_RESTORED_DRIVERS) {
+    if (!legacyEntries.has(driver)) legacyEntries.set(driver, {});
+  }
+  for (const [kind, blob] of legacyEntries) {
+    if (!isProviderDriverKind(kind) || blob === null || typeof blob !== "object") continue;
+    if (Array.isArray(blob)) continue;
+    const driver = kind;
+    const instanceId = defaultInstanceIdForDriver(driver);
+    if (Object.hasOwn(providerInstances, instanceId)) continue;
+
+    const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
+    const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
+    const enabled =
+      explicitEnabled ??
+      (HISTORY_RESTORED_DRIVERS.has(driver) && usedProviders.has(driver) ? true : undefined);
+    const driverDefault = resolveProviderInstanceEnabled({ driver, config: {} });
+    if (Object.keys(config).length === 0 && (enabled === undefined || enabled === driverDefault)) {
+      continue;
+    }
+    providerInstances[instanceId] = {
+      driver,
+      ...(enabled === undefined ? {} : { enabled }),
+      config,
+    } satisfies ProviderInstanceConfig;
+  }
+
+  return {
+    ...settings,
+    providerInstances,
+  };
+}
+
+const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
+
+function selectionSupportsTextGeneration(
+  settings: ServerSettings,
+  selection: ModelSelection,
+): boolean {
+  // Nabla: a specialized agent's instance never generates text.
+  if (isNablaInstanceId(selection.instanceId)) return false;
+  if (textGeneratorForSelection(settings, selection.instanceId) !== undefined) return true;
+  const driver =
+    settings.providerInstances[selection.instanceId]?.driver ??
+    ProviderDriverKind.make(selection.instanceId);
+  return driver !== ACP_REGISTRY_DRIVER && isKnownProviderDriver(driver);
+}
+
+type DriverAllowed = (driver: ProviderDriverKind) => boolean;
+const anyDriver: DriverAllowed = () => true;
+
+function resolveTextGenerationProvider(
+  settings: ServerSettings,
+  isDriverAllowed: DriverAllowed = anyDriver,
+): ServerSettings {
+  const selection = settings.textGenerationModelSelection;
+  return isModelSelectionProviderEnabled(settings, selection) &&
+    selectionSupportsTextGeneration(settings, selection) &&
+    isDriverAllowed(
+      settings.providerInstances[selection.instanceId]?.driver ??
+        ProviderDriverKind.make(selection.instanceId),
+    )
+    ? settings
+    : fallbackTextGenerationProvider(settings, isDriverAllowed);
+}
+
+function fallbackTextGenerationProvider(
+  settings: ServerSettings,
+  isDriverAllowed: DriverAllowed,
+): ServerSettings {
+  const fallback = fallbackTextGenerationModelSelection(
+    settings.providerInstances,
+    (instanceId, driver) => {
+      // A default instance id can be configured with another driver.
+      const configuredDriver = settings.providerInstances[instanceId]?.driver ?? driver;
+      return (
+        configuredDriver !== ACP_REGISTRY_DRIVER &&
+        isKnownProviderDriver(configuredDriver) &&
+        isDriverAllowed(configuredDriver) &&
+        resolveProviderInstanceEnabled(
+          settings.providerInstances[instanceId] ?? { driver: configuredDriver, config: {} },
+        )
+      );
+    },
+    { defaultModelSelection: settings.defaultModelSelection },
+  );
+  return fallback === null ? settings : { ...settings, textGenerationModelSelection: fallback };
+}
+
+const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "backgroundActivity",
+  "automaticGitFetchInterval",
+  "providerHealthRefreshInterval",
+  "sourceControlWriterModelSelection",
+  "reviewGuideModelSelection",
+  "textGenerationModelSelection",
+  "fallbackModelSelection",
+  "pullRequestMergeMethod",
+  // Empty by default, these hold one whole value, which a managed policy can default.
+  ...Object.entries(DEFAULT_SERVER_SETTINGS).flatMap(([key, value]) =>
+    value === null ? [key] : [],
+  ),
+]);
+
+function stripDefaultServerSettings(current: unknown, defaults: unknown): unknown | undefined {
+  if (Array.isArray(current) || Array.isArray(defaults)) {
+    return Equal.equals(current, defaults) ? undefined : current;
+  }
+
+  if (
+    current !== null &&
+    defaults !== null &&
+    typeof current === "object" &&
+    typeof defaults === "object"
+  ) {
+    const currentRecord = current as Record<string, unknown>;
+    const defaultsRecord = defaults as Record<string, unknown>;
+    const next: Record<string, unknown> = {};
+
+    for (const key of Object.keys(currentRecord)) {
+      if (ATOMIC_SETTINGS_KEYS.has(key)) {
+        if (!Equal.equals(currentRecord[key], defaultsRecord[key])) {
+          next[key] = currentRecord[key];
+        }
+      } else {
+        const stripped = stripDefaultServerSettings(currentRecord[key], defaultsRecord[key]);
+        if (stripped !== undefined) {
+          next[key] = stripped;
+        }
+      }
+    }
+
+    return Object.keys(next).length > 0 ? next : undefined;
+  }
+
+  return Object.is(current, defaults) ? undefined : current;
+}
+
+const decodeProjectScriptsJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(ProjectScript)),
+);
+const decodeModelSelectionJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.NullOr(ModelSelection)),
+);
+
+interface LegacyProjectSettingsRow {
+  readonly projectId: string;
+  readonly defaultModelSelection: string | null;
+  readonly defaultThreadEnvMode: string | null;
+  readonly autoPull: number;
+  readonly scripts: string;
+}
+
+// projectSettingsFolded prevents restarts from undoing later UI resets.
+function foldLegacyProjectSettings(
+  settings: ServerSettings,
+  rows: ReadonlyArray<LegacyProjectSettingsRow>,
+): ServerSettings {
+  if (settings.projectSettingsFolded) return settings;
+  if (
+    rows.length === 0 &&
+    Object.keys(settings.projectAgentBrowserAccessOverrides).length === 0 &&
+    Object.keys(settings.projectAutoPullOverrides).length === 0 &&
+    Object.keys(settings.projectScriptOverrides).length === 0
+  ) {
+    return settings;
+  }
+  const entries: Record<string, ProjectSettingsOverrides> = {
+    ...settings.projectSettingsOverrides,
+  };
+  const set = <K extends keyof ProjectSettingsOverrides>(
+    projectId: string,
+    key: K,
+    value: ProjectSettingsOverrides[K] | undefined,
+  ) => {
+    if (value === undefined) return;
+    const entry = entries[projectId] ?? {};
+    if (Object.hasOwn(entry, key)) return;
+    entries[projectId] = { ...entry, [key]: value };
+  };
+  for (const [projectId, value] of Object.entries(settings.projectAgentBrowserAccessOverrides)) {
+    set(projectId, "enableAgentBrowserAccess", value);
+  }
+  for (const [projectId, value] of Object.entries(settings.projectAutoPullOverrides)) {
+    set(projectId, "defaultAutoPull", value);
+  }
+  // A stored null resets to machine defaults, so the project's aggregate scripts must not resurface.
+  const resetScripts = new Set<string>();
+  for (const [projectId, value] of Object.entries(settings.projectScriptOverrides)) {
+    if (value === null) resetScripts.add(projectId);
+    else set(projectId, "defaultProjectScripts", value);
+  }
+  for (const row of rows) {
+    const model = decodeModelSelectionJson(row.defaultModelSelection ?? "null");
+    if (Option.isSome(model) && model.value !== null) {
+      set(row.projectId, "defaultModelSelection", model.value);
+    }
+    if (row.defaultThreadEnvMode === "local" || row.defaultThreadEnvMode === "worktree") {
+      set(row.projectId, "defaultThreadEnvMode", row.defaultThreadEnvMode);
+    }
+    if (row.autoPull === 1) set(row.projectId, "defaultAutoPull", true);
+    const scripts = decodeProjectScriptsJson(row.scripts);
+    if (Option.isSome(scripts) && scripts.value.length > 0 && !resetScripts.has(row.projectId)) {
+      set(row.projectId, "defaultProjectScripts", scripts.value);
+    }
+  }
+  const projectSettingsOverrides = Object.fromEntries(
+    Object.entries(entries).filter(([, entry]) => Object.keys(entry).length > 0),
+  );
+  return {
+    ...settings,
+    projectSettingsOverrides,
+    projectSettingsFolded: true,
+    ...deriveLegacyProjectOverrides({ projectSettingsOverrides }),
+  };
+}
+
+const make = Effect.gen(function* () {
+  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const secretStore = yield* ServerSecretStore.ServerSecretStore;
+  const sql = yield* SqlClient.SqlClient;
+  const {
+    settings: managed,
+    providers: managedProviders,
+    summary: managedPolicy,
+  } = yield* ManagedPolicy.ManagedPolicy;
+  // Locks and Nabla's pinned thread settings are laid over every settings value that leaves this
+  // service, never persisted.
+  const toEffective = (settings: ServerSettings) =>
+    pinServerSettings(
+      resolveTextGenerationProvider(
+        managedProviders.applyLimits(managed.applyLocks(settings)),
+        managedProviders.isDriverAllowed,
+      ),
+    );
+  const writeSemaphore = yield* Semaphore.make(1);
+  const cacheKey = "settings" as const;
+  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  // Guest links are on only while the last read or saved settings say so and no save that turns
+  // them off is still running. `null` means unread, or the last read failed, so they stay off.
+  let guestSharingSaved: boolean | null = null;
+  let pendingGuestSharingDisables = 0;
+  let guestSharingEnabled = false;
+  let guestSharingDisableEpoch = 0;
+  const guestSharingListeners = new Set<(enabled: boolean) => void>();
+  const refreshGuestSharing = () => {
+    const enabled = pendingGuestSharingDisables === 0 && guestSharingSaved === true;
+    if (enabled === guestSharingEnabled) return;
+    guestSharingEnabled = enabled;
+    if (!enabled) guestSharingDisableEpoch += 1;
+    for (const listener of Array.from(guestSharingListeners)) {
+      listener(enabled);
+    }
+  };
+  const syncGuestSharing = (settings: ServerSettings | null) => {
+    guestSharingSaved = settings === null ? null : managed.applyLocks(settings).guestSharingEnabled;
+    refreshGuestSharing();
+  };
+  // A debounced watcher may miss intermediate values. A different file revision
+  // also invalidates a pairing snapshot even if the effective flag is unchanged.
+  let linkedEnvironmentsFileVersion: string | undefined;
+  let linkedEnvironmentsSaved: boolean | null = null;
+  let linkedEnvironmentsEnabled = false;
+  let linkedEnvironmentsEpoch = 0;
+  const syncLinkedEnvironments = (
+    settings: ServerSettings | null,
+    explicitPatch?: boolean,
+    fileVersion?: string,
+    ownWrite = false,
+  ) => {
+    if (settings === null) return;
+    const externalWrite =
+      !ownWrite &&
+      fileVersion !== undefined &&
+      linkedEnvironmentsFileVersion !== undefined &&
+      fileVersion !== linkedEnvironmentsFileVersion;
+    if (fileVersion !== undefined) linkedEnvironmentsFileVersion = fileVersion;
+    const nextEnabled = managed.applyLocks(settings).linkedEnvironmentsEnabled;
+    if (linkedEnvironmentsSaved === null) {
+      linkedEnvironmentsSaved = nextEnabled;
+      linkedEnvironmentsEnabled = nextEnabled;
+      return;
+    }
+    const changed = nextEnabled !== linkedEnvironmentsEnabled;
+    linkedEnvironmentsSaved = nextEnabled;
+    linkedEnvironmentsEnabled = nextEnabled;
+    if (changed || explicitPatch === true || externalWrite) {
+      linkedEnvironmentsEpoch += 1;
+    }
+  };
+  // Every read, reload and write takes the next version. Only the newest one that has finished
+  // speaks for the file, so a read that something later overtook neither syncs nor migrates.
+  let settingsVersion = 0;
+  let settledVersion = 0;
+  const settleNewVersion = () => {
+    settingsVersion += 1;
+    settledVersion = settingsVersion;
+  };
+  const startedRef = yield* Ref.make(false);
+  const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
+  const watcherScope = yield* Scope.make("sequential");
+  yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
+
+  const emitChange = (settings: ServerSettings) =>
+    PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+
+  const readConfigExists = fs.exists(settingsPath).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ServerSettingsError({
+          settingsPath,
+          operation: "check-exists",
+          cause,
+        }),
+    ),
+  );
+
+  const readRawConfig = fs.readFileString(settingsPath).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ServerSettingsError({
+          settingsPath,
+          operation: "read-file",
+          cause,
+        }),
+    ),
+  );
+
+  const readSettingsFileStamp = fs.stat(settingsPath).pipe(
+    Effect.map((info) =>
+      `${info.dev}:${Option.getOrUndefined(info.ino)}:${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}:${Option.getOrUndefined(info.birthtime)?.getTime()}`,
+    ),
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed("missing"),
+    ),
+    Effect.mapError(
+      (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
+    ),
+  );
+  const settingsFileVersion = (stamp: string, raw: string) =>
+    Effect.promise(() => crypto.subtle.digest("SHA-256", textEncoder.encode(raw))).pipe(
+      Effect.map((digest) => `${stamp}:${Buffer.from(digest).toString("hex")}`),
+    );
+
+  // The file before this write, parsed; only read when policy defaults need it.
+  const readStoredSettings = Effect.gen(function* () {
+    if (!(yield* readConfigExists)) return undefined;
+    const parsed = decodeSettingsFileJsonExit(yield* readRawConfig);
+    return Exit.isSuccess(parsed) ? parsed.value : undefined;
+  });
+
+  const writeSettingsAtomically = Effect.fnUntraced(
+    function* (settings: ServerSettings) {
+      const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
+      const sparseSettingsJson = yield* encodeServerSettingsJson(
+        managed.keepStored === undefined
+          ? stripped
+          : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
+              ATOMIC_SETTINGS_KEYS.has(key),
+            ),
+      );
+
+      const contents = `${sparseSettingsJson}\n`;
+      yield* writeFileStringAtomically({
+        filePath: settingsPath,
+        contents,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, pathService),
+      );
+      // Do not report a failed write after the rename committed. An unreadable
+      // stamp conservatively invalidates the next snapshot/reload.
+      const stamp = yield* readSettingsFileStamp.pipe(Effect.orElseSucceed(() => "unknown"));
+      return yield* settingsFileVersion(stamp, contents);
+    },
+    Effect.mapError(
+      (cause) =>
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-file",
+          cause,
+        }),
+    ),
+  );
+
+  const moveInlineSettingsSecrets = Effect.fn("serverSettings.moveInlineSettingsSecrets")(
+    function* (settings: ServerSettings) {
+      const pending: SettingsSecret[] = [];
+      mapSettingsSecrets(settings, (secret) => {
+        if (secret.kind === "field" && !secret.redacted && secret.value.length > 0) {
+          pending.push(secret);
+        }
+        return secret;
+      });
+      const moved = new Set<string>();
+      for (const secret of pending) {
+        const stored = yield* secretStore
+          .set(secret.secretName, textEncoder.encode(secret.value))
+          .pipe(
+            Effect.as(true),
+            Effect.catch(() =>
+              Effect.logWarning("failed to move a settings secret into the secret store").pipe(
+                Effect.as(false),
+              ),
+            ),
+          );
+        if (stored) moved.add(secret.secretName);
+      }
+      if (moved.size === 0) return settings;
+      return mapSettingsSecrets(settings, (secret) =>
+        moved.has(secret.secretName) ? { value: "", redacted: true } : secret,
+      );
+    },
+  );
+
+  const loadSettingsFromDisk = Effect.gen(function* () {
+    let settings = managed.defaults;
+    let legacyProviders: Readonly<Record<string, unknown>> | undefined;
+    let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
+    let parseFailure = Option.none<unknown>();
+    const stamp = yield* readSettingsFileStamp;
+    let fileVersion = stamp;
+
+    if (yield* readConfigExists) {
+      const raw = yield* readRawConfig;
+      fileVersion = yield* settingsFileVersion(stamp, raw);
+      const parsed = decodeSettingsFileJsonExit(raw);
+      const decoded = Exit.isFailure(parsed)
+        ? parsed
+        : decodePersistedServerSettingsExit(managed.withDefaults(parsed.value));
+      const legacySettings = decodeLegacyProviderSettingsJsonExit(raw);
+      if (legacySettings._tag === "Success") {
+        legacyProviders = legacySettings.value.providers;
+        legacySourceControl = {
+          bitbucket: legacySettings.value.bitbucket,
+          github: legacySettings.value.github,
+        };
+      }
+      if (decoded._tag === "Failure" || legacySettings._tag === "Failure") {
+        const failure = decoded._tag === "Failure" ? decoded : legacySettings;
+        // The file may hold an opt-out we can no longer read; never resume threads on a guess.
+        settings = { ...managed.defaults, continueThreadsAfterServerUpdate: false };
+        if (failure._tag === "Failure") {
+          parseFailure = Option.some(Cause.squash(failure.cause));
+          yield* Effect.logWarning("failed to parse settings.json, using defaults", {
+            path: settingsPath,
+            issues: Cause.pretty(failure.cause),
+            cause: failure.cause,
+          });
+        }
+      } else {
+        settings = decoded.value;
+      }
+    }
+    // Settings saved by a server that kept the mode in `compactIdleThreads` move
+    // it to `idleCompaction`, so that switch goes to clients as a boolean. The
+    // defaults gain the field too, which tells clients this server reads modes.
+    settings = withIdleCompaction(settings, globalIdleCompaction(settings));
+
+    // A file that failed to decode must stay on disk for the user to repair.
+    const settingsFileTrusted = Option.isNone(parseFailure);
+    // Only the legacy provider migration reads it; a read-only query starts SQLite reader workers.
+    const providerHistory =
+      legacyProviders === undefined
+        ? []
+        : yield* sql<{
+            readonly providerName: string;
+            readonly providerInstanceId: string | null;
+          }>`
+            SELECT DISTINCT
+              provider_name AS "providerName",
+              provider_instance_id AS "providerInstanceId"
+            FROM projection_thread_sessions
+            WHERE provider_name IN ('cursor', 'grok', 'opencode')
+            UNION
+            SELECT DISTINCT
+              provider_name AS "providerName",
+              provider_instance_id AS "providerInstanceId"
+            FROM provider_session_runtime
+            WHERE provider_name IN ('cursor', 'grok', 'opencode')
+          `.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.mapError(
+              (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-provider-history",
+                  cause,
+                }),
+            ),
+          );
+
+    const legacyProjectRows =
+      settings.projectSettingsFolded || !settingsFileTrusted
+        ? []
+        : yield* sql<LegacyProjectSettingsRow>`
+          SELECT
+            project_id AS "projectId",
+            default_model_selection_json AS "defaultModelSelection",
+            default_thread_env_mode AS "defaultThreadEnvMode",
+            auto_pull AS "autoPull",
+            scripts_json AS "scripts"
+          FROM projection_projects
+          WHERE deleted_at IS NULL
+        `.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.mapError(
+              (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-project-settings",
+                  cause,
+                }),
+            ),
+          );
+
+    const loaded = foldProviderInstanceEnabledFlags(
+      legacyProviders === undefined
+        ? settings
+        : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
+    );
+    const folded = settingsFileTrusted
+      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      : loaded;
+    // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
+    const legacySecretsCopied = yield* Effect.forEach(
+      settingsFileTrusted
+        ? migrateLegacySourceControlSettings(folded, legacySourceControl).secretMoves
+        : [],
+      (move) =>
+        secretStore.get(move.from).pipe(
+          Effect.flatMap((secret) =>
+            Option.isNone(secret) ? Effect.void : secretStore.set(move.to, secret.value),
+          ),
+          Effect.as(true),
+          Effect.catch(() =>
+            Effect.logWarning("failed to copy a source control secret to its new name", {
+              secretName: move.to,
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+    ).pipe(Effect.map((copied) => copied.every(Boolean)));
+    const hasLegacySourceControl =
+      settingsFileTrusted &&
+      legacySecretsCopied &&
+      (legacySourceControl.bitbucket !== undefined || legacySourceControl.github !== undefined);
+    const sourceControlMigration = hasLegacySourceControl
+      ? migrateLegacySourceControlSettings(folded, legacySourceControl)
+      : { settings: folded, secretMoves: [] };
+    const migrated = settingsFileTrusted
+      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
+      : folded;
+    // Rewriting the file is left to `persistMigration`, which a read cannot do without the lock.
+    const migration =
+      migrated !== loaded ||
+      (settingsFileTrusted && legacyProviders !== undefined) ||
+      hasLegacySourceControl
+        ? Effect.gen(function* () {
+            const fileVersion = yield* writeSettingsAtomically(migrated);
+            for (const move of sourceControlMigration.secretMoves) {
+              yield* secretStore.remove(move.from).pipe(Effect.ignore);
+            }
+            return fileVersion;
+          })
+        : undefined;
+    return { settings: migrated, parseFailure, migration, fileVersion };
+  });
+
+  const settingsCache = yield* Cache.makeWith(
+    (_key: typeof cacheKey) =>
+      Effect.suspend(() => {
+        settingsVersion += 1;
+        const version = settingsVersion;
+        const settle = (sync: () => void) => {
+          if (version <= settledVersion) return;
+          settledVersion = version;
+          sync();
+        };
+        return loadSettingsFromDisk.pipe(
+          Effect.map((loaded) => ({ ...loaded, version })),
+          // A read with a rewrite pending closes Guest links at once but opens them only once
+          // `persistMigration` lands it.
+          Effect.tap((loaded) =>
+            Effect.sync(() =>
+              settle(() => {
+                if (
+                  loaded.migration === undefined ||
+                  !managed.applyLocks(loaded.settings).guestSharingEnabled
+                ) {
+                  syncGuestSharing(loaded.settings);
+                }
+                syncLinkedEnvironments(loaded.settings, false, loaded.fileVersion);
+              }),
+            ),
+          ),
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.sync(() => settle(() => syncGuestSharing(null))),
+          ),
+        );
+      }),
+    {
+      capacity: 1,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    },
+  );
+  type LoadedSettings = Effect.Success<typeof loadSettingsFromDisk> & { readonly version: number };
+
+  // Writes a read's migration only while that read is still the newest word on the file, checked
+  // under the write lock so a save cannot land between the check and the rewrite. A rewrite that
+  // fails drops the entry and closes Guest links, as a failed read does.
+  const persistMigration = (loaded: LoadedSettings, lockHeld: boolean) => {
+    const { migration, settings, version } = loaded;
+    if (migration === undefined || version !== settledVersion) return Effect.void;
+    const settleRewrite = (landed: ServerSettings | null, fileVersion?: string) =>
+      Effect.sync(() => {
+        settleNewVersion();
+        syncGuestSharing(landed);
+        syncLinkedEnvironments(landed, false, fileVersion, true);
+      });
+    const write = Effect.suspend(() =>
+      version === settledVersion
+        ? migration.pipe(
+            Effect.flatMap((fileVersion) => settleRewrite(settings, fileVersion)),
+            Effect.onError(() =>
+              settleRewrite(null).pipe(Effect.andThen(Cache.invalidate(settingsCache, cacheKey))),
+            ),
+          )
+        : Effect.void,
+    ).pipe(Effect.uninterruptible);
+    return lockHeld ? write : writeSemaphore.withPermits(1)(write);
+  };
+  const loadSettings = (lockHeld: boolean) =>
+    Cache.get(settingsCache, cacheKey).pipe(
+      Effect.tap((loaded) => persistMigration(loaded, lockHeld)),
+    );
+  const getSettingsFromCache = (lockHeld: boolean) =>
+    loadSettings(lockHeld).pipe(Effect.map((loaded) => loaded.settings));
+  const getGuestSharingState: Effect.Effect<
+    { readonly enabled: boolean; readonly disableEpoch: number },
+    ServerSettingsError
+  > = Effect.suspend(() => {
+    const state = () => ({ enabled: guestSharingEnabled, disableEpoch: guestSharingDisableEpoch });
+    return guestSharingSaved === null && pendingGuestSharingDisables === 0
+      ? loadSettings(false).pipe(Effect.map(state))
+      : Effect.sync(state);
+  });
+  const onGuestSharingChange = (listener: (enabled: boolean) => void) => {
+    guestSharingListeners.add(listener);
+    return () => {
+      guestSharingListeners.delete(listener);
+    };
+  };
+  const getLinkedEnvironmentsState: Effect.Effect<
+    { readonly enabled: boolean; readonly epoch: number },
+    ServerSettingsError
+  > = Effect.suspend(() => {
+    const state = () => ({
+      enabled: linkedEnvironmentsEnabled,
+      epoch: linkedEnvironmentsEpoch,
+    });
+    return linkedEnvironmentsSaved === null
+      ? loadSettings(false).pipe(Effect.map(state))
+      : Effect.sync(state);
+  });
+  /** Reads the file afresh; callers hold the write lock. */
+  const reloadSettings = Effect.sync(settleNewVersion).pipe(
+    Effect.andThen(Cache.invalidate(settingsCache, cacheKey)),
+    Effect.andThen(loadSettings(true)),
+  );
+
+  const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
+    function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
+      const storedSecrets = new Map<string, string>();
+      const pending = new Map<string, SettingsSecret>();
+      mapSettingsSecrets(settings, (secret) => {
+        if (secret.sensitive && secret.redacted) pending.set(secret.secretName, secret);
+        return secret;
+      });
+      for (const secret of pending.values()) {
+        const value = yield* secretStore.get(secret.secretName).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ServerSettingsError({
+                settingsPath,
+                operation: "read-secret",
+                providerInstanceId: secret.providerInstanceId,
+                environmentVariable: secret.environmentVariable,
+                cause,
+              }),
+          ),
+        );
+        storedSecrets.set(
+          secret.secretName,
+          Option.isSome(value) ? textDecoder.decode(value.value) : "",
+        );
+      }
+      return mapSettingsSecrets(settings, (secret) => ({
+        value:
+          secret.sensitive && secret.redacted
+            ? (storedSecrets.get(secret.secretName) ?? "")
+            : secret.value,
+        redacted: secret.sensitive && secret.kind === "environment" && secret.redacted,
+      }));
+    },
+  );
+
+  // Background sweeps read settings every few seconds; reading secret files each time is wasted.
+  // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
+  // A read that overlaps a secret write may see files a rollback then restores, so it is not kept.
+  let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
+    null;
+  let secretWriteGeneration = 0;
+  const invalidateMaterialized = Effect.sync(() => {
+    secretWriteGeneration++;
+    materialized = null;
+  });
+  const materializeSettings = (lockHeld: boolean) =>
+    getSettingsFromCache(lockHeld).pipe(
+      Effect.flatMap((source) => {
+        if (materialized?.source === source) return Effect.succeed(materialized.value);
+        const generation = secretWriteGeneration;
+        return materializeSettingsSecrets(source).pipe(
+          Effect.map(toEffective),
+          Effect.tap((value) =>
+            Effect.sync(() => {
+              if (generation === secretWriteGeneration) materialized = { source, value };
+            }),
+          ),
+        );
+      }),
+    );
+  const getMaterializedSettings = materializeSettings(false);
+
+  const materializeChanges = (changes: Stream.Stream<ServerSettings>) =>
+    changes.pipe(
+      Stream.mapEffect((settings) =>
+        materializeSettingsSecrets(settings).pipe(
+          Effect.catch((error: ServerSettingsError) =>
+            Effect.logWarning("failed to materialize settings secrets", {
+              operation: error.operation,
+              providerInstanceId: error.providerInstanceId,
+              environmentVariable: error.environmentVariable,
+              cause: error.cause,
+            }).pipe(Effect.as(settings)),
+          ),
+        ),
+      ),
+      Stream.map(toEffective),
+    );
+
+  type SecretChange = {
+    readonly secretName: string;
+    readonly providerInstanceId?: string;
+    readonly environmentVariable?: string;
+  } & (
+    | { readonly kind: "write"; readonly value: Uint8Array }
+    | { readonly kind: "remove"; readonly operation: "remove-secret" | "remove-stale-secret" }
+  );
+
+  const persistSettingsSecrets = (current: ServerSettings, next: ServerSettings) =>
+    Effect.sync(() => {
+      // Only sensitive rows own a stored secret; a plain duplicate must not hide one from cleanup.
+      const previous = new Map<string, SettingsSecret>();
+      const inlineValues = new Map<string, string>();
+      mapSettingsSecrets(current, (secret) => {
+        if (!secret.sensitive) return secret;
+        previous.set(secret.secretName, secret);
+        if (!secret.redacted && secret.value.length > 0) {
+          inlineValues.set(secret.secretName, secret.value);
+        }
+        return secret;
+      });
+      const changes: SecretChange[] = [];
+      const nextSecretNames = new Set<string>();
+      const keptSecretNames = new Set<string>();
+      const writtenSecretNames = new Set<string>();
+      const inlineWrites = new Map<string, SecretChange>();
+      const settings = mapSettingsSecrets(withEchoedSecretReferences(current, next), (secret) => {
+        const metadata = {
+          secretName: secret.secretName,
+          ...(secret.providerInstanceId !== undefined
+            ? { providerInstanceId: secret.providerInstanceId }
+            : {}),
+          ...(secret.environmentVariable !== undefined
+            ? { environmentVariable: secret.environmentVariable }
+            : {}),
+        };
+        if (!secret.sensitive) {
+          changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
+          return { value: secret.value, redacted: false };
+        }
+        if (secret.redacted) {
+          keptSecretNames.add(secret.secretName);
+          nextSecretNames.add(secret.secretName);
+          const inlineValue = inlineValues.get(secret.secretName);
+          if (inlineValue !== undefined) {
+            inlineWrites.set(secret.secretName, {
+              ...metadata,
+              kind: "write",
+              value: textEncoder.encode(inlineValue),
+            });
+          }
+          return { value: "", redacted: true };
+        }
+        if (secret.value.length === 0) {
+          changes.push({ ...metadata, kind: "remove", operation: "remove-secret" });
+          return { value: "", redacted: false };
+        }
+        nextSecretNames.add(secret.secretName);
+        writtenSecretNames.add(secret.secretName);
+        changes.push({ ...metadata, kind: "write", value: textEncoder.encode(secret.value) });
+        return { value: "", redacted: true };
+      });
+      // A legacy inline value only moves to the store when no row in this save replaces it.
+      for (const [secretName, change] of inlineWrites) {
+        if (!writtenSecretNames.has(secretName)) changes.push(change);
+      }
+      for (const secret of previous.values()) {
+        if (nextSecretNames.has(secret.secretName)) continue;
+        if (changes.some((change) => change.secretName === secret.secretName)) continue;
+        changes.push({
+          kind: "remove",
+          secretName: secret.secretName,
+          operation: "remove-stale-secret",
+          ...(secret.providerInstanceId !== undefined
+            ? { providerInstanceId: secret.providerInstanceId }
+            : {}),
+          ...(secret.environmentVariable !== undefined
+            ? { environmentVariable: secret.environmentVariable }
+            : {}),
+        });
+      }
+      return {
+        settings,
+        // A redacted row still claims its stored secret, so a duplicate row must not remove it.
+        changes: changes.filter(
+          (change) => change.kind === "write" || !keptSecretNames.has(change.secretName),
+        ),
+      };
+    });
+
+  const rollbackSettingsSecretWrites = (
+    writes: ReadonlyArray<{
+      readonly secretName: string;
+      readonly previousValue: Option.Option<Uint8Array>;
+      readonly providerInstanceId?: string;
+      readonly environmentVariable?: string;
+    }>,
+  ) =>
+    Effect.forEach(
+      writes.toReversed(),
+      (write) =>
+        (Option.isSome(write.previousValue)
+          ? secretStore.set(write.secretName, write.previousValue.value)
+          : secretStore.remove(write.secretName)
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("failed to roll back settings secret", {
+              providerInstanceId: write.providerInstanceId,
+              environmentVariable: write.environmentVariable,
+              cause,
+            }),
+          ),
+        ),
+      { discard: true },
+    );
+
+  const applySettingsSecretChanges = (changes: ReadonlyArray<SecretChange>) => {
+    const applied: Array<{
+      readonly secretName: string;
+      readonly previousValue: Option.Option<Uint8Array>;
+      readonly providerInstanceId?: string;
+      readonly environmentVariable?: string;
+    }> = [];
+    const rollback = Effect.suspend(() => rollbackSettingsSecretWrites(applied));
+    return Effect.forEach(
+      changes,
+      (change) =>
+        Effect.gen(function* () {
+          const previousValue = yield* secretStore.get(change.secretName).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-secret",
+                  providerInstanceId: change.providerInstanceId,
+                  environmentVariable: change.environmentVariable,
+                  cause,
+                }),
+            ),
+          );
+          // A store operation may mutate before reporting an error (for example chmod after rename).
+          applied.push({ ...change, previousValue });
+          yield* (
+            change.kind === "write"
+              ? secretStore.set(change.secretName, change.value)
+              : secretStore.remove(change.secretName)
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: change.kind === "write" ? "write-secret" : change.operation,
+                  providerInstanceId: change.providerInstanceId,
+                  environmentVariable: change.environmentVariable,
+                  cause,
+                }),
+            ),
+          );
+        }),
+      { discard: true },
+    ).pipe(
+      Effect.tapError(() => rollback),
+      Effect.as(rollback),
+    );
+  };
+
+  const commitSettingsUnderLock = Effect.fn("ServerSettings.commitSettingsUnderLock")(function* (
+    current: ServerSettings,
+    patch: ServerSettingsPatch,
+    updatedCandidate: ServerSettings,
+    onCommitted?: (committed: {
+      readonly settings: ServerSettings;
+      readonly linkedEnvironmentsEpoch: number;
+    }) => void,
+  ) {
+    // An older client echoes a reference as the redacted marker; restore it before vetting so
+    // a removed provider's reference is cleared below rather than restored by persistence.
+    const updated = withEchoedSecretReferences(
+      current,
+      keepStoredPinnedSettings(current, updatedCandidate),
+    );
+    // Vet before secrets: a variable the policy hides from clients is not one they removed.
+    const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
+    if (vetted._tag === "Locked") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-managed-setting",
+        managedSetting: vetted.path,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    const vettedProviders = managedProviders.vetWrite(current, vetted.settings);
+    if (vettedProviders._tag === "Locked") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-managed-setting",
+        managedSetting: vettedProviders.path,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    if (vettedProviders._tag === "Disallowed") {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "use-disallowed-provider",
+        providerInstanceId: vettedProviders.instanceId,
+        providerLabel: vettedProviders.label,
+        managedBy: managedPolicy?.organization,
+      });
+    }
+    // After vetting, which can keep stored variables a policy hides from clients.
+    const persisted = yield* persistSettingsSecrets(
+      current,
+      withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
+    );
+    const next = yield* normalizeServerSettings(persisted.settings);
+    // Once the file lands, memory and subscribers must follow it even if the caller goes away.
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const materializedNext = yield* Effect.gen(function* () {
+          yield* invalidateMaterialized;
+          const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
+          const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
+          if (Exit.isFailure(materializedExit)) {
+            yield* rollbackSecretChanges;
+            return yield* Effect.failCause(materializedExit.cause);
+          }
+          const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+          if (Exit.isFailure(writeExit)) {
+            yield* rollbackSecretChanges;
+            return yield* Effect.failCause(writeExit.cause);
+          }
+          return { settings: materializedExit.value, fileVersion: writeExit.value };
+        }).pipe(Effect.ensuring(invalidateMaterialized));
+        settleNewVersion();
+        yield* Cache.set(settingsCache, cacheKey, {
+          settings: next,
+          parseFailure: Option.none(),
+          migration: undefined,
+          version: settledVersion,
+          fileVersion: materializedNext.fileVersion,
+        });
+        syncGuestSharing(next);
+        syncLinkedEnvironments(
+          next,
+          patch.linkedEnvironmentsEnabled !== undefined,
+          materializedNext.fileVersion,
+          true,
+        );
+        const resolved = toEffective(materializedNext.settings);
+        materialized = { source: next, value: resolved };
+        yield* emitChange(next);
+        onCommitted?.({ settings: resolved, linkedEnvironmentsEpoch });
+        return resolved;
+      }),
+    );
+  });
+
+  const persistSettings = (
+    patch: ServerSettingsPatch,
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+  ): Effect.Effect<ServerSettings, ServerSettingsError> =>
+    writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const { settings: current, parseFailure } = yield* reloadSettings;
+        if (Option.isSome(parseFailure)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "read-file",
+            cause: parseFailure.value,
+          });
+        }
+        return yield* commitSettingsUnderLock(current, patch, yield* update(current));
+      }),
+    );
+
+  const reconcileSettings: NonNullable<ServerSettingsService["Service"]["reconcileSettings"]> = (
+    computePatch,
+  ) =>
+    writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const { settings: current, parseFailure } = yield* reloadSettings;
+        if (Option.isSome(parseFailure)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "read-file",
+            cause: parseFailure.value,
+          });
+        }
+        const effectiveCurrent = toEffective(yield* materializeSettingsSecrets(current));
+        const patch = computePatch(effectiveCurrent);
+        if (patch === null) {
+          return false;
+        }
+        yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+        const updated = applyServerSettingsPatch(current, patch);
+        yield* commitSettingsUnderLock(current, patch, updated);
+        return true;
+      }),
+    );
+
+  const compareAndSetLinkedEnvironments: NonNullable<
+    ServerSettingsService["Service"]["compareAndSetLinkedEnvironments"]
+  > = ({ expectedEpoch, enabled, onApplied }) =>
+    writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const { settings: current, parseFailure } = yield* reloadSettings;
+        if (Option.isSome(parseFailure)) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "read-file",
+            cause: parseFailure.value,
+          });
+        }
+        const currentEnabled = managed.applyLocks(current).linkedEnvironmentsEnabled;
+        if (currentEnabled === enabled) {
+          if (enabled) linkedEnvironmentsEpoch += 1;
+          return {
+            status: "already_desired" as const,
+            enabled: currentEnabled,
+            epoch: linkedEnvironmentsEpoch,
+          };
+        }
+        if (linkedEnvironmentsEpoch !== expectedEpoch) {
+          return {
+            status: "epoch_mismatch" as const,
+            enabled: currentEnabled,
+            epoch: linkedEnvironmentsEpoch,
+          };
+        }
+        const patch: ServerSettingsPatch = { linkedEnvironmentsEnabled: enabled };
+        const updated = applyServerSettingsPatch(current, patch);
+        const resolved = yield* commitSettingsUnderLock(
+          current,
+          patch,
+          updated,
+          ({ settings, linkedEnvironmentsEpoch: nextEpoch }) => {
+            onApplied?.({
+              enabled: settings.linkedEnvironmentsEnabled,
+              epoch: nextEpoch,
+            });
+          },
+        );
+        return {
+          status: "updated" as const,
+          enabled: resolved.linkedEnvironmentsEnabled,
+          epoch: linkedEnvironmentsEpoch,
+        };
+      }),
+    );
+
+  const updateAndPersistSettings = (
+    patch: ServerSettingsPatch,
+    update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+  ): Effect.Effect<ServerSettings, ServerSettingsError> => {
+    const save = persistSettings(patch, update);
+    if (patch.guestSharingEnabled !== false) return save;
+    // Turning Guest links off must not queue behind another write or wait on disk; when the save
+    // ends, the settings it committed, or the last ones read if it failed, decide again.
+    const pendingDisable = (delta: 1 | -1) =>
+      Effect.sync(() => {
+        pendingGuestSharingDisables += delta;
+        refreshGuestSharing();
+      });
+    return Effect.acquireUseRelease(
+      pendingDisable(1),
+      () => save,
+      () => pendingDisable(-1),
+    );
+  };
+
+  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
+    writeSemaphore.withPermits(1)(materializeSettings(true).pipe(Effect.flatMap(use)));
+
+  const revalidateAndEmit = writeSemaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const { settings } = yield* reloadSettings;
+      yield* emitChange(settings);
+    }),
+  );
+
+  const watchFileChanges = (filePath: string) => {
+    const directory = pathService.dirname(filePath);
+    const fileName = pathService.basename(filePath);
+    const resolvedFilePath = pathService.resolve(filePath);
+    return fs
+      .watch(directory)
+      .pipe(
+        Stream.filter(
+          (event) =>
+            event.path === fileName ||
+            event.path === filePath ||
+            pathService.resolve(directory, event.path) === resolvedFilePath,
+        ),
+      );
+  };
+
+  const startWatcher = Effect.gen(function* () {
+    const settingsDir = pathService.dirname(settingsPath);
+
+    yield* fs.makeDirectory(settingsDir, { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ServerSettingsError({
+            settingsPath,
+            operation: "prepare-directory",
+            cause,
+          }),
+      ),
+    );
+
+    const revalidateAndEmitSafely = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
+
+    // Watch symlink targets' directories for rewrites; re-resolve link changes to follow repointing.
+    const watchLinkTarget = Effect.gen(function* () {
+      const linkTargetPath = yield* resolveSymlinkTarget(settingsPath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, pathService),
+      );
+      if (linkTargetPath === pathService.resolve(settingsPath)) {
+        return Option.none<string>();
+      }
+      yield* fs
+        .makeDirectory(pathService.dirname(linkTargetPath), { recursive: true })
+        .pipe(Effect.ignore({ log: true }));
+      return Option.some(linkTargetPath);
+    }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+
+    const initialLinkTarget = yield* watchLinkTarget;
+    const linkTargetEvents = Stream.make(initialLinkTarget).pipe(
+      Stream.concat(watchFileChanges(settingsPath).pipe(Stream.mapEffect(() => watchLinkTarget))),
+      Stream.changes,
+      Stream.switchMap(
+        Option.match({
+          onNone: () => Stream.empty,
+          onSome: (linkTargetPath) =>
+            watchFileChanges(linkTargetPath).pipe(Stream.ignore({ log: true })),
+        }),
+      ),
+    );
+
+    // Saves emit multiple events; fs.watch may fire before content is flushed.
+    const debouncedSettingsEvents = Stream.merge(
+      watchFileChanges(settingsPath),
+      linkTargetEvents,
+    ).pipe(Stream.debounce(Duration.millis(100)));
+
+    yield* Stream.runForEach(debouncedSettingsEvents, () => revalidateAndEmitSafely).pipe(
+      Effect.ignoreCause({ log: true }),
+      Effect.forkIn(watcherScope),
+      Effect.asVoid,
+    );
+  });
+
+  const start = Effect.gen(function* () {
+    const shouldStart = yield* Ref.modify(startedRef, (started) => [!started, true]);
+    if (!shouldStart) {
+      return yield* Deferred.await(startedDeferred);
+    }
+
+    const startup = Effect.gen(function* () {
+      yield* startWatcher;
+      yield* writeSemaphore.withPermits(1)(reloadSettings);
+    });
+
+    const startupExit = yield* Effect.exit(startup);
+    if (startupExit._tag === "Failure") {
+      yield* Deferred.failCause(startedDeferred, startupExit.cause).pipe(Effect.orDie);
+      return yield* Effect.failCause(startupExit.cause);
+    }
+
+    yield* Deferred.succeed(startedDeferred, undefined).pipe(Effect.orDie);
+  });
+
+  return {
+    managedPolicy,
+    start,
+    ready: Deferred.await(startedDeferred),
+    getSettings: getMaterializedSettings,
+    updateSettings: (patch) =>
+      updateAndPersistSettings(patch, (current) =>
+        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+          Effect.as(applyServerSettingsPatch(current, patch)),
+        ),
+      ),
+    reconcileSettings,
+    updateProviderInstance: (mutation, patch = {}) =>
+      updateAndPersistSettings(patch, (current) =>
+        Effect.gen(function* () {
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          const patched = applyServerSettingsPatch(current, patch);
+          return applyProviderInstanceMutation(patched, mutation);
+        }),
+      ),
+    withSettingsSnapshot,
+    get streamChanges() {
+      return materializeChanges(Stream.fromPubSub(changesPubSub));
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => materializeChanges(Stream.fromSubscription(subscription))),
+      );
+    },
+    getGuestSharingState,
+    onGuestSharingChange,
+    getLinkedEnvironmentsState,
+    compareAndSetLinkedEnvironments,
+  } satisfies ServerSettingsService["Service"];
+});
+
+export const layer = Layer.effect(ServerSettingsService, make);

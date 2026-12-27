@@ -1,0 +1,165 @@
+{
+  "meta": {
+    "id": "router",
+    "name": "Router (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'router' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "triage",
+        "role": {
+          "title": "Triage"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "route": "code|research|analysis|general",
+          "reason": "str",
+          "brief": "str"
+        }
+      },
+      {
+        "id": "coder",
+        "role": {
+          "title": "Code specialist"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "researcher",
+        "role": {
+          "title": "Research specialist"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "analyst",
+        "role": {
+          "title": "Analysis specialist"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "generalist",
+        "role": {
+          "title": "General answer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "answer",
+        "kind": "function",
+        "role": {
+          "title": "Answer"
+        },
+        "function": {
+          "name": "concat"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "triage",
+        "to": "coder",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.route == 'code'"
+      },
+      {
+        "from": "triage",
+        "to": "researcher",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.route == 'research'"
+      },
+      {
+        "from": "triage",
+        "to": "analyst",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.route == 'analysis'"
+      },
+      {
+        "from": "triage",
+        "to": "generalist",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.route == 'general'"
+      },
+      {
+        "from": "coder",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "researcher",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "analyst",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "generalist",
+        "to": "answer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "answer",
+    "final_outputs": [
+      "answer"
+    ]
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 1,
+    "max_total_calls": 6,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

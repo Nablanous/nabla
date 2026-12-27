@@ -1,0 +1,7 @@
+{
+ "id": "solo",
+ "name": "Solo",
+ "engine": {
+  "model_id": "deepseek-api"
+ }
+}

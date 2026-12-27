@@ -1,0 +1,94 @@
+{
+  "meta": {
+    "id": "reflexion",
+    "name": "Reflexion (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'reflexion' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "actor",
+        "role": {
+          "title": "Actor"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "solution": "str",
+          "final_answer": "str"
+        }
+      },
+      {
+        "id": "evaluator",
+        "role": {
+          "title": "Evaluator"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "failed_items": "list",
+          "feedback": "str"
+        }
+      },
+      {
+        "id": "reflector",
+        "role": {
+          "title": "Reflector"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "lessons": "list"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "reflector",
+        "to": "actor",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "actor",
+        "to": "evaluator",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "evaluator",
+        "to": "reflector",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 4
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "actor"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1,
+    "workspace": "optional"
+  }
+}

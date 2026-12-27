@@ -1,0 +1,372 @@
+/*
+ * The agents a thread put to work (D790): beside the chat, in its header and in the panel. A state
+ * is a word, a time or the running arc; no dots, plates or lines.
+ */
+:root[data-nabla-look] [data-nabla-crew] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:root[data-nabla-look] [data-nabla-crew-member] {
+  min-width: 0;
+}
+:root[data-nabla-look] [data-nabla-crew-row] {
+  position: relative;
+  min-width: 0;
+  border-radius: 0.5rem;
+  transition: background-color 120ms ease;
+}
+:root[data-nabla-look] [data-nabla-crew-row]:has(> button:hover, > [data-nabla-crew-stop]:hover) {
+  background-color: var(--nabla-btn-hover);
+}
+:root[data-nabla-look] [data-nabla-crew-row][data-selected] {
+  background-color: var(--nabla-btn-press);
+}
+:root[data-nabla-look] [data-nabla-crew-open] {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: inherit;
+  text-align: left;
+}
+:root[data-nabla-look] button[data-nabla-crew-open] {
+  cursor: pointer;
+}
+:root[data-nabla-look] button[data-nabla-crew-open]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+:root[data-nabla-look] [data-nabla-crew-face] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+:root[data-nabla-look] [data-nabla-crew-what] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+:root[data-nabla-look] :is([data-nabla-crew-name], [data-nabla-crew-line]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-nabla-look] [data-nabla-crew-name] {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.125rem;
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-line] {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-end] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-nabla-look] [data-nabla-crew-end][data-look="err"] {
+  color: var(--destructive);
+}
+:root[data-nabla-look] [data-nabla-crew-end][data-look="attention"] {
+  color: var(--foreground);
+}
+
+/* An agent's own agents: one line each, under the words of the row they belong to. */
+:root[data-nabla-look] [data-nabla-crew-member][data-size="small"] [data-nabla-crew-open] {
+  min-height: 1.75rem;
+  padding: 0.25rem 0.625rem 0.25rem 0.375rem;
+  gap: 0.5rem;
+}
+:root[data-nabla-look] [data-nabla-crew-member][data-size="small"] [data-nabla-crew-name] {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--secondary-label);
+}
+:root[data-nabla-look] [data-nabla-crew][data-size="small"] {
+  gap: 0;
+  margin-left: 2.625rem;
+}
+:root[data-nabla-look] [data-nabla-crew][data-size="small"] [data-nabla-crew] {
+  margin-left: 1.25rem;
+}
+:root[data-nabla-look] [data-nabla-crew][data-size="small"] [data-nabla-crew-more] {
+  padding-inline: 0.375rem;
+}
+
+/* With the whole panel to themselves: a big face, the task, and the step the agent is at. */
+:root[data-nabla-look] [data-nabla-crew][data-size="large"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr));
+  gap: 0.25rem 1rem;
+  align-items: start;
+}
+:root[data-nabla-look] [data-nabla-crew-member][data-size="large"] {
+  padding-bottom: 0.375rem;
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  > [data-nabla-crew-open] {
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  [data-nabla-crew-name] {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  [data-nabla-crew-line] {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  color: var(--secondary-label);
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  [data-nabla-crew-line="news"] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  color: var(--muted-foreground);
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  [data-nabla-crew-end] {
+  min-height: 1.25rem;
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew][data-size="small"] {
+  margin-left: 3.625rem;
+}
+
+/* Stop takes the right end while the row is pointed at, and always where nothing can point. */
+:root[data-nabla-look] [data-nabla-crew-row] > [data-nabla-crew-stop] {
+  position: absolute;
+  top: 50%;
+  right: 0.375rem;
+  display: inline-flex;
+  translate: 0 -50%;
+}
+:root[data-nabla-look]
+  [data-nabla-crew-member][data-size="large"]
+  > [data-nabla-crew-row]
+  > [data-nabla-crew-stop] {
+  top: 0.5rem;
+  translate: none;
+}
+@media (hover: hover) {
+  :root[data-nabla-look]
+    [data-nabla-crew-row]:not(:hover, :has(:focus-visible))
+    > [data-nabla-crew-stop] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  :root[data-nabla-look]
+    [data-nabla-crew-row]:has(> [data-nabla-crew-stop]):is(:hover, :has(:focus-visible))
+    [data-nabla-crew-end] {
+    visibility: hidden;
+  }
+}
+@media (hover: none) {
+  :root[data-nabla-look] [data-nabla-crew-row]:has(> [data-nabla-crew-stop]) [data-nabla-crew-end] {
+    visibility: hidden;
+  }
+}
+
+/* The line that unfolds the finished ones. */
+:root[data-nabla-look] [data-nabla-crew-more] {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.625rem;
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  text-align: left;
+}
+:root[data-nabla-look] [data-nabla-crew-more]:hover {
+  background-color: var(--nabla-btn-hover);
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-more]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+:root[data-nabla-look] [data-nabla-crew-more] > svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  transition: rotate 120ms ease;
+}
+:root[data-nabla-look] [data-nabla-crew-more][aria-expanded="true"] > svg {
+  rotate: 90deg;
+}
+
+/* The card beside the chat: a long list scrolls inside it, so what follows stays in reach. */
+:root[data-nabla-look] [data-nabla-agents-card] > [data-nabla-crew] {
+  max-height: min(24rem, 50dvh);
+  overflow-y: auto;
+}
+
+/* The panel: all of them, or a conversation with the list beside it when there is room. */
+:root[data-nabla-look] [data-nabla-agents-pane] {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background-color: var(--background);
+}
+:root[data-nabla-look] [data-nabla-agents-all] {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 0.5rem 0.5rem 1.5rem;
+}
+:root[data-nabla-look] [data-nabla-agents-none] {
+  padding-block: 4rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: var(--muted-foreground);
+}
+:root[data-nabla-look] [data-nabla-agents-side] {
+  flex: none;
+  width: 17rem;
+  overflow-y: auto;
+  padding: 0.5rem;
+  border-right: 1px solid var(--border);
+}
+:root[data-nabla-look] [data-nabla-agents-one] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+:root[data-nabla-look] [data-nabla-agents-head] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: var(--workspace-topbar-height);
+  padding-inline: 0.625rem;
+}
+
+/* A conversation that takes no messages: a line in place of the composer and its frame. */
+:root[data-nabla-look] [data-slot="composer-host"]:has([data-nabla-agent-note]) {
+  --card: transparent;
+  --chat-composer-glass-surface: transparent;
+  --shadow-composer: none;
+  --chat-composer-outline: transparent;
+}
+:root[data-nabla-look] [data-nabla-agent-note] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  min-height: 2.25rem;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+
+/* In the conversation: a line for each agent, in the metrics of the steps around it. */
+:root[data-nabla-look] button[data-nabla-crew-link] {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+:root[data-nabla-look] button[data-nabla-crew-link]:focus-visible {
+  outline: none;
+}
+:root[data-nabla-look] [data-nabla-crew-who] {
+  flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-details] {
+  margin: -0.125rem -0.375rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.375rem;
+  color: var(--secondary-label);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+:root[data-nabla-look] [data-nabla-crew-details][data-look="attention"] {
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-details]:hover {
+  background-color: var(--nabla-btn-hover);
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-crew-details]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Who works, in the thread's header. */
+:root[data-nabla-look] [data-nabla-agents-trigger] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  padding-inline: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+:root[data-nabla-look] [data-nabla-agents-trigger]:hover {
+  background-color: var(--nabla-btn-hover);
+  color: var(--foreground);
+}
+:root[data-nabla-look] [data-nabla-agents-trigger]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+:root[data-nabla-look] [data-nabla-agents-faces] {
+  display: inline-flex;
+}
+:root[data-nabla-look] [data-nabla-agents-faces] > * + * {
+  margin-left: -0.25rem;
+}

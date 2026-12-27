@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  claudeNablaAppToolRequest,
+  codexNablaAppToolRequest,
+  nablaAppName,
+  withoutRawToolReason,
+} from "./nablaAppsApproval.ts";
+
+describe("Nabla Apps relay approvals", () => {
+  it("names an app as a person reads it", () => {
+    expect(nablaAppName("filesystem")).toBe("Filesystem");
+    expect(nablaAppName("google-drive")).toBe("Google Drive");
+    expect(nablaAppName("github")).toBe("GitHub");
+  });
+
+  it("reads Claude's ask for a relay tool as the app and the plain tool with its main argument", () => {
+    const tool = "mcp__nabla-apps__filesystem__list_directory";
+    expect(claudeNablaAppToolRequest(tool, "nabla-apps", { path: "C:\\work" })).toEqual({
+      appName: "Filesystem",
+      prompt: "list_directory: C:\\work",
+    });
+    // Older CLIs leave out the server; the relay's prefix still names it.
+    expect(claudeNablaAppToolRequest(tool, undefined, {})).toEqual({
+      appName: "Filesystem",
+      prompt: "list_directory",
+    });
+    expect(
+      claudeNablaAppToolRequest("mcp__nabla-apps__google-drive__search", "nabla-apps", {
+        query: "q3 plan",
+      }),
+    ).toEqual({ appName: "Google Drive", prompt: "search: q3 plan" });
+    // A server that only looks like the relay, a tool outside its naming, or a tool of Claude's
+    // own stays as it was.
+    expect(claudeNablaAppToolRequest(tool, "other", {})).toBeNull();
+    expect(claudeNablaAppToolRequest("mcp__nabla-apps__no_app_here", "nabla-apps", {})).toBe(null);
+    expect(claudeNablaAppToolRequest("Bash", undefined, { command: "ls" })).toBeNull();
+    const long = "x".repeat(600);
+    expect(claudeNablaAppToolRequest(tool, "nabla-apps", { path: long })?.prompt).toHaveLength(400);
+  });
+
+  it("reads Claude's ask for a tool of any other server the same way", () => {
+    // A server the person added, by the name it has in the tool, with or without the CLI's word.
+    for (const serverName of ["tinpot-stock", undefined]) {
+      expect(
+        claudeNablaAppToolRequest("mcp__tinpot-stock__stock_count", serverName, {
+          product: "Camp pan",
+        }),
+      ).toEqual({ appName: "Tinpot Stock", prompt: 'stock_count: {"product":"Camp pan"}' });
+    }
+    expect(claudeNablaAppToolRequest("mcp__someone-else__preview_open", undefined, {})).toEqual({
+      appName: "Someone Else",
+      prompt: "preview_open",
+    });
+  });
+
+  it("asks for a tool of Nabla itself by what it does, with its arguments as text", () => {
+    const ask = (tool: string, input: unknown) =>
+      claudeNablaAppToolRequest(`mcp__nabla-engine__${tool}`, "nabla-engine", input);
+    expect(ask("nabla_run_cancel", { run_id: "r1" })).toEqual({
+      appName: "Nabla",
+      prompt: "Cancel a Nabla run\nrun_id: r1",
+    });
+    expect(ask("nabla_agents_list", {})?.prompt).toBe("List Nabla agents");
+    // The person decides whether this note is kept, so it reads as the note, title first.
+    const body = "Split refactors.\nOne change in each.";
+    expect(ask("nabla_memory_write", { body, tags: ["git", "style"], title: "Commits" })).toEqual({
+      appName: "Nabla",
+      prompt: `Save a Nabla memory\ntitle: Commits\nbody: ${body}\ntags: git, style`,
+    });
+    expect(ask("nabla_memory_write", { body: "x".repeat(3_000) })?.prompt).toMatch(/x{3000}$/);
+    expect(ask("nabla_memory_write", { body: "x".repeat(9_000) })?.prompt).toHaveLength(4_000);
+  });
+
+  it("shows every argument a relay tool call carries, so the ask never hides its target", () => {
+    const ask = (tool: string, input: unknown) =>
+      claudeNablaAppToolRequest(`mcp__nabla-apps__${tool}`, "nabla-apps", input)?.prompt;
+    // No main argument: the arguments as JSON, as upstream's summary does.
+    expect(
+      ask("filesystem__move_file", { source: "C:/work/a.txt", destination: "C:/Windows/a.txt" }),
+    ).toBe('move_file: {"source":"C:/work/a.txt","destination":"C:/Windows/a.txt"}');
+    expect(ask("slack__slack_post_message", { channel_id: "C1", text: "Ship it" })).toBe(
+      'slack_post_message: {"channel_id":"C1","text":"Ship it"}',
+    );
+    expect(ask("github__create_issue", { owner: "o", repo: "r", title: "Bug" })).toBe(
+      'create_issue: {"owner":"o","repo":"r","title":"Bug"}',
+    );
+    // A main argument comes first, and the rest still shows (what a write puts in the file).
+    expect(ask("filesystem__write_file", { path: "C:\\work\\a.md", content: "hello" })).toBe(
+      'write_file: C:\\work\\a.md {"content":"hello"}',
+    );
+    // A non-object input still shows.
+    expect(ask("playwright__browser_type", ["#q", "hello"])).toBe('browser_type: ["#q","hello"]');
+    // A long argument list is cut at the card's limit.
+    const long = ask("slack__slack_post_message", { channel_id: "C1", text: "y".repeat(600) });
+    expect(long).toHaveLength(400);
+    expect(long?.endsWith("...")).toBe(true);
+  });
+
+  it("drops Claude's reason only when it repeats the raw tool name", () => {
+    const tool = "mcp__nabla-apps__filesystem__list_directory";
+    expect(
+      withoutRawToolReason({ reason: `Claude requested permissions to use ${tool}.` }, tool),
+    ).toEqual({});
+    expect(withoutRawToolReason({ reason: "Outside the project" }, tool)).toEqual({
+      reason: "Outside the project",
+    });
+  });
+
+  it("reads Codex's elicitation for a relay tool from its metadata, else from its message", () => {
+    const message = 'Allow the nabla-apps MCP server to run tool "filesystem__list_directory"?';
+    expect(codexNablaAppToolRequest({ serverName: "nabla-apps", message })).toEqual({
+      appName: "Filesystem",
+      prompt: "list_directory",
+    });
+    expect(
+      codexNablaAppToolRequest({
+        serverName: "nabla-apps",
+        message: "Allow this?",
+        _meta: {
+          codex_approval_kind: "mcp_tool_call",
+          tool_name: "filesystem__read_file",
+          tool_params: { path: "C:\\work\\notes.md" },
+        },
+      }),
+    ).toEqual({ appName: "Filesystem", prompt: "read_file: C:\\work\\notes.md" });
+    expect(
+      codexNablaAppToolRequest({
+        serverName: "nabla-apps",
+        message,
+        _meta: {
+          tool_name: "filesystem__move_file",
+          tool_params: { source: "a.txt", destination: "b.txt" },
+        },
+      })?.prompt,
+    ).toBe('move_file: {"source":"a.txt","destination":"b.txt"}');
+    // tool_params that are not an object are not the tool's arguments.
+    expect(
+      codexNablaAppToolRequest({
+        serverName: "nabla-apps",
+        message,
+        _meta: { tool_params: "a.txt" },
+      })?.prompt,
+    ).toBe("list_directory");
+    expect(codexNablaAppToolRequest({ serverName: "browser", message })).toBeNull();
+    expect(codexNablaAppToolRequest({ serverName: "nabla-apps", message: "Sign in?" })).toBe(null);
+  });
+
+  it("asks for the engine's browser tools by what they do in the browser", () => {
+    expect(
+      claudeNablaAppToolRequest("mcp__nabla-engine__preview_open", "nabla-engine", {
+        url: "https://example.com/",
+      }),
+    ).toEqual({
+      appName: "Browser",
+      prompt: "Open a page in the preview browser: https://example.com/",
+    });
+    const codex = (serverName: string, tool: string, tool_params?: object) =>
+      codexNablaAppToolRequest({
+        serverName,
+        message: `Allow the ${serverName} MCP server to run tool "${tool}"?`,
+        ...(tool_params === undefined ? {} : { _meta: { tool_params } }),
+      });
+    expect(
+      codex("nabla-engine-direct", "preview_act", {
+        action: "type",
+        tabId: "tab_1",
+        locator: "aria-ref=e5",
+        text: "Mina",
+      })?.prompt,
+    ).toBe('Type in the preview browser: {"locator":"aria-ref=e5","text":"Mina"}');
+    expect(codex("nabla-engine", "preview_snapshot")).toEqual({
+      appName: "Browser",
+      prompt: "Snapshot the preview page",
+    });
+    expect(
+      codex("nabla-engine-direct", "browser_use", {
+        url: "localhost:5173",
+        actions: [{ fill: "Kim", into: "Name" }, { click: 4 }, { drag: [5, [10, 20]] }],
+      }),
+    ).toEqual({
+      appName: "Browser",
+      prompt: "Open localhost:5173; fill Kim into Name; click 4; drag [5,[10,20]]",
+    });
+    expect(
+      claudeNablaAppToolRequest("mcp__nabla-engine__browser_use", "nabla-engine", { find: "Tea" }),
+    ).toEqual({ appName: "Browser", prompt: "Read the page" });
+    // Another server's tool of the same name, and the engine's other tools, stay as they were.
+    expect(codex("someone-else", "preview_open")).toBeNull();
+    expect(codex("nabla-engine-direct", "delegate_task")).toBeNull();
+  });
+});

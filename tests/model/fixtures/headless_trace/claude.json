@@ -1,0 +1,14 @@
+{
+  "events": [
+    {"type": "system", "subtype": "init", "session_id": "invented-session"},
+    {"type": "assistant", "message": {"id": "message-one", "model": "fixture-model", "content": [{"type": "text", "text": "PRIVATE_OUTPUT_CANARY"}, {"type": "tool_use", "id": "tool-one", "name": "Read", "input": {"file_path": "PRIVATE_ARGUMENT_CANARY"}}], "usage": {"input_tokens": 11, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2, "output_tokens": 4}}},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-one", "content": "PRIVATE_OUTPUT_CANARY"}]}},
+    {"type": "assistant", "message": {"id": "message-two", "model": "fixture-model", "content": [{"type": "text", "text": "PRIVATE_OUTPUT_CANARY"}], "usage": {"input_tokens": 7, "cache_read_input_tokens": 1, "output_tokens": 5}}},
+    {"type": "result", "subtype": "success", "is_error": false, "result": "PRIVATE_OUTPUT_CANARY", "num_turns": 2, "usage": {"input_tokens": 18, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 2, "output_tokens": 9}}
+  ],
+  "golden": [
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": 16, "tokens_out": 4, "tokens_cached": 5, "tokens_total": 20, "token_source": "measured"},
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": 8, "tokens_out": 5, "tokens_cached": 1, "tokens_total": 13, "token_source": "measured"},
+    {"kind": "tool", "status": "completed", "tool": "Read", "categories": ["file"], "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": null}
+  ]
+}

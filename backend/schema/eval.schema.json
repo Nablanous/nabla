@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Eval definition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "display_name", "description", "kind", "applies_to", "version"],
+  "properties": {
+    "schema_version": {"const": 1, "type": "integer"},
+    "id": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"},
+    "display_name": {"type": "string", "maxLength": 120},
+    "description": {"type": "string", "maxLength": 1000},
+    "kind": {"enum": ["rubric", "assertion", "reference", "tasks"]},
+    "applies_to": {"const": "node_output"},
+    "version": {"type": "integer", "minimum": 0},
+    "visibility": {"enum": ["public", "internal"]},
+    "tags": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "maxLength": 64}},
+    "criteria": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "description"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"},
+          "description": {"type": "string", "maxLength": 8000},
+          "scale": {"type": "object", "additionalProperties": false, "required": ["min", "max"],
+                    "properties": {"min": {"type": "number"}, "max": {"type": "number"}}}
+        }
+      }
+    },
+    "checks": {
+      "type": "array", "maxItems": 32,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["op", "target", "expected"],
+        "properties": {
+          "op": {"enum": ["contains", "equals", "json_field_equal"]},
+          "target": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*$"},
+          "expected": {}
+        },
+        "allOf": [{"if": {"properties": {"op": {"enum": ["contains", "equals"]}}},
+                   "then": {"properties": {"target": {"const": "output"}, "expected": {"type": "string", "maxLength": 8000}}}}]
+      }
+    },
+    "reference": {
+      "type": "object", "additionalProperties": false, "required": ["text", "method"],
+      "properties": {"text": {"type": "string", "maxLength": 8000}, "method": {"enum": ["exact", "semantic"]}}
+    },
+    "tasks": {
+      "type": "array", "maxItems": 40,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "task"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9_]{1,64}$"},
+          "task": {"type": "string", "maxLength": 8000},
+          "source": {"type": "string", "maxLength": 500},
+          "check": {"$ref": "#/$defs/check"}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"kind": {"const": "rubric"}}}, "then": {"not": {"anyOf": [{"required": ["checks"]}, {"required": ["reference"]}, {"required": ["tasks"]}]}}},
+    {"if": {"properties": {"kind": {"const": "assertion"}}}, "then": {"not": {"anyOf": [{"required": ["criteria"]}, {"required": ["reference"]}, {"required": ["tasks"]}]}}},
+    {"if": {"properties": {"kind": {"const": "reference"}}}, "then": {"not": {"anyOf": [{"required": ["criteria"]}, {"required": ["checks"]}, {"required": ["tasks"]}]}}},
+    {"if": {"properties": {"kind": {"const": "tasks"}}}, "then": {"not": {"anyOf": [{"required": ["checks"]}, {"required": ["reference"]}]}}}
+  ],
+  "$defs": {
+    "check": {
+      "type": "object", "required": ["kind"],
+      "oneOf": [
+        {"additionalProperties": false, "required": ["kind", "equals"],
+         "properties": {"kind": {"const": "text"},
+                        "equals": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 2000}}}},
+        {"additionalProperties": false, "required": ["kind", "equals"],
+         "properties": {"kind": {"const": "number"}, "equals": {"type": "number"}, "within": {"type": "number", "minimum": 0}}},
+        {"additionalProperties": false, "required": ["kind", "tool", "answer_as", "expect"],
+         "properties": {"kind": {"const": "tool"}, "tool": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+                        "answer_as": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,63}$"}, "given": {"type": "object", "maxProperties": 12}, "expect": {}}},
+        {"additionalProperties": false, "required": ["kind", "points"],
+         "properties": {"kind": {"const": "points"},
+                        "points": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string", "minLength": 1, "maxLength": 400}}}}
+      ]
+    }
+  }
+}

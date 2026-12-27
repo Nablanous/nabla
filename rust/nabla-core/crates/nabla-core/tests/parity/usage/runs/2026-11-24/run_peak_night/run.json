@@ -1,0 +1,13 @@
+{
+ "timestamp": "2026-11-24T23:30:00",
+ "platform_agent": "del",
+ "call_executions": [
+  {
+   "model": "deepseek-api",
+   "tokens": {
+    "input": 40000,
+    "output": 2000
+   }
+  }
+ ]
+}

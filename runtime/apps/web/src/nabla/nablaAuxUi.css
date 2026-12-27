@@ -1,0 +1,144 @@
+/*
+ * Nabla styling for auxiliary Chat surfaces (DE6): Side Chat, Thread Find bar and warm match
+ * highlights, and the engine Command Palette. Every rule is gated on `:root[data-nabla-look]`
+ * (and each component's `data-nabla-*` hook) so the runtime's own page stays untouched.
+ */
+
+/* Warm Nabla match highlights (--warning tint) for CSS Custom Highlight ranges in Thread Find. */
+:root[data-nabla-look]:not([data-theme="dark"]) {
+  --app-theme-search-match-background: color-mix(in srgb, var(--warning) 24%, #fff3d1);
+  --app-theme-search-match-foreground: var(--foreground);
+  --app-theme-search-match-active-background: #f0c14b;
+  --app-theme-search-match-active-foreground: #1d1d1f;
+}
+
+:root[data-nabla-look][data-theme="dark"] {
+  --app-theme-search-match-background: color-mix(in srgb, var(--warning) 30%, #1b160d);
+  --app-theme-search-match-foreground: var(--foreground);
+  --app-theme-search-match-active-background: var(--warning);
+  --app-theme-search-match-active-foreground: #090909;
+}
+
+/* Side Chat pane: Nabla canvas surface and 52px header matching ChatHeader. */
+:root[data-nabla-look] [data-side-chat-pane][data-nabla-side-chat] {
+  background-color: var(--background);
+}
+
+:root[data-nabla-look] [data-side-chat-pane][data-nabla-side-chat] [data-side-chat-header] {
+  height: var(--workspace-topbar-height);
+  min-height: var(--workspace-topbar-height);
+  background-color: var(--background);
+}
+
+/* Thread Find bar: opaque 8px Nabla hairline card with compact square-rounded controls. */
+:root[data-nabla-look] [data-thread-find-bar][data-nabla-find-bar] [data-slot="input-group"] {
+  background: var(--popover);
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-nabla-look]
+  [data-thread-find-bar][data-nabla-find-bar]
+  [data-slot="input-group"]:has(input:focus-visible) {
+  border-color: var(--ring);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ring) 20%, transparent),
+    var(--shadow-popover);
+}
+
+:root[data-nabla-look]
+  [data-thread-find-bar][data-nabla-find-bar]
+  [data-slot="input-group-addon"]
+  button {
+  border-radius: 0.25rem;
+}
+
+:root[data-nabla-look] [data-thread-find-bar][data-nabla-find-bar] [data-nabla-find-case] {
+  min-width: 1.5rem;
+  padding-inline: 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+
+:root[data-nabla-look]
+  [data-thread-find-bar][data-nabla-find-bar]
+  [data-nabla-find-case][aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+/* Engine Command Palette: dark opaque scrim (no blurred iframe-only wash), 12px opaque card,
+   13px Nabla rows whose active one takes a soft fill, and a flat hairline footer. */
+:root[data-nabla-look] [data-slot="command-dialog-backdrop"] {
+  background: rgb(0 0 0 / 0.6);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-nabla-look] [data-slot="command-dialog-popup"][data-nabla-palette] {
+  --background: var(--popover);
+  background: var(--popover);
+  border-color: var(--border);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-modal);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  > .contents
+  > div:has([data-slot="autocomplete-input"]) {
+  border-bottom: 0;
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  [data-slot="command-group-label"] {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  [data-slot="command-item"] {
+  border-radius: 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  [data-slot="command-item"][data-active="true"] {
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  background-color: var(--muted);
+  color: var(--foreground);
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  [data-slot="command-footer"] {
+  background: transparent;
+  border-top-color: var(--border);
+  border-bottom-left-radius: calc(0.75rem - 1px);
+  border-bottom-right-radius: calc(0.75rem - 1px);
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+}
+
+:root[data-nabla-look]
+  [data-command-palette="true"][data-nabla-palette]
+  [data-slot="command-footer"]
+  [data-slot="kbd"] {
+  background: var(--muted);
+  color: var(--secondary-label);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+}

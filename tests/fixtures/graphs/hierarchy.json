@@ -1,0 +1,73 @@
+{
+  "meta": {
+    "id": "hierarchy",
+    "name": "Hierarchy (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'hierarchy' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "leader",
+        "role": {
+          "title": "Leader"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "subtasks": "list",
+          "final_answer": "str"
+        }
+      },
+      {
+        "id": "worker",
+        "role": {
+          "title": "Worker"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "result": "str"
+        },
+        "is_template": true
+      }
+    ],
+    "edges": [
+      {
+        "from": "leader",
+        "to": "worker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "spawn": {
+          "from_field": "subtasks",
+          "max_instances": 3
+        }
+      },
+      {
+        "from": "worker",
+        "to": "leader",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "max_iterations": 1
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "leader"
+  },
+  "policy": {
+    "max_parallel": 3,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "about": "The reasons a missing value may give. A missing value (state unknown or not_available) must use one of these sentences as its why, exactly; any other why is rejected. The sentence is rendered as is, without quotes, as unknown (<why>) or not available (<why>). This list is the contract: add a reason here and in the module REASONS together.",
+  "reasons": [
+    "Apps are not enabled in this install",
+    "Nabla could not classify the billing for this model",
+    "Nabla could not read the feature flags",
+    "Nabla could not tell how this session was started",
+    "a custom endpoint is configured for this agent",
+    "a session origin value is not recognized",
+    "approvals are not used in workflows",
+    "declared local, Nabla could not confirm the endpoint is on this computer",
+    "delegation is not enabled for this agent",
+    "no billing evidence was recorded",
+    "no billing evidence, Nabla treats it as metered for approvals",
+    "not collected yet",
+    "not started by another agent",
+    "the Nabla engine tools are not attached",
+    "the app version is not reported here",
+    "the model is chosen per step",
+    "the working folder path has no folder name",
+    "this agent has no harness",
+    "this chat has no workspace"
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "info": {
+    "id": "ses_fixture0001",
+    "projectID": "0000",
+    "outcome": "succeeded",
+    "time": {"created": 1788775200000, "updated": 1788775209000, "busy": 1788775200100, "idle": 1788775209100},
+    "title": "New session",
+    "location": {"directory": "C:\\Users\\Public\\nabla-exec\\run1\\003_review"}
+  },
+  "messages": [
+    {"id": "msg_u1", "time": {"created": 1788775200100}, "type": "user", "files": [], "text": "Say hi in a shell  <!-- nabla turn 0123456789ab -->"},
+    {
+      "id": "msg_a1", "time": {"created": 1788775201000, "completed": 1788775204000}, "type": "assistant", "agent": "build",
+      "model": {"id": "big-pickle", "providerID": "opencode"},
+      "content": [
+        {"type": "text", "text": "Asking the shell."},
+        {
+          "type": "tool", "id": "call_1", "name": "shell", "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {"command": "echo hi", "description": "Say hi"},
+            "content": [{"type": "text", "text": "hi\n"}],
+            "metadata": {"status": "completed", "truncated": false, "exit": 0}
+          },
+          "time": {"created": 1788775202000, "ran": 1788775202100, "completed": 1788775203000}
+        }
+      ],
+      "finish": "tool-calls", "rawFinish": "tool_calls"
+    },
+    {
+      "id": "msg_a2", "time": {"created": 1788775205000, "completed": 1788775209000}, "type": "assistant", "agent": "build",
+      "model": {"id": "big-pickle", "providerID": "opencode"},
+      "content": [{"type": "text", "text": "The shell said hi."}],
+      "finish": "stop", "rawFinish": "stop"
+    },
+    {"id": "msg_i1", "time": {"created": 1788775209100}, "type": "idle", "outcome": "succeeded"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+ "timestamp": "2026-11-20",
+ "call_executions": [
+  {
+   "agent_id": "beta",
+   "model": "deepseek-api",
+   "tokens": {
+    "input": 100,
+    "output": 100
+   }
+  }
+ ]
+}

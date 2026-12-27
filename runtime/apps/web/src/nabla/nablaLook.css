@@ -1,0 +1,823 @@
+/*
+ * Nabla's look for the engine web inside Nabla's Chat tab and framed pages (interface 6,
+ * "Nabla's look").
+ *
+ * Every rule hangs off `:root[data-nabla-look]`, which `setNablaLook` sets only on Nabla's page
+ * (the native mount, D685 Milestone 3), so on the runtime's own page nothing here applies. The
+ * values are Nabla's own D197 (light), D124 (dark) and D579 (depth) tokens (mirrored in
+ * `NABLA_THEME` in `packages/shared/src/themePalettes.ts`). The rules are unlayered so they win
+ * over the Tailwind layers, and they reach components through the stable selectors of
+ * `THEME_CSS_HOOKS` (`packages/shared/src/themeCss.ts`) and UI kit `data-slot` names. Light and
+ * dark halves follow Nabla's own `data-theme`. Nabla owns `<html>` and `<body>`: tokens that
+ * Nabla's stylesheet defines too take the runtime's value only inside the runtime's views.
+ */
+
+/* Type scale, Nabla's typeface (D843), tight base radius, opaque panels, and fixed contrast.
+   The person's standalone engine appearance choices stay held at Nabla's defaults inside the frame. */
+:root[data-nabla-look] {
+  --font-sans:
+    "Pretendard Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto,
+    Helvetica, Arial, sans-serif !important;
+  --font-mono: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-composer: var(--font-sans) !important;
+  --font-size-prompt: var(--text-base) !important;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.125rem;
+  --text-xl--line-height: 1.625rem;
+  /* Tight macOS base radius: sm=4px, md=6px, lg=8px; cards (10px) and dialogs/composer (12px)
+     are pinned explicitly on their slots below. */
+  --radius: 0.5rem;
+  /* No grain, no glass, and no contrast slider drift: the shell owns the look. */
+  --surface-grain: none;
+  --glass-opacity: 100% !important;
+  --glass-blur: 0px !important;
+  --glass-saturation: 1 !important;
+  --appearance-contrast-base: 100% !important;
+  --appearance-contrast-boost: 0% !important;
+  --appearance-contrast-border-boost: 0% !important;
+}
+
+/* The first screen's hero headings match Paseo's 2xl (20px) and 3xl (22px). Nabla's own `text-2xl`
+   and `text-3xl` keep their values outside the runtime's views. */
+:root[data-nabla-look] :is([data-nabla-runtime], [data-base-ui-portal]) {
+  --text-2xl: 1.25rem;
+  --text-2xl--line-height: 1.75rem;
+  --text-3xl: 1.375rem;
+  --text-3xl--line-height: 1.875rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[data-nabla-look] [data-nabla-runtime] :is(code, pre, kbd, samp) {
+  font-variant-ligatures: none;
+}
+
+/* Light mode — Nabla D197 palette. Applied to both :root and [data-app-sidebar] because the
+   sidebar subtree redeclares its own surface and ink custom properties. */
+:root[data-nabla-look]:not([data-theme="dark"]),
+:root[data-nabla-look]:not([data-theme="dark"]) [data-app-sidebar] {
+  --background: #ffffff;
+  --app-chrome-background: #ffffff;
+  --toolbar-background: #ffffff;
+  --toolbar-foreground: #1d1d1f;
+  --toolbar-border: #ececf0;
+  --toolbar-control: transparent;
+  --toolbar-control-foreground: #1d1d1f;
+  --toolbar-control-hover: rgb(0 0 0 / 0.05);
+  --card: #ffffff;
+  --card-foreground: #1d1d1f;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
+  --surface-raised: #ffffff;
+  --secondary: #f2f2f5;
+  --secondary-foreground: #1d1d1f;
+  --muted: #f2f2f5;
+  --accent: #ebebf0;
+  --accent-foreground: #000000;
+  --message-surface: #f2f2f5;
+  --message-foreground: #1d1d1f;
+  --code-background: #ffffff;
+  --code-foreground: #1d1d1f;
+  --border: #ececf0;
+  --input: #dedee3;
+  --foreground: #1d1d1f;
+  --muted-foreground: #5f5f66;
+  --placeholder: #5f5f66;
+  --secondary-label: #48484e;
+  --icon-muted: #5f5f66;
+  --primary: #1d1d1f;
+  --primary-foreground: #ffffff;
+  --message-action: #1d1d1f;
+  --message-action-hover: #343435;
+  --message-action-foreground: #ffffff;
+  --ring: #0060cf;
+  --info: #0064d1;
+  --info-foreground: #004c9f;
+  --update: #0064d1;
+  --update-foreground: #004c9f;
+  --success: #1a7f37;
+  --success-foreground: #1a7f37;
+  --error: #c4262e;
+  --error-foreground: #c4262e;
+  --error-surface: color-mix(in srgb, #c4262e 8%, transparent);
+  --destructive: #c4262e;
+  --destructive-foreground: #c4262e;
+  --tool-error-icon: #c4262e;
+  --warning: #3a3a3f;
+  --warning-foreground: #3a3a3f;
+  --warning-surface: color-mix(in srgb, #3a3a3f 8%, transparent);
+  --diff-addition: #1a7f37;
+  --diff-addition-foreground: #1a7f37;
+  --diff-deletion: #c4262e;
+  --diff-deletion-foreground: #c4262e;
+  --sidebar: #f5f5f7;
+  --sidebar-foreground: #1d1d1f;
+  --sidebar-muted-foreground: #5f5f66;
+  --sidebar-accent: #e6e6eb;
+  --sidebar-control-surface: #ebebf0;
+  --sidebar-row-hover: #ebebf0;
+  --sidebar-row-active: #e6e6eb;
+  --sidebar-row-selected: #e6e6eb;
+  --sidebar-border: #ececf0;
+  --sidebar-stage-fade: #f5f5f7;
+  --terminal-background: #ffffff;
+  --terminal-foreground: #1d1d1f;
+  --terminal-cursor: #0060cf;
+  --terminal-selection-background: rgb(0 96 207 / 18%);
+  --shadow-card: 0 0 0 0 transparent;
+  --shadow-popover:
+    0 0 0 0.5px rgb(0 0 0 / 0.1), 0 4px 12px -2px rgb(0 0 0 / 0.1),
+    0 16px 36px -12px rgb(0 0 0 / 0.22);
+  --shadow-modal: 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 28px 72px -16px rgb(0 0 0 / 0.35);
+  --shadow-raised:
+    0 0 0 0.5px rgb(0 0 0 / 0.02), 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.14);
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 0.04), 0 6px 20px -8px rgb(0 0 0 / 0.12);
+  --nabla-head: #000000;
+  --nabla-acc: #0064d1;
+  --nabla-acc2: #004c9f;
+  --nabla-live: #137a3a;
+  --nabla-line3: #c6c6ce;
+  --nabla-btn-hover: rgb(0 0 0 / 0.05);
+  --nabla-btn-on: rgb(0 0 0 / 0.075);
+  --nabla-btn-press: rgb(0 0 0 / 0.1);
+  --nabla-edge: #86868e;
+  --shadow-knob: 0 1px 2px rgb(0 0 0 / 0.2), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+}
+
+/* Dark mode — Nabla D124 palette: neutral #090909/#0e0e10/#141417/#1b1b1f surfaces, cool slate
+   muted inks, inverted-white primary action (#f2f4f7 / #090909), and calm low-sat status colors. */
+:root[data-nabla-look][data-theme="dark"],
+:root[data-nabla-look][data-theme="dark"] [data-app-sidebar] {
+  --background: #090909;
+  --app-chrome-background: #090909;
+  --toolbar-background: #090909;
+  --toolbar-foreground: #eef0f4;
+  --toolbar-border: #1f1f23;
+  --toolbar-control: transparent;
+  --toolbar-control-foreground: #eef0f4;
+  --toolbar-control-hover: rgb(255 255 255 / 0.07);
+  --card: #0e0e10;
+  --card-foreground: #eef0f4;
+  --popover: #0e0e10;
+  --popover-foreground: #eef0f4;
+  --surface-raised: #141417;
+  --secondary: #18181b;
+  --secondary-foreground: #eef0f4;
+  --muted: #141417;
+  --accent: #1b1b1f;
+  --accent-foreground: #ffffff;
+  --message-surface: #1b1b1f;
+  --message-foreground: #eef0f4;
+  --code-background: #0b0b0d;
+  --code-foreground: #eef0f4;
+  --border: #1f1f23;
+  --input: #2a2a2f;
+  --foreground: #eef0f4;
+  --muted-foreground: #8a91a6;
+  --placeholder: #8a91a6;
+  --secondary-label: #9ca5bc;
+  --icon-muted: #8a91a6;
+  --primary: #f2f4f7;
+  --primary-foreground: #090909;
+  --message-action: #f2f4f7;
+  --message-action-hover: #d5dae3;
+  --message-action-foreground: #090909;
+  --ring: #4da3ff;
+  --info: #a8c8f0;
+  --info-foreground: #a8c8f0;
+  --update: #a8c8f0;
+  --update-foreground: #a8c8f0;
+  --success: #5cb88a;
+  --success-foreground: #5cb88a;
+  --error: #e5736f;
+  --error-foreground: #e5736f;
+  --error-surface: color-mix(in srgb, #e5736f 14%, transparent);
+  --destructive: #e5736f;
+  --destructive-foreground: #e5736f;
+  --tool-error-icon: #e5736f;
+  --warning: #d4d7de;
+  --warning-foreground: #d4d7de;
+  --warning-surface: color-mix(in srgb, #d4d7de 14%, transparent);
+  --diff-addition: #5cb88a;
+  --diff-addition-foreground: #5cb88a;
+  --diff-deletion: #e5736f;
+  --diff-deletion-foreground: #e5736f;
+  --sidebar: #0e0e10;
+  --sidebar-foreground: #eef0f4;
+  --sidebar-muted-foreground: #8a91a6;
+  --sidebar-accent: #1b1b1f;
+  --sidebar-control-surface: #18181b;
+  --sidebar-row-hover: #141417;
+  --sidebar-row-active: #1b1b1f;
+  --sidebar-row-selected: #1b1b1f;
+  --sidebar-border: #1f1f23;
+  --sidebar-stage-fade: #0e0e10;
+  --terminal-background: #090909;
+  --terminal-foreground: #eef0f4;
+  --terminal-cursor: #a8c8f0;
+  --terminal-selection-background: rgb(168 200 240 / 22%);
+  --shadow-card: 0 0 0 0 transparent;
+  --shadow-popover: 0 0 0 1px #2a2a2f, 0 8px 20px -12px rgb(0 0 0 / 0.9);
+  --shadow-modal: 0 0 0 1px #2a2a2f, 0 20px 48px -20px rgb(0 0 0 / 0.95);
+  --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 12px 32px -16px rgb(0 0 0 / 0.9);
+  --shadow-composer: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 10px 28px -14px rgb(0 0 0 / 0.9);
+  --shadow-composer-dark: var(--shadow-composer);
+  --nabla-head: #ffffff;
+  --nabla-acc: #a8c8f0;
+  --nabla-acc2: #c3e4f7;
+  --nabla-live: #45d68a;
+  --nabla-line3: #37373d;
+  --nabla-btn-hover: rgb(255 255 255 / 0.07);
+  --nabla-btn-on: rgb(255 255 255 / 0.1);
+  --nabla-btn-press: rgb(255 255 255 / 0.13);
+  --nabla-edge: #62677a;
+  --shadow-knob: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+/* Buttons (Nabla D742): no fill, no border and no shadow at rest - only the icon and the label sit
+   on the surface. Pointer, keyboard focus, an open menu and a press bring a soft rounded wash behind
+   them (`--nabla-btn-*`: black or white at a few percent, so it lifts the same on every surface).
+   Weight comes from the label: the primary action and the composer's send are the head ink at 600,
+   secondary and outline are the body ink, destructive and the composer's stop are the calm red over
+   a faint red wash. A kit part that renders a `<Button>` (`render={<Button />}` on a trigger, a
+   close or a dialog or toast action) hands it its own `data-slot`, so the rules also take any
+   `*-trigger`, `*-close` and `*-action` slot; the variant classes keep input-like pickers out.
+   Floating glass buttons and media overlays keep their surfaces: they sit over content and need
+   one to stay legible. */
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-primary, .bg-secondary, .bg-destructive, .bg-warning-surface),
+    [data-nabla-composer-send],
+    [data-nabla-composer-submit],
+    [data-nabla-composer-stop]
+  ) {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transition-property: background-color, color, opacity;
+  transition-duration: 120ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-primary, .bg-secondary:not(.text-destructive-foreground), .bg-warning-surface),
+    [data-nabla-composer-send],
+    [data-nabla-composer-submit]
+  ):is(:hover, :focus-visible, [data-pressed], [aria-expanded="true"], [data-popup-open]):not(
+    :disabled
+  ) {
+  background-color: var(--nabla-btn-hover);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-primary, .bg-secondary:not(.text-destructive-foreground), .bg-warning-surface),
+    [data-nabla-composer-send],
+    [data-nabla-composer-submit]
+  ):active:not(:disabled) {
+  background-color: var(--nabla-btn-press);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ).bg-primary,
+    [data-nabla-composer-send],
+    [data-nabla-composer-submit]
+  ) {
+  color: var(--nabla-head);
+  font-weight: 600;
+}
+:root[data-nabla-look] [data-nabla-composer-send]:disabled {
+  color: var(--muted-foreground);
+}
+/* The one filled button (Nabla D843): what a card in the chat waits for the person to press. It has
+   the inverse face of a switch that is on. The selector outweighs the wash of the rules above. */
+:root:root[data-nabla-look] [data-slot="button"][data-nabla-decides][data-nabla-decides] {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+:root:root[data-nabla-look]
+  [data-slot="button"][data-nabla-decides][data-nabla-decides]:is(:hover, :focus-visible, :active) {
+  background-color: var(--message-action-hover);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-destructive, .text-destructive-foreground),
+    [data-nabla-composer-stop]
+  ) {
+  color: var(--destructive-foreground);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-destructive, .text-destructive-foreground),
+    [data-nabla-composer-stop]
+  ):is(:hover, :focus-visible, [data-pressed]):not(:disabled) {
+  background-color: color-mix(in srgb, var(--destructive) 7%, transparent);
+}
+:root[data-nabla-look]
+  :is(
+    :is(
+      [data-slot="button"],
+      [data-slot$="-trigger"],
+      [data-slot$="-close"],
+      [data-slot$="-action"]
+    ):is(.bg-destructive, .text-destructive-foreground),
+    [data-nabla-composer-stop]
+  ):active:not(:disabled) {
+  background-color: color-mix(in srgb, var(--destructive) 8%, transparent);
+}
+/* The chat header's toolbar controls lose the themed outline along with their fill. */
+:root[data-nabla-look]
+  [data-chat-header]
+  :is([data-slot="button"], [data-slot="menu-trigger"], [data-toolbar-control]) {
+  border-color: transparent;
+}
+/* Solid calm-red badges keep AA+ dark ink over #e5736f. */
+:root[data-nabla-look][data-theme="dark"] [data-slot="badge"].bg-destructive {
+  color: #090909;
+}
+
+/* Dialogs (Nabla's Modal): dark opaque scrim rgb(0 0 0 / 0.60) with no blurred wash, opaque panel
+   with hairline border, 12px corners, Nabla modal shadow, 15px semibold title, and no shaded
+   footer band. */
+:root[data-nabla-look]
+  :is(
+    [data-slot="dialog-backdrop"].dialog-backdrop,
+    [data-slot="alert-dialog-backdrop"],
+    [data-slot="command-dialog-backdrop"]
+  ) {
+  background: rgb(0 0 0 / 0.6);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-nabla-look]
+  :is(
+    [data-slot="dialog-popup"].dialog-glass,
+    [data-slot="alert-dialog-popup"],
+    [data-slot="command-dialog-popup"]
+  ) {
+  --background: var(--popover);
+  background: var(--popover);
+  border-color: var(--border);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-modal);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-nabla-look] :is([data-slot="dialog-title"], [data-slot="alert-dialog-title"]) {
+  font-size: var(--text-base);
+  line-height: 1.375rem;
+  font-weight: 500;
+}
+:root[data-nabla-look] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) {
+  background: none;
+  border-top-color: transparent;
+  border-bottom-left-radius: calc(0.75rem - 1px);
+  border-bottom-right-radius: calc(0.75rem - 1px);
+}
+
+/* Menus, popovers, selects, comboboxes and context menus (Nabla's `.menu`): opaque panel, hairline
+   border, 8px corners, Nabla popover shadow; 28px rows with 4px corners and 13px text. */
+:root[data-nabla-look]
+  :is(
+    [data-slot="menu-popup"],
+    [data-slot="popover-popup"].dropdown-glass,
+    [data-slot="select-popup"] > .dropdown-glass,
+    [data-slot="combobox-positioner"] > .dropdown-glass,
+    [data-context-menu]
+  ) {
+  background: var(--popover);
+  border-color: var(--border);
+  border-radius: 0.5rem;
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-nabla-look]
+  :is(
+    [data-slot="menu-item"],
+    [data-slot="menu-sub-trigger"],
+    [data-slot="menu-checkbox-item"],
+    [data-slot="menu-radio-item"]
+  ) {
+  min-height: 1.75rem;
+  border-radius: 0.25rem;
+  font-size: var(--text-sm);
+}
+/* The thread list's context menu draws its rows with inline sizes (`contextMenuFallback.ts`). */
+:root[data-nabla-look] [data-context-menu] :is([role="menuitem"], [role="menuitemradio"]) {
+  font-size: var(--text-sm) !important;
+}
+:root[data-nabla-look] :is([data-slot="menu-label"], [data-slot="command-group-label"]) {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+/* Tooltips sit on Nabla's opaque popover surface with a crisp hairline shadow. */
+:root[data-nabla-look] [data-slot="tooltip-popup"] {
+  background: var(--popover);
+  border-color: var(--border);
+  border-radius: 0.375rem;
+  box-shadow: var(--shadow-popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Flat hairline cards (10px corners, no drop shadow; `.card-raised` elevation stays opt-in). */
+:root[data-nabla-look] [data-slot="settings-group"]:not([data-provider-detail] *) {
+  background: var(--card);
+  border-color: var(--border);
+  border-radius: 0.625rem;
+  box-shadow: var(--shadow-card);
+}
+:root[data-nabla-look] [data-thread-details-card] {
+  background: var(--card);
+  border-color: var(--border);
+  border-radius: 0.625rem;
+  box-shadow: var(--shadow-card);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Inputs and selects use Nabla's 6px macOS control corners. */
+:root[data-nabla-look]
+  :is(
+    [data-slot="input-control"],
+    [data-slot="select-trigger"],
+    [data-slot="input-group"]:not(.dropdown-glass)
+  ) {
+  border-radius: 0.375rem;
+}
+:root[data-nabla-look] :is([data-slot="input-control"], [data-slot="select-trigger"])::before {
+  border-radius: calc(0.375rem - 1px);
+}
+
+/* No pill shapes (Nabla D710). Badges keep the kit's 4px corners, and each upstream capsule takes
+   Nabla's corner for its size: 4px labels and counts, 3px skeleton lines, 6px chips, small controls
+   and focus frames, the button corner for buttons, 8px for the file drop note, 12px device rails,
+   2px meter bars and swatches, 1px on 4px progress bars, and square strips and 2-3px lines.
+   Circles keep their shape, and so does the switch: the kit's capsule around a round thumb is
+   Nabla's switch too (D748, Switches below). Scrollbar thumbs keep 1px corners (D713). */
+:root[data-nabla-look]
+  :is(
+    [data-nabla-status-badge],
+    [data-nabla-instance-badge]:not(:empty),
+    [data-nabla-chip],
+    [data-resolved-threads]
+  ) {
+  border-radius: 0.25rem;
+}
+:root[data-nabla-look] [data-slot="skeleton"].rounded-full {
+  border-radius: 0.1875rem;
+}
+:root[data-nabla-look]
+  :is(
+    [data-nabla-divider-chip],
+    [data-nabla-usage-meter],
+    [data-nabla-hue-slider],
+    [data-nabla-reaction-bar] > button
+  ) {
+  border-radius: 0.375rem;
+}
+:root[data-nabla-look]
+  :is([data-nabla-composer-submit], [data-scroll-to-end], [data-nabla-cite-selection]) {
+  border-radius: var(--control-radius);
+}
+:root[data-nabla-look] :is([data-scroll-to-end], [data-nabla-cite-selection])::before {
+  border-radius: calc(var(--control-radius) - 1px);
+}
+:root[data-nabla-look] [data-chat-workspace-drop-overlay] [role="status"] {
+  border-radius: 0.5rem;
+}
+:root[data-nabla-look] [data-nabla-device-rail] {
+  border-radius: 0.75rem;
+}
+:root[data-nabla-look]
+  :is(
+    [data-nabla-usage-meter] div,
+    [data-nabla-hue-slider] > [aria-hidden],
+    [data-nabla-chart-legend] > span > span
+  ) {
+  border-radius: 0.125rem;
+}
+:root[data-nabla-look] :is([data-nabla-progress], [data-nabla-step-bars] > span) {
+  border-radius: 1px;
+}
+/* One rule per vendor pseudo-element: a browser drops a whole selector list it cannot parse. */
+:root[data-nabla-look] [data-nabla-progress]::-webkit-progress-bar {
+  border-radius: 1px;
+}
+:root[data-nabla-look] [data-nabla-progress]::-webkit-progress-value {
+  border-radius: 1px;
+}
+:root[data-nabla-look] [data-nabla-progress]::-moz-progress-bar {
+  border-radius: 1px;
+}
+/* The preview's loading bar is a flat neutral fill (`bg-primary`): the inline ring-coloured glow
+   would bring blue back to a progress fill (D733). */
+:root[data-nabla-look] .preview-loading-progress {
+  box-shadow: none !important;
+}
+:root[data-nabla-look]
+  :is(
+    [data-nabla-usage-meter] span,
+    [data-minimap-strip],
+    [data-nabla-usage-bar],
+    [data-nabla-usage-bar] > span,
+    [data-nabla-accent-line],
+    [data-nabla-mockup-lines] > span,
+    [data-nabla-waveform] > span
+  ),
+:root[data-nabla-look] [data-minimap-strip]::after {
+  border-radius: 0;
+}
+:root[data-nabla-look] *::-webkit-scrollbar-thumb {
+  border-radius: 1px;
+}
+
+/* Switches (Nabla D748). The kit keeps its capsule, round thumb, sizes and press stretch; Nabla
+   gives it the face of the app's own switch (`frontend/src/index.css` .switch). Off is the line2
+   track ringed in the edge colour under a light knob (panel in light, head in dark), on is the
+   inverse face under its on-inverse knob, and hover darkens the track one step (line3, inv2). The
+   knob floats on a small shadow, colours move in 180ms ease-out, disabled keeps the kit's 64% with
+   a plain cursor, and focus is the app's 2px blue ring 2px outside the track (1px on a framed
+   settings page, like every button in Nabla's Settings - see that section). A mixed switch reads as
+   off. The menu's switch indicator gets the same face. A switch rendered as a tooltip trigger
+   takes the trigger's slot name, so the root is `[role="switch"]` with Base UI's state; Nabla's
+   own `.switch` carries no state attributes and keeps its own rules. */
+:root[data-nabla-look]
+  :is([role="switch"]:is([data-checked], [data-unchecked]), [data-nabla-switch]) {
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+:root[data-nabla-look]
+  :is([role="switch"], [data-nabla-switch]):is([data-unchecked], [data-mixed]) {
+  background-color: var(--input);
+  box-shadow: inset 0 0 0 1px var(--nabla-edge);
+}
+:root[data-nabla-look] :is([role="switch"], [data-nabla-switch])[data-checked]:not([data-mixed]) {
+  background-color: var(--primary);
+  box-shadow: none;
+}
+:root[data-nabla-look]
+  [role="switch"]:is([data-unchecked], [data-mixed]):not([data-disabled]):hover {
+  background-color: var(--nabla-line3);
+}
+/* `--message-action-hover` is Nabla's inv2, the hovered inverse face. */
+:root[data-nabla-look] [role="switch"][data-checked]:not([data-mixed], [data-disabled]):hover {
+  background-color: var(--message-action-hover);
+}
+:root[data-nabla-look] [role="switch"]:is([data-checked], [data-unchecked]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+:root[data-nabla-look] [role="switch"][data-disabled] {
+  cursor: default;
+}
+:root[data-nabla-look] :is([data-slot="switch-thumb"], [data-nabla-switch] > span) {
+  box-shadow: var(--shadow-knob);
+  transition:
+    translate 180ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 180ms cubic-bezier(0.2, 0, 0, 1),
+    border-radius 180ms cubic-bezier(0.2, 0, 0, 1),
+    transform-origin 180ms cubic-bezier(0.2, 0, 0, 1),
+    scale 0.1s 0.1s;
+}
+:root[data-nabla-look]
+  :is(
+    [role="switch"]:is([data-unchecked], [data-mixed]) [data-slot="switch-thumb"],
+    [data-nabla-switch][data-unchecked] > span
+  ) {
+  background-color: var(--card);
+}
+:root[data-nabla-look][data-theme="dark"]
+  :is(
+    [role="switch"]:is([data-unchecked], [data-mixed]) [data-slot="switch-thumb"],
+    [data-nabla-switch][data-unchecked] > span
+  ) {
+  background-color: var(--nabla-head);
+}
+:root[data-nabla-look]
+  :is(
+    [role="switch"][data-checked]:not([data-mixed]) [data-slot="switch-thumb"],
+    [data-nabla-switch][data-checked] > span
+  ) {
+  background-color: var(--primary-foreground);
+}
+
+/* A framed settings page (interface 6) sits under the section head of Nabla's Settings (D713):
+   no page gutter or top inset, so its cards start on the head's left line, its group titles sit
+   on the card edge like Nabla's own groups, and groups are Nabla's 20px apart. Its scroll box
+   does not scroll there, so the top fade would only dim the first group title. */
+:root[data-nabla-look] [data-nabla-settings-page] [data-settings-page-scroll] {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+:root[data-nabla-look] [data-nabla-settings-page] [data-settings-page-scroll] > div {
+  gap: 1.25rem;
+  padding: 0 0 1.25rem;
+}
+:root[data-nabla-look]
+  [data-nabla-settings-page]
+  section
+  > [data-settings-scroll-target]:first-child {
+  padding-inline: 0;
+}
+/* Every button's keyboard ring inside Nabla's Settings sits 1px out (Nabla's `settings.css`), so a
+   switch on a framed page does too; elsewhere a switch's ring is 2px out (D748). */
+:root[data-nabla-look]
+  [data-nabla-settings-page]
+  [role="switch"]:is([data-checked], [data-unchecked]):focus-visible {
+  outline-offset: 1px;
+}
+
+/* No page head draws a line: a head and what stands below it share one ground (D769). */
+:root[data-nabla-look]
+  :is(
+    [data-chat-header],
+    [data-workspace-page-header],
+    [data-side-chat-header],
+    [data-split-pane-header],
+    [data-right-panel-tabbar],
+    [data-surface-subheader]
+  ) {
+  border-bottom-color: transparent;
+}
+/* Of the panes side by side, the one in use has the dark title; no bar is drawn over it. */
+:root[data-nabla-look] [data-split-pane-header] > span[aria-hidden]:first-child {
+  display: none;
+}
+:root[data-nabla-look] [data-split-pane-header]:not([data-focused]) > span:not([aria-hidden]) {
+  color: var(--muted-foreground);
+}
+
+/* Thread header, and a teammate's session page (`NablaTeamSessionPage.tsx`) the same: Paseo
+   ScreenTitle scale — 14px, 400 on narrow layouts and 300 on desktop (>= 600px) (D733). */
+:root[data-nabla-look] :is([data-chat-header], [data-nabla-team-header]) nav ol {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: 400;
+}
+:root[data-nabla-look]
+  :is([data-chat-header], [data-nabla-team-header])
+  nav
+  li[aria-current="page"] {
+  font-weight: 400;
+}
+@media (min-width: 600px) {
+  :root[data-nabla-look]
+    :is([data-chat-header], [data-nabla-team-header])
+    nav
+    li[aria-current="page"] {
+    font-weight: 300;
+  }
+}
+
+/* User message bubble: Nabla's 12px corners over `--message-surface` (#f2f2f5 / #1b1b1f). */
+:root[data-nabla-look] [data-user-message-bubble] {
+  border-radius: 0.75rem;
+}
+
+/* Thread Find matches: an accent tint, and a solid underlined accent for the active one. They win
+   over the amber `--app-theme-search-match-*` values of `nablaAuxUi.css`. They match only while Find
+   paints (`paintedHighlights.ts`). */
+:root[data-nabla-look][data-nabla-painted~="nabla-engine-thread-find"]
+  ::highlight(nabla-engine-thread-find) {
+  color: var(--foreground);
+  background-color: color-mix(in srgb, var(--ring) 38%, var(--background));
+}
+:root[data-nabla-look][data-nabla-painted~="nabla-engine-thread-find-active"]
+  ::highlight(nabla-engine-thread-find-active) {
+  color: var(--background);
+  background-color: var(--nabla-acc);
+  text-decoration: underline 2px;
+}
+
+/* Small labels read as quiet sentences, never letter-spaced capitals (D769). */
+:root[data-nabla-look]
+  :is([data-nabla-runtime], [data-base-ui-portal])
+  .uppercase:is(.tracking-wide, .tracking-wider, .tracking-widest) {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* A state is said in a word (D786): upstream's dot beside one goes, and its column in a process
+   tree, and the word stays at every width in quiet ink. */
+:root[data-nabla-look] [data-nabla-state-dot] {
+  display: none;
+}
+:root[data-nabla-look] .grid:has(> [data-nabla-state-dot]) {
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+}
+:root[data-nabla-look] [data-nabla-state-label] {
+  display: inline;
+  color: var(--secondary-label);
+}
+
+/* An empty place is a faint icon, one title and one action: no stacked plates behind the icon. */
+:root[data-nabla-look] [data-slot="empty-media"][data-variant="icon"] {
+  margin-bottom: 0.75rem;
+}
+:root[data-nabla-look] [data-slot="empty-media"][data-variant="icon"] > [aria-hidden="true"],
+:root[data-nabla-look] [data-slot="empty-media"][data-variant="icon"] > *::before {
+  display: none;
+}
+:root[data-nabla-look] [data-slot="empty-media"][data-variant="icon"] > :last-child {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--muted-foreground);
+}
+:root[data-nabla-look]
+  [data-slot="empty"]:has([data-slot="empty-media"][data-variant="icon"])
+  [data-slot="empty-title"] {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 500;
+}
+
+/* Composer: Nabla's 12px card with hairline border and subtle lift shadow. */
+:root[data-nabla-look] [data-slot="composer-shell"] {
+  --chat-composer-glass-surface: var(--card);
+  --chat-composer-outline: var(--input);
+}
+:root[data-nabla-look]
+  :is(
+    [data-slot="composer-host"],
+    [data-chat-composer-main-surface],
+    [data-slot="input-group"].dropdown-glass
+  ),
+:root[data-nabla-look] :is([data-slot="composer-shell"], [data-slot="composer-host"])::before {
+  border-radius: 0.75rem;
+}
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:not(:has([data-composer-banner-surface="attached"]))
+  [data-slot="composer-host"] {
+  box-shadow: var(--shadow-composer);
+}
+
+/* Sidebar nav items and thread rows: 6px corners and a borderless soft active face (#e6e6eb /
+   #1b1b1f) instead of boxed cards (row heights stay untouched for virtualizer measurements). */
+:root[data-nabla-look]
+  :is([data-slot="sidebar-menu-button"], [data-thread-item] [data-sidebar-row]) {
+  border-radius: 0.375rem;
+}
+:root[data-nabla-look] [data-thread-item] [data-sidebar-row]:not(:focus-visible) {
+  --tw-ring-shadow: 0 0 #0000;
+}
+
+/* Desktop hidden titlebar (Window Controls Overlay): shift top-right controls clear of the
+   native caption buttons. The chat's view carries the titlebar state; its drag regions are in
+   `native/native.css`. */
+:root[data-nabla-look] [data-nabla-runtime][data-nabla-titlebar] {
+  --workspace-topbar-height: var(--nabla-titlebar-height, 52px);
+}
+:root[data-nabla-look] [data-nabla-runtime][data-nabla-titlebar="wco"] {
+  --workspace-controls-right: calc(var(--nabla-titlebar-inset-right, 0px) + 0.75rem);
+  --workspace-native-controls-inset: calc(var(--nabla-titlebar-inset-right, 0px) + 0.75rem);
+  --workspace-gutter-end: calc(var(--nabla-titlebar-inset-right, 0px) + 1.25rem);
+}
+:root[data-nabla-look] [data-nabla-runtime][data-nabla-titlebar="wco"] [data-right-panel-tabbar] {
+  padding-right: var(--workspace-native-controls-inset);
+}
+:root[data-nabla-look]
+  [data-nabla-runtime][data-nabla-titlebar="wco"]
+  [data-right-panel-tabbar].pr-28 {
+  padding-right: calc(var(--nabla-titlebar-inset-right, 0px) + 7rem);
+}

@@ -1,0 +1,92 @@
+/*
+ * Nabla's composer, docked queue, and labeled model picker rules (DE5). Every rule hangs off
+ * `:root[data-nabla-look]`, so standalone engine styling is untouched.
+ */
+
+/* Elevated `.composer-lift` card: 12px corners, hairline border, soft lift shadow, and smooth blue
+   outer focus glow when the composer receives focus. */
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:not(:has([data-composer-banner-surface="attached"]))
+  [data-slot="composer-host"][data-nabla-composer-lift="true"] {
+  background: var(--card);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-composer);
+  transition: box-shadow 150ms ease;
+}
+
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:not(:has([data-composer-banner-surface="attached"]))
+  [data-slot="composer-host"][data-nabla-composer-lift="true"]::after {
+  border-color: var(--chat-composer-outline, var(--input));
+  transition: border-color 150ms ease;
+}
+
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:not(:has([data-composer-banner-surface="attached"]))
+  [data-slot="composer-host"][data-nabla-composer-lift="true"]:focus-within {
+  --chat-composer-outline: var(--ring);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent),
+    var(--shadow-composer);
+}
+
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:has([data-composer-banner-surface="attached"])
+  [data-chat-composer-main-surface="true"][data-nabla-composer-lift="true"] {
+  background: var(--card);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-composer);
+  transition: box-shadow 150ms ease;
+}
+
+:root[data-nabla-look]
+  [data-slot="composer-shell"]:has([data-composer-banner-surface="attached"])
+  [data-chat-composer-main-surface="true"][data-nabla-composer-lift="true"]:focus-within {
+  --chat-composer-outline: var(--ring);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent),
+    var(--shadow-composer);
+}
+
+/* Docked queue band inside the top of `.composer-lift`. */
+:root[data-nabla-look] [data-nabla-composer-queue-slot="true"] {
+  border-bottom: 1px solid var(--border);
+  border-top-left-radius: calc(0.75rem - 1px);
+  border-top-right-radius: calc(0.75rem - 1px);
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+}
+
+:root[data-nabla-look] [data-nabla-queued-band="true"] {
+  width: 100%;
+  max-width: none;
+  padding-bottom: 0;
+}
+
+/* Labeled Nabla model picker list rows: 6px corners, subtle Nabla hover and selection pills. */
+:root[data-nabla-look] [data-model-picker-content="true"] [data-slot="combobox-item"] {
+  border-radius: 0.375rem;
+}
+
+:root[data-nabla-look]
+  [data-model-picker-content="true"]
+  [data-slot="combobox-item"]:not([data-disabled]):hover,
+:root[data-nabla-look]
+  [data-model-picker-content="true"]
+  [data-slot="combobox-item"][data-highlighted] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+:root[data-nabla-look]
+  [data-model-picker-content="true"]
+  [data-slot="combobox-item"][data-selected] {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+:root[data-nabla-look]
+  [data-model-picker-content="true"]
+  [data-slot="combobox-item"][data-selected][data-highlighted] {
+  background: var(--sidebar-accent);
+}

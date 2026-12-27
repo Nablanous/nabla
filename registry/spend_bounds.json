@@ -1,0 +1,5 @@
+{
+  "schema": "nabla.spend_bounds/1",
+  "note": "Proof that a paid API model's output-token cap includes hidden reasoning tokens. Without a row here the cost gate refuses the model (cost_bound_unavailable, reason output_cap). Rows come from the measurement window in Settings > Spend: Save adds the row that Nabla measured. Never put numbers here that were not measured.",
+  "rows": []
+}

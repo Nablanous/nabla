@@ -1,0 +1,28 @@
+Exporting session: ses_fixture0001
+{
+  "info": {
+    "id": "ses_fixture0001",
+    "slug": "quiet-otter",
+    "projectID": "0000",
+    "directory": "C:\\Users\\Public\\nabla-exec\\run1\\003_review",
+    "title": "New session",
+    "agent": "build",
+    "model": {"id": "big-pickle", "providerID": "opencode", "variant": "default"},
+    "version": "1.18.25",
+    "time": {"created": 1788775200000, "updated": 1788775209000}
+  },
+  "messages": [
+    {
+      "info": {"role": "user", "time": {"created": 1788775200100}, "agent": "build", "id": "msg_u1", "sessionID": "ses_fixture0001"},
+      "parts": [{"type": "text", "text": "Reply with exactly: OK", "id": "prt_u1", "sessionID": "ses_fixture0001"}]
+    },
+    {
+      "info": {"role": "assistant", "time": {"created": 1788775208000}, "agent": "build", "modelID": "big-pickle", "providerID": "opencode", "id": "msg_a1", "sessionID": "ses_fixture0001"},
+      "parts": [
+        {"type": "step-start", "id": "prt_s1", "sessionID": "ses_fixture0001"},
+        {"type": "text", "text": "OK", "id": "prt_t1", "sessionID": "ses_fixture0001"},
+        {"type": "step-finish", "reason": "stop", "id": "prt_f1", "sessionID": "ses_fixture0001"}
+      ]
+    }
+  ]
+}

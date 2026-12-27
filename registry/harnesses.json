@@ -1,0 +1,1306 @@
+{
+  "note": "Agent CLI launch declarations curated from each vendor's official CLI documentation. `headless` is null until a probe measures it: an unverified argv produces an entry that imports but does not run, which is worse than no entry.",
+  "harnesses": [
+    {
+      "id": "aider",
+      "name": "aider",
+      "detect": "aider",
+      "detect_aliases": [],
+      "launch": [
+        "aider"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--yes-always"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://aider.chat/docs/",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "amp",
+      "name": "amp",
+      "detect": "amp",
+      "detect_aliases": [],
+      "launch": [
+        "amp"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--dangerously-allow-all"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://ampcode.com/news/towards-a-new-cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "ante",
+      "name": "ante",
+      "detect": "ante",
+      "detect_aliases": [],
+      "launch": [
+        "ante"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/AntigmaLabs/ante",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "detect": "agy",
+      "detect_aliases": [],
+      "launch": [
+        "agy"
+      ],
+      "inject": "flag-prompt-interactive",
+      "inject_separator": null,
+      "resume": "{cmd} --conversation {id}",
+      "yolo": [
+        "--dangerously-skip-permissions"
+      ],
+      "env": null,
+      "headless": [
+        "agy",
+        "-p",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://www.antigravity.google/docs/cli/install/",
+      "login": "agy login --no-browser",
+      "source": "official",
+      "measured_on": "2026-09-07",
+      "chat": {
+        "models": "catalog",
+        "efforts": "catalog",
+        "commands": [
+          {
+            "name": "/model",
+            "action": "model"
+          },
+          {
+            "name": "/effort",
+            "action": "effort"
+          },
+          {
+            "name": "/clear",
+            "action": "new"
+          },
+          {
+            "name": "/changelog",
+            "action": "cli",
+            "label": "Show what changed in recent releases"
+          }
+        ],
+        "sources": [
+          "https://antigravity.google/docs/cli/reference/"
+        ],
+        "checked_on": "2026-10-30"
+      }
+    },
+    {
+      "id": "aug",
+      "name": "aug",
+      "detect": "auggie",
+      "detect_aliases": [],
+      "launch": [
+        "auggie"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.augmentcode.com/cli/overview",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "autohand",
+      "name": "autohand",
+      "detect": "autohand",
+      "detect_aliases": [],
+      "launch": [
+        "autohand"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--unrestricted"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/autohandai/code-cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "detect": "claude",
+      "detect_aliases": [],
+      "launch": [
+        "claude"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--dangerously-skip-permissions"
+      ],
+      "env": null,
+      "headless": [
+        "claude",
+        "-p",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://code.claude.com/docs/en/cli-reference",
+      "source": "official",
+      "measured_on": "2026-09-03",
+      "login": "claude auth login",
+      "chat": {
+        "models": "catalog",
+        "efforts": "catalog",
+        "commands": [
+          {
+            "name": "/model",
+            "action": "model"
+          },
+          {
+            "name": "/effort",
+            "action": "effort"
+          },
+          {
+            "name": "/clear",
+            "action": "new"
+          },
+          {
+            "name": "/login",
+            "action": "login"
+          },
+          {
+            "name": "/compact",
+            "action": "cli",
+            "label": "Summarize the conversation to free up context"
+          },
+          {
+            "name": "/context",
+            "action": "cli",
+            "label": "Show how much of the context window is in use"
+          },
+          {
+            "name": "/usage",
+            "action": "cli",
+            "label": "Show your plan usage and limits"
+          },
+          {
+            "name": "/code-review",
+            "action": "cli",
+            "label": "Review the current changes for bugs"
+          },
+          {
+            "name": "/security-review",
+            "action": "cli",
+            "label": "Check the current changes for security issues"
+          },
+          {
+            "name": "/init",
+            "action": "cli",
+            "label": "Write a CLAUDE.md that describes this project"
+          }
+        ],
+        "sources": [
+          "https://code.claude.com/docs/en/commands",
+          "https://code.claude.com/docs/en/agent-sdk/slash-commands"
+        ],
+        "checked_on": "2026-10-30"
+      }
+    },
+    {
+      "id": "claude-agent-teams",
+      "name": "Claude Agent Teams",
+      "detect": null,
+      "detect_aliases": [],
+      "launch": [],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--dangerously-skip-permissions"
+      ],
+      "env": {
+        "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
+      },
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://code.claude.com/docs/en/agent-teams",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "cline",
+      "name": "cline",
+      "detect": "cline",
+      "detect_aliases": [],
+      "launch": [
+        "cline"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--auto-approve",
+        "true"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://cline.bot/cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "codebuff",
+      "name": "codebuff",
+      "detect": "codebuff",
+      "detect_aliases": [],
+      "launch": [
+        "codebuff"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://www.codebuff.com/docs/help/quick-start",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "detect": "codex",
+      "detect_aliases": [],
+      "launch": [
+        "codex"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} resume {id}",
+      "yolo": [
+        "--dangerously-bypass-approvals-and-sandbox"
+      ],
+      "env": null,
+      "headless": [
+        "codex",
+        "exec",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://developers.openai.com/codex/cli",
+      "source": "official",
+      "measured_on": "2026-09-03",
+      "install": {
+        "win32": "npm i -g @openai/codex",
+        "linux": "npm i -g @openai/codex",
+        "darwin": "npm i -g @openai/codex"
+      },
+      "login": "codex login",
+      "chat": {
+        "models": "catalog",
+        "efforts": "catalog",
+        "commands": [
+          {
+            "name": "/model",
+            "action": "model"
+          },
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://learn.chatgpt.com/docs/developer-commands?surface=cli"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "command-code",
+      "name": "command-code",
+      "detect": "command-code",
+      "detect_aliases": [],
+      "launch": [
+        "command-code",
+        "--trust"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://commandcode.ai/docs",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "continue",
+      "name": "continue",
+      "detect": "cn",
+      "detect_aliases": [],
+      "launch": [
+        "cn"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--allow",
+        "\"*\""
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/continuedev/continue/blob/main/extensions/cli/README.md",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "copilot",
+      "name": "GitHub Copilot",
+      "detect": "copilot",
+      "detect_aliases": [],
+      "launch": [
+        "copilot"
+      ],
+      "inject": "flag-interactive",
+      "inject_separator": null,
+      "resume": "{cmd} --resume={id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "crush",
+      "name": "crush",
+      "detect": "crush",
+      "detect_aliases": [],
+      "launch": [
+        "crush"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/charmbracelet/crush",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "cursor",
+      "auth": {
+        "auth_probe": {
+          "command": ["cursor-agent", "status"],
+          "unauthenticated_marker": "Not logged in",
+          "reason": "Cursor is not logged in"
+        }
+      },
+      "name": "Cursor",
+      "successor": "grok",
+      "detect": "cursor-agent",
+      "detect_aliases": [],
+      "launch": [
+        "cursor-agent"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": [
+        "cursor-agent",
+        "--model",
+        "auto",
+        "--print",
+        "--trust",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://cursor.com/docs/cli/installation",
+      "source": "official",
+      "measured_on": "2026-10-11",
+      "login": "cursor-agent login",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/clear",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://cursor.com/docs/cli/reference/slash-commands"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "devin",
+      "auth": {
+        "auth_probe": {
+          "command": ["devin", "auth", "status"],
+          "unauthenticated_marker": "Not logged in",
+          "reason": "Devin is not logged in"
+        }
+      },
+      "name": "Devin",
+      "detect": "devin",
+      "detect_aliases": [],
+      "launch": [
+        "devin"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--permission-mode",
+        "bypass"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.devin.ai/cli/cloud",
+      "source": "official",
+      "login": "devin auth login",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/clear",
+            "action": "new"
+          },
+          {
+            "name": "/login",
+            "action": "login"
+          }
+        ],
+        "sources": [
+          "https://docs.devin.ai/cli/reference/commands"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "droid",
+      "name": "Droid",
+      "detect": "droid",
+      "detect_aliases": [],
+      "launch": [
+        "droid"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.factory.com/ide-integrations",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://docs.factory.com/droid-cli/cli-reference"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "dsh",
+      "name": "DeepSeek Harness",
+      "detect": "dsh",
+      "detect_aliases": [],
+      "launch": [],
+      "inject": null,
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/deepseek-ai/deepseek-harness",
+      "source": "local",
+      "install": {
+        "win32": "npm i -g @deepseek-ai/dsh",
+        "linux": "npm i -g @deepseek-ai/dsh",
+        "darwin": "npm i -g @deepseek-ai/dsh"
+      },
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [
+          "https://github.com/deepseek-ai/deepseek-harness"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "detect": "gemini",
+      "detect_aliases": [],
+      "launch": [
+        "gemini"
+      ],
+      "inject": "flag-prompt-interactive",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/google-gemini/gemini-cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "goose",
+      "name": "goose",
+      "detect": "goose",
+      "detect_aliases": [],
+      "launch": [
+        "goose"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": {
+        "GOOSE_MODE": "auto"
+      },
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://block.github.io/goose/",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "grok",
+      "name": "Grok Build",
+      "detect": "grok",
+      "detect_aliases": [],
+      "launch": [
+        "grok"
+      ],
+      "inject": "argv",
+      "inject_separator": "--",
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--permission-mode",
+        "bypassPermissions"
+      ],
+      "env": null,
+      "headless": [
+        "grok",
+        "-p",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://docs.grok.com/build/cli/reference",
+      "source": "official",
+      "install": {
+        "win32": "irm https://x.ai/cli/unified/install.ps1 | iex",
+        "linux": "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        "darwin": "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
+      },
+      "login": "grok login",
+      "measured_on": "2026-12-25",
+      "chat": {
+        "models": "catalog",
+        "efforts": "catalog",
+        "commands": [
+          {
+            "name": "/model",
+            "action": "model"
+          },
+          {
+            "name": "/effort",
+            "action": "effort"
+          },
+          {
+            "name": "/new",
+            "action": "new"
+          },
+          {
+            "name": "/login",
+            "action": "login"
+          }
+        ],
+        "sources": [
+          "https://docs.grok.com/build/modes-and-commands"
+        ],
+        "checked_on": "2026-12-25"
+      }
+    },
+    {
+      "id": "hermes",
+      "name": "Hermes",
+      "detect": "hermes",
+      "detect_aliases": [],
+      "launch": [
+        "hermes",
+        "--tui"
+      ],
+      "inject": "hermes-query",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": [
+        "hermes",
+        "--profile",
+        "personal",
+        "-z",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://hermes-agent.nousresearch.com/docs/reference/cli-commands/",
+      "source": "official",
+      "measured_on": "2026-09-03",
+      "login": "hermes auth",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          },
+          {
+            "name": "/login",
+            "action": "login"
+          }
+        ],
+        "sources": [
+          "https://hermes-agent.nousresearch.com/docs/reference/slash-commands"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "kilo",
+      "name": "kilo",
+      "detect": "kilo",
+      "detect_aliases": [],
+      "launch": [
+        "kilo"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://kilo.ai/docs/cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi",
+      "detect": "kimi",
+      "detect_aliases": [],
+      "launch": [
+        "kimi"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": "{cmd} --session {id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": [
+        "kimi",
+        "-p",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html",
+      "source": "official",
+      "measured_on": "2026-09-27",
+      "login": "kimi login",
+      "chat": {
+        "models": "catalog",
+        "efforts": "catalog",
+        "commands": [
+          {
+            "name": "/model",
+            "action": "model"
+          },
+          {
+            "name": "/new",
+            "action": "new"
+          },
+          {
+            "name": "/login",
+            "action": "login"
+          }
+        ],
+        "sources": [
+          "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/slash-commands.html"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "kiro",
+      "name": "kiro",
+      "detect": "kiro-cli",
+      "detect_aliases": [],
+      "launch": [
+        "kiro-cli",
+        "chat",
+        "--tui"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--trust-all-tools"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://kiro.dev/downloads/",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "mimo-code",
+      "name": "mimo-code",
+      "detect": "mimo",
+      "detect_aliases": [],
+      "launch": [
+        "mimo"
+      ],
+      "inject": "flag-prompt",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://mimo.xiaomi.com",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "mistral-vibe",
+      "name": "mistral-vibe",
+      "detect": "vibe",
+      "detect_aliases": [
+        "mistral-vibe"
+      ],
+      "launch": [
+        "vibe"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--agent",
+        "auto-approve"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.mistral.ai/vibe/code/cli/install-setup",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "oh-my-hermes",
+      "name": "oh-my-hermes",
+      "detect": "omh",
+      "detect_aliases": [],
+      "launch": [
+        "omh"
+      ],
+      "inject": null,
+      "inject_separator": null,
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/rlaope/oh-my-hermes",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://github.com/rlaope/oh-my-hermes"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "omp",
+      "name": "OMP",
+      "detect": "omp",
+      "detect_aliases": [],
+      "launch": [
+        "omp"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/can1357/oh-my-pi",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://omp.sh/docs/slash"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "openclaude",
+      "name": "openclaude",
+      "detect": "openclaude",
+      "detect_aliases": [],
+      "launch": [
+        "openclaude"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--dangerously-skip-permissions"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/Twigpine/openclaude",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "openclaw",
+      "name": "OpenClaw",
+      "detect": "openclaw",
+      "detect_aliases": [],
+      "launch": [
+        "openclaw"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": "{cmd} --resume {id}",
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.openclaw.ai/cli",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "opencode",
+      "auth": {
+        "auth_probe": {
+          "command": ["opencode", "models"],
+          "reason": "OpenCode has no model to use yet"
+        }
+      },
+      "name": "OpenCode",
+      "detect": "opencode",
+      "detect_aliases": [],
+      "launch": [
+        "opencode"
+      ],
+      "inject": "flag-prompt",
+      "inject_separator": null,
+      "resume": "{cmd} --session {id}",
+      "yolo": [
+        "--auto"
+      ],
+      "env": null,
+      "headless": [
+        "opencode",
+        "run",
+        "{prompt}"
+      ],
+      "measured": true,
+      "docs_url": "https://opencode.ai/docs/",
+      "source": "official",
+      "measured_on": "2026-09-28",
+      "install": {
+        "win32": "npm i -g --allow-scripts=@opencode/cli @opencode/cli",
+        "linux": "npm i -g --allow-scripts=@opencode/cli @opencode/cli",
+        "darwin": "npm i -g --allow-scripts=@opencode/cli @opencode/cli"
+      },
+      "login": "opencode auth login",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          },
+          {
+            "name": "/connect",
+            "action": "login"
+          }
+        ],
+        "sources": [
+          "https://opencode.ai/docs/tui/"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "pi",
+      "name": "Pi",
+      "detect": "pi",
+      "detect_aliases": [],
+      "launch": [
+        "pi"
+      ],
+      "inject": "argv",
+      "inject_separator": null,
+      "resume": "{cmd} --session {id}",
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/usage.md"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "prime-agent",
+      "name": "Prime Agent",
+      "detect": "prime-agent",
+      "detect_aliases": [],
+      "launch": [
+        "prime-agent"
+      ],
+      "inject": "argv",
+      "inject_separator": "--",
+      "resume": "{cmd} --resume {id}",
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://github.com/PrimeIntellect-ai/prime-agent",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [
+          {
+            "name": "/new",
+            "action": "new"
+          }
+        ],
+        "sources": [
+          "https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-types/src/slash_commands.rs"
+        ],
+        "checked_on": "2026-10-29"
+      }
+    },
+    {
+      "id": "qwen-code",
+      "name": "qwen-code",
+      "detect": "qwen",
+      "detect_aliases": [],
+      "launch": [
+        "qwen"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": null,
+      "yolo": [
+        "--approval-mode",
+        "yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://qwenlm.github.io/qwen-code-docs/en/developers/development/deployment/",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "rovo",
+      "name": "Rovo Dev",
+      "detect": "acli",
+      "detect_aliases": [],
+      "launch": [
+        "acli",
+        "rovodev",
+        "run"
+      ],
+      "inject": "stdin-after-start",
+      "inject_separator": null,
+      "resume": "{cmd} rovodev run --restore {id}",
+      "yolo": [
+        "--yolo"
+      ],
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    },
+    {
+      "id": "trae",
+      "name": "trae",
+      "detect": "traecli",
+      "detect_aliases": [],
+      "launch": [
+        "traecli"
+      ],
+      "inject": "argv",
+      "inject_separator": "--",
+      "resume": null,
+      "yolo": null,
+      "env": null,
+      "headless": null,
+      "measured": false,
+      "docs_url": "https://docs.trae.cn/cli_get-started-with-trae-cli-2",
+      "source": "official",
+      "chat": {
+        "models": "none",
+        "efforts": "none",
+        "commands": [],
+        "sources": [],
+        "checked_on": null
+      }
+    }
+  ]
+}

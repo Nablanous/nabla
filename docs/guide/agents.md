@@ -1,0 +1,120 @@
+# Agents
+
+An agent of your own is an expert for one job. It has a name, instructions, and the skills, tools and apps that the job needs. It runs on a **provider**, the program and the plan of a company you already use, such as Claude Code or Codex.
+
+You make agents in [Chat](chat.md) or in **Agent Hub**, the second icon on the rail. Agent Hub is also where you connect providers and change what an agent may do.
+
+<p align="center"><img src="../assets/web-agents.png" alt="Agent Hub with your agents, your teams and your personal agents" width="100%"></p>
+
+## Make your own agent
+
+### Ask for it in Chat
+
+This is the quickest way, because Nabla chooses the equipment for you.
+
+1. Describe the job: *Make me an agent that turns my long videos into shorts*.
+2. Read the card. Each line shows a step of the job, the skill, tool or app that takes care of it, and why Nabla picked it.
+3. Change what you like. The model, the effort and the permission are under the agent's name. Select one to pick another, also from another company's plan. To leave a line out, point at it and select **×**.
+4. Select **Create**, then **Try it**. A new chat with the agent opens in the same project.
+
+<p align="center"><img src="../assets/agent-card.png" alt="The card that makes an agent: each step of the job with the tool, skill or app for it, and why it was picked" width="80%"></p>
+
+If the job needs a program that people in that field use, such as Blender or a CAD tool, Nabla attaches the ones you have. One that is not on this computer yet has **Install** on its line. Select it, and your agent installs it in the same chat. An app that did not connect has **Fix**. Signing in and paying are always left to you.
+
+### Fill in the form yourself
+
+1. In **Agent Hub**, select **New agent**.
+2. Choose the **Provider** and the **Model**.
+3. Give it a name and write what it should do under **Instructions**.
+4. Add skills if you have some. **More options** has the effort, apps, the highest permission and *Let other agents hand work to this agent*.
+5. Select **Create**.
+
+Not sure which model or setup is best for the job? [Test the agent](skills.md#test-an-agent) on your own tasks.
+
+## Change an agent
+
+Select an agent in Agent Hub to open its page.
+
+<p align="center"><img src="../assets/agents-detail.png" alt="An agent's page with its apps, skills, tools and instructions" width="80%"></p>
+
+- **Provider** moves the agent to another account, or to another company's plan. Its instructions, skills, tools and chats stay, and Nabla picks a model there that fits the job. You can change the model right below.
+- When a newer version of its model is out, the page says so under the model. **Use it** changes the model, and **Test first** [compares both](skills.md#test-an-agent) on the agent's own kind of work. Agent Hub tells you when several agents can move, and **Review** updates the ones you pick.
+- **Apps**, **Skills** and **Tools** show what it can use. Select **Add** to give it more.
+- **Instructions** can have up to 8,000 characters. Changes count from your next message.
+- **Use in chat** puts it in Chat's model list.
+- **Allow delegation** lets your other agents hand it work. It turns on by itself when you create a team with the agent from Chat; the card says so first.
+- **Highest permission** is the most it may ever do, in Chat and in teams.
+
+Select its face to pick another one or to upload a photo. **⋯** at the top right has **Test connection**, which sends one real message, **View memory**, **Routines** and **Remove agent**.
+
+## Connect a provider
+
+1. In **Agent Hub**, select **Providers**, then **Add provider**.
+2. Choose one. If its program is not on this computer yet, select **Install** and **Run install**. You can read the command first.
+3. Select **Sign in** and finish in your browser. If the page gives you a code, paste it back.
+4. If the provider's page asks *How do you pay for it?*, [answer once](usage-and-cost.md#when-nabla-asks-how-you-pay).
+
+<p align="center"><img src="../assets/agents-add-provider.png" alt="Add provider, with coding agents, more coding agents and personal agents" width="100%"></p>
+
+| Kind | Examples | How you pay |
+| --- | --- | --- |
+| **Coding agents** | Claude, ChatGPT (Codex), Grok Build, GitHub Copilot, Kimi Code, [DeepSeek](#deepseek), Antigravity, OpenCode, Devin, Hermes | The plan you already have with that company. DeepSeek: your API key |
+| **More coding agents** | Aider, Amp, Cline, Droid, Gemini CLI, Goose, Kiro, Qwen Code and 18 more | The account or key you use in that program |
+| **API keys** | Anthropic, OpenAI, Google, xAI, DeepSeek and more | Per use, to that company |
+| **On this computer** | Models from [Labs](labs.md), Ollama, LM Studio, llama.cpp, vLLM | Nothing |
+| **Personal agents** | Grok Bot, Claude Duet, Dots, Muse, Gemini | See [Personal assistants](assistants.md) |
+
+An API key is kept in the credential store of Windows, and Nabla never shows it again. After you save one, **Make agent** on its page gives you an agent that uses it. [Measure its model](usage-and-cost.md#use-an-agent-on-an-api-key) once before the first start, so that Nabla can hold the cost to your limit.
+
+The switch on a provider's page turns the provider off in Nabla. You stay signed in to it.
+
+### DeepSeek
+
+DeepSeek runs through **DeepSeek Harness**, DeepSeek's own coding agent. Its page in **Providers** shows one step at a time.
+
+1. Select **Install**, read the command, and select **Run install**.
+2. Select **Add key** and paste your key from DeepSeek. If you already saved one under **API keys**, Nabla uses it and skips this step.
+3. Start a chat and pick **DeepSeek**. Next to the model you choose how long it thinks.
+
+DeepSeek bills each answer to your key. It works in Chat, and not yet in teams or routines.
+
+On its own, DeepSeek Harness also uploads the log of each conversation to DeepSeek. Nabla starts it with that turned off. What stays is a random ID of your installation in each request.
+
+### Cursor is now Grok Build
+
+Cursor and Grok each had a command-line program. The two became one, **Grok Build**. Nabla no longer offers Cursor as something new, but nothing you have stops.
+
+- **Cursor on this computer.** Its page in **Providers** says *Cursor is now Grok Build*. Select **Switch to Grok Build**, read the command, and select **Switch**. Sign in to Cursor first. On a company plan, an admin has to unify the plans before you can switch. Then sign in under **Grok Build**.
+- **Your teams.** They keep running on Cursor until you move them. Select **Move to Grok Build** on the same page. Everything that can move is already chosen, and **Keep on Cursor** leaves one where it is. Nothing changes before you select **Move**.
+- **An older Grok.** It keeps working, and the page of Grok Build has **Switch** for the new version. An agent that may edit files but not run commands needs the new version. On the older one it stops at its first edit.
+
+Switching changes the program, not the plan you pay for. You can go back later, and your settings and sign-ins stay on this computer.
+
+### Use a second account
+
+Claude, ChatGPT and Kimi Code can have more than one account. Open the provider and select **Add another … account**. Each account keeps its sign-in in a folder of its own, and you can pick each one separately in Chat.
+
+To change an account's directory, use **Change folder**. You find it beside an account that Nabla cannot read, under **Providers › Advanced** and on the [Usage page](usage-and-cost.md). Nabla saves only the path of the new folder. It never reads, copies or moves a sign-in.
+
+## Which agents work where
+
+| Agent | Chat | Teams | Routines |
+| --- | --- | --- | --- |
+| Claude Code, Codex | Yes | Yes | Yes |
+| Antigravity, OpenCode | Yes | Yes | No |
+| Grok Build | No | Yes | Yes |
+| Kimi Code | No | Yes | No |
+| Copilot, Devin, Hermes, Cursor and the other coding agents | No | As a member in a terminal, not as the lead | No |
+| Models on this computer | Yes, after you turn them on | Yes | Yes |
+| Agents on an API key | No | Yes, after you [measure the model](usage-and-cost.md#use-an-agent-on-an-api-key) | Yes, after you measure the model |
+
+A routine works while nobody watches, so it needs an agent that Nabla can hold to reading only. Kimi Code allows its plan [for interactive use only](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines.html). So Nabla runs no routine on it, and a swarm uses it only when you pick it.
+
+An agent you made works in Chat when it runs on Claude Code, Codex, Antigravity or a model on this computer. On Antigravity it can't be kept from editing altogether, so **Supervised**, which asks you before every edit and command, is the strictest permission. It can't use apps there either.
+
+## Good to know
+
+- Nabla uses each company's own program and sign-in. It does not sell or share model access. When you are already signed in to Antigravity's program, Chat and your agents use that sign-in.
+- A word on a card, such as **Signed out** or **Can't connect**, means the agent needs you. Open it, and the page says what to do.
+- Did you install something while Nabla was open? **⋯ › Rescan this computer** in Agent Hub finds it.
+- When you turn a setting of the program itself on or off, such as one of Claude Code's own plugins, it changes for that program on the whole computer.

@@ -1,0 +1,40 @@
+[package]
+name = "nabla-core"
+description = "Native core of Nabla: path containment, process hygiene, engine layer checks, usage cost, memory store, PTY sessions, secrets and the spend gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+regex.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+sha1.workspace = true
+hex.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+portable-pty.workspace = true
+vt100.workspace = true
+keyring.workspace = true
+k256.workspace = true
+chacha20poly1305.workspace = true
+scrypt.workspace = true
+zeroize.workspace = true
+getrandom.workspace = true
+unicode-normalization.workspace = true
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

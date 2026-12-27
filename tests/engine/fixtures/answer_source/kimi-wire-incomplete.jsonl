@@ -1,0 +1,4 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1788775200000}
+{"type":"turn.prompt","input":[{"type":"text","text":"Reply with exactly: OK"}],"origin":{"kind":"user"},"time":1788775200100}
+{"type":"context.append_loop_event","event":{"type":"step.begin","uuid":"s1","turnId":"0","step":1},"time":1788775200120}
+{"type":"context.append_loop_event","event":{"type":"content.part","uuid":"p2","turnId":"0","step":1,"stepUuid":"s1","part":{"type":"text","text":"OK"}},"time":1788775203020}

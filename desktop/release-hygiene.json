@@ -1,0 +1,83 @@
+{
+  "_note": "One list for desktop source, seed and installer hygiene checks. Landing source and output checks moved to Nablanous/nabla-web. forbidden_paths and forbidden_strings retain the desktop's privacy boundaries. forbidden_strings names nobody: maintainers supply their own identifiers (account name, real name, tailnet name) as NABLA_RELEASE_FORBIDDEN_STRINGS, comma-separated, and every reader of this file adds them (scripts/internal_skills.py hygiene_rules, desktop/scripts/lib.mjs hygieneRules). app_layer, ui_sources and shell_sources name the tracked desktop inputs. optional_app_layer names app layer entries that a build without the design assistant leaves out (agents): staging copies them when the archived tree has them and skips them otherwise, while a missing app_layer entry stops staging; the shipped-source test scans both. compiled_only names the modules that hold Nabla's own methods (D801): the installer is public, so staging ships only their bytecode, without source, comments or docstrings (desktop/scripts/code_pack.py). A star also crosses folders, and a pattern that matches no source stops staging. left_out names what of the app layer the installer does not carry at all, not even compiled: the part of those methods that only runs on our server (D774). A path that is not in the archived tree stops staging. left_out_on names, for each operating system, the files of the app layer that only another one uses, so its installer does not carry them (D832). launch_sources names tracked launch scripts and dev-server configs that never ship in the installer but are published with the source; the shipped-source test scans them for the same identifiers, so a machine's tailnet name hard-coded in a launcher fails it. engine_forbidden_paths names what the chat engine layer (resources/engine, D659) never carries on top of forbidden_paths: build leftovers that carry sources or the baking machine's paths (source maps, debug symbols, node_modules/.bin shims, pnpm's virtual store .pnpm, .modules.yaml and workspace state), package manager settings that can hold registry tokens (.npmrc, .yarnrc, .yarnrc.yml), git metadata, Claude Code executables (the Claude Agent SDK's per-platform packages and claude.exe; the engine runs the person's own claude, D649) and an engine home's state (userdata, server-runtime.json, *.sqlite, .nabla-managed.json). Each name matches one path part, ignoring case, as in forbidden_paths; desktop/scripts/stage-engine.mjs applies it to the staged layer and desktop/scripts/build.mjs to resources/engine in win-unpacked.",
+  "forbidden_paths": [
+    ".env",
+    ".credentials.json",
+    ".cli-home",
+    "runs",
+    "*.pfx",
+    "*.p12"
+  ],
+  "forbidden_strings": [],
+  "seed_only_strings": [
+    "C:\\Users",
+    "/home/",
+    "/mnt/c",
+    ".ts.net"
+  ],
+  "engine_forbidden_paths": [
+    "*.map",
+    "*.pdb",
+    ".bin",
+    ".pnpm",
+    ".modules.yaml",
+    ".pnpm-workspace-state-v1.json",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".git",
+    "claude-agent-sdk-*",
+    "claude.exe",
+    "userdata",
+    "server-runtime.json",
+    "*.sqlite",
+    ".nabla-managed.json"
+  ],
+  "app_layer": [
+    "backend",
+    "migrations",
+    "alembic.ini",
+    "pyproject.toml",
+    "registry/model-catalog.json"
+  ],
+  "optional_app_layer": [
+    "agents"
+  ],
+  "compiled_only": [
+    "backend/selection/*",
+    "backend/expertise/*",
+    "backend/toolsmith/*",
+    "backend/evaluation/*",
+    "backend/swarm*.py",
+    "backend/executor/swarm_*.py",
+    "backend/agent_kit.py",
+    "backend/agent_practices.py",
+    "backend/labs/*",
+    "backend/labs_api.py",
+    "backend/labs_service.py"
+  ],
+  "left_out": [
+    "backend/selection_build"
+  ],
+  "left_out_on": {
+    "win32": [
+      "backend/_macos.py"
+    ]
+  },
+  "ui_sources": [
+    "frontend/src",
+    "frontend/index.html",
+    "frontend/public",
+    "frontend/package.json"
+  ],
+  "shell_sources": [
+    "desktop/src",
+    "desktop/mac",
+    "desktop/package.json"
+  ],
+  "launch_sources": [
+    "scripts/windows",
+    "frontend/vite.config.js",
+    "frontend/vite.lan.config.js"
+  ]
+}

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Guides
+    url: https://nablanous.com/docs.html
+    about: How to install Nabla, connect agents, and work with teams and skills.
+  - name: Report a vulnerability
+    url: https://github.com/Nablanous/nabla/security/advisories/new
+    about: Only the maintainers can read it.

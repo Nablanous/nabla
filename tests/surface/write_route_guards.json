@@ -1,0 +1,2645 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/account-dependencies/rebind",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agent-catalog/accounts/{agent_id}/config_dir",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agent-catalog/accounts/{agent_id}/enabled",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agent-catalog/default",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-catalog/{harness_id}/accounts",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agent-catalog/{harness_id}/enabled",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-catalog/{harness_id}/setup",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-handoffs/{handoff_id}/approve",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-handoffs/{handoff_id}/cancel",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/create-missing",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/export",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/restore",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/agent-identities/{kind}/{subject_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/{kind}/{subject_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/{kind}/{subject_id}/adopt",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/{kind}/{subject_id}/export",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/{kind}/{subject_id}/relink",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/agent-identities/{kind}/{subject_id}/rotate",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agent-trust",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/approvals",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/approvals/keys",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/approvals/keys/revoke",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/approvals/policy",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/approvals/{id}/allow",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/approvals/{id}/deny",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/apps/agents/{agent}/connections/{app}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/apps/agents/{agent}/connections/{app}",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/agents/{agent}/connections/{app}/disconnect",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/agents/{agent}/connections/{app}/key",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/agents/{agent}/connections/{app}/sign-in",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/agents/{agent}/connections/{app}/test",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/agents/{agent}/restore",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/connections",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/native/{agent}/check",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/apps/native/{agent}/{app}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/native/{agent}/{app}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/native/{agent}/{app}/sign-in",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/requests/{request_id}/approve",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/requests/{request_id}/deny",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/bootstrap",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/google/handoff",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/google/start",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/login",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/logout",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/team-mode/leave",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/events",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/refresh",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/automations/routines/{ident}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/automations/routines/{ident}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/automations/routines/{ident}/enabled",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines/{ident}/original",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines/{ident}/proposals/{proposal_id}/decide",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines/{ident}/run",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines/{ident}/webhook/address",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/scan-stopped-distributions",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/chat/sessions/{sid}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/approve",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/messages",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/reject",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/release",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/settle",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/{sid}/takeover",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/approvals/{approval_id}/approve",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/approvals/{approval_id}/deny",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/auth/logout",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/auth/poll",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/auth/shared-secret",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/auth/start",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connect/clients/{client_jkt}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connect/devices/{device_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/devices/{device_id}/connect",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/devices/{device_id}/disconnect",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/direct-pairing/create",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/direct-pairing/redeem",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/pairing-codes",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/pairing-codes/redeem",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connect/pairing-codes/{code_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/pairing-link",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connect/pc-home",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/pc-home",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connect/pc-home/callers/{caller_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connect/pc-home/main",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connect/pc-home/notice",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connect/pc-home/workspaces",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connect/peer-links",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connect/peer-links/{environment_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connect/settings",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/agents",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/agents/invoke",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/agents/pc",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/app-requests",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/chat/sessions",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/chat/sessions/{sid}/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/chat/sessions/{sid}/settle",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/chat/sessions/{sid}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/admit",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/agents/kit",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/apps/tools/{name}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/del/relay-token",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/design/tools/{name}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/evals/search",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/inbox",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/memory",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/memory/capture",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/memory/search",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/memory/start",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connections/{conn_id}/engine/memory/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/memory/{memory_id}/ask",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/network/inbox",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/network/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/next-plan",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/claims",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connections/{conn_id}/engine/org/claims/{claim_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/overlay",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/routines",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/engine/routines/{routine_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/runs/{run_id}/cancel",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/skills",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/skills/search",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/squads/{squad_id}/run-requests",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/teams/{team_id}/run-requests",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/tools",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/tools/call",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/tools/search",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/usage",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/event-subscriptions",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/event-subscriptions/remove",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/handoffs",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/handoffs/{handoff_id}/respond",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/identity",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/introduction",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connections/{conn_id}/key",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/key",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/key/rotate",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/managed-projects",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/managed-projects/{project_id}/reports",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/network/inbox",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/network/messages",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/pa-mode",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/permission-tier",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/projects",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/revoke",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/routines",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/routines/{routine_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/squads",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/squads/validate",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/squads/{squad_id}/run-requests",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/teams",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/teams/validate",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/teams/{team_id}/run-requests",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/threads",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/threads/{thread_id}/archive",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/threads/{thread_id}/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/threads/{thread_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/worktrees",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/del-relay/v1/responses",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/agents",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/agents/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/capability-suggestions",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/design/changes/{thread_id}/undo",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/design/plans/{thread_id}/approve",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/design/plans/{thread_id}/reject",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/embed",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/engines/{instance_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/keep-awake",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/setup",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/squad-limits",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/squads/{squad_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/swarms",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/team-limits",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/teams/{team_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/tests",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/threads",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/threads/{thread_id}/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/threads/{thread_id}/requests/{request_id}",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/threads/{thread_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/eval-runs/{rid}/use",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/evals",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/evals/plan",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/evals/preview",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/evals/runs",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/evals/{eid}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/evals/{eid}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/folders",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/folders/git-init",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/handoffs",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/handoffs/checkpoints/{ref}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/handoffs/silence/config",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/handoffs/silence/{ref}/dismiss",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/handoffs/{handoff_id}/decide",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/hard-stop-approvals/{approval_id}/approve",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/hard-stop-approvals/{approval_id}/reject",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/hermes-import/import",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/hermes-import/preview",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/hermes/connect",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/hermes/disconnect",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/inbox/reports",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/inbox/reports/{report_id}/delegate",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/inbox/reports/{report_id}/notes",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/inbox/reports/{report_id}/state",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/joined",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/joined/peek",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/joined/{place_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/joined/{place_id}/api/{path:path}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/joined/{place_id}/api/{path:path}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/joined/{place_id}/api/{path:path}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/joined/{place_id}/api/{path:path}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/joined/{place_id}/sign-in",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/labs/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/labs/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/labs/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp-oauth/disable",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp-oauth/public/{operation}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp-oauth/revoke-all",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/servers",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/mcp/servers/probe",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/mcp/servers/{server_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/agents/{agent_ref}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/memory/agents/{agent_ref}/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/memory/agents/{agent_ref}/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/agents/{agent_ref}/{memory_id}/share",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/captures/{capture_id}/retry",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/core",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/memory/core/{block_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/memory/core/{block_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/graph/links",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/memory/graph/links/{link_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/keys",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/keys/revoke",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/session/mcp",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/session/network/inbox",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/session/network/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/session/tasks",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/memory/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/memory/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/{memory_id}/ask",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/{memory_id}/share",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/notifications/channels",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/notifications/channels/{channel_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/notifications/channels/{channel_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/notifications/channels/{channel_id}/test",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/notifications/subscriptions/{target}/{target_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/onboarding",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/organizations/{org_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/allows/{allow_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/invite-links",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/invite-links/{invite_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/members",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/members/{member_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/membership",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/messages/{message_id}/decision",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/organizations/{org_id}/projects/{project_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/claims",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}/keep",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/presence",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/presence",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/presence/leave",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/room/messages",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/organizations/{org_id}/settings",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/workspace-members/{member_id}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/organizations/{org_id}/workspace-members/{member_id}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/pa-wake/connections/{conn_id}/events",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/pa-wake/connections/{conn_id}/hosts",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/pa-wake/connections/{conn_id}/hosts/{host}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook/finish-rotation",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook/resume",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook/rotate",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/pa-wake/connections/{conn_id}/webhook/test",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/pa-wake/subscriptions/{sub_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/people",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/people/invite-mail",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/people/invite-mail",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/people/invite-mail/test",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/people/invites",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/people/invites/{invite_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/people/{user_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/people/{user_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/personal-agents/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/personal-agents/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/refresh",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/sign-in",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/sign-in/status",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/plan/sign-out",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/platform-agents/{platform}/proposals/apply",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/platform-agents/{platform}/proposals/validate",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/platform-agents/{platform}/skills/{name}/file",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/platform-agents/{platform}/system-prompt",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/projects/jobs/{job_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/projects/{project_id}",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/projects/{project_id}/manager",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/manager/notes",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/open-folder",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/projects/{project_id}/picture",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/sessions",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/sessions/{thread_id}/archive",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/sessions/{thread_id}/messages",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/projects/{project_id}/sessions/{thread_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/ready-teams/{ready_id}/add",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/agent-specs",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/agent-specs/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/agent-specs/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/agent-specs/{agent_id}/undo",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/credentials",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/harness",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/harness/verify",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/harness/{agent_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/model-catalog/endpoints",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/model-catalog/endpoints/{endpoint_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/models",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/models/probe",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/models/{model_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/adopt-all",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/import",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/roster/{agent_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/inventory/check",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/roster/{agent_id}/inventory/plugins/{plugin_id}",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/roster/{agent_id}/inventory/servers/{name}",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/login",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/logout",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/models",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/roster/{agent_id}/picture",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/probe",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/roster/{agent_id}/repository-attachments",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/roster/{agent_id}/system-prompt",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/registry/roster/{agent_id}/yolo",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/registry/studio-harnesses",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/registry/studio-harnesses/{agent_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/repository-bundles",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/repository-bundles/import",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/repository-bundles/preview",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/repository-bundles/{name}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/repository-bundles/{name}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/repository-bundles/{name}/enabled",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/repository-bundles/{name}/export",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/repository-bundles/{name}/install",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/repository-bundles/{name}/installation",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/route",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/route-policy",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/runs/{run_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/nodes/{node}/approve",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/nodes/{node}/chat",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/nodes/{node}/reject",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/rating",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/resume",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/runs/{run_id}/swarm",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/runtime",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/runtime",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/runtime",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/runtime",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/runtime/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/runtime/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/runtime/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/runtime/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/session-state/seen",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings/api-keys",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings/memory",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings/memory-embeddings",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings/usage-accounts",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/shared-sessions",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/shared-sessions/{sid}/messages",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/shared-sessions/{sid}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/skill-proposals",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/skill-proposals/{proposal_id}/approve",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/skill-proposals/{proposal_id}/reject",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/skills",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/skills/import",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/skills/preview",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/skills/{name}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/skills/{name}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/skills/{name}/eval-runs",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/spend/approvals/{approval_id}/approve",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/spend/approvals/{approval_id}/reject",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/spend/billing/{agent_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/spend/bounds",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/spend/policy",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/spend/policy/preview",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/structures",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/structures/import",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/structures/validate",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/structures/{structure_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/structures/{structure_id}/fork",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/structures/{structure_id}/repository-attachments",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/attachments",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/skills",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/studio/skills/{id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/studio/skills/{id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/skills/{id}/publish",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/skills/{id}/unpublish",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/tools",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/tools/try",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/studio/tools/{id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/studio/tools/{id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/tools/{id}/call",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/tools/{id}/publish",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/studio/tools/{id}/unpublish",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/swarm/accounts/{account_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/swarm/suggest",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/task-board/{ref}/assignee",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/task-board/{ref}/manager",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/task-board/{ref}/retry",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/tasks",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/tasks/{task_id}/approve",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/tasks/{task_id}/follow-up",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/tasks/{task_id}/reject",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/tasks/{task_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/team-memory",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/team-memory/access/requests/{access_id}",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/team-memory/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/team-memory/{memory_id}",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/team-memory/{memory_id}/lock",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/terminals",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/terminals/close-all",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/terminals/{sid}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/terminals/{sid}/input",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/terminals/{sid}/turn",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/uploads",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/claude-rate-limits",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/verification-baseline-approvals/{approval_id}/approve",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/verification-baseline-approvals/{approval_id}/reject",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/web-tabs",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/web-tabs/{tab_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/web-tabs/{tab_id}/act",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/worktrees/{worktree_id}",
+    "guards": [
+      "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/worktrees/{worktree_id}/setup",
+    "guards": [
+      "human"
+    ]
+  }
+]

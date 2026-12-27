@@ -1,0 +1,105 @@
+{
+  "meta": {
+    "id": "debate",
+    "name": "Debate (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'debate' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "debater_a",
+        "role": {
+          "title": "Debater A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "debater_b",
+        "role": {
+          "title": "Debater B"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "debater_c",
+        "role": {
+          "title": "Debater C"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "synthesizer",
+        "role": {
+          "title": "Synthesizer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose",
+        "inputs": [
+          "debater_a",
+          "debater_b",
+          "debater_c"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "from": "debater_a",
+        "to": "synthesizer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "debater_b",
+        "to": "synthesizer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "debater_c",
+        "to": "synthesizer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "debate_round",
+        "nodes": [
+          "debater_a",
+          "debater_b",
+          "debater_c"
+        ],
+        "rounds": 2
+      }
+    ],
+    "final_output": "synthesizer"
+  },
+  "policy": {
+    "max_parallel": 3,
+    "on_node_failure": "skip",
+    "retry_per_node": 1
+  }
+}

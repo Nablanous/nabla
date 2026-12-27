@@ -1,0 +1,17 @@
+{
+  "scenario": {
+    "turn": [
+      {"say": "PRIVATE_OUTPUT_CANARY", "id": "message-one"},
+      {"say": "PRIVATE_OUTPUT_CANARY", "id": "message-one"},
+      {"tool": {"toolCallId": "tool-one", "title": "PRIVATE_ARGUMENT_CANARY", "kind": "read", "status": "in_progress", "rawInput": {"path": "PRIVATE_ARGUMENT_CANARY"}}},
+      {"tool_update": {"toolCallId": "tool-one", "kind": "read", "status": "completed", "content": [{"type": "text", "text": "PRIVATE_OUTPUT_CANARY"}]}},
+      {"say": "PRIVATE_OUTPUT_CANARY", "id": "message-two"}
+    ],
+    "stop": {"usage": {"inputTokens": 17, "outputTokens": 5, "totalTokens": 22}}
+  },
+  "golden": [
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": "unknown"},
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": "unknown"},
+    {"kind": "tool", "status": "completed", "tool": "read", "categories": ["file"], "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": null}
+  ]
+}

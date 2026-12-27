@@ -1,0 +1,127 @@
+/*
+ * The runtime's styles inside Nabla's page (D685 Milestone 3). Nabla's stylesheet owns the page;
+ * this one adds the runtime's tokens and utilities and does not restyle Nabla's own elements:
+ *   - it scans only this app's sources, so it emits no rule for a class only Nabla uses;
+ *   - a utility both stylesheets compile (`rounded-xl`, `border`, `bg-sidebar`) compiles to the same
+ *     rule here, and Nabla's theme variables win on `:root` (the build's `theme.runtime` sub-layer);
+ *   - Nabla's build scopes the runtime's document rules (`html`, `body`, `#root`, `*`, `:focus-visible`,
+ *     `::selection`, scrollbars) to the runtime's views (`runtimeStyleScope`, `vite/nablaStyleScope.ts`).
+ * No Inter: Nabla's own typeface stands (D843).
+ */
+@import "../../index.css" source(none);
+@source "../..";
+
+/* Nabla's radii, hairline (D197), smallest text and sidebar surface, the way Nabla's stylesheet
+   compiles them. */
+@theme {
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.625rem;
+  --radius-2xl: 0.75rem;
+  --radius-3xl: 0.75rem;
+  --default-border-width: var(--hairline);
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --color-sidebar: var(--sidebar);
+}
+
+/* Dark follows Nabla's `data-theme`; the runtime never sets its own `.dark` on Nabla's page. */
+@custom-variant dark (&:is([data-theme="dark"], [data-theme="dark"] *));
+@custom-variant light (&:not([data-theme="dark"], [data-theme="dark"] *));
+
+/* One view's box: it fills what Nabla gives it, and its fixed layers stay inside it. */
+[data-nabla-runtime] {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  contain: layout paint;
+  outline: none;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* The runtime sizes its pages to the window; inside Nabla a page fills its view instead. */
+@layer utilities {
+  [data-nabla-runtime] :is(.h-dvh, .h-svh, .h-screen) {
+    height: 100%;
+  }
+  [data-nabla-runtime] .h-dvh\! {
+    height: 100% !important;
+  }
+  [data-nabla-runtime] :is(.min-h-svh, .min-h-dvh, .min-h-screen) {
+    min-height: 100%;
+  }
+}
+
+/* Desktop hidden titlebar: the chat's top headers move the window, their controls do not. In one
+   page Chromium honors these regions directly. Electron 43/44 inherits `app-region`, so reset
+   direct children to `initial` (emitting no drag rect over fixed controls) and keep explicit
+   `no-drag` cutouts inside drag headers so floating sibling controls always receive clicks. */
+@layer base {
+  [data-nabla-runtime][data-nabla-titlebar]
+    :is(
+      [data-chat-header],
+      [data-right-panel-tabbar],
+      [data-nabla-team-header],
+      [data-slot="sidebar-header"],
+      [data-workspace-page-header]
+    )
+    > * {
+    -webkit-app-region: initial;
+    app-region: initial;
+  }
+}
+[data-nabla-runtime][data-nabla-titlebar]
+  :is(
+    [data-chat-header],
+    [data-right-panel-tabbar],
+    [data-nabla-team-header],
+    [data-slot="sidebar-header"],
+    [data-workspace-page-header]
+  ) {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+[data-nabla-runtime][data-nabla-titlebar]
+  :is(
+    [data-chat-header],
+    [data-right-panel-tabbar],
+    [data-nabla-team-header],
+    [data-slot="sidebar-header"],
+    [data-workspace-page-header]
+  )
+  :is(
+    button,
+    a,
+    input,
+    textarea,
+    select,
+    nav,
+    h1,
+    h2,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [tabindex],
+    [data-active-tab],
+    [data-right-panel-tab-list][data-tab-overflow="true"],
+    [data-right-panel-controls-cutout],
+    [data-sidebar-controls-cutout]
+  ),
+[data-nabla-runtime][data-nabla-titlebar]
+  :is([data-workspace-titlebar-controls], [data-panel-layout-controls], [data-sidebar-control]),
+[data-base-ui-portal] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}

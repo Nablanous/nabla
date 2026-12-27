@@ -1,0 +1,148 @@
+{
+  "meta": {
+    "id": "llm_blender",
+    "name": "LLM-Blender (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'llm_blender' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "candidate_a",
+        "role": {
+          "title": "Candidate A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "candidate_b",
+        "role": {
+          "title": "Candidate B"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "candidate_c",
+        "role": {
+          "title": "Candidate C"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "ranker",
+        "role": {
+          "title": "Ranker"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "ranking": "list",
+          "pairwise_notes": "str",
+          "top_strengths": "str"
+        }
+      },
+      {
+        "id": "fuser",
+        "role": {
+          "title": "Fuser"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "candidate_a",
+        "to": "ranker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "candidate_b",
+        "to": "ranker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "candidate_c",
+        "to": "ranker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "candidate_a",
+        "to": "fuser",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "candidate_b",
+        "to": "fuser",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "candidate_c",
+        "to": "fuser",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "ranker",
+        "to": "fuser",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "candidates",
+        "nodes": [
+          "candidate_a",
+          "candidate_b",
+          "candidate_c"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "fuser"
+  },
+  "policy": {
+    "max_parallel": 3,
+    "on_node_failure": "skip",
+    "retry_per_node": 1
+  }
+}

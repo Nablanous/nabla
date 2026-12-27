@@ -1,0 +1,369 @@
+{
+  "comment": "Stage 2 of the rebrand codemod: paths deleted from every tree it runs on (spec section 3). A folder ends in '/'. 'unless_first_line' keeps the file when its first line equals the text. dependencies: per package.json, dependencies that only removed code used.",
+  "paths": [
+    {
+      "path": ".agents/skills/contribution-triage/",
+      "why": "upstream issue triage skill"
+    },
+    {
+      "path": ".agents/skills/test-t3-mobile/",
+      "why": "mobile tooling"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/",
+      "why": "upstream issue templates"
+    },
+    {
+      "path": ".github/SECURITY.md",
+      "why": "upstream security policy"
+    },
+    {
+      "path": ".github/TRIAGE_EXEMPTIONS.td",
+      "why": "upstream triage data"
+    },
+    {
+      "path": ".github/VOUCHED.td",
+      "why": "upstream contributor data"
+    },
+    {
+      "path": ".github/actions/",
+      "why": "upstream CI actions"
+    },
+    {
+      "path": ".github/pull_request_template.md",
+      "why": "upstream PR template"
+    },
+    {
+      "path": ".github/readme/",
+      "why": "upstream README hero image"
+    },
+    {
+      "path": ".github/scripts/mirror-play-apk.cjs",
+      "why": "only a removed workflow ran it"
+    },
+    {
+      "path": ".github/triage/",
+      "why": "upstream triage playbook"
+    },
+    {
+      "path": ".github/workflows/",
+      "why": "upstream CI, release and deploy workflows (the fork keeps .github/scripts: scripts/check-changed.ts imports ci-changes.cjs)"
+    },
+    {
+      "path": ".task-cache.json",
+      "why": "remote task cache on an upstream worker"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "why": "upstream contribution guide"
+    },
+    {
+      "path": "README.md",
+      "unless_first_line": "# Nabla chat engine",
+      "why": "upstream marketing README; the fork's own README is kept"
+    },
+    {
+      "path": "apps/desktop/resources/dmg/dmg-background-latest.svg",
+      "why": "upstream mark"
+    },
+    {
+      "path": "apps/desktop/resources/dmg/dmg-background-nightly.svg",
+      "why": "upstream mark"
+    },
+    {
+      "path": "apps/marketing/",
+      "why": "upstream site, legal pages and t3.json schema page"
+    },
+    {
+      "path": "apps/mobile/",
+      "why": "upstream iOS and Android app"
+    },
+    {
+      "path": "apps/web/public/.well-known/apple-app-site-association.json",
+      "why": "upstream app-link claim"
+    },
+    {
+      "path": "apps/web/public/.well-known/assetlinks.json",
+      "why": "upstream app-link claim"
+    },
+    {
+      "path": "apps/web/scripts/verify-built-boot.ts",
+      "why": "only removed workflows ran it"
+    },
+    {
+      "path": "assets/dev/",
+      "why": "upstream marks"
+    },
+    {
+      "path": "assets/nightly/",
+      "why": "upstream marks"
+    },
+    {
+      "path": "assets/prod/",
+      "why": "upstream marks"
+    },
+    {
+      "path": "docs/internals/images/mobile-layers.png",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/internals/images/mobile-workspace-split.png",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/internals/mobile-development.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/internals/mobile-layout.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/internals/mobile-navigation.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/internals/t3-connect.md",
+      "why": "upstream Connect relay docs"
+    },
+    {
+      "path": "docs/operations/android-notifications.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/operations/connect-setup.md",
+      "why": "upstream Connect relay docs"
+    },
+    {
+      "path": "docs/operations/mobile-app-store-screenshots.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/operations/mobile-screens-fork.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/operations/relay-observability.md",
+      "why": "upstream relay docs"
+    },
+    {
+      "path": "docs/operations/release.md",
+      "why": "upstream release channel"
+    },
+    {
+      "path": "docs/user/install.md",
+      "why": "upstream distribution channel"
+    },
+    {
+      "path": "docs/user/mobile-notifications.md",
+      "why": "mobile docs"
+    },
+    {
+      "path": "docs/user/t3-connect-troubleshooting.md",
+      "why": "upstream Connect relay docs"
+    },
+    {
+      "path": "docs/user/triage.md",
+      "why": "upstream issue triage"
+    },
+    {
+      "path": "docs/user/updating.md",
+      "why": "upstream distribution channel"
+    },
+    {
+      "path": "infra/",
+      "why": "upstream relay worker and remote task cache"
+    },
+    {
+      "path": "packaging/",
+      "why": "upstream AUR packages"
+    },
+    {
+      "path": "patches/@alchemy.run__test@2.0.0-beta.85.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/@clerk__expo-native-components@0.4.4.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/@expo__ui@58.0.27.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/@react-native-ai__apple@0.12.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/@react-native-menu__menu@2.0.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/@react-navigation%2Fnative-stack@7.21.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/alchemy@2.0.0-beta.85.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-audio@58.0.11.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-modules-core@58.0.30.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-network@58.0.4.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-sharing@58.0.22.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-video@58.0.13.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/expo-widgets@58.0.27.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-gesture-handler@3.5.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-image-viewing@0.2.2.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-keyboard-controller@1.23.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-pdf-jsi@6.1.0.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-reanimated@4.7.1.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-svg@15.16.1.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "patches/react-native-webview@14.0.1.patch",
+      "why": "patch of a package only the removed mobile app or infra/ used (pnpm refuses unused patches)"
+    },
+    {
+      "path": "scripts/build-npm-launcher.test.ts",
+      "why": "publishable npm launcher"
+    },
+    {
+      "path": "scripts/build-npm-launcher.ts",
+      "why": "publishable npm launcher"
+    },
+    {
+      "path": "scripts/export-android-icons.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/install.ps1",
+      "why": "upstream installer"
+    },
+    {
+      "path": "scripts/install.sh",
+      "why": "upstream installer"
+    },
+    {
+      "path": "scripts/install.test.ts",
+      "why": "upstream installer"
+    },
+    {
+      "path": "scripts/mobile-behavior.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-behavior/",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-e2e.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-e2e/",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-native-client.test.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-native-client.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-native-static-check.test.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-native-static-check.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-showcase-environment.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-showcase.config.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-showcase.test.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/mobile-showcase.ts",
+      "why": "mobile tooling"
+    },
+    {
+      "path": "scripts/notify-discord-release.test.ts",
+      "why": "upstream release tooling"
+    },
+    {
+      "path": "scripts/notify-discord-release.ts",
+      "why": "upstream release tooling (run only by a removed workflow)"
+    },
+    {
+      "path": "scripts/npm-launcher/",
+      "why": "publishable npm launcher"
+    },
+    {
+      "path": "scripts/release-smoke.ts",
+      "why": "upstream release tooling"
+    },
+    {
+      "path": "scripts/resolve-nightly-release.ts",
+      "why": "upstream release tooling"
+    },
+    {
+      "path": "scripts/scenarios/mobile-opens-a-seeded-thread.e2e.ts",
+      "why": "mobile scenario"
+    },
+    {
+      "path": "scripts/scenarios/t3-mobile.ts",
+      "why": "mobile scenario helper"
+    },
+    {
+      "path": "scripts/smoke-cli-archive.ts",
+      "why": "only a removed release workflow ran it"
+    }
+  ],
+  "dependencies": {
+    "scripts/package.json": ["@types/pngjs", "pngjs", "sharp"]
+  }
+}

@@ -1,0 +1,10 @@
+{
+ "id": "delta",
+ "name": "Delta",
+ "account": {
+  "kind": "test"
+ },
+ "engine": {
+  "model_id": "qwen-local"
+ }
+}

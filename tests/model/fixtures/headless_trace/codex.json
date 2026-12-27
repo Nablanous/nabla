@@ -1,0 +1,21 @@
+{
+  "events": [
+    {"type": "thread.started", "thread_id": "invented-thread"},
+    {"type": "turn.started"},
+    {"type": "item.started", "item": {"id": "command-one", "type": "command_execution", "command": "PRIVATE_ARGUMENT_CANARY"}},
+    {"type": "item.updated", "item": {"id": "command-one", "type": "command_execution", "aggregated_output": "PRIVATE_OUTPUT_CANARY"}},
+    {"type": "item.completed", "item": {"id": "command-one", "type": "command_execution", "exit_code": 0, "status": "completed", "aggregated_output": "PRIVATE_OUTPUT_CANARY"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 13, "cached_input_tokens": 4, "output_tokens": 3}},
+    {"type": "turn.started"},
+    {"type": "item.completed", "item": {"id": "file-one", "type": "file_change", "status": "failed", "duration_ms": 125, "changes": [{"path": "PRIVATE_ARGUMENT_CANARY"}], "error": "PRIVATE_VENDOR_ERROR_CANARY"}},
+    {"type": "item.completed", "item": {"id": "answer", "type": "agent_message", "text": "PRIVATE_OUTPUT_CANARY"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 8, "cached_input_tokens": 2, "output_tokens": 6}},
+    {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 21, "cached_input_tokens": 6, "output_tokens": 9, "total_tokens": 30}}}}
+  ],
+  "golden": [
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": 13, "tokens_out": 3, "tokens_cached": 4, "tokens_total": 16, "token_source": "measured"},
+    {"kind": "llm", "status": "completed", "tool": null, "categories": null, "tokens_in": 8, "tokens_out": 6, "tokens_cached": 2, "tokens_total": 14, "token_source": "measured"},
+    {"kind": "tool", "status": "completed", "tool": "command_execution", "categories": ["shell"], "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": null},
+    {"kind": "tool", "status": "failed", "tool": "file_change", "categories": ["file"], "tokens_in": null, "tokens_out": null, "tokens_cached": null, "tokens_total": null, "token_source": null}
+  ]
+}

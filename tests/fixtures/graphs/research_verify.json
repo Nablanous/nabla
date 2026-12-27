@@ -1,0 +1,151 @@
+{
+  "meta": {
+    "id": "research_verify",
+    "name": "Research & Verify (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'research_verify' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "sources",
+        "role": {
+          "title": "Primary sources"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "ready|blocked",
+          "sources": "list",
+          "findings": "str",
+          "missing_tools": "list"
+        }
+      },
+      {
+        "id": "counterpoints",
+        "role": {
+          "title": "Counterevidence"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "constraints": "list",
+          "checks": "list",
+          "blockers": "list"
+        }
+      },
+      {
+        "id": "writer",
+        "role": {
+          "title": "Research synthesis"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "verifier",
+        "role": {
+          "title": "Independent fact check"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "feedback": "str",
+          "verified_report": "str"
+        }
+      },
+      {
+        "id": "report",
+        "role": {
+          "title": "Research handoff"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "sources",
+        "to": "writer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "counterpoints",
+        "to": "writer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "writer",
+        "to": "verifier",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "verifier",
+        "to": "writer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      },
+      {
+        "from": "verifier",
+        "to": "report",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict == 'pass'"
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "independent_research",
+        "nodes": [
+          "sources",
+          "counterpoints"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "report",
+    "final_outputs": [
+      "report",
+      "verifier"
+    ]
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 2,
+    "max_total_calls": 18,
+    "on_node_failure": "abort",
+    "retry_per_node": 0
+  }
+}

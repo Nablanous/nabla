@@ -1,0 +1,22 @@
+{
+ "timestamp": "2026-11-25T02:30:00+00:00",
+ "platform_agent": "nabla",
+ "call_executions": [
+  {
+   "agent_id": "beta",
+   "model": "deepseek-api",
+   "tokens": {
+    "input": 40000,
+    "output": 2000
+   }
+  },
+  {
+   "model": "deepseek-api",
+   "submodel": "not-a-listed-model",
+   "tokens": {
+    "input": 10,
+    "output": 10
+   }
+  }
+ ]
+}

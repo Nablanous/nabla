@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Repository bundle manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "name", "version", "revision", "description", "skills", "evals"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "name": {"type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+    "version": {"type": "string", "maxLength": 128},
+    "revision": {"type": "integer", "minimum": 0},
+    "description": {"type": "string", "maxLength": 1000},
+    "displayName": {"type": "string", "maxLength": 120},
+    "skills": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "maxLength": 256}},
+    "evals": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "maxLength": 256}},
+    "visibility": {"enum": ["public", "internal"]},
+    "tags": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "maxLength": 64}},
+    "license": {"type": "string", "maxLength": 120},
+    "homepage": {"type": "string", "maxLength": 2000},
+    "author": {"type": "object", "additionalProperties": false, "required": ["name"], "properties": {
+      "name": {"type": "string", "maxLength": 120}, "email": {"type": "string", "maxLength": 254}, "url": {"type": "string", "maxLength": 2000}
+    }},
+    "mcpServers": {"type": "object", "maxProperties": 8, "additionalProperties": false,
+      "patternProperties": {"^[a-z][a-z0-9_-]{0,31}$": {"$ref": "#/$defs/mcpServer"}}},
+    "config": {"$ref": "#/$defs/config"}
+  },
+  "anyOf": [{"properties": {"skills": {"minItems": 1}}}, {"properties": {"evals": {"minItems": 1}}}],
+  "$defs": {
+    "config": {"type": "object", "additionalProperties": false, "properties": {
+      "skill_budget_chars": {"type": "integer", "minimum": 256, "maximum": 24000}
+    }},
+    "mcpServer": {
+      "type": "object", "additionalProperties": false, "required": ["transport"],
+      "properties": {
+        "transport": {"enum": ["stdio", "http"]},
+        "command": {"type": "string", "maxLength": 2048},
+        "args": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 4096}},
+        "url": {"type": "string", "maxLength": 4096},
+        "enabled": {"type": "boolean"},
+        "env": {"type": "object", "maxProperties": 32, "additionalProperties": false,
+          "patternProperties": {"^[A-Z][A-Z0-9_]{0,63}$": {"type": "string", "maxLength": 512}}},
+        "secret_env": {"type": "array", "maxItems": 32, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$"}}
+      },
+      "allOf": [
+        {"if": {"properties": {"transport": {"const": "stdio"}}},
+         "then": {"required": ["command"], "not": {"required": ["url"]}}},
+        {"if": {"properties": {"transport": {"const": "http"}}},
+         "then": {"required": ["url"], "not": {"anyOf": [{"required": ["command"]}, {"required": ["args"]}]}}}
+      ]
+    }
+  }
+}

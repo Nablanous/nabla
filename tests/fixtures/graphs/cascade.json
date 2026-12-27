@@ -1,0 +1,57 @@
+{
+  "meta": {
+    "id": "cascade",
+    "name": "Cascade (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'cascade' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "fast",
+        "role": {
+          "title": "Fast answer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "strong",
+        "role": {
+          "title": "Strong answer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "fast",
+        "to": "strong",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "text not contains '<<SURE>>'"
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "strong",
+    "final_outputs": [
+      "strong",
+      "fast"
+    ]
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

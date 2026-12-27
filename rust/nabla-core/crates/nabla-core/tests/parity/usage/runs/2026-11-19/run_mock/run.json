@@ -1,0 +1,14 @@
+{
+ "timestamp": "2026-11-19T08:00:00",
+ "mock_run": true,
+ "call_executions": [
+  {
+   "agent_id": "alpha",
+   "model": "gemini-api",
+   "tokens": {
+    "input": 1,
+    "output": 1
+   }
+  }
+ ]
+}

@@ -1,0 +1,210 @@
+{
+  "meta": {
+    "id": "research_design",
+    "name": "Research to Design (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'research_design' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "sources",
+        "role": {
+          "title": "Public design research"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "ready|blocked",
+          "sources": "list",
+          "findings": "str",
+          "missing_tools": "list"
+        }
+      },
+      {
+        "id": "constraints",
+        "role": {
+          "title": "Constraints & calculations"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "constraints": "list",
+          "checks": "list",
+          "blockers": "list"
+        }
+      },
+      {
+        "id": "planner",
+        "role": {
+          "title": "Design planner"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "verifier",
+        "role": {
+          "title": "Independent verifier"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "feedback": "str",
+          "verified_design": "str"
+        }
+      },
+      {
+        "id": "concept",
+        "role": {
+          "title": "Concept image"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "complete|blocked",
+          "artifacts": "list",
+          "missing_tools": "list",
+          "handoff": "str",
+          "approved_design": "str"
+        }
+      },
+      {
+        "id": "cad",
+        "role": {
+          "title": "Fusion CAD"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "complete|blocked",
+          "artifacts": "list",
+          "missing_tools": "list",
+          "handoff": "str",
+          "design": "str"
+        }
+      },
+      {
+        "id": "delivery",
+        "role": {
+          "title": "Design package"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "status": "complete|blocked",
+          "artifacts": "list",
+          "missing_tools": "list",
+          "final_answer": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "sources",
+        "to": "planner",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "constraints",
+        "to": "planner",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "planner",
+        "to": "verifier",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "verifier",
+        "to": "planner",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      },
+      {
+        "from": "verifier",
+        "to": "concept",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict == 'pass'",
+        "approval": true
+      },
+      {
+        "from": "concept",
+        "to": "cad",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "cad",
+        "to": "delivery",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "independent_research",
+        "nodes": [
+          "sources",
+          "constraints"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "delivery",
+    "final_outputs": [
+      "delivery",
+      "verifier"
+    ]
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 2,
+    "max_total_calls": 18,
+    "on_node_failure": "abort",
+    "retry_per_node": 0
+  }
+}

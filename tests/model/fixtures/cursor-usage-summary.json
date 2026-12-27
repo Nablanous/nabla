@@ -1,0 +1,23 @@
+{
+  "autoModelSelectedDisplayMessage": "fabricated auto message",
+  "billingCycleEnd": "2027-04-04T01:00:00Z",
+  "billingCycleStart": "2027-03-04T01:00:00Z",
+  "individualUsage": {
+    "plan": {
+      "apiPercentUsed": 72,
+      "autoPercentUsed": 18,
+      "breakdown": {},
+      "enabled": true,
+      "limit": 11000,
+      "remaining": 8030,
+      "totalPercentUsed": 27,
+      "used": 2970
+    },
+    "onDemand": {"enabled": true, "used": 420, "limit": 2400}
+  },
+  "isUnlimited": false,
+  "limitType": "fabricated",
+  "membershipType": "pro",
+  "namedModelSelectedDisplayMessage": "fabricated named message",
+  "squadUsage": {}
+}

@@ -1,0 +1,26 @@
+{
+  "comment": "The fmt section of the root vite.config.ts after P1, as data, so the codemod never loads vite.config.ts. A test keeps them equal.",
+  "ignorePatterns": [
+    ".repos/**",
+    ".macroscope/ignore.md",
+    ".alchemy",
+    "dist",
+    "node_modules",
+    "pnpm-lock.yaml",
+    "*.tsbuildinfo",
+    "**/routeTree.gen.ts",
+    "**/*.graphql.ts",
+    "packages/source-control-github/schema/**",
+    "apps/server/schema/**",
+    "*.icon/**"
+  ],
+  "sortPackageJson": {},
+  "overrides": [
+    {
+      "files": [".devcontainer/devcontainer.json"],
+      "options": {
+        "trailingComma": "none"
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+ "id": "beta",
+ "name": "Beta",
+ "engine": {
+  "model_id": "claude-code"
+ }
+}

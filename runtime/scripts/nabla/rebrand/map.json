@@ -1,0 +1,1371 @@
+{
+  "version": 1,
+  "lexer": {
+    "name": "oxc-parser",
+    "version": "0.157.0"
+  },
+  "formatter": {
+    "name": "oxfmt",
+    "version": "0.74.0"
+  },
+  "forkMarker": "Nabla:",
+  "forkGlobs": [
+    "apps/*/src/nabla/**",
+    "packages/*/src/nabla*",
+    "packages/*/src/**/nabla*",
+    "apps/server/src/mcp/toolkits/nabla/**",
+    "scripts/nabla/**",
+    "assets/nabla/**",
+    "docs/nabla/**",
+    "apps/web/src/routes/_chat.nabla.*",
+    "evals/mcp-tool-use/cases/nabla.ndjson",
+    "NOTICE",
+    "README.md",
+    ".npmrc",
+    "FORK_PATCHES.md"
+  ],
+  "rules": [
+    {
+      "id": "x-oxlint-pkg",
+      "cls": 3,
+      "ctx": "all",
+      "re": "@t3tools\\/oxlint-plugin-t3code",
+      "to": "@nabla-engine/oxlint-plugin"
+    },
+    {
+      "id": "x-oxlint-dir",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])oxlint-plugin-t3code(?![A-Za-z0-9_$])",
+      "to": "oxlint-plugin-engine"
+    },
+    {
+      "id": "x-desktop-exe",
+      "cls": 3,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3code\\.exe(?![A-Za-z0-9_$])",
+      "to": "nabla-engine-desktop.exe"
+    },
+    {
+      "id": "x-theme-const",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_$])T3_CHAT_THEME(?![A-Za-z0-9_$])",
+      "to": "BLOSSOM_THEME"
+    },
+    {
+      "id": "x-cookie",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3_session",
+      "to": "nabla_engine_session"
+    },
+    {
+      "id": "x-t3dev",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_$])t3dev(?![A-Za-z0-9_$])",
+      "to": "enginedev"
+    },
+    {
+      "id": "x-guard-list",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_$])INHERITED_T3_ENV_NAMES(?![A-Za-z0-9_$])",
+      "to": "LIVE_INSTALL_ENV_NAMES"
+    },
+    {
+      "id": "x-guard-fn",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_$])scrubInheritedT3Environment(?![A-Za-z0-9_$])",
+      "to": "scrubInheritedEnvironment"
+    },
+    {
+      "id": "x-e2e-home",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_$])T3_HOME(?![A-Za-z0-9_$])",
+      "to": "E2E_ENGINE_HOME",
+      "paths": ["scripts/**"]
+    },
+    {
+      "id": "x-author",
+      "cls": 3,
+      "ctx": "text",
+      "re": "T3 Code <t3code@users\\.noreply\\.github\\.com>",
+      "to": "Nabla chat engine <nabla-engine@localhost.invalid>"
+    },
+    {
+      "id": "x-author-mail",
+      "cls": 3,
+      "ctx": "text",
+      "re": "t3code@users\\.noreply\\.github\\.com",
+      "to": "nabla-engine@localhost.invalid"
+    },
+    {
+      "id": "x-committer-mail",
+      "cls": 3,
+      "ctx": "text",
+      "re": "noreply@t3\\.codes",
+      "to": "nabla-engine@localhost.invalid"
+    },
+    {
+      "id": "x-root-command",
+      "cls": 3,
+      "ctx": ["STRING"],
+      "re": "(?<=Command\\.make\\()\"t3\"|^t3$",
+      "to": "nabla-engine",
+      "paths": ["apps/server/src/binCli.ts"]
+    },
+    {
+      "id": "x-server-name",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<=\"name\": \")t3(?=\")",
+      "to": "@nabla-engine/server",
+      "paths": ["apps/server/package.json"],
+      "line": "\\s*\"name\": \"t3\","
+    },
+    {
+      "id": "x-manifest-bin-schema",
+      "cls": 3,
+      "ctx": "all",
+      "re": "\\{ t3: Schema\\.String \\}",
+      "to": "{ \"nabla-engine\": Schema.String }",
+      "paths": ["apps/server/src/cli/invocation.ts"],
+      "line": ".*Schema\\.Struct\\(\\{ t3: Schema\\.String \\}\\).*"
+    },
+    {
+      "id": "x-manifest-bin-read",
+      "cls": 3,
+      "ctx": "all",
+      "re": "\\.bin\\.t3\\b",
+      "to": ".bin[\"nabla-engine\"]",
+      "paths": ["apps/server/src/cli/invocation.ts"],
+      "line": ".*manifest\\.bin\\.t3\\b.*"
+    },
+    {
+      "id": "x-filter",
+      "cls": 3,
+      "ctx": "text",
+      "re": "(?<=--filter[ =])t3(?![A-Za-z0-9_@/.-])",
+      "to": "@nabla-engine/server"
+    },
+    {
+      "id": "x-branch-prefix-upper",
+      "cls": 3,
+      "ctx": ["STRING"],
+      "re": "^T3$",
+      "to": "NABLA-ENGINE",
+      "paths": ["apps/server/src/vcs/GitVcsDriverCore.test.ts"]
+    },
+    {
+      "id": "x-branch-prefix",
+      "cls": 3,
+      "ctx": ["STRING"],
+      "re": "^t3$",
+      "to": "nabla-engine",
+      "paths": ["packages/contracts/src/settings.ts", "packages/shared/src/git.ts"]
+    },
+    {
+      "id": "x-theme-id",
+      "cls": 3,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9-])t3-chat(?![A-Za-z0-9-])",
+      "to": "blossom"
+    },
+    {
+      "id": "x-theme-legacy-ident",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<=[a-z])T3Chat(?=Dark)",
+      "to": "Blossom"
+    },
+    {
+      "id": "x-ps-namespace",
+      "cls": 3,
+      "ctx": ["STRING"],
+      "re": "^T3$",
+      "to": "NablaEngine",
+      "paths": [
+        "apps/desktop/src/**/KeepAwake.ts",
+        "apps/server/src/**/KeepAwake.ts",
+        "packages/*/src/**/KeepAwake.ts"
+      ]
+    },
+    {
+      "id": "c-oxlint-diagnostic",
+      "cls": 5,
+      "ctx": ["STRING", "REGEX", "PROSE"],
+      "re": "(?<![A-Za-z0-9-])t3code(?=\\\\?\\([a-z])",
+      "to": "engine"
+    },
+    {
+      "id": "c-oxlint-comment",
+      "cls": 5,
+      "ctx": ["PROSE", "STRING"],
+      "re": "(?<=\\boxlint-(?:disable|enable)(?:-next-line|-line)?\\b[^\\n]*?)t3code\\/(?=[a-z])",
+      "to": "engine/"
+    },
+    {
+      "id": "c-oxlint-key",
+      "cls": 5,
+      "ctx": ["STRING"],
+      "re": "^t3code\\/(?=[a-z][a-z0-9-]*$)",
+      "to": "engine/",
+      "paths": ["vite.config.ts", "oxlint-plugin-t3code/**", "oxlint-plugin-engine/**"]
+    },
+    {
+      "id": "c-oxlint-meta",
+      "cls": 5,
+      "ctx": ["STRING"],
+      "re": "^t3code$",
+      "to": "engine",
+      "paths": ["oxlint-plugin-t3code/index.ts", "oxlint-plugin-t3code/**"]
+    },
+    {
+      "id": "c-cli",
+      "cls": 5,
+      "ctx": "text",
+      "re": "(?<=(?:^|\\n)[ \\t$>]*|[`\"'(]|\\brun |\\bthen |\\$\\(|&& |\\| )t3(?= [a-z][a-z-]*\\b|[`\"')]|$)",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "c-scenario-file",
+      "cls": 5,
+      "ctx": "shared",
+      "re": "(?<=[/\\\\\"'`(\\s]|^)t3(?=\\.ts\\b)",
+      "to": "engine"
+    },
+    {
+      "id": "c-runner",
+      "cls": 5,
+      "ctx": "text",
+      "re": "(?:npx|bunx|pnpm dlx|pnpm exec) (?:--yes |-y )?t3(?:@(?:latest|nightly|[0-9][A-Za-z0-9.+-]*))?(?=[ `\"'),.;:\\\\]|$)",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "c-unscoped-package",
+      "cls": 5,
+      "ctx": ["STRING"],
+      "re": "^effect-(acp|codex-app-server)(?=\\/|$)",
+      "to": "@nabla-engine/effect-$1"
+    },
+    {
+      "id": "c-runner-tpl",
+      "cls": 5,
+      "ctx": "text",
+      "re": "(?:npx|bunx|pnpm dlx) (?:--yes |-y )?t3@$",
+      "to": "nabla-engine "
+    },
+    {
+      "id": "c-task-id",
+      "cls": 5,
+      "ctx": "text",
+      "re": "(?<![A-Za-z0-9@/_-])t3#(?=[a-z])",
+      "to": "@nabla-engine/server#"
+    },
+    {
+      "id": "c-filter-arg",
+      "cls": 3,
+      "ctx": ["STRING"],
+      "re": "^t3$",
+      "to": "@nabla-engine/server",
+      "paths": ["scripts/nabla/stage-engine-bundle.ts"]
+    },
+    {
+      "id": "c-effect-key",
+      "cls": 5,
+      "ctx": ["STRING"],
+      "re": "^t3\\/",
+      "to": "@nabla-engine/server/",
+      "paths": ["apps/server/**"],
+      "before": "(?:>|\\))\\s*\\(\\s*[\"'\\x60]"
+    },
+    {
+      "id": "c-helper-prose",
+      "cls": 5,
+      "ctx": "text",
+      "re": "(?<![A-Za-z0-9_$./@-])t3(?=\\.[a-z][A-Za-z]*\\(|, [a-z]+[,}]| \\}\\))",
+      "to": "engine"
+    },
+    {
+      "id": "c-regex-server",
+      "cls": 5,
+      "ctx": ["REGEX"],
+      "re": "t3(\\[[-_ ]+\\]\\??|_\\?|-\\?)code",
+      "to": "nabla$1engine"
+    },
+    {
+      "id": "c-regex-slash",
+      "cls": 5,
+      "ctx": ["REGEX"],
+      "re": "(?<![A-Za-z0-9_$-])t3(?=\\\\\\/)",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "c-palette-prefix",
+      "cls": 5,
+      "ctx": ["PROSE"],
+      "re": "t3c(?![A-Za-z0-9])",
+      "to": "nab",
+      "paths": ["packages/shared/src/paletteSearch.ts"]
+    },
+    {
+      "id": "u-npm-registry",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "https:\\/\\/registry\\.npmjs\\.org\\/t3\\/",
+      "to": "https://registry.invalid/nabla-engine/"
+    },
+    {
+      "id": "u-github-app",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "https:\\/\\/github\\.com\\/apps\\/t3-code-for-github",
+      "to": "https://nabla-engine.invalid/github-app"
+    },
+    {
+      "id": "u-app-store",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "https:\\/\\/apps\\.apple\\.com\\/[A-Za-z0-9/._-]*t3-code[A-Za-z0-9/._-]*",
+      "to": "https://nabla-engine.invalid/app-store"
+    },
+    {
+      "id": "u-play-store",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "https:\\/\\/play\\.google\\.com\\/store\\/apps\\/details\\?id=com\\.t3tools\\.t3code",
+      "to": "https://nabla-engine.invalid/play-store"
+    },
+    {
+      "id": "u-gh-testdata",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(https?:\\/\\/(?:raw\\.githubusercontent\\.com|github\\.com)\\/)pingdotgg\\/t3code(?![A-Za-z0-9-])",
+      "to": "$1example-org/nabla-engine",
+      "paths": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test/**",
+        "**/tests/**",
+        "**/testkit/**",
+        "**/*.testkit.*",
+        "**/fixtures/**",
+        "**/testing/**",
+        "**/__tests__/**",
+        "evals/mcp-tool-use/cases/**",
+        "**/*.test.py",
+        "**/*-mock-agent.ts"
+      ]
+    },
+    {
+      "id": "u-gh",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "https?:\\/\\/(?:raw\\.githubusercontent\\.com|github\\.com)\\/pingdotgg\\/t3code(?![A-Za-z0-9-])",
+      "to": "https://nabla-engine.invalid"
+    },
+    {
+      "id": "u-gh-bare-testdata",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9.-])github\\.com\\/pingdotgg\\/t3code(?![A-Za-z0-9-])",
+      "to": "github.com/example-org/nabla-engine",
+      "paths": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test/**",
+        "**/tests/**",
+        "**/testkit/**",
+        "**/*.testkit.*",
+        "**/fixtures/**",
+        "**/testing/**",
+        "**/__tests__/**",
+        "evals/mcp-tool-use/cases/**",
+        "**/*.test.py",
+        "**/*-mock-agent.ts"
+      ]
+    },
+    {
+      "id": "u-gh-bare",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9.-])github\\.com\\/pingdotgg\\/t3code(?![A-Za-z0-9-])",
+      "to": "nabla-engine.invalid"
+    },
+    {
+      "id": "u-codes",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9-])((?:[a-z0-9-]+\\.)*)t3\\.codes(?![A-Za-z0-9-])",
+      "to": "$1nabla-engine.invalid"
+    },
+    {
+      "id": "u-codes-regex",
+      "cls": 6,
+      "ctx": ["REGEX"],
+      "re": "(?<![A-Za-z0-9-])((?:[a-z0-9-]+\\\\\\.)*)t3\\\\\\.codes(?![A-Za-z0-9-])",
+      "to": "$1nabla-engine\\.invalid"
+    },
+    {
+      "id": "u-chat-public-sample",
+      "cls": 6,
+      "ctx": ["STRING"],
+      "re": "^t3\\.chat$",
+      "to": "chat.example.com",
+      "paths": ["packages/shared/src/hostClassification.test.ts"]
+    },
+    {
+      "id": "u-chat",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9-])((?:[a-z0-9-]+\\.)*)t3\\.chat(?![A-Za-z0-9-])",
+      "to": "$1nabla-engine-chat.invalid"
+    },
+    {
+      "id": "u-gg",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9-])((?:[a-z0-9-]+\\.)*)t3\\.gg(?![A-Za-z0-9-])",
+      "to": "$1nabla-engine-gg.invalid"
+    },
+    {
+      "id": "u-tools",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9-])((?:[a-z0-9-]+\\.)*)t3\\.tools(?![A-Za-z0-9-])",
+      "to": "$1nabla-engine-tools.invalid"
+    },
+    {
+      "id": "u-relay",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "t3coderelay\\.com",
+      "to": "nabla-engine-relay.invalid"
+    },
+    {
+      "id": "u-relay-tunnel",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3coderelay-",
+      "to": "nabla-engine-relay-"
+    },
+    {
+      "id": "u-slug",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "pingdotgg\\/t3code(?![A-Za-z0-9-])",
+      "to": "example-org/nabla-engine"
+    },
+    {
+      "id": "u-org",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "pingdotgg(?![A-Za-z0-9])",
+      "to": "example-org"
+    },
+    {
+      "id": "u-handle",
+      "cls": 6,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3dotgg(?![A-Za-z0-9_$])",
+      "to": "tdotgg"
+    },
+    {
+      "id": "x-env-code-lower",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3code_(?=home(?![A-Za-z0-9_]))",
+      "to": "nablaengine_"
+    },
+    {
+      "id": "x-env-lower",
+      "cls": 3,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3_(?=boot_service_unit|service_launcher_context)",
+      "to": "nablaengine_"
+    },
+    {
+      "id": "p-code-server",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Code server",
+      "to": "Nabla chat engine",
+      "toFork": "upstream server"
+    },
+    {
+      "id": "p-server",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 server",
+      "to": "Nabla chat engine",
+      "toFork": "upstream server"
+    },
+    {
+      "id": "p-code-stage",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Code \\((Beta|Alpha)\\)",
+      "to": "Nabla ($1)"
+    },
+    {
+      "id": "p-code-encoded",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3(?:\\+|%20)Code(?![A-Za-z0-9])",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-code-spaced",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 {2,}Code(?![A-Za-z0-9])",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-palette-connect",
+      "cls": 7,
+      "ctx": ["STRING"],
+      "re": "^T3 Connect(?= Tunnel Lifecycle Review$)",
+      "to": "Nabla-Engine Connect",
+      "paths": ["packages/shared/src/paletteSearch.test.ts"]
+    },
+    {
+      "id": "p-palette-code",
+      "cls": 7,
+      "ctx": ["STRING"],
+      "re": "^T3 Code(?= vs Gemini Token Volume$)",
+      "to": "Nabla-Engine",
+      "paths": ["packages/shared/src/paletteSearch.test.ts"]
+    },
+    {
+      "id": "p-code-folder",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<=[/\\\\])T3 Code(?=[/\\\\])",
+      "to": "Nabla Engine"
+    },
+    {
+      "id": "p-code",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Code(?![A-Za-z0-9])",
+      "to": "Nabla",
+      "toFork": "upstream"
+    },
+    {
+      "id": "p-code-dash",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3-Code(?![A-Za-z0-9])",
+      "to": "Nabla-Engine"
+    },
+    {
+      "id": "p-connect",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Connect(?![A-Za-z0-9])",
+      "to": "Connect"
+    },
+    {
+      "id": "p-chat-pro",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Chat Pro(?![A-Za-z0-9])",
+      "to": "Pro"
+    },
+    {
+      "id": "p-chat",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Chat(?![A-Za-z0-9])",
+      "to": "Chat"
+    },
+    {
+      "id": "p-vendor-inc",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Tools Inc\\.",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-vendor",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "T3 Tools(?![A-Za-z0-9])",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-possessive",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9_$])T3(?=['\\u2019]s\\b)",
+      "to": "Nabla",
+      "toFork": "upstream"
+    },
+    {
+      "id": "p-compound",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9_$])T3(?=-(?:owned|managed|specific|side|native)\\b)",
+      "to": "Nabla",
+      "toFork": "upstream"
+    },
+    {
+      "id": "p-hyphen",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9_$])T3-(?!code\\b)(?=[a-z])",
+      "to": "Nabla-",
+      "toFork": "upstream-"
+    },
+    {
+      "id": "p-folder",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<=[/\\\\])T3(?![A-Za-z0-9_$\\-])",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-tail",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<=[a-z]-)T3(?![A-Za-z0-9_$])",
+      "to": "Nabla"
+    },
+    {
+      "id": "p-word",
+      "cls": 7,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9_$\\-./])T3(?![A-Za-z0-9_$\\-])",
+      "to": "Nabla",
+      "toFork": "upstream"
+    },
+    {
+      "id": "s-scope",
+      "cls": 8,
+      "ctx": "all",
+      "re": "@t3tools\\/",
+      "to": "@nabla-engine/"
+    },
+    {
+      "id": "s-rdns",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "com\\.t3tools\\.t3code",
+      "to": "io.github.nablanous.nabla-engine"
+    },
+    {
+      "id": "s-rdns-regex",
+      "cls": 8,
+      "ctx": ["REGEX"],
+      "re": "com\\\\\\.t3tools\\\\\\.t3code",
+      "to": "io\\.github\\.nablanous\\.nabla-engine"
+    },
+    {
+      "id": "s-rdns-pascal",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "com\\.t3tools\\.T3Code",
+      "to": "io.github.nablanous.NablaEngine"
+    },
+    {
+      "id": "s-well-known",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "\\.well-known\\/t3\\/",
+      "to": ".well-known/nabla-engine/"
+    },
+    {
+      "id": "s-rdns-other",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "com\\.t3tools\\.",
+      "to": "io.github.nablanous."
+    },
+    {
+      "id": "s-dbus-path",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "\\/com\\/t3tools\\/",
+      "to": "/io/github/nablanous/"
+    },
+    {
+      "id": "s-acp-option",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])_t3\\/",
+      "to": "_nabla-engine/"
+    },
+    {
+      "id": "s-org-data",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9@])t3tools(?![A-Za-z0-9/])",
+      "to": "example-org"
+    },
+    {
+      "id": "s-org-path",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9@])t3tools(?=\\/)",
+      "to": "example-org"
+    },
+    {
+      "id": "s-code-case",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "T3-code(?![A-Za-z0-9])",
+      "to": "Nabla-engine"
+    },
+    {
+      "id": "s-org-pascal-testdata",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9@])T3Tools(?![A-Za-z0-9])",
+      "to": "Example-Org",
+      "paths": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test/**",
+        "**/tests/**",
+        "**/testkit/**",
+        "**/*.testkit.*",
+        "**/fixtures/**",
+        "**/testing/**",
+        "**/__tests__/**",
+        "evals/mcp-tool-use/cases/**",
+        "**/*.test.py",
+        "**/*-mock-agent.ts"
+      ]
+    },
+    {
+      "id": "s-org-pascal",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9@])T3Tools(?![A-Za-z0-9])",
+      "to": "Nabla"
+    },
+    {
+      "id": "s-code-pascal",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])T3Code(?![A-Za-z0-9])",
+      "to": "Nabla-Engine"
+    },
+    {
+      "id": "s-chat-kebab",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3chat",
+      "to": "engine-chat"
+    },
+    {
+      "id": "s-mcp-header",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3-(mode-limit|sender-thread)",
+      "to": "nabla-engine-$1"
+    },
+    {
+      "id": "s-mcp-header-cap",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])T3-(Mode-Limit|Sender-Thread|Head-Moved-At)",
+      "to": "Nabla-Engine-$1"
+    },
+    {
+      "id": "s-header-pascal",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])T3-(?=[A-Z][a-z])",
+      "to": "Nabla-Engine-"
+    },
+    {
+      "id": "s-header-upper",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])T3-(?=[A-Z]{2})",
+      "to": "NABLA-ENGINE-"
+    },
+    {
+      "id": "s-host",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=:\\/\\/)t3(?=[.:/]|$)",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "s-host-inner",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=[a-z0-9-]\\.)t3(?=\\.[a-z])",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "s-connect-host",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3connect",
+      "to": "engine-connect"
+    },
+    {
+      "id": "s-kebab-tail",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=[a-z0-9]-)t3(?![A-Za-z0-9_])",
+      "to": "engine"
+    },
+    {
+      "id": "s-branch-config",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=branch\\.)t3\\/",
+      "to": "nabla-engine/"
+    },
+    {
+      "id": "s-merge-base-key",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=[a-z])\\.t3-(?=merge-base)",
+      "to": ".nabla-engine-"
+    },
+    {
+      "id": "s-jsonrpc-id",
+      "cls": 8,
+      "ctx": "all",
+      "re": "(?<=\\$)t3(?=:)",
+      "to": "engine"
+    },
+    {
+      "id": "u-slug-case1",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "PingDotGG\\/T3code",
+      "to": "Example-Org/Nabla-engine"
+    },
+    {
+      "id": "u-slug-case2",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "Pingdotgg\\/T3code",
+      "to": "Example-org/Nabla-engine"
+    },
+    {
+      "id": "u-slug-case3",
+      "cls": 6,
+      "ctx": "shared",
+      "re": "PingDotGG\\/T3Code",
+      "to": "Example-Org/Nabla-Engine"
+    },
+    {
+      "id": "s-refs",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "refs\\/t3(?:code)?\\/",
+      "to": "refs/nabla-engine/"
+    },
+    {
+      "id": "s-pr-branch",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3code([/-])pr-",
+      "to": "nabla-engine$1pr-"
+    },
+    {
+      "id": "s-mcp-kebab",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "mcp__t3-code__",
+      "to": "mcp__nabla-engine__"
+    },
+    {
+      "id": "s-mcp-snake",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "mcp__t3_code__",
+      "to": "mcp__nabla_engine__"
+    },
+    {
+      "id": "s-mcp-bare",
+      "cls": 8,
+      "ctx": "all",
+      "re": "mcp__t3__",
+      "to": "mcp__engine__"
+    },
+    {
+      "id": "s-direct-snake",
+      "cls": 8,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3_code_direct",
+      "to": "nabla_engine_direct"
+    },
+    {
+      "id": "s-direct-kebab",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3-code-direct",
+      "to": "nabla-engine-direct"
+    },
+    {
+      "id": "s-code-kebab",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3-code",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "s-code-snake",
+      "cls": 8,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3_code",
+      "to": "nabla_engine"
+    },
+    {
+      "id": "s-scheme-kebab",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3-(thread|citation):",
+      "to": "nabla-engine-$1:"
+    },
+    {
+      "id": "s-header-code",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])(?:x|X)-t3code-",
+      "to": "x-nabla-engine-"
+    },
+    {
+      "id": "s-header",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])x-t3-",
+      "to": "x-nabla-engine-"
+    },
+    {
+      "id": "s-header-cap",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])X-T3-",
+      "to": "X-Nabla-Engine-"
+    },
+    {
+      "id": "s-channel",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<=\\/)__t3code(?=\\/|$)",
+      "to": "__nabla-engine"
+    },
+    {
+      "id": "s-scheme",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3code(-dev)?:\\/\\/",
+      "to": "nabla-engine$1://"
+    },
+    {
+      "id": "s-scheme-bare",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3:\\/\\/",
+      "to": "nabla-engine://"
+    },
+    {
+      "id": "s-scheme-upper",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])T3CODE(-DEV)?(?=:\\/\\/)",
+      "to": "NABLA-ENGINE$1"
+    },
+    {
+      "id": "u-t3code-word",
+      "cls": 9,
+      "ctx": ["IDENT"],
+      "re": "(?<![A-Za-z0-9])T3CODE(?![A-Za-z0-9_])",
+      "to": "NABLAENGINE"
+    },
+    {
+      "id": "u-t3code-word-text",
+      "cls": 9,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])T3CODE(?![A-Za-z0-9_])",
+      "to": "NABLA-ENGINE"
+    },
+    {
+      "id": "u-t3chat",
+      "cls": 9,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3CHAT_",
+      "to": "ENGINE_CHAT_"
+    },
+    {
+      "id": "i-upper-word",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3(?=[A-Z]{2,}(?![a-z]))",
+      "to": "ENGINE"
+    },
+    {
+      "id": "s-vcs-config",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])\\.t3code(?=\\/vcs)",
+      "to": ".nabla-project"
+    },
+    {
+      "id": "s-project-file",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3\\.json(?![A-Za-z0-9_$])",
+      "to": "nabla-project.json"
+    },
+    {
+      "id": "s-shim",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3\\.(cmd|exe|sh)(?![A-Za-z0-9_$])",
+      "to": "nabla-engine.$1"
+    },
+    {
+      "id": "s-dot-temp",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])\\.t3-",
+      "to": ".nabla-engine-"
+    },
+    {
+      "id": "s-code",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3code(?=[:._-]|$|[^A-Za-z0-9])",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "s-slash",
+      "cls": 8,
+      "ctx": ["STRING", "REGEX"],
+      "re": "(?<![A-Za-z0-9_$.@/-])t3\\/(?=[A-Za-z0-9{$<*(\\[])",
+      "to": "nabla-engine/"
+    },
+    {
+      "id": "s-dotted",
+      "cls": 8,
+      "ctx": ["STRING"],
+      "re": "(?<![A-Za-z0-9_$.@/-])t3\\.(?=[a-z][A-Za-z_]*)",
+      "to": "nabla-engine."
+    },
+    {
+      "id": "s-kebab-path",
+      "cls": 8,
+      "ctx": ["PATH"],
+      "re": "(?<![A-Za-z0-9])t3-(?=[a-z0-9$]|$)",
+      "to": "engine-"
+    },
+    {
+      "id": "s-kebab-path-ref",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])t3-(?=sqlite-state(?![A-Za-z0-9-]))",
+      "to": "engine-"
+    },
+    {
+      "id": "s-kebab-skill-ref",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<=test-)t3-(?=app(?![A-Za-z0-9-]))",
+      "to": "engine-"
+    },
+    {
+      "id": "s-kebab",
+      "cls": 8,
+      "ctx": ["STRING", "PROSE", "TEXT", "REGEX"],
+      "re": "(?<![A-Za-z0-9])t3-(?=[a-z0-9$]|$)",
+      "to": "nabla-engine-"
+    },
+    {
+      "id": "s-kebab-encoded",
+      "cls": 8,
+      "ctx": "shared",
+      "re": "(?<![A-Za-z0-9])t3(?=%2[Dd])",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "u-t3code",
+      "cls": 9,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3CODE_",
+      "to": "NABLAENGINE_"
+    },
+    {
+      "id": "u-t3-code",
+      "cls": 9,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3_CODE_",
+      "to": "NABLAENGINE_"
+    },
+    {
+      "id": "u-t3",
+      "cls": 9,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_])T3_(?=[A-Z0-9])",
+      "to": "NABLAENGINE_"
+    },
+    {
+      "id": "i-dunder",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9_])__t3",
+      "to": "__engine"
+    },
+    {
+      "id": "i-snake",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3_(?=[a-z$*]|$)",
+      "to": "engine_"
+    },
+    {
+      "id": "i-snake-inner",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<=[a-z0-9]_)t3(?=_|(?![A-Za-z0-9]))",
+      "to": "engine"
+    },
+    {
+      "id": "i-code-camel",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3code(?=[A-Z])",
+      "to": "engine"
+    },
+    {
+      "id": "i-pascal-code",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3Code(?=[A-Z]|(?![A-Za-z0-9]))",
+      "to": "Engine"
+    },
+    {
+      "id": "i-embedded-code",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<=[a-z])T3Code(?=[A-Z]|(?![A-Za-z0-9]))",
+      "to": "Engine"
+    },
+    {
+      "id": "i-camel-code",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3Code(?=[A-Z]|(?![A-Za-z0-9]))",
+      "to": "engine"
+    },
+    {
+      "id": "i-pascal",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])T3(?=[A-Z])",
+      "to": "Engine"
+    },
+    {
+      "id": "i-embedded",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<=[a-z])T3(?![0-9a-z])",
+      "to": "Engine"
+    },
+    {
+      "id": "i-camel",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<![A-Za-z0-9])t3(?=[A-Z])",
+      "to": "engine"
+    },
+    {
+      "id": "i-upper-snake",
+      "cls": 10,
+      "ctx": "all",
+      "re": "(?<=_)T3(?=_|(?![A-Za-z0-9]))",
+      "to": "ENGINE"
+    },
+    {
+      "id": "i-code",
+      "cls": 10,
+      "ctx": ["IDENT"],
+      "re": "(?<![A-Za-z0-9_$])t3code(?![A-Za-z0-9_$])",
+      "to": "engine"
+    },
+    {
+      "id": "i-bare",
+      "cls": 10,
+      "ctx": ["IDENT", "PATH"],
+      "re": "(?<![A-Za-z0-9_$])t3(?![A-Za-z0-9_$])",
+      "to": "engine"
+    },
+    {
+      "id": "i-bare-type",
+      "cls": 10,
+      "ctx": ["IDENT"],
+      "re": "(?<![A-Za-z0-9_$])T3(?![A-Za-z0-9_$])",
+      "to": "Engine"
+    },
+    {
+      "id": "w-executable",
+      "cls": 11,
+      "ctx": ["STRING", "PROSE", "TEXT"],
+      "re": "(?<![A-Za-z0-9_$.@-])t3(?![A-Za-z0-9_$])",
+      "to": "nabla-engine"
+    },
+    {
+      "id": "w-executable-regex",
+      "cls": 11,
+      "ctx": ["REGEX"],
+      "re": "(?<![A-Za-z0-9_$.@-])t3(?![A-Za-z0-9_])",
+      "to": "nabla-engine"
+    }
+  ],
+  "paths": {
+    "oxlint-plugin-t3code/": "oxlint-plugin-engine/",
+    "t3.json": "nabla-project.json",
+    "scripts/scenarios/t3.ts": "scripts/scenarios/engine.ts",
+    "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml": "apps/desktop/resources/linux/io.github.nablanous.nabla-engine.metainfo.xml"
+  },
+  "pathAllowedNabla": ["nabla-project.json", "io.github.nablanous.nabla-engine.metainfo.xml"],
+  "extraTriggers": ["effect-acp", "effect-codex-app-server"],
+  "lengthBudget": {
+    "prefix": 77,
+    "max": 240,
+    "growth": 20
+  },
+  "removedPackages": [
+    "@t3tools/marketing",
+    "@t3tools/mobile",
+    "@nabla-engine/marketing",
+    "@nabla-engine/mobile",
+    "t3code-relay",
+    "@t3tools/task-cache",
+    "@nabla-engine/task-cache"
+  ],
+  "dotT3": [
+    {
+      "id": "T",
+      "paths": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/test/**",
+        "**/tests/**",
+        "**/testkit/**",
+        "**/*.testkit.*",
+        "**/fixtures/**",
+        "**/testing/**",
+        "**/__tests__/**",
+        "evals/mcp-tool-use/cases/**",
+        "**/*.test.py"
+      ],
+      "line": ".*",
+      "to": ".nabla-engine"
+    },
+    {
+      "id": "D",
+      "paths": ["docs/**", "AGENTS.md", ".agents/**", ".cursor/**"],
+      "notPaths": ["docs/nabla/**"],
+      "line": ".*",
+      "to": ".nabla-engine"
+    },
+    {
+      "id": "engine-home",
+      "paths": [
+        ".devcontainer/devcontainer.json",
+        ".gitignore",
+        "apps/desktop/src/app/DesktopStatePaths.ts",
+        "apps/desktop/src/wsl/DesktopWslEnvironment.ts",
+        "apps/server/scripts/migrate-dev-db.ts",
+        "apps/server/scripts/t3-sqlite-state.ts",
+        "apps/server/src/cli/browser.ts",
+        "apps/server/src/cli/config.ts",
+        "apps/server/src/cli/pair.ts",
+        "apps/server/src/device/SshDeviceHost.ts",
+        "apps/server/src/device/sshDeviceScript.ts",
+        "apps/server/src/os-jank.ts",
+        "apps/server/src/project/AgentSessionScanner.ts",
+        "evals/mcp-tool-use/devices.ts",
+        "evals/mcp-tool-use/run.ts",
+        "evals/mcp-tool-use/secret-grading.ts",
+        "packages/shared/src/devHome.ts",
+        "packages/shared/src/markdownWindowsPaths.ts",
+        "packages/ssh/src/launcherTestHarness.ts",
+        "packages/ssh/src/tunnel.ts",
+        "scripts/dev-runner.ts",
+        "scripts/e2e.config.ts",
+        "scripts/profile-startup.mjs",
+        "scripts/seed-issue-21397.py",
+        "scripts/setup-worktree.ts",
+        "vite.config.ts"
+      ],
+      "line": ".*",
+      "to": ".nabla-engine"
+    }
+  ],
+  "testdata": [
+    {
+      "id": "fs-browse",
+      "path": "packages/client-runtime/src/state/filesystem.test.ts",
+      "line": ".*",
+      "within": {
+        "start": "describe\\(\"browse entry filtering\"",
+        "end": "^\\}\\);$"
+      }
+    },
+    {
+      "id": "palette-typo",
+      "path": "packages/shared/src/paletteSearch.test.ts",
+      "line": ".*",
+      "within": {
+        "start": "rankTitles\\(\"t3coed\"",
+        "end": "\\]\\);"
+      }
+    },
+    {
+      "id": "palette-prefix",
+      "path": "packages/shared/src/paletteSearch.test.ts",
+      "line": ".*rankTitles\\(\"t3co\", .*"
+    },
+    {
+      "id": "palette-comment",
+      "path": "packages/shared/src/paletteSearch.ts",
+      "line": ".*Allow them at its start \\(\"t3co\"\\).*"
+    },
+    {
+      "id": "appimage-mount",
+      "path": "apps/server/src/cli/invocation.test.ts",
+      "line": ".*/tmp/\\.mount_T3abc/.*"
+    },
+    {
+      "id": "wiki-link",
+      "path": "packages/client-runtime/src/state/subagentDisplay.test.ts",
+      "line": ".*wikipedia\\.org/wiki/T3_.*"
+    }
+  ],
+  "folds": [
+    {
+      "id": "F1",
+      "old": ["refs/t3/", "refs/t3code/"],
+      "to": "refs/nabla-engine/",
+      "proof": "the only refs/t3code/ name is pre-refresh; no second segment under refs/t3/ is pre-refresh"
+    },
+    {
+      "id": "F2",
+      "old": ["t3/", "t3-", "t3code/pr-", "t3code-pr-"],
+      "to": "nabla-engine/ and nabla-engine-",
+      "proof": "PR branches are pr-<digits>/<head> or pr-<digits>-..., which no 8-hex token, UUID or one-segment slug equals"
+    },
+    {
+      "id": "F3",
+      "old": ["t3code.", "t3."],
+      "to": "nabla-engine.",
+      "proof": "second segments under t3. are pullRequests, backgroundActivity and Pi message ids; none occurs under t3code."
+    }
+  ]
+}

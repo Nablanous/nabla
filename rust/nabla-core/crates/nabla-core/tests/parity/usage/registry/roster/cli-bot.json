@@ -1,0 +1,12 @@
+{
+ "id": "cli-bot",
+ "name": "CLI Bot",
+ "runtime": "cli",
+ "engine": {
+  "command": "botcli",
+  "args": [
+   "--ask",
+   "{prompt}"
+  ]
+ }
+}

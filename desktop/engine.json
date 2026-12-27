@@ -1,0 +1,7 @@
+{
+  "_note": "The chat engine the desktop app ships (D659, D683, D685 M2): commit of the monorepo runtime/ tree and the engine version that commit bakes, <apps/server version>-nabla.<commit>, which the engine's health route reports. release.yml exports `<commit>:runtime` via `scripts/release.py runtime-source` and bakes it with `stage-engine.mjs --archive` (local dev uses `--local runtime/`). `repository` preserves the single-source public engine repository slot for standalone fork bakes (`--clone` / `--fork`, which require a commit present in that fork). Raise recipe by hand when stage-engine's own baking rules change. Moving the engine is a pull request that changes commit and version together; one app version ships one engine build.",
+  "commit": "6f27651a0574ca6bd1552ed9285dbc579cc0f918",
+  "version": "0.1.9-nabla.6f27651a0574ca6bd1552ed9285dbc579cc0f918",
+  "recipe": 3,
+  "repository": "Nablanous/nabla-engine"
+}

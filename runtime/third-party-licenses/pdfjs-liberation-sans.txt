@@ -1,0 +1,7 @@
+Liberation Sans 1.07.4: LiberationSans-Regular.ttf, LiberationSans-Bold.ttf, LiberationSans-Italic.ttf and LiberationSans-BoldItalic.ttf, unmodified, as pdfjs-dist ships them in standard_fonts/ for PDF standard fonts.
+
+Copyright (c) 2007 Red Hat, Inc. All rights reserved. LIBERATION is a trademark of Red Hat, Inc.
+
+License: GNU General Public License version 2 with the Liberation font exception, as set out in LICENSE_LIBERATION below (Red Hat's licence terms followed by the full GPLv2 text).
+
+Corresponding source: fonts-liberation_1.07.4.orig.tar.gz (2,937,949 bytes, SHA-1 4201f3b77fd61608088f96aab9f2dd28388c8e55), the upstream release as Debian keeps it, is attached to each Nabla release.

@@ -1,0 +1,97 @@
+{
+  "meta": {
+    "id": "supervisor",
+    "name": "Supervisor (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'supervisor' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "manager",
+        "role": {
+          "title": "Manager"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "next": "builder|checker|done",
+          "instruction": "str",
+          "final_answer": "str"
+        },
+        "dispatch": true
+      },
+      {
+        "id": "builder",
+        "role": {
+          "title": "Builder"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "checker",
+        "role": {
+          "title": "Checker"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "manager",
+        "to": "builder",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.next == 'builder'"
+      },
+      {
+        "from": "manager",
+        "to": "checker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.next == 'checker'"
+      },
+      {
+        "from": "builder",
+        "to": "manager",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "max_iterations": 4
+      },
+      {
+        "from": "checker",
+        "to": "manager",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "max_iterations": 4
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "manager"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

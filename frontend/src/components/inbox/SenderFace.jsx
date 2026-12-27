@@ -1,0 +1,27 @@
+// Inbox 의 보낸 이 얼굴 - 루틴으로 연락해 온 봇을 Agent Hub 의 Personal agents 줄과 같은 얼굴로 그린다(features/agent-hub/PersonalLogo.jsx 의 PersonalFace 판정): 제 그림을 보낸 봇은 그 그림(D873), 그림이 있는 서비스는 그 캐릭터,
+// 벤더 마크가 분명한 서비스는 그 마크, 나머지는 이름의 머리글자다. 봇을 모르는 Task 는 맡은 에이전트 · 팀의 얼굴이고(`assignee`), 그것도 모르면 기본 얼굴(AgentAvatar 의
+// 중립 아이콘)이다. 얼굴은 장식이다 - 이름은 옆의 글이 말한다.
+import AgentAvatar from '../AgentAvatar.jsx'
+import SavedTeamIcon from '../cards/SavedTeamIcon.jsx'
+import PersonalLogo, { OwnPicture, PersonalHarnessFace, PersonalMonogram, hasPersonalLogo } from '../../features/agent-hub/PersonalLogo.jsx'
+import { useAgentPicture } from '../../lib/agentPictures.js'
+import { useBotPicture } from '../../lib/botPictures.js'
+import { serviceFace } from '../../lib/personalAgent.js'
+
+/** `agent` 개인 에이전트 문서(모르면 null) · `name` 보이는 이름 · `assignee` 봇을 모를 때 쓸 맡은 쪽(Task 의 `{ agent_id }` · `{ team_id }`). */
+export default function SenderFace({ agent = null, name = '', assignee = null, rosterAgentId = null, size = 32 }) {
+  const picture = useAgentPicture(rosterAgentId)
+  const own = useBotPicture(agent?.service, name)
+  if (picture) return <AgentAvatar agentRef={rosterAgentId} size={size} />
+  return <OwnPicture url={own} size={size}><AppFace agent={agent} name={name} assignee={assignee} size={size} /></OwnPicture>
+}
+
+function AppFace({ agent, name, assignee, size }) {
+  const logo = [agent?.service, agent?.connection].find(hasPersonalLogo)
+  if (logo) return <PersonalLogo id={logo} size={size} className="rounded-full" />
+  const mark = serviceFace(agent?.service)
+  if (mark) return <PersonalHarnessFace agentRef={mark} size={size} className="rounded-full" />
+  if (name) return <PersonalMonogram name={name} size={size} className="rounded-full" />
+  if (assignee?.team_id) return <SavedTeamIcon teamId={assignee.team_id} size={size} />
+  return <AgentAvatar agentRef={assignee?.agent_id || null} size={size} />
+}

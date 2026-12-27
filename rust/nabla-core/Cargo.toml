@@ -1,0 +1,62 @@
+[workspace]
+resolver = "3"
+members = ["crates/nabla-core", "crates/nablad"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+nabla-core = { path = "crates/nabla-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+sha1 = "0.10"
+hex = "0.4"
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+portable-pty = "0.9"
+vt100 = "0.15"
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
+k256 = { version = "0.13", features = ["schnorr"] }
+chacha20poly1305 = "0.10"
+scrypt = { version = "0.11", default-features = false }
+zeroize = "1"
+getrandom = "0.2"
+unicode-normalization = "0.1"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "io-util", "signal", "sync", "time", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+axum = { version = "0.8", features = ["ws"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", features = ["sink"] }
+subtle = "2"
+clap = { version = "4", features = ["derive", "env"] }
+brotli-decompressor = "4"
+httpdate = "1"
+brotli = "7"
+tempfile = "3"
+
+# 라이선스 메모(D511) — 의존성은 모두 허용 라이선스(MIT · Apache-2.0 · BSD · ISC · Zlib · Unicode-3.0)다. 고르는 꼴 하나만 적어 둔다:
+# `r-efi`(5.3.0 · 6.0.0 — getrandom 0.3 · 0.4 가 UEFI 대상에서만 쓰는 크레이트라 Cargo.lock 에만 있고 Windows · macOS · Linux 빌드에는 들어가지 않는다)는
+# `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 셋 중에서 고르는 크레이트다. Nabla 는 `MIT OR Apache-2.0` 쪽을 고른다 — LGPL 은 고르지 않는다.
+# 같은 꼴(허용 라이선스와 copyleft 가운데 고르는)의 크레이트가 더 들어오면 여기에 함께 적는다.
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+strip = "symbols"
+
+# 시험 빌드에서도 의존성(scrypt · SQLite · sha2)은 최적화한다 — 우리 크레이트는 디버그 그대로다
+[profile.dev.package."*"]
+opt-level = 2

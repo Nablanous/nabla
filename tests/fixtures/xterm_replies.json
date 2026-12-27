@@ -1,0 +1,109 @@
+{
+  "xterm_version": "6.0.0",
+  "cols": 120,
+  "rows": 32,
+  "cases": [
+    {
+      "name": "primary-device-attributes",
+      "query": "\u001b[c",
+      "reply": "\u001b[?1;2c"
+    },
+    {
+      "name": "secondary-device-attributes",
+      "query": "\u001b[>c",
+      "reply": "\u001b[>0;276;0c"
+    },
+    {
+      "name": "device-status",
+      "query": "\u001b[5n",
+      "reply": "\u001b[0n"
+    },
+    {
+      "name": "cursor-position",
+      "query": "\u001b[12;40H\u001b[6n",
+      "reply": "\u001b[12;40R"
+    },
+    {
+      "name": "dec-cursor-position",
+      "query": "\u001b[12;40H\u001b[?6n",
+      "reply": "\u001b[?12;40R"
+    },
+    {
+      "name": "ansi-mode",
+      "query": "\u001b[4$p",
+      "reply": "\u001b[4;2$y"
+    },
+    {
+      "name": "dec-mode",
+      "query": "\u001b[?25$p",
+      "reply": "\u001b[?25;1$y"
+    },
+    {
+      "name": "unknown-mode",
+      "query": "\u001b[999$p",
+      "reply": "\u001b[999;0$y"
+    },
+    {
+      "name": "protected-attribute",
+      "query": "\u001bP$q\"q\u001b\\",
+      "reply": "\u001bP1$r0\"q\u001b\\"
+    },
+    {
+      "name": "conformance",
+      "query": "\u001bP$q\"p\u001b\\",
+      "reply": "\u001bP1$r61;1\"p\u001b\\"
+    },
+    {
+      "name": "scroll-region",
+      "query": "\u001bP$qr\u001b\\",
+      "reply": "\u001bP1$r1;32r\u001b\\"
+    },
+    {
+      "name": "graphic-rendition",
+      "query": "\u001bP$qm\u001b\\",
+      "reply": "\u001bP1$r0m\u001b\\"
+    },
+    {
+      "name": "cursor-style",
+      "query": "\u001bP$q q\u001b\\",
+      "reply": "\u001bP1$r1 q\u001b\\"
+    },
+    {
+      "name": "unsupported-setting",
+      "query": "\u001bP$qunknown\u001b\\",
+      "reply": "\u001bP0$r\u001b\\"
+    },
+    {
+      "name": "palette-color",
+      "query": "\u001b]4;4;?\u001b\\",
+      "reply": "\u001b]4;4;rgb:4444/5555/6666\u001b\\"
+    },
+    {
+      "name": "foreground-color",
+      "query": "\u001b]10;?\u001b\\",
+      "reply": "\u001b]10;rgb:1111/2222/3333\u001b\\"
+    },
+    {
+      "name": "background-color",
+      "query": "\u001b]11;?\u001b\\",
+      "reply": "\u001b]11;rgb:2222/3333/4444\u001b\\"
+    },
+    {
+      "name": "cursor-color",
+      "query": "\u001b]12;?\u001b\\",
+      "reply": "\u001b]12;rgb:3333/4444/5555\u001b\\"
+    },
+    {
+      "name": "focus-in",
+      "query": "\u001b[?1004h",
+      "reply": "\u001b[I",
+      "focused": true
+    },
+    {
+      "name": "focus-out",
+      "query": "\u001b[?1004h",
+      "reply": "\u001b[O",
+      "focused": false
+    }
+  ]
+}

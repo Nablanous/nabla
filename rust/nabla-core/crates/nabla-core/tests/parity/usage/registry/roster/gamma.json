@@ -1,0 +1,7 @@
+{
+ "id": "gamma",
+ "name": "",
+ "engine": {
+  "model_id": "gemini-api"
+ }
+}

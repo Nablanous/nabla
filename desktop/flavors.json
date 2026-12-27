@@ -1,0 +1,31 @@
+{
+  "_note": "Build-time identities. Every installer built on a developer machine is the test identity; only release.yml builds the release one (on a CI runner). The release identity is permanent once published (master plan 4-11, 4-12): appId, nsisGuid, name and publish.owner/repo must never change after the first public release, and tests/governance/test_desktop_shell.py pins them. hardened turns on the Electron fuses; the test identity stays unhardened because Playwright attaches to it with --inspect. enginePort is the chat engine's base port (D659): the backend's engine supervisor starts there and climbs the same 10-step ladder as the backend port, and it is not part of the permanent identity. labsPort is where Labs listens on this PC; it never climbs, because agents remember a model by that address.",
+  "release": {
+    "name": "nabla",
+    "productName": "Nabla",
+    "appId": "io.github.nablanous.nabla",
+    "nsisGuid": "b055c416-e029-582f-a432-058edfa29a76",
+    "artifactName": "nabla-windows-setup.${ext}",
+    "dataFolder": "Nabla",
+    "port": 47217,
+    "enginePort": 47221,
+    "labsPort": 47600,
+    "publish": { "provider": "github", "owner": "Nablanous", "repo": "nabla-releases" },
+    "testSwitch": false,
+    "hardened": true
+  },
+  "test": {
+    "name": "test-nabla",
+    "productName": "Nabla Test",
+    "appId": "local.nabla.desktop.test",
+    "nsisGuid": "f5a9f1d6-02bd-406f-9336-885cbaba5d4b",
+    "artifactName": "test-nabla-windows-setup.${ext}",
+    "dataFolder": "Nabla Test",
+    "port": 47218,
+    "enginePort": 47222,
+    "labsPort": 47601,
+    "publish": { "provider": "generic", "url": "http://127.0.0.1:47219/" },
+    "testSwitch": true,
+    "hardened": false
+  }
+}

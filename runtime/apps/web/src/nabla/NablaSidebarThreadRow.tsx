@@ -1,0 +1,1080 @@
+import { useAtomMount } from "@effect/atom-react";
+import { toServerClock } from "@nabla-engine/client-runtime/clock";
+import { scopeThreadRef, scopedThreadKey } from "@nabla-engine/client-runtime/environment";
+import {
+  formatWorkingDurationLabel,
+  resolveThreadProviderStack,
+} from "@nabla-engine/client-runtime/state/models";
+import { providerInstanceInitials } from "@nabla-engine/client-runtime/state/provider-instance-display";
+import type { EnvironmentProject } from "@nabla-engine/client-runtime/state/shell";
+import { asLaunchingThread } from "@nabla-engine/client-runtime/state/thread-inbox";
+import { resolveThreadActivityTimestamp } from "@nabla-engine/client-runtime/state/thread-sort";
+import {
+  resolveThreadCurrentPullRequestLink,
+  resolveThreadPullRequestBadge,
+} from "@nabla-engine/client-runtime/thread-pull-requests";
+import {
+  AuthOrchestrationOperateScope,
+  PROVIDER_DISPLAY_NAMES,
+  ProviderDriverKind,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type NablaEngineAgent,
+  type ProviderInstanceId,
+  type ScopedThreadRef,
+} from "@nabla-engine/contracts";
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  AlarmClockOffIcon,
+  ArrowRightLeftIcon,
+  CheckIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
+  GitBranchIcon,
+  PinIcon,
+  PinOffIcon,
+  SquarePenIcon,
+  TerminalIcon,
+  Undo2Icon,
+} from "lucide-react";
+import {
+  memo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+
+import { resolveLocalCheckoutBranchMismatch } from "../components/BranchToolbar.logic";
+import { EnvironmentMachineIcon } from "../components/EnvironmentMachineIcon";
+import { ProjectFavicon, type ProjectFaviconProject } from "../components/ProjectFavicon";
+import {
+  animateSidebarLayoutChanges,
+  hasUnseenCompletion,
+  resolveSidebarRowAccessibility,
+  resolveSidebarRowStatus,
+  resolveThreadLastVisitedAt,
+  resolveWorkingStartedAt,
+  setFileDragActive,
+  type SidebarDropVerb,
+  type SidebarThreadStatus,
+  useRetainedValue,
+  useSidebarRowSubscriptionLease,
+  withoutRemovedCheckout,
+} from "../components/Sidebar.logic";
+import { ThreadHoverCard, ThreadHoverCardPopup } from "../components/ThreadHoverCard";
+import {
+  prStatusIndicator,
+  terminalStatusFromRunningIds,
+  ThreadPullRequestBadgeControl,
+  ThreadPullRequestsMiniList,
+  ThreadTerminalStatusButton,
+  useLinkedThreadPullRequest,
+  type TerminalStatusIndicator,
+} from "../components/ThreadStatusIndicators";
+import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
+import { getTriggerDisplayModelName } from "../components/chat/providerIconUtils";
+import { makeWorkspaceFileDropHandlers } from "../components/chat/workspaceFileDrop";
+import {
+  draftPenClassName,
+  draftSurfaceClassName,
+  SIDEBAR_SORTABLE_DRAG_DISABLED,
+  type SidebarProviderEntry,
+  type SidebarSweepAction,
+} from "../components/sidebar/SidebarThreadRow";
+import { InlineButton } from "../components/ui/button";
+import { Kbd } from "../components/ui/kbd";
+import { MiddleTruncate } from "../components/ui/middle-truncate";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { useThreadHasUnsentDraft } from "../composerDraftStore";
+import { useNowSecond } from "../hooks/useNowSecond";
+import { useSupportsMultiplePullRequests } from "../hooks/useSupportsMultiplePullRequests";
+import { useOpenPrLink } from "../lib/openPullRequestLink";
+import { cn } from "../lib/utils";
+import { shouldShowInstanceBadge } from "../providerInstances";
+import { useRightPanelStore } from "../rightPanelStore";
+import { useSplitPaneStore } from "../splitPaneStore";
+import { useThreadShell } from "../state/entities";
+import { useEnvironmentQuery } from "../state/query";
+import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import { useThreadRunningTerminalIds } from "../state/terminalSessions";
+import { vcsBranchRevalidation, vcsEnvironment } from "../state/vcs";
+import { textDirection } from "../textDirection";
+import { useThreadSelectionStore } from "../threadSelectionStore";
+import { parseTimestampDate } from "../timestampFormat";
+import type { SidebarThreadSummary } from "../types";
+import { useUiStateStore } from "../uiStateStore";
+import { AgentFace, AgentModelLine } from "./AgentFace";
+import {
+  nablaAgentNameForInstance,
+  nablaGoneAgentModelName,
+  nablaThreadAgent,
+  nablaThreadAgentName,
+  type NablaAgentIdentity,
+} from "./agentNames";
+import { SCRATCH_PROJECT_TITLE } from "../components/settings/ProjectSettingsPanel.logic";
+import { NablaEnvironmentBadge } from "./NablaEnvironmentBadge";
+import { NablaRowTime } from "./NablaRowTime";
+import { NablaRunningArc } from "./NablaRunningArc";
+import { NablaStateWord } from "./NablaStateWord";
+import { nablaThreadState } from "./nablaThreadState";
+import { unlistedModelLabel } from "./unlistedModel";
+import "./nablaSidebar.css";
+
+const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
+const CLAUDE_DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
+const CLAUDE_INSTANCE_ID = "claudeAgent";
+
+function humanizeInstanceId(value: string): string {
+  return value
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+/** Resolves a thread's provider driver kind for its logo, even without live entries. */
+function resolveNablaRowDriverKind(
+  modelInstanceId: ProviderInstanceId,
+  providerEntry: SidebarProviderEntry | null,
+  agent: NablaAgentIdentity | null,
+): ProviderDriverKind | null {
+  if (providerEntry !== null) return providerEntry.driverKind;
+  if (agent?.driverKind != null) return agent.driverKind;
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, modelInstanceId)) {
+    return ProviderDriverKind.make(modelInstanceId);
+  }
+  return null;
+}
+
+/** Resolves the bold Line 1 agent or provider label for a Nabla sidebar row. */
+function resolveNablaRowAgentName(
+  modelInstanceId: ProviderInstanceId,
+  providerEntry: SidebarProviderEntry | null,
+  agent: NablaAgentIdentity | null,
+  runtimeProviderName?: string | null,
+): string {
+  if (agent !== null) return agent.name;
+  if (providerEntry !== null) {
+    if (
+      providerEntry.driverKind === CLAUDE_DRIVER_KIND &&
+      providerEntry.instanceId === CLAUDE_INSTANCE_ID &&
+      providerEntry.displayName === "Claude"
+    ) {
+      return "Claude Code";
+    }
+    return providerEntry.displayName;
+  }
+  if (modelInstanceId === CLAUDE_INSTANCE_ID) return "Claude Code";
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, modelInstanceId)) {
+    return PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make(modelInstanceId)] ?? modelInstanceId;
+  }
+  const trimmedRuntime = runtimeProviderName?.trim();
+  if (trimmedRuntime) return trimmedRuntime;
+  return humanizeInstanceId(modelInstanceId) || modelInstanceId;
+}
+
+function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
+  const startedMs = props.startedAt !== null ? Date.parse(props.startedAt) : Number.NaN;
+  if (Number.isNaN(startedMs)) return null;
+  return <WorkingDurationLabel environmentId={props.environmentId} startedMs={startedMs} />;
+}
+
+function WorkingDurationLabel(props: { environmentId: EnvironmentId; startedMs: number }) {
+  const nowMs = useNowSecond();
+  return (
+    <span className="tabular-nums">
+      {formatWorkingDurationLabel(toServerClock(props.environmentId, nowMs) - props.startedMs)}
+    </span>
+  );
+}
+
+function terminalProcessLabel(count: number): string {
+  return `${count} terminal ${count === 1 ? "process" : "processes"} running`;
+}
+
+const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
+  pin: (
+    <>
+      <PinIcon aria-hidden className="size-3" />
+      Pin
+    </>
+  ),
+  unpin: (
+    <>
+      <PinOffIcon aria-hidden className="size-3" />
+      Unpin
+    </>
+  ),
+  settle: (
+    <>
+      <CircleCheckIcon aria-hidden className="size-3" />
+      Settle
+    </>
+  ),
+  unsettle: (
+    <>
+      <Undo2Icon aria-hidden className="size-3" />
+      Un-settle
+    </>
+  ),
+  wake: (
+    <>
+      <AlarmClockOffIcon aria-hidden className="size-3" />
+      Wake
+    </>
+  ),
+};
+
+function ThreadRenameInput(props: {
+  title: string;
+  onTitleChange: (title: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+}) {
+  const settledRef = useRef(false);
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      settledRef.current = true;
+      props.onCommit();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      settledRef.current = true;
+      props.onCancel();
+    }
+  };
+  return (
+    <input
+      autoFocus
+      value={props.title}
+      dir="auto"
+      aria-label="Thread title"
+      onChange={(event) => props.onTitleChange(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={handleKeyDown}
+      onBlur={() => {
+        if (!settledRef.current) props.onCommit();
+      }}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="-mx-1 min-w-0 flex-1 rounded-sm bg-card px-1 text-sm font-medium text-card-foreground outline-none ring-1 ring-inset ring-input focus:ring-foreground"
+    />
+  );
+}
+
+function NablaRowHoverCard({
+  thread,
+  project,
+  projectDisplayName,
+  environmentLabel,
+  environmentMachine,
+  providerEntry,
+  providerEntryByInstanceId,
+  nablaAgents,
+  showInstanceBadge,
+  modelInstanceId,
+  modelLabel,
+  branchMismatch,
+  terminalStatus,
+  terminalProcessCount,
+}: {
+  thread: SidebarThreadSummary;
+  project: ProjectFaviconProject | null;
+  projectDisplayName: string | null;
+  environmentLabel: string | null;
+  environmentMachine: EnvironmentMachineKind;
+  providerEntry: SidebarProviderEntry | null;
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
+  nablaAgents: ReadonlyArray<NablaEngineAgent> | undefined;
+  showInstanceBadge: boolean;
+  modelInstanceId: ProviderInstanceId;
+  modelLabel: string;
+  branchMismatch: { threadBranch: string; currentBranch: string } | null;
+  terminalStatus: TerminalStatusIndicator | null;
+  terminalProcessCount: number;
+}) {
+  const agent = nablaThreadAgent(thread, providerEntryByInstanceId, nablaAgents);
+  const driverKind = resolveNablaRowDriverKind(modelInstanceId, providerEntry, agent);
+  // Before the hook below, so `agent` stays cached (see nablaThreadAgentName).
+  const agentModel =
+    agent !== null && providerEntry === null
+      ? nablaGoneAgentModelName(
+          agent,
+          thread.modelSelection.model,
+          providerEntryByInstanceId.values(),
+        )
+      : modelLabel;
+  const previousProviderNames = thread.providerInstanceHistory
+    .filter((instanceId) => instanceId !== modelInstanceId)
+    .map((instanceId) => {
+      const entry = providerEntryByInstanceId.get(instanceId);
+      return (
+        nablaAgentNameForInstance(instanceId, entry, nablaAgents) ??
+        entry?.displayName ??
+        instanceId
+      );
+    });
+  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
+  return (
+    <ThreadHoverCardPopup side="right" align="start" sideOffset={4}>
+      <ThreadHoverCard
+        title={thread.title}
+        footer={
+          supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+            <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
+              <ThreadPullRequestsMiniList pullRequests={thread.pullRequests} />
+            </div>
+          ) : null
+        }
+      >
+        {projectDisplayName ? (
+          <div className="flex min-w-0 items-center gap-2">
+            {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
+            <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
+          </div>
+        ) : null}
+        {environmentLabel ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <EnvironmentMachineIcon
+              kind={environmentMachine}
+              className="size-3 shrink-0 stroke-muted-foreground"
+            />
+            <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+          </div>
+        ) : null}
+        {thread.branch ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <MiddleTruncate value={thread.branch} className="flex" />
+          </div>
+        ) : null}
+        {branchMismatch ? (
+          <div className="flex min-w-0 items-start gap-2 text-warning">
+            <CircleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
+            <div className="min-w-0 flex-1 wrap-break-word">
+              You're currently checked out on another branch.
+            </div>
+          </div>
+        ) : null}
+        {agent !== null ? (
+          <div className="flex min-w-0 items-center gap-2 text-foreground/75">
+            {/* Centred on the 12px icons of the other lines. */}
+            <AgentFace agent={agent} size={16} className="-mx-0.5" />
+            <AgentModelLine agent={agent} model={agentModel} />
+          </div>
+        ) : driverKind ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <ProviderInstanceIcon
+              driverKind={driverKind}
+              displayName={
+                providerEntry?.displayName ?? thread.runtime?.providerName ?? modelInstanceId
+              }
+              accentColor={providerEntry?.accentColor}
+              acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
+              acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
+              showBadge={showInstanceBadge && providerEntry?.accentColor !== undefined}
+              badgeContent="none"
+              badgeClassName="h-2 min-w-2 px-0"
+              iconClassName="size-3 shrink-0 grayscale opacity-60"
+            />
+            <div className="min-w-0 truncate text-foreground/75">
+              {showInstanceBadge && providerEntry
+                ? `${modelLabel} · ${providerEntry.displayName}`
+                : modelLabel}
+            </div>
+          </div>
+        ) : null}
+        {previousProviderNames.length > 0 ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">
+              Handed off from {previousProviderNames.join(", ")}
+            </div>
+          </div>
+        ) : null}
+        {terminalStatus ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <TerminalIcon
+              aria-hidden
+              className={cn("size-3 shrink-0", terminalStatus.colorClass)}
+            />
+            <div className="min-w-0 truncate text-foreground/75">
+              {terminalProcessLabel(terminalProcessCount)}
+            </div>
+          </div>
+        ) : null}
+        {thread.runtime?.lastError ? (
+          <div
+            className={cn(
+              "flex min-w-0 items-center gap-2",
+              thread.runtime.lastErrorClass === "usage_limit" ? "text-warning" : "text-error",
+            )}
+          >
+            <CircleAlertIcon className="size-3 shrink-0 stroke-current" />
+            <div className="min-w-0 truncate">
+              {thread.runtime.lastErrorClass === "usage_limit"
+                ? "Usage limit reached"
+                : "Error occurred"}
+            </div>
+          </div>
+        ) : null}
+      </ThreadHoverCard>
+    </ThreadHoverCardPopup>
+  );
+}
+
+type SortableBag = Pick<
+  ReturnType<typeof useSortable>,
+  "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
+>;
+
+interface NablaSidebarThreadRowProps {
+  thread: SidebarThreadSummary;
+  settlementSupported: boolean;
+  pinningSupported: boolean;
+  isPinned: boolean;
+  sortable?: SortableBag | undefined;
+  dropVerb: SidebarDropVerb | null;
+  dragOverPinned: boolean;
+  sweepAction: SidebarSweepAction | null;
+  wokeAt: string | null;
+  isActive: boolean;
+  revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
+  isRouteThread: boolean;
+  readOpensPullRequestsInRightPanel: () => boolean;
+  jumpLabel: string | null;
+  environmentLabel: string | null;
+  environmentMachine: EnvironmentMachineKind;
+  isRemoteEnvironment?: boolean;
+  scratchMachineLabel: string | null;
+  project: EnvironmentProject | null;
+  projectDisplayName: string | null;
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
+  nablaAgents?: ReadonlyArray<NablaEngineAgent> | undefined;
+  onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
+  onThreadActivate: (threadRef: ScopedThreadRef) => void;
+  onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
+  onRenameTitleChange: (title: string) => void;
+  onCommitRename: (threadRef: ScopedThreadRef, title: string) => void;
+  onCancelRename: () => void;
+  isRenaming: boolean;
+  renamingTitle: string;
+  onContextMenu: (threadRef: ScopedThreadRef, position: { x: number; y: number }) => void;
+  onSettle: (threadRef: ScopedThreadRef) => void;
+  onActionSweepStart: (
+    threadRef: ScopedThreadRef,
+    action: SidebarSweepAction,
+    nativeEvent: PointerEvent,
+  ) => void;
+  onUnpin: (threadRef: ScopedThreadRef) => void;
+  onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+}
+
+/**
+ * Sortable wrapper for Nabla's avatar-first 3-line sidebar row. Mirrors `SortableThreadRow` so
+ * dnd-kit sorting and live per-row shell subscriptions behave identically inside Nabla.
+ */
+export function SortableNablaSidebarThreadRow(
+  props: Omit<NablaSidebarThreadRowProps, "sortable"> & {
+    sortableId: string;
+    sortableDisabled: boolean;
+    contextDrag: boolean;
+  },
+) {
+  const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
+  const canOperateThread = useEnvironmentScope(
+    rowProps.thread.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: sortableId,
+    disabled:
+      sortableDisabled || !canOperateThread
+        ? SIDEBAR_SORTABLE_DRAG_DISABLED
+        : SIDEBAR_SORTABLE_DRAG_ENABLED,
+    animateLayoutChanges: animateSidebarLayoutChanges,
+  });
+  const bag: SortableBag = {
+    listeners,
+    setNodeRef,
+    transform: contextDrag ? null : transform,
+    transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
+    isDragging: isDragging && !contextDrag,
+  };
+  const liveThread = useThreadShell(
+    scopeThreadRef(rowProps.thread.environmentId, rowProps.thread.id),
+  );
+  const thread =
+    liveThread === null
+      ? rowProps.thread
+      : rowProps.thread.runtime !== null
+        ? asLaunchingThread(liveThread)
+        : liveThread;
+  return <NablaSidebarThreadRow {...rowProps} thread={thread} sortable={bag} />;
+}
+
+function statusAccessibilityLabel(
+  status: SidebarThreadStatus | null,
+  isWoke: boolean,
+  isUnread: boolean,
+  goalActive: boolean,
+): string | null {
+  if (status === "preparing") return "Setting up";
+  if (status === "working") return goalActive ? "Goal" : "Working";
+  if (status === "waiting") return "Waiting";
+  if (status === "approval") return "Approval";
+  if (status === "input") return "Input";
+  if (status === "request") return "Request";
+  if (status === "limited") return "Limited";
+  if (status === "failed") return "Failed";
+  if (isWoke) return "Woke";
+  if (isUnread) return "Done";
+  return null;
+}
+
+/**
+ * Nabla's avatar-first 3-line sidebar thread row (DE2): a 32px face with its harness's
+ * logo, or a default agent's bare logo; bold agent name + its state or time (swapping to Settle on
+ * hover), thread title, and a muted line of the device and the last message.
+ */
+const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
+  props: NablaSidebarThreadRowProps,
+) {
+  // The composer and hover card name a No project thread with one constant (D697).
+  const projectDisplayName = props.project?.isScratch
+    ? SCRATCH_PROJECT_TITLE
+    : props.projectDisplayName;
+  const {
+    isRenaming,
+    onActionSweepStart,
+    onCancelRename,
+    onCommitRename,
+    onContextMenu,
+    onFileDropThreads,
+    onRenameTitleChange,
+    onSettle,
+    onStartRename,
+    onThreadActivate,
+    onThreadClick,
+    onUnpin,
+    readOpensPullRequestsInRightPanel,
+    renamingTitle,
+    thread,
+  } = props;
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const threadKey = scopedThreadKey(threadRef);
+  const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const canSettleThread = props.settlementSupported && canOperateThread;
+  const { leaseLiveStatus, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(props.isActive);
+  const { revealRef } = props;
+  const rowRef = (row: HTMLElement | null) => {
+    const stopReveal = row === null ? undefined : revealRef?.(row, threadKey);
+    const releaseLease = leaseRowRef(row);
+    if (!stopReveal) return releaseLease;
+    return () => {
+      stopReveal();
+      releaseLease?.();
+    };
+  };
+  const isRegeneratingTitle = thread.titleRegeneration != null;
+  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
+  const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
+  const isSplitOpen = useSplitPaneStore((state) =>
+    state.panes.some((pane) => pane.kind === "thread" && pane.id === threadKey),
+  );
+  const openPrLink = useOpenPrLink();
+  const runningTerminalIds = useThreadRunningTerminalIds({
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+  });
+  const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds);
+  const terminalProcessCount = runningTerminalIds.length;
+  const hasUnsentDraft = useThreadHasUnsentDraft(threadRef) && !props.isRouteThread;
+
+  const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
+  const linkedPullRequestStatus = useLinkedThreadPullRequest(
+    thread.environmentId,
+    thread.linkedPullRequest,
+    leaseLiveStatus,
+    thread.pullRequests,
+    thread.branchPullRequest,
+  );
+  const branchTarget =
+    leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
+      ? { environmentId: thread.environmentId, cwd: gitCwd }
+      : null;
+  const gitStatus = useEnvironmentQuery(
+    branchTarget === null
+      ? null
+      : vcsEnvironment.branch({
+          environmentId: branchTarget.environmentId,
+          input: { cwd: branchTarget.cwd },
+        }),
+  );
+  useAtomMount(vcsBranchRevalidation(branchTarget));
+  const visibleGitStatus = useRetainedValue(
+    JSON.stringify([thread.environmentId, gitCwd]),
+    gitStatus.data,
+  );
+  const checkoutThread = withoutRemovedCheckout(thread, visibleGitStatus);
+  const pr = linkedPullRequestStatus?.pr ?? null;
+  const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
+  const currentLinkedPr = supportsMultiplePullRequests
+    ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
+    : null;
+
+  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+  const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+  const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
+  const isWoke =
+    wokeAtDate !== null &&
+    (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
+    thread.settledOverride !== "settled";
+
+  const branchMismatch = resolveLocalCheckoutBranchMismatch({
+    effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
+    activeWorktreePath: thread.worktreePath,
+    activeThreadBranch: thread.branch,
+    currentGitBranch: visibleGitStatus?.refName ?? null,
+  });
+  const prStatus = prStatusIndicator(pr, linkedPullRequestStatus?.sourceControlProvider);
+
+  const stack = resolveThreadProviderStack(thread);
+  const modelInstanceId = stack[stack.length - 1]!;
+  const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
+  const showInstanceBadge =
+    providerEntry !== null &&
+    shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
+  const selectedModel = providerEntry?.models.find(
+    (model) => model.slug === thread.modelSelection.model,
+  );
+  const modelLabel = selectedModel
+    ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
+    : unlistedModelLabel(thread.modelSelection.model, providerEntry?.driverKind);
+  const agent = nablaThreadAgent(thread, props.providerEntryByInstanceId, props.nablaAgents);
+  const avatarDriverKind = resolveNablaRowDriverKind(modelInstanceId, providerEntry, agent);
+  const agentDisplayName = resolveNablaRowAgentName(
+    modelInstanceId,
+    providerEntry,
+    agent,
+    thread.runtime?.providerName,
+  );
+  const state = nablaThreadState(status, isWoke);
+
+  const accessibility = resolveSidebarRowAccessibility({
+    title: thread.title,
+    statusLabel: statusAccessibilityLabel(
+      status,
+      isWoke,
+      isUnread,
+      thread.goal?.status === "active",
+    ),
+    agentName: nablaThreadAgentName(thread, props.providerEntryByInstanceId, props.nablaAgents),
+    projectDisplayName,
+    isActive: props.isActive,
+  });
+
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const fileDropHandlers = onFileDropThreads
+    ? makeWorkspaceFileDropHandlers({
+        setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
+        addFiles: (files) => onFileDropThreads(threadRef, files),
+        addFolders: () => {},
+      })
+    : null;
+
+  const sortable = props.sortable;
+  const sortableRootProps = sortable
+    ? {
+        ref: sortable.setNodeRef,
+        style: {
+          transform: CSS.Translate.toString(sortable.transform),
+          transition: sortable.transition,
+          visibility:
+            !sortable.isDragging && sortable.transform?.scaleY === 0
+              ? ("hidden" as const)
+              : undefined,
+        },
+        ...sortable.listeners,
+      }
+    : {};
+
+  const destinationVerb = sortable?.isDragging
+    ? props.dropVerb
+    : props.sweepAction === "unsnooze"
+      ? "wake"
+      : props.sweepAction;
+  const dragDestination =
+    destinationVerb !== null ? (
+      <span
+        role="status"
+        className="pointer-events-none ml-auto inline-flex h-5 shrink-0 items-center gap-1 rounded-sm border border-primary/40 bg-primary/10 px-1.5 text-2xs font-medium text-primary"
+      >
+        {dropVerbBadge[destinationVerb]}
+      </span>
+    ) : null;
+
+  const handleClick = (event: ReactMouseEvent) => {
+    onThreadClick(event, threadRef);
+  };
+  const handleContextMenu = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    onContextMenu(threadRef, { x: event.clientX, y: event.clientY });
+  };
+  const handleKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.target !== event.currentTarget) return;
+    if (
+      event.key === "F2" &&
+      !isRenaming &&
+      readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
+    ) {
+      event.preventDefault();
+      onStartRename(threadRef, thread.title);
+      return;
+    }
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onThreadActivate(threadRef);
+  };
+  const handleDoubleClick = (event: ReactMouseEvent) => {
+    if (
+      !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
+      isRenaming ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    if ((event.target as HTMLElement).closest("button, a, input")) return;
+    event.preventDefault();
+    onStartRename(threadRef, thread.title);
+  };
+  const handleSettleClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!canSettleThread) return;
+    onSettle(threadRef);
+  };
+  const handleActionPointerDown = (event: ReactPointerEvent) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    if (!canSettleThread) return;
+    event.stopPropagation();
+    onActionSweepStart(threadRef, "settle", event.nativeEvent);
+  };
+  const handleUnpinClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onUnpin(threadRef);
+  };
+  const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
+    const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
+    if (!url) return;
+    const showInRightPanel = targetUrl !== undefined || readOpensPullRequestsInRightPanel();
+    const openedInRightPanel = openPrLink(event, url, showInRightPanel ? threadRef : undefined);
+    if (openedInRightPanel && showInRightPanel && !props.isRouteThread) {
+      onThreadActivate(threadRef);
+    }
+  };
+  const handlePrListClick = () => {
+    useRightPanelStore.getState().open(threadRef, "pull-requests");
+    if (!props.isRouteThread) onThreadActivate(threadRef);
+  };
+
+  const prBadgeShape = supportsMultiplePullRequests
+    ? resolveThreadPullRequestBadge(thread.pullRequests)
+    : null;
+  const prBadge =
+    prBadgeShape?.kind === "stack" || pr || currentLinkedPr ? (
+      <ThreadPullRequestBadgeControl
+        render={<InlineButton />}
+        badge={prBadgeShape}
+        pullRequests={thread.pullRequests}
+        number={pr?.number ?? currentLinkedPr?.number}
+        url={pr?.url ?? currentLinkedPr?.url}
+        status={prStatus}
+        onOpenList={handlePrListClick}
+        onOpenPullRequest={handlePrClick}
+      />
+    ) : null;
+  const terminalStatusIcon = (
+    <ThreadTerminalStatusButton
+      threadRef={threadRef}
+      terminalIds={runningTerminalIds}
+      onThreadActivate={onThreadActivate}
+    />
+  );
+
+  const showPin =
+    props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+  const computer = props.environmentLabel?.trim() ?? "";
+
+  return (
+    <li
+      data-thread-item={threadKey}
+      data-nabla-thread-item=""
+      {...sortableRootProps}
+      {...(fileDropHandlers ?? {})}
+      className={cn("list-none py-0.5", sortable?.isDragging && "relative z-20")}
+    >
+      <Tooltip disabled={isRenaming || sortable?.isDragging}>
+        <TooltipTrigger
+          render={
+            <div
+              ref={rowRef}
+              role="button"
+              tabIndex={0}
+              data-sidebar-row={threadKey}
+              data-testid="sidebar-row-card"
+              data-nabla-thread-row=""
+              data-active={props.isActive ? "true" : undefined}
+              data-split-open={isSplitOpen ? "true" : undefined}
+              data-selected={isSelected || props.sweepAction !== null ? "true" : undefined}
+              data-unread={isUnread ? "true" : undefined}
+              aria-label={accessibility.label}
+              aria-current={accessibility.current}
+              aria-busy={isRegeneratingTitle || undefined}
+              className={cn(
+                "group/sidebar-row relative flex w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-md px-2.5 py-2 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                props.isActive
+                  ? "bg-sidebar-row-active text-sidebar-foreground"
+                  : isSelected || props.sweepAction !== null
+                    ? "bg-sidebar-row-selected text-sidebar-foreground"
+                    : hasUnsentDraft
+                      ? cn(draftSurfaceClassName, "text-sidebar-foreground")
+                      : isSplitOpen
+                        ? "bg-sidebar-row-hover text-sidebar-foreground"
+                        : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+                isFileDragOver && "ring-1 ring-inset ring-primary/70",
+                isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
+                sortable?.isDragging && "bg-sidebar-row-active opacity-100 shadow-lg",
+              )}
+              onClick={handleClick}
+              onDoubleClick={handleDoubleClick}
+              onKeyDown={handleKeyDown}
+              onContextMenu={handleContextMenu}
+            />
+          }
+        >
+          <span
+            aria-hidden
+            data-testid="nabla-row-avatar"
+            className="relative flex size-8 shrink-0 items-center justify-center text-sidebar-foreground"
+          >
+            {agent !== null ? (
+              // A team's picture holds up to three faces, so it reaches 2px past the column.
+              <AgentFace agent={agent} size={agent.kind === "team" ? 36 : 32} />
+            ) : avatarDriverKind !== null ? (
+              <ProviderInstanceIcon
+                driverKind={avatarDriverKind}
+                displayName={agentDisplayName}
+                accentColor={providerEntry?.accentColor}
+                acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
+                acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
+                showBadge={false}
+                iconClassName="size-5.5"
+              />
+            ) : (
+              <span className="text-2xs leading-none font-semibold uppercase">
+                {providerInstanceInitials(agentDisplayName) || "?"}
+              </span>
+            )}
+          </span>
+
+          <div className="flex min-w-0 flex-1 flex-col justify-center">
+            <div className="relative flex h-4 min-w-0 items-center gap-1.5">
+              <span
+                data-testid="nabla-row-agent"
+                data-nabla-row-agent=""
+                className="min-w-0 truncate text-xs leading-4 font-medium"
+              >
+                {agentDisplayName}
+              </span>
+              {hasUnsentDraft ? <SquarePenIcon aria-hidden className={draftPenClassName} /> : null}
+              {showPin ? (
+                props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label="Unpin thread"
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={handleUnpinClick}
+                          className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-sidebar-muted-foreground/70 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        />
+                      }
+                    >
+                      <PinIcon
+                        aria-hidden
+                        className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
+                      />
+                      <PinOffIcon
+                        aria-hidden
+                        className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
+                      />
+                    </TooltipTrigger>
+                    <TooltipPopup>Unpin thread</TooltipPopup>
+                  </Tooltip>
+                ) : (
+                  <PinIcon
+                    aria-label="Pinned"
+                    role="img"
+                    className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+                  />
+                )
+              ) : null}
+
+              {sortable?.isDragging ? (
+                dragDestination
+              ) : props.sweepAction !== null ? (
+                dragDestination
+              ) : props.jumpLabel ? (
+                <span className="ml-auto flex shrink-0 items-center">
+                  <Kbd aria-hidden data-jump-hint>
+                    {props.jumpLabel}
+                  </Kbd>
+                </span>
+              ) : (
+                <span
+                  data-nabla-row-status-slot=""
+                  className="group/sidebar-status-slot relative ml-auto flex h-4 min-w-8 shrink-0 items-stretch justify-end text-xs"
+                >
+                  <span
+                    data-nabla-row-status-content=""
+                    className={cn(
+                      "flex items-center self-center justify-self-end gap-1.5",
+                      canSettleThread &&
+                        "pointer-events-none group-focus-visible/sidebar-row:absolute group-focus-visible/sidebar-row:right-0 group-focus-visible/sidebar-row:opacity-0 group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
+                    )}
+                  >
+                    {state === "running" ? (
+                      <>
+                        <NablaRunningArc />
+                        <span
+                          data-testid="nabla-row-time"
+                          data-nabla-row-time=""
+                          className="shrink-0 tabular-nums text-sidebar-muted-foreground"
+                        >
+                          <WorkingDuration
+                            environmentId={thread.environmentId}
+                            startedAt={resolveWorkingStartedAt(thread)}
+                          />
+                        </span>
+                      </>
+                    ) : state !== null ? (
+                      <NablaStateWord {...state} />
+                    ) : (
+                      <NablaRowTime timestamp={resolveThreadActivityTimestamp(thread)} />
+                    )}
+                  </span>
+                  {canSettleThread ? (
+                    <span
+                      data-testid="nabla-row-settle-slot"
+                      data-nabla-row-settle-slot=""
+                      className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 group-focus-visible/sidebar-row:pointer-events-auto group-focus-visible/sidebar-row:static group-focus-visible/sidebar-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:static group-any-hover/sidebar-row:opacity-100"
+                    >
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label="Settle thread"
+                              onClick={handleSettleClick}
+                              onPointerDown={handleActionPointerDown}
+                              className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            />
+                          }
+                        >
+                          <CheckIcon className="size-3.5" />
+                          Settle
+                        </TooltipTrigger>
+                        <TooltipPopup>Settle thread</TooltipPopup>
+                      </Tooltip>
+                    </span>
+                  ) : null}
+                </span>
+              )}
+            </div>
+
+            <div className="flex min-w-0 items-center gap-1.5">
+              {isRenaming ? (
+                <ThreadRenameInput
+                  title={renamingTitle}
+                  onTitleChange={onRenameTitleChange}
+                  onCommit={() => onCommitRename(threadRef, renamingTitle)}
+                  onCancel={onCancelRename}
+                />
+              ) : (
+                <span
+                  data-testid="nabla-row-title"
+                  data-nabla-row-title=""
+                  data-unread={isUnread && !props.isActive ? "true" : undefined}
+                  dir={textDirection(thread.title)}
+                  className={cn(
+                    "min-w-0 flex-1 truncate font-normal text-sidebar-foreground",
+                    isRegeneratingTitle && "opacity-55",
+                  )}
+                >
+                  {thread.title}
+                </span>
+              )}
+              {isRegeneratingTitle ? (
+                <span role="status" className="sr-only">
+                  Regenerating title
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              data-testid="nabla-row-meta"
+              data-nabla-row-meta=""
+              className="flex h-4 min-w-0 items-center gap-1 text-sidebar-muted-foreground"
+            >
+              {/* The computer alone. The branch and the project are on the hover card. */}
+              <span className="flex min-w-0 flex-1 items-center">
+                {computer ? (
+                  <NablaEnvironmentBadge
+                    label={computer}
+                    machine={props.environmentMachine}
+                    isRemote={props.isRemoteEnvironment ?? false}
+                    className="max-w-full shrink"
+                  />
+                ) : (
+                  <span className="min-w-0 truncate">{props.scratchMachineLabel}</span>
+                )}
+              </span>
+              {terminalStatusIcon}
+              {prBadge}
+            </div>
+          </div>
+        </TooltipTrigger>
+        <NablaRowHoverCard
+          thread={checkoutThread}
+          project={props.project}
+          projectDisplayName={projectDisplayName}
+          environmentLabel={props.environmentLabel}
+          environmentMachine={props.environmentMachine}
+          providerEntry={providerEntry}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+          nablaAgents={props.nablaAgents}
+          showInstanceBadge={showInstanceBadge}
+          modelInstanceId={modelInstanceId}
+          modelLabel={modelLabel}
+          branchMismatch={branchMismatch}
+          terminalStatus={terminalStatus}
+          terminalProcessCount={terminalProcessCount}
+        />
+      </Tooltip>
+    </li>
+  );
+});

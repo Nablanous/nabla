@@ -1,0 +1,1 @@
+{"timestamp": "2026-11-18T09:00:00", "call_executions": [{"agent_id": "alpha", "model": "parity-api", "tokens": {"input": NaN, "output": 5, "total": Infinity}}]}

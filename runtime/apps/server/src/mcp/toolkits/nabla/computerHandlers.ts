@@ -1,0 +1,29 @@
+import * as Effect from "effect/Effect";
+
+import { ComputerUse } from "../../../nabla/computer/ComputerUse.ts";
+import { ComputerUseError } from "../../../nabla/computer/ComputerUseError.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { callingTurn } from "./callingTurn.ts";
+import { ComputerToolkit } from "./computerTools.ts";
+
+const handlers = {
+  computer_use: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("computer").pipe(
+        Effect.mapError(
+          () => new ComputerUseError({ detail: "Computer use is off for this chat." }),
+        ),
+      );
+      const computer = yield* ComputerUse;
+      const turn = yield* callingTurn(scope);
+      const { text, picture } = yield* computer.use(
+        { ...turn, threadId: scope.thread.threadId },
+        input,
+      );
+      return { text, ...(picture === undefined ? {} : { picture }) };
+    }),
+  ),
+} satisfies McpToolAccess.Handlers<typeof ComputerToolkit.tools>;
+
+export const layer = McpToolAccess.toLayer(ComputerToolkit, handlers);

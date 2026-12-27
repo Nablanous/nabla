@@ -1,0 +1,352 @@
+{
+  "meta": {
+    "id": "gauntlet_loop",
+    "name": "Gauntlet Loop (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'gauntlet_loop' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "lead",
+        "role": {
+          "title": "Lead"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "bar": "str",
+          "parts": "list"
+        }
+      },
+      {
+        "id": "builder_a",
+        "role": {
+          "title": "Builder A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "builder_b",
+        "role": {
+          "title": "Builder B"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "builder_c",
+        "role": {
+          "title": "Builder C"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "critic_a",
+        "role": {
+          "title": "Critic A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "winner": "work|reference",
+          "verdict": "pass|fail",
+          "biggest_gap": "str",
+          "instruction": "str"
+        }
+      },
+      {
+        "id": "critic_b",
+        "role": {
+          "title": "Critic B"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "winner": "work|reference",
+          "verdict": "pass|fail",
+          "biggest_gap": "str",
+          "instruction": "str"
+        }
+      },
+      {
+        "id": "critic_c",
+        "role": {
+          "title": "Critic C"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "winner": "work|reference",
+          "verdict": "pass|fail",
+          "biggest_gap": "str",
+          "instruction": "str"
+        }
+      },
+      {
+        "id": "assembler",
+        "role": {
+          "title": "Assembler"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "final_critic",
+        "role": {
+          "title": "Final Critic"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "winner": "work|reference",
+          "verdict": "pass|fail",
+          "biggest_gap": "str",
+          "instruction": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "lead",
+        "to": "builder_a",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "builder_b",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "builder_c",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "critic_a",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "critic_b",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "critic_c",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "builder_a",
+        "to": "critic_a",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "builder_b",
+        "to": "critic_b",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "builder_c",
+        "to": "critic_c",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_a",
+        "to": "builder_a",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      },
+      {
+        "from": "critic_b",
+        "to": "builder_b",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      },
+      {
+        "from": "critic_c",
+        "to": "builder_c",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      },
+      {
+        "from": "builder_a",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "builder_b",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "builder_c",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_a",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_b",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_c",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "assembler",
+        "to": "final_critic",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "lead",
+        "to": "final_critic",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "final_critic",
+        "to": "assembler",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "parts",
+        "nodes": [
+          "builder_a",
+          "builder_b",
+          "builder_c"
+        ],
+        "rounds": 1
+      },
+      {
+        "id": "gauntlet",
+        "nodes": [
+          "critic_a",
+          "critic_b",
+          "critic_c"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "assembler"
+  },
+  "policy": {
+    "max_parallel": 3,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

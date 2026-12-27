@@ -1,0 +1,17 @@
+{
+  "_note": "Bundled CPython. python-build-standalone install_only_stripped, the same 3.12 line as CI. Bump with CPython security releases; the sha256 is the release asset digest. uv is the exact version that resolves the locked packages for the build (CI installs the same one). node is the runtime of the bundled chat engine (D659): the official Windows x64 zip, the version the engine fork pins in engines.node. sha256 is the zip's and exe_sha256 the node.exe inside it, both from https://nodejs.org/dist/v<version>/SHASUMS256.txt (the zip line and win-x64/node.exe). Bump with Node security releases together with the fork's engines.node.",
+  "python": {
+    "version": "3.12.14",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "sha256": "f38e68f4d612ade6dd50c894fc80b14c0be0c3b5201145d6fff5f20b9323204d",
+    "pth": "python312._pth"
+  },
+  "uv": "0.12.5",
+  "node": {
+    "version": "26.13.1",
+    "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
+    "sha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+    "members": ["node-v26.13.1-win-x64/node.exe", "node-v26.13.1-win-x64/LICENSE"],
+    "exe_sha256": "f5109dc868ec38703ad8f305e0aceece717cb60d4889873f434017af4e96cccb"
+  }
+}

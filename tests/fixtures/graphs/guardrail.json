@@ -1,0 +1,161 @@
+{
+  "meta": {
+    "id": "guardrail",
+    "name": "Guardrail (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'guardrail' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "in_guard",
+        "role": {
+          "title": "Input guard"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|block",
+          "reason": "str"
+        }
+      },
+      {
+        "id": "admit",
+        "kind": "function",
+        "role": {
+          "title": "Admit"
+        },
+        "function": {
+          "name": "concat"
+        }
+      },
+      {
+        "id": "worker",
+        "role": {
+          "title": "Worker"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "out_guard",
+        "role": {
+          "title": "Output guard"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "reason": "str"
+        }
+      },
+      {
+        "id": "deliver",
+        "kind": "function",
+        "role": {
+          "title": "Release"
+        },
+        "function": {
+          "name": "release",
+          "selector": "out_guard",
+          "field": "verdict",
+          "equals": "pass"
+        }
+      },
+      {
+        "id": "refuser",
+        "role": {
+          "title": "Refusal"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      }
+    ],
+    "edges": [
+      {
+        "from": "in_guard",
+        "to": "admit",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict == 'pass'"
+      },
+      {
+        "from": "in_guard",
+        "to": "refuser",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict == 'block'"
+      },
+      {
+        "from": "admit",
+        "to": "worker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "worker",
+        "to": "out_guard",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "out_guard",
+        "to": "worker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict == 'fail'",
+        "max_iterations": 2
+      },
+      {
+        "from": "out_guard",
+        "to": "deliver",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "worker",
+        "to": "deliver",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "deliver",
+    "final_outputs": [
+      "deliver",
+      "refuser"
+    ]
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

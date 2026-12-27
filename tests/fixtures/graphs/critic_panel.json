@@ -1,0 +1,175 @@
+{
+  "meta": {
+    "id": "critic_panel",
+    "name": "Critic Panel (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'critic_panel' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "writer",
+        "role": {
+          "title": "Writer"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "critic_accuracy",
+        "role": {
+          "title": "Accuracy critic"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "severity": "blocking|minor|none",
+          "findings": "list",
+          "unverified": "list"
+        }
+      },
+      {
+        "id": "critic_completeness",
+        "role": {
+          "title": "Completeness critic"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "severity": "blocking|minor|none",
+          "findings": "list",
+          "unverified": "list"
+        }
+      },
+      {
+        "id": "critic_risk",
+        "role": {
+          "title": "Risk critic"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "severity": "blocking|minor|none",
+          "findings": "list",
+          "unverified": "list"
+        }
+      },
+      {
+        "id": "gatekeeper",
+        "role": {
+          "title": "Gatekeeper"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "blocking": "list",
+          "feedback": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "writer",
+        "to": "critic_accuracy",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "writer",
+        "to": "critic_completeness",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "writer",
+        "to": "critic_risk",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "writer",
+        "to": "gatekeeper",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_accuracy",
+        "to": "gatekeeper",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_completeness",
+        "to": "gatekeeper",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "critic_risk",
+        "to": "gatekeeper",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "gatekeeper",
+        "to": "writer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      }
+    ],
+    "parallel_groups": [
+      {
+        "id": "panel",
+        "nodes": [
+          "critic_accuracy",
+          "critic_completeness",
+          "critic_risk"
+        ],
+        "rounds": 1
+      }
+    ],
+    "final_output": "writer"
+  },
+  "policy": {
+    "workspace": "optional",
+    "max_parallel": 3,
+    "max_total_calls": 24,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

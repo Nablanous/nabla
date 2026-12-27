@@ -1,0 +1,197 @@
+import type {
+  NablaOrganization,
+  NablaOrgs,
+  NablaOrgThread,
+  NablaTeamSession,
+  NablaTeamSessionState,
+} from "./nablaOrgs";
+
+/** The organizations on screen: one organization's id, or null for all of them. */
+export type NablaOrgScope = string | null;
+
+/** What the region reads: the active message, the organization the person picked, the fold. */
+export interface NablaOrgView {
+  readonly orgs: NablaOrgs;
+  readonly scope: NablaOrgScope;
+  /** Unfolded: the region's rows under its bar. Folded: the bar alone, in the same place. */
+  readonly open: boolean;
+}
+
+/**
+ * The scope the bar shows: the stored organization while the message lists it, else all. With one
+ * organization, all of them is that one, so its id is the scope and no menu is drawn.
+ */
+export function resolveNablaOrgScope(orgs: NablaOrgs, stored: string | null): NablaOrgScope {
+  if (orgs.organizations.length === 1) return orgs.organizations[0]!.id;
+  return stored !== null && orgs.organizations.some((organization) => organization.id === stored)
+    ? stored
+    : null;
+}
+
+function inNablaOrgScope(orgId: string, scope: NablaOrgScope): boolean {
+  return scope === null || scope === orgId;
+}
+
+/** The bar's name for the scope. */
+export function nablaOrgScopeLabel(orgs: NablaOrgs, scope: NablaOrgScope): string {
+  const organization =
+    scope === null ? null : orgs.organizations.find((candidate) => candidate.id === scope);
+  return organization?.name ?? "All organizations";
+}
+
+export function nablaOrganizationById(orgs: NablaOrgs): ReadonlyMap<string, NablaOrganization> {
+  return new Map(orgs.organizations.map((organization) => [organization.id, organization]));
+}
+
+interface ThreadLike {
+  readonly id: string;
+}
+
+interface SidebarPartitionLike<T extends ThreadLike> {
+  readonly pinnedThreads: readonly T[];
+  readonly activeThreads: readonly T[];
+  readonly workingThreads: readonly T[];
+  readonly snoozedThreads: readonly T[];
+  readonly settledThreads: readonly T[];
+}
+
+/** How the sidebar's lists split once Nabla reports an organization. */
+export interface NablaOrgSplit<T extends ThreadLike> {
+  readonly view: NablaOrgView;
+  /** My open organization threads in scope, in the sidebar's section order. */
+  readonly regionThreads: readonly T[];
+  /** Those in scope that are put away, each kind in the sidebar's order: the region's quiet rows. */
+  readonly snoozedThreads: readonly T[];
+  readonly settledThreads: readonly T[];
+  /** Every organization thread, which the personal list no longer holds, for the thread search. */
+  readonly hiddenThreads: readonly T[];
+  /** My organization threads that are not settled, of every organization, whatever is in scope. */
+  readonly openThreads: readonly T[];
+  /** Each organization thread's entry, by engine thread id. */
+  readonly orgThreadById: ReadonlyMap<string, NablaOrgThread>;
+}
+
+/**
+ * My organization threads leave every section of the personal list for the region (interface 6);
+ * those of an organization out of scope show only in the search. Without a view, the partition
+ * itself, untouched.
+ */
+export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>(
+  partition: P,
+  view: NablaOrgView | null,
+): P & { readonly nablaOrg?: NablaOrgSplit<P["settledThreads"][number]> } {
+  type T = P["settledThreads"][number];
+  if (view === null) return partition;
+  const orgThreadById = new Map(view.orgs.threads.map((thread) => [thread.threadId, thread]));
+  const hiddenThreads: T[] = [];
+  const openThreads: T[] = [];
+  const split = (list: readonly T[], open: boolean) => {
+    const personal: T[] = [];
+    const region: T[] = [];
+    for (const thread of list) {
+      const entry = orgThreadById.get(thread.id);
+      if (entry === undefined) {
+        personal.push(thread);
+        continue;
+      }
+      hiddenThreads.push(thread);
+      if (open) openThreads.push(thread);
+      if (inNablaOrgScope(entry.orgId, view.scope)) region.push(thread);
+    }
+    return { personal, region };
+  };
+  const pinned = split(partition.pinnedThreads, true);
+  const active = split(partition.activeThreads, true);
+  const working = split(partition.workingThreads, true);
+  const snoozed = split(partition.snoozedThreads, true);
+  const settled = split(partition.settledThreads, false);
+  return {
+    ...partition,
+    pinnedThreads: pinned.personal,
+    activeThreads: active.personal,
+    workingThreads: working.personal,
+    snoozedThreads: snoozed.personal,
+    settledThreads: settled.personal,
+    nablaOrg: {
+      view,
+      regionThreads: [...pinned.region, ...active.region, ...working.region],
+      snoozedThreads: snoozed.region,
+      settledThreads: settled.region,
+      hiddenThreads,
+      openThreads,
+      orgThreadById,
+    },
+  };
+}
+
+/** Whether the organizations in scope list a thread the client does not hold: an older one. */
+export function nablaOrgHoldsOlder(view: NablaOrgView, held: ReadonlyArray<ThreadLike>): boolean {
+  const heldIds = new Set(held.map((thread) => thread.id));
+  return view.orgs.threads.some(
+    (thread) => inNablaOrgScope(thread.orgId, view.scope) && !heldIds.has(thread.threadId),
+  );
+}
+
+const STATE_ORDER: Record<NablaTeamSessionState, number> = {
+  running: 0,
+  waiting: 1,
+  idle: 2,
+  done: 3,
+};
+
+/** Teammates' sessions in scope: running first, then waiting, idle and done, newest first. */
+export function scopedNablaTeamSessions(view: NablaOrgView): ReadonlyArray<NablaTeamSession> {
+  return view.orgs.sessions
+    .filter((session) => inNablaOrgScope(session.orgId, view.scope))
+    .toSorted(
+      (left, right) =>
+        STATE_ORDER[left.state] - STATE_ORDER[right.state] ||
+        Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+    );
+}
+
+/** How many of my threads wait on me: in all, per organization, and outside the one in scope. */
+export interface NablaOrgNeedYou {
+  readonly total: number;
+  readonly byOrg: ReadonlyMap<string, number>;
+  readonly elsewhere: number;
+}
+
+/**
+ * Counts my unsettled organization threads that wait on me over EVERY organization, whatever is in
+ * scope (interface 6): a thread of an organization not on screen leaves the personal list and is not
+ * in the region, so the selector's number and the menu are its only signal.
+ */
+export function nablaOrgNeedYou<T extends ThreadLike>(
+  split: NablaOrgSplit<T>,
+  waitsOnMe: (thread: T) => boolean,
+): NablaOrgNeedYou {
+  const byOrg = new Map<string, number>();
+  let total = 0;
+  for (const thread of split.openThreads) {
+    const orgId = split.orgThreadById.get(thread.id)?.orgId;
+    if (orgId === undefined || !waitsOnMe(thread)) continue;
+    byOrg.set(orgId, (byOrg.get(orgId) ?? 0) + 1);
+    total += 1;
+  }
+  const scope = split.view.scope;
+  const elsewhere = scope === null ? 0 : total - (byOrg.get(scope) ?? 0);
+  return { total, byOrg, elsewhere };
+}
+
+/**
+ * The bar's need-you count: the organization on screen's own, or all of them with All
+ * organizations picked. What waits elsewhere shows on the selector (`elsewhere`), not here.
+ */
+export function nablaOrgNeedYouInScope(needYou: NablaOrgNeedYou, scope: NablaOrgScope): number {
+  return scope === null ? needYou.total : (needYou.byOrg.get(scope) ?? 0);
+}
+
+/** The bar's count: teammates' running sessions in scope plus my threads in scope that work. */
+export function nablaOrgRunningCount(view: NablaOrgView, myWorkingThreads: number): number {
+  return (
+    view.orgs.sessions.filter(
+      (session) => session.state === "running" && inNablaOrgScope(session.orgId, view.scope),
+    ).length + myWorkingThreads
+  );
+}

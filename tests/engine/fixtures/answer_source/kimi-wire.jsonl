@@ -1,0 +1,13 @@
+{"type":"metadata","protocol_version":"1.5","created_at":1788775200000}
+{"type":"profile.bind","profile":"default","time":1788775200010}
+{"type":"permission.set_mode","mode":"auto","time":1788775200020}
+{"type":"turn.prompt","input":[{"type":"text","text":"Reply with exactly: OK"}],"origin":{"kind":"user"},"time":1788775200100}
+{"type":"context.append_message","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly: OK"}],"toolCalls":[],"origin":{"kind":"user"},"id":"msg_u1"},"time":1788775200110}
+{"type":"context.append_loop_event","event":{"type":"step.begin","uuid":"s1","turnId":"0","step":1},"time":1788775200120}
+{"type":"llm.request","kind":"loop","provider":"openai","model":"k3","messageCount":2,"turnStep":"0.1","time":1788775200130}
+{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":100,"output":2},"usageScope":"turn","time":1788775203000}
+{"type":"context.append_loop_event","event":{"type":"content.part","uuid":"p1","turnId":"0","step":1,"stepUuid":"s1","part":{"type":"think","think":"Reply exactly OK."}},"time":1788775203010}
+{"type":"context.append_loop_event","event":{"type":"content.part","uuid":"p2","turnId":"0","step":1,"stepUuid":"s1","part":{"type":"text","text":"O"}},"time":1788775203020}
+{"type":"context.append_loop_event","event":{"type":"content.part","uuid":"p3","turnId":"0","step":1,"stepUuid":"s1","part":{"type":"text","text":"K"}},"time":1788775203030}
+{"type":"context.append_loop_event","event":{"type":"step.end","uuid":"s1","turnId":"0","step":1,"finishReason":"end_turn"},"time":1788775203040}
+{"type":"turn.ended","turnId":0,"reason":"completed","durationMs":2940,"time":1788775203050}

@@ -1,0 +1,4 @@
+{
+  "_note": "Present only in test-identity builds. The shell honours test knobs (for example NABLA_DESKTOP_TEST_AUTO_UPDATE) only while this file sits in resources. Release builds never carry it.",
+  "testSwitch": true
+}

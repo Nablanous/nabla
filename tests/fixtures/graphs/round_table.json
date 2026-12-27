@@ -1,0 +1,120 @@
+{
+  "meta": {
+    "id": "round_table",
+    "name": "Round Table (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'round_table' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "drafter",
+        "role": {
+          "title": "Drafter"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "reviewer_a",
+        "role": {
+          "title": "Reviewer A"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "reviewer_b",
+        "role": {
+          "title": "Reviewer B"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "prose"
+      },
+      {
+        "id": "chair",
+        "role": {
+          "title": "Chair"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "feedback": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "drafter",
+        "to": "reviewer_a",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "drafter",
+        "to": "reviewer_b",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "drafter",
+        "to": "chair",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "reviewer_a",
+        "to": "chair",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "reviewer_b",
+        "to": "chair",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "chair",
+        "to": "drafter",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 2
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "drafter"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1
+  }
+}

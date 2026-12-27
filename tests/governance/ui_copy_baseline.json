@@ -1,0 +1,29 @@
+{
+  "header": {
+    "schema": 1,
+    "about": "Copy violations that exist today (tests/governance/test_ui_copy_rules.py). The list may only shrink: new violations fail the test.",
+    "regenerate": ".venv/Scripts/python.exe tests/governance/test_ui_copy_rules.py --write-baseline",
+    "counts": {
+      "C1": 4,
+      "C10": 3,
+      "C11": 8
+    },
+    "total": 15
+  },
+  "entries": [
+    {"file": "frontend/src/components/AgentDetail.jsx", "rule": "C10", "hash": "9225e1b08903", "count": 1, "text": "registry/harness/"},
+    {"file": "frontend/src/components/AgentDetail.jsx", "rule": "C11", "hash": "1643f6e39c8d", "count": 1, "text": "Headless argv"},
+    {"file": "frontend/src/components/AgentDetail.jsx", "rule": "C11", "hash": "9225e1b08903", "count": 1, "text": "registry/harness/"},
+    {"file": "frontend/src/components/AgentDetail.jsx", "rule": "C11", "hash": "cb52a0b3e85f", "count": 1, "text": "set in its own harness \u2014 Nabla\u2019s dial does not reach it"},
+    {"file": "frontend/src/components/CatalogFacts.jsx", "rule": "C11", "hash": "27ba2497e2aa", "count": 1, "text": "The harness is pointed at this address. Nabla sends the key held in the named environment variable, "},
+    {"file": "frontend/src/components/ExternalAgentForm.jsx", "rule": "C10", "hash": "aeaf9bd55219", "count": 1, "text": "MY_ENDPOINT_API_KEY"},
+    {"file": "frontend/src/components/ExternalAgentForm.jsx", "rule": "C11", "hash": "3890e47eff2b", "count": 1, "text": "one per line \u00b7 what starts the agent as an ACP server: acp, --acp, agent stdio \u2026"},
+    {"file": "frontend/src/features/accounts/AddAccountForm.jsx", "rule": "C1", "hash": "d5909252bbba", "count": 1, "text": "Nabla saves only this folder path and keeps the sign-in that is already there. It never reads, copie"},
+    {"file": "frontend/src/features/browser/BrowserSettings.jsx", "rule": "C1", "hash": "78bf1154146b", "count": 1, "text": "Signs you out of sites in web tabs, deletes their cookies, site data and cache, and closes every web"},
+    {"file": "frontend/src/features/del/DesignAssistantSettings.jsx", "rule": "C1", "hash": "5786723ad5a1", "count": 1, "text": "Reads subscription quotas with each CLI's own sign-in. When off, Del sees quotas only while the Usag"},
+    {"file": "frontend/src/features/endpoints/EndpointPanel.jsx", "rule": "C1", "hash": "405fc51b9f66", "count": 1, "text": "This id is one of your endpoints: registering again replaces its address, key name and models (the a"},
+    {"file": "frontend/src/features/endpoints/EndpointPanel.jsx", "rule": "C10", "hash": "48cd2f695c8d", "count": 1, "text": "MY_GATEWAY_KEY"},
+    {"file": "frontend/src/features/endpoints/EndpointPanel.jsx", "rule": "C11", "hash": "2b7cfd597fb0", "count": 2, "text": "Harness"},
+    {"file": "frontend/src/features/endpoints/EndpointPanel.jsx", "rule": "C11", "hash": "c8111508301c", "count": 1, "text": "No harness takes a custom endpoint on this version."}
+  ]
+}

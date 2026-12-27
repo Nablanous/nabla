@@ -1,0 +1,17 @@
+import { ORCHESTRATION_PROTOCOL_HEADER } from "@nabla-engine/contracts";
+
+export const browserApiCorsAllowedMethods = ["GET", "POST", "OPTIONS"] as const;
+export const browserApiCorsAllowedHeaders = [
+  "authorization",
+  "b3",
+  "traceparent",
+  "content-type",
+  "dpop",
+  ORCHESTRATION_PROTOCOL_HEADER,
+] as const;
+
+// Nabla: desktop app uses the embedded local HTTP origin, not upstream Electron custom schemes.
+export const DESKTOP_RENDERER_ORIGINS: ReadonlyArray<string> = [] as const;
+
+/** MCP refuses every browser Origin with 403, so the browser CORS layer must not answer for it. */
+export const MCP_HTTP_PATH = "/mcp";

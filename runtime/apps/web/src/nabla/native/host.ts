@@ -1,0 +1,182 @@
+import type { ComponentType, ReactNode } from "react";
+
+import type { NablaBuilder } from "../builder/builderHost";
+import type { NablaOpenRequest } from "../nablaOpen";
+import type { NablaView } from "../nablaViews";
+
+/** A value Nabla owns and the runtime follows: read it now, hear when it changes. */
+export interface NablaHostSource<T> {
+  readonly current: () => T;
+  readonly subscribe: (onChange: () => void) => () => void;
+}
+
+/** Desktop hidden-titlebar geometry Nabla measures for the chat's top edge. */
+export interface NablaTitlebarState {
+  readonly active: boolean;
+  readonly insetRight: number;
+  readonly height: number;
+}
+
+/** Props for drawing an agent's face, as Agent Hub shows it, inside the runtime tree. */
+export interface NablaAgentIconProps {
+  /** Nabla looks the agent up by this id first, so the face it is saved with wins. */
+  readonly agentId: string;
+  /** Its harness: the logo in the face's corner, and the face of an agent that has none. */
+  readonly driver?: string | null;
+  readonly name?: string;
+  /** The face of an agent Nabla has not saved. A name Nabla does not know reads as a default. */
+  readonly profileIcon?: string | null;
+  readonly profileColor?: string | null;
+  readonly profileHead?: string | null;
+  readonly size?: number;
+  /**
+   * From 28px up a face carries its harness's logo in the lower right corner; false where
+   * something else sits in that corner. Default true.
+   */
+  readonly harness?: boolean;
+  /** Drawn for an agent that has no face, so its logo is the same as beside a default agent. */
+  readonly fallback?: ReactNode;
+}
+
+/** Props for drawing the small logo after an agent's name. */
+export interface NablaAgentMarkProps {
+  readonly agentId: string;
+  readonly driver: string;
+  readonly size: number;
+}
+
+export interface NablaThreadRequestsProps {
+  /** Whether a thread of this computer's engine is the conversation on screen, or one its agents opened. */
+  readonly within: (threadId: string) => boolean;
+  /** An agent is at work in the conversation, so a request may come at any moment. */
+  readonly live: boolean;
+}
+
+/** Props for rendering a team's picture, its members' faces in one group, inside the runtime tree. */
+export interface NablaTeamIconProps {
+  readonly teamId: string;
+  readonly size?: number;
+}
+
+/** Nabla's own views the runtime places on its `/nabla/*` pages, in the same React tree. */
+export interface NablaHostViews {
+  readonly inbox: ComponentType<{ readonly shown: boolean }>;
+  readonly tasks: ComponentType<{ readonly shown: boolean }>;
+  /** A teammate's session (Pro); null where Nabla has no team layer. */
+  readonly team: ComponentType<{ readonly sessionId: string }> | null;
+  /** A personal-assistant bot chat session rendered full-pane inside Chat. */
+  readonly botChat?: ComponentType<{ readonly sessionId: string }> | null;
+  /** An agent's face: its photo, else its 3D bot, else its harness's logo. Never on a plate. */
+  readonly agentIcon?: ComponentType<NablaAgentIconProps> | null;
+  /** A saved team's picture, wherever the chat shows a team; without it a plain Users mark. */
+  readonly teamIcon?: ComponentType<NablaTeamIconProps> | null;
+  /**
+   * The logo after the name of an agent on a model of the person's own: the mark of the model's
+   * maker, which only Nabla knows. Without it such an agent has the mark all local models share.
+   */
+  readonly agentMark?: ComponentType<NablaAgentMarkProps> | null;
+  /** A team run's agents, one conversation at a time: the step `asked` names, else who works now. */
+  readonly teamRun?: ComponentType<{
+    readonly runId: string;
+    readonly asked: { readonly step: string | null };
+  }> | null;
+  /** What Nabla asks the person about the conversation on screen, such as to open a locked memory. */
+  readonly threadRequests?: ComponentType<NablaThreadRequestsProps> | null;
+}
+
+/** The team runs a chat agent asked for, which Nabla holds (contract 4.6). */
+export interface NablaTeamRuns {
+  /** How a request stands: undefined until read, null when this Nabla has no such request. */
+  readonly follow: (requestId: string) => NablaHostSource<unknown>;
+  /** Shows Nabla's approval window for a request that waits. */
+  readonly review: (requestId: string) => void;
+}
+
+/** Nabla's Routines, for the card of one that a chat agent saved (contract 4.10). */
+export interface NablaRoutines {
+  /** A Routine as it is now: undefined until read, null when this Nabla has no such Routine. */
+  readonly follow: (routineId: string) => NablaHostSource<unknown>;
+  /** Lets it start by itself from here on: the person's own press, never the agent's. */
+  readonly turnOn: (routineId: string) => Promise<void>;
+  /** Starts it once, now. */
+  readonly run: (routineId: string) => Promise<void>;
+}
+
+/**
+ * What Nabla gives its native runtime (D685 Milestone 3, interface 6 "Native host API"). Values
+ * flow in through sources; requests go out through calls. Nothing crosses a frame or a message.
+ */
+export interface NablaHost {
+  readonly theme: NablaHostSource<"light" | "dark">;
+  /** Inbox count and whether a Task runs, for the sidebar rows; null hides the rows. */
+  readonly badges: NablaHostSource<unknown>;
+  /** `{githubReady}` for the composer's Sources; null before Nabla knows. */
+  readonly projectSources: NablaHostSource<unknown>;
+  /** Nabla's projects with a folder on this computer (`readNablaProjects`); null before it knows. */
+  readonly projects: NablaHostSource<unknown>;
+  /** Organization region payload (Pro, `readNablaOrgsPayload`); null without one. */
+  readonly orgs: NablaHostSource<unknown>;
+  /** Organization message table (Pro, `readNablaOrgMessagesPayload`); null without one. */
+  readonly orgMessages: NablaHostSource<unknown>;
+  /** Personal-assistant bot threads shown in the Chat sidebar (`readNablaBotChatsPayload`). */
+  readonly botChats?: NablaHostSource<unknown>;
+  readonly titlebar: NablaHostSource<NablaTitlebarState>;
+  /** This page is the quick window (D841): one conversation, without the thread list or its header. */
+  readonly quick?: boolean;
+  readonly views: NablaHostViews;
+  /** What the chat's builder cards read and save; null where Nabla has no such cards. */
+  readonly builder: NablaBuilder | null;
+  /** What the chat's cards of team runs follow (`readNablaTeamRun`). */
+  readonly teamRuns?: NablaTeamRuns | null;
+  /** What the chat's cards of Routines follow and press (`readNablaRoutine`). */
+  readonly routines?: NablaRoutines | null;
+  /** Opens one of Nabla's places; the runtime asks, Nabla decides. */
+  readonly openPlace: (place: NablaOpenRequest, onRecovered?: () => void) => void | boolean;
+  /** The Inbox or Tasks page the chat shows, or null. */
+  readonly onView: (view: NablaView | null) => void;
+  /** A one-time sign-in address from Nabla's server (`POST /api/engine/embed`). */
+  readonly embed: () => Promise<{ readonly url?: unknown }>;
+}
+
+let currentHost: NablaHost | null = null;
+
+/** The host of this page's native runtime; null on the runtime's own page. */
+export function readNablaHost(): NablaHost | null {
+  return currentHost;
+}
+
+export function setNablaHost(host: NablaHost | null): void {
+  currentHost = host;
+}
+
+const RUNTIME_PREFIX = "/api/runtime";
+
+/**
+ * The sign-in credential in Nabla's one-time address (`/api/runtime/…#token=…`). Only an address
+ * under Nabla's runtime path counts: the native runtime signs in to that server alone.
+ */
+export function readEmbedCredential(url: unknown, pageOrigin: string): string | null {
+  if (typeof url !== "string" || !url.startsWith(RUNTIME_PREFIX)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url, pageOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== new URL(pageOrigin).origin) return null;
+  const path = parsed.pathname;
+  if (path !== RUNTIME_PREFIX && !path.startsWith(`${RUNTIME_PREFIX}/`)) return null;
+  const token = new URLSearchParams(parsed.hash.slice(1)).get("token")?.trim() ?? "";
+  return token.length > 0 ? token : null;
+}
+
+/** Asks Nabla for a fresh sign-in credential. */
+export async function fetchEmbedCredential(
+  host: NablaHost,
+  pageOrigin: string = window.location.origin,
+): Promise<string> {
+  const answer = await host.embed();
+  const credential = readEmbedCredential(answer?.url, pageOrigin);
+  if (credential === null) throw new Error("Nabla sent a sign-in address the chat can't use.");
+  return credential;
+}

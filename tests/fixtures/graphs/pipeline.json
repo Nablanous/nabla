@@ -1,0 +1,96 @@
+{
+  "meta": {
+    "id": "pipeline",
+    "name": "Pipeline (graph fixture)",
+    "version": 1,
+    "status": "testing",
+    "description": "Topology of the deleted 'pipeline' preset, kept as test data for canvas routing and loop classification. Placeholder instructions only; never shipped."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "thinker",
+        "role": {
+          "title": "Thinker"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "strategy": "str",
+          "key_concepts": "list",
+          "watch_out": "list"
+        }
+      },
+      {
+        "id": "worker",
+        "role": {
+          "title": "Worker"
+        },
+        "model": {
+          "id": "codex"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "solution": "str",
+          "final_answer": "str"
+        }
+      },
+      {
+        "id": "verifier",
+        "role": {
+          "title": "Verifier"
+        },
+        "model": {
+          "id": "claude-code"
+        },
+        "role_prompt": "그래프 픽스처 자리표시 — 이 노드에는 지시가 없다.",
+        "output_contract": "structured_json",
+        "output_schema": {
+          "verdict": "pass|fail",
+          "failed_items": "list",
+          "feedback": "str"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "thinker",
+        "to": "worker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "worker",
+        "to": "verifier",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        }
+      },
+      {
+        "from": "verifier",
+        "to": "worker",
+        "transfer": {
+          "mode": "relay",
+          "payload": "full"
+        },
+        "condition": "output.verdict != 'pass'",
+        "max_iterations": 3
+      }
+    ],
+    "parallel_groups": [],
+    "final_output": "worker"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 1,
+    "workspace": "optional"
+  }
+}

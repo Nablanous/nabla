@@ -1,0 +1,86 @@
+{
+  "meta": {
+    "id": "smoke_team",
+    "name": "Smoke team — research → implement → debug",
+    "version": 1,
+    "status": "testing",
+    "task_tags": [
+      "smoke"
+    ],
+    "description": "hermes researches, claude implements, codex debugs. Real-CLI smoke for D108 M2."
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "researcher",
+        "kind": "agent",
+        "agent_ref": "hermes",
+        "role": {
+          "title": "Researcher",
+          "scope": "spec and edge cases only, no code"
+        },
+        "role_prompt": "너는 리서처다. 과제의 요구사항과 엣지 케이스를 조사해 구현자가 바로 쓸 수 있는 짧은 스펙(불릿 10줄 이내)을 낸다. 코드는 쓰지 마라. 산출물은 답변 본문에 담고, 가능하면 artifacts 폴더에 spec.md 로도 저장하라.",
+        "timeout_seconds": 1500
+      },
+      {
+        "id": "implementer",
+        "kind": "agent",
+        "agent_ref": "claude",
+        "role": {
+          "title": "Implementer",
+          "scope": "write the module and its tests"
+        },
+        "role_prompt": "너는 구현자다. 받은 스펙대로 파이썬 모듈 하나와 pytest 테스트 파일을 작성해 artifacts 폴더에 iso_duration.py 와 test_iso_duration.py 로 저장하고, 답변에는 파일 경로와 핵심 설계 결정만 적어라. 외부 패키지를 쓰지 마라.",
+        "permission": "full",
+        "timeout_seconds": 1500
+      },
+      {
+        "id": "debugger",
+        "kind": "agent",
+        "agent_ref": "codex",
+        "role": {
+          "title": "Debugger",
+          "scope": "run the tests, fix defects, report"
+        },
+        "role_prompt": "너는 디버거다. 받은 artifacts 경로의 테스트를 실제로 실행하고, 실패가 있으면 코드를 고쳐 다시 통과시킨 뒤, 최종 보고를 한다: 실행한 명령, 통과/실패 수, 고친 결함 목록. 보고는 한국어로.",
+        "permission": "full",
+        "timeout_seconds": 1500
+      }
+    ],
+    "edges": [
+      {
+        "from": "researcher",
+        "to": "implementer",
+        "transfer": {
+          "mode": "relay",
+          "payload": "handoff",
+          "cap": 12000
+        },
+        "handoff": {
+          "goal": "Implement an ISO-8601 duration parser per the spec",
+          "done_criteria": "iso_duration.py and test_iso_duration.py exist in artifacts and tests are meaningful"
+        }
+      },
+      {
+        "from": "implementer",
+        "to": "debugger",
+        "transfer": {
+          "mode": "relay",
+          "payload": "handoff",
+          "cap": 12000
+        },
+        "handoff": {
+          "goal": "Run the tests and fix any defect",
+          "done_criteria": "all tests pass; report lists commands and counts"
+        }
+      }
+    ],
+    "final_output": "debugger"
+  },
+  "policy": {
+    "max_parallel": 1,
+    "on_node_failure": "abort",
+    "retry_per_node": 0,
+    "workspace": "optional"
+  }
+}

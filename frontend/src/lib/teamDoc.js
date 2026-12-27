@@ -1,0 +1,95 @@
+import { removeNodes } from './graphEdit.js'
+import { defaultModelName, friendlyModelLabel } from './format.js'
+import { defaultSpecialists, DYNAMIC, forgetMembers, isPool, isSwarm, poolMembers, setMode, setSwarmSetting, specialistsOf, SWARM } from './orchestration.js'
+import { NEW_DOCUMENT_VERSION } from './repositoryMerge.js'
+
+export const UNTITLED_TEAM = 'Untitled team'
+export const DEFAULT_MEMBER_INSTRUCTIONS = '팀에서 맡은 작업을 수행합니다.'
+const RESERVED_PREFIXES = ['single_', 'method_', 'component_']
+
+export function teamSlug(name) {
+  const slug = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'team'
+  return RESERVED_PREFIXES.some((prefix) => slug.startsWith(prefix)) ? `team_${slug}`.slice(0, 40).replace(/_+$/g, '') : slug
+}
+
+export function uniqueTeamId(base, taken) {
+  let id = base
+  for (let n = 2; taken.has(id); n += 1) id = `${base}_${n}`
+  return id
+}
+
+export function blankTeam(name = UNTITLED_TEAM) {
+  return {
+    meta: { id: `draft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, version: 1, status: 'draft', task_tags: [], description: '' },
+    graph: { nodes: [], edges: [], parallel_groups: [] },
+    policy: { max_parallel: 2, on_node_failure: 'abort', retry_per_node: 0 },
+    base_version: NEW_DOCUMENT_VERSION,
+  }
+}
+
+function memberNode(member, taken) {
+  const slug = member.agent_ref.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  const base = /^[a-z]/.test(slug) ? slug : `agent-${slug}`
+  let id = base.slice(0, 32).replace(/-+$/, '')
+  for (let n = 2; taken.has(id); n += 1) {
+    const suffix = `-${n}`
+    id = `${base.slice(0, 32 - suffix.length).replace(/-+$/, '')}${suffix}`
+  }
+  taken.add(id)
+  return { id, kind: 'agent', agent_ref: member.agent_ref,
+    ...(member.role?.title && { role: { title: member.role.title } }),
+    role_prompt: member.role_prompt || DEFAULT_MEMBER_INSTRUCTIONS }
+}
+
+// 처음 들어오는 전문 에이전트를 전문 일꾼으로 세운다 — 이미 스웜이던 팀에서는 새 멤버만 본다(사람이 정해 둔 것은 그대로다). 아무 조각이나 맡을 멤버는 남긴다
+function seatSpecialists(doc, fresh, roster) {
+  const members = poolMembers(doc)
+  const kept = specialistsOf(doc)
+  const next = [...kept, ...defaultSpecialists(members, roster).filter((id) => fresh.has(id) && !kept.includes(id))]
+  setSwarmSetting(doc, 'specialists', next.length < members.length ? next : kept)
+}
+
+/** 에이전트들로 팀을 짓거나 고친다 — `mode` 는 동적 팀(기본)이나 스웜이다. 기존 팀을 고칠 때는 유지한 노드의 id · 설정과 남아 있는 엣지를 보존한다.
+ *  `swarm` 은 바꿀 스웜 설정, `roster` 는 전문 에이전트를 알아보는 데 쓴다. */
+export function poolTeam({ name, goal = '', members, lead, existing = null, mode = DYNAMIC, swarm = {}, roster = [] }) {
+  const doc = existing ? structuredClone(existing) : blankTeam(name)
+  doc.meta.name = name
+  doc.meta.description = goal
+  if (existing && !isPool(existing)) return doc
+
+  const kept = new Set(members.map((member) => member.id).filter(Boolean))
+  const taken = new Set(doc.graph.nodes.map((node) => node.id))
+  const dropped = doc.graph.nodes.filter((node) => node.agent_ref && (node.kind || 'agent') === 'agent' && !kept.has(node.id))
+    .map((node) => node.id)
+  if (dropped.length) {
+    removeNodes(doc.graph, dropped)
+    forgetMembers(doc, dropped)
+  }
+  let conductor = lead?.id
+  const fresh = new Set(isSwarm(existing) ? [] : kept)
+  for (const member of members) {
+    if (kept.has(member.id) && taken.has(member.id)) continue
+    const node = memberNode(member, taken)
+    doc.graph.nodes.push(node)
+    fresh.add(node.id)
+    if (member === lead || (typeof lead === 'string' && lead === member.agent_ref)) conductor = node.id
+  }
+  setMode(doc, mode)
+  doc.policy.orchestration.conductor = conductor
+  if (mode === SWARM) {
+    for (const [key, value] of Object.entries(swarm)) setSwarmSetting(doc, key, value)
+    seatSpecialists(doc, fresh, roster)
+  }
+  if (!existing) {
+    doc.meta.id = teamSlug(name)
+    doc.graph.final_output = conductor
+    delete doc.policy.on_node_failure
+  }
+  return doc
+}
+
+export function modelForAgent(agent, models = [], override) {
+  const entry = models.find((model) => model.id === (override?.id || agent?.engine?.model_id))
+  const submodel = override?.submodel || agent?.engine?.submodel || defaultModelName(entry)
+  return friendlyModelLabel(entry, submodel) || entry?.name || ''
+}

@@ -1,0 +1,5 @@
+{"timestamp":"2026-09-07T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"01a079fb-1eb8-7fa0-b412-000000000002","id":"01a079fb-1eb8-7fa0-b412-000000000002","timestamp":"2026-09-07T10:00:00.000Z","cwd":"C:\\Users\\Public\\nabla-exec\\run1\\002_debug","originator":"codex-tui","cli_version":"0.153.4","source":"cli"}}
+{"timestamp":"2026-09-07T10:00:01.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","id":"msg_u1","role":"user","content":[{"type":"input_text","text":"Run the tests and report."}]}}
+{"timestamp":"2026-09-07T10:00:01.200Z","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-09-07T10:00:03.000Z","ordinal":3,"type":"response_item","payload":{"type":"message","id":"msg_a1","role":"assistant","content":[{"type":"output_text","text":"Running the tests now."}]}}
+{"timestamp":"2026-09-07T10:00:04.000Z","ordinal":4,"type":"response_item","payload":{"type":"custom_tool_call","id":"ct_1","name":"shell","input":"pytest -q"}}

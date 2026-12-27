@@ -1,0 +1,2144 @@
+@import 'tailwindcss' source('.');
+/* UI 글꼴(D843) - 한글과 영어가 한 벌이고 중간 굵기가 있다. 글자 묶음마다 작은 파일로 나뉘어 화면에 있는 글자의 것만 읽는다 */
+@import '@fontsource-variable/pretendard/dynamic-subset.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/600.css';
+/* 모노의 500 · 700, 한글 모노(OFL, @fontsource/nanum-gothic-coding)와 @xyflow/react · katex CSS 는 첫 화면 경로에서 빼고
+   유휴 시점(main.jsx - 글꼴)이나 실제 쓰는 컴포넌트(Markdown.jsx · ExecutionView.jsx)에서 지연 로드한다 */
+
+/* ── 디자인 토큰 (ux 개편 2026-10-10 — D124 의 흑백 모노 화면 하나를 라이트 · 다크 두 판으로 바꾼다. D197 이 맥OS 의 결을 더했다) ──
+   맑은 흰 본문과 옅은 회색 사이드바 · Pretendard 글꼴(D843) · 3~12px 모서리(컨트롤 6 · 메뉴 8 · 카드 10 · 시트 12) ·
+   2배 화면에서 0.5px 로 가는 머리카락 선 · 옅은 그림자 · 넉넉한 여백.
+   판은 둘이고 고르는 값은 셋이다(Light · Dark · System, 기본 Light — 설정 파일의 `theme`, `src/lib/theme.js`). 이 @theme 이
+   라이트 판이고 아래 `:root[data-theme="dark"]` 가 다크 판이다. 다크 판의 값은 D124 팔레트 그대로다 — 랜딩의 사본
+   (별도 Nablanous/nabla-web의 `src/tokens.css`)이 그 판을 스냅샷으로 받는다. 억양은 **하나**, 의미색은 성공·실패·경고·실행.
+   글자 대비는 두 판 모두 WCAG AA(4.5:1) — `tests/governance/test_contrast_tokens.py` 가 이 파일에서 판마다 다시 잰다.
+   `faint` 는 장식 전용이다. Tailwind v4 @theme → bg-panel, text-ink, text-2xs, shadow-popover … 유틸이 생기고 유틸은
+   var(--color-*) 를 읽으므로, 다크 판은 변수만 덮어쓴다. */
+@theme {
+  /* 면 — 본문은 흰색, 레일·대화 기록 판은 옅은 회색 창 바탕을 쓴다. 웹·데스크톱이 같은 토큰을 읽는다 */
+  --color-bg: #ffffff;        /* 본문 배경 */
+  --color-panel: #ffffff;     /* 패널/카드 */
+  --color-panel2: #f2f2f5;    /* 상승 표면/칩/hover */
+  --color-field: #ffffff;     /* 입력칸·코드 블록 바탕 */
+  --color-hover: #ebebf0;     /* 목록 · 메뉴 줄의 포인터 면(단추의 포인터는 덧칠 `--btn-hover`, D742) */
+  /* 사이드바 — 밝은 판은 같은 단색, 어두운 판은 panel 과 같은 검정 바탕이다. 읽는 글자 셋과 제목색의 대비는
+     `tests/governance/test_contrast_tokens.py` 가 잰다 */
+  --color-sidebar: #f5f5f7;
+  --color-sidebar-top: #f5f5f7;
+  --color-sidebar-sel: #e6e6eb;
+  --color-term: #0b0b0d;      /* 터미널(xterm) 면 — 두 판 모두 어둡다(ANSI 팔레트가 어두운 바탕용 리터럴이다) */
+  --color-term-acc: #a8c8f0;  /* 터미널의 커서 · ANSI 파랑 — 어두운 터미널 위라 다크 판의 억양 그대로 */
+  --color-term-dim: #a0a0a8;  /* 터미널 면 위에 서는 안내 한 줄 — 두 판 모두 어두운 바탕이라 한 값이다 */
+  --color-scrim: #000000;     /* 창 뒤 배경막 — bg-scrim/60(기본)·/70(터미널). Tailwind 기본색 bg-black 을 쓰지 않는다 */
+  /* 선 */
+  --color-line: #ececf0;      /* 기본 경계 */
+  --color-line2: #dedee3;     /* 강한 경계/입력 테두리 */
+  --color-line3: #c6c6ce;     /* hover 경계 */
+  /* 글자 — bg·panel·panel2·field 위에서 셋 다 AA 이상(테스트가 잰다) · faint 는 장식 전용 */
+  --color-head: #000000;      /* 제목 · 선택된 메뉴 — ink 보다 한 단 진하다(다크 판은 흰색) */
+  --color-ink: #1d1d1f;       /* 본문 텍스트 */
+  --color-mut: #48484e;       /* 보조 텍스트 */
+  --color-dim: #5f5f66;       /* 힌트·메타 텍스트 */
+  --color-faint: #c7c7cc;     /* 구분선·비활성 장식. 읽어야 하는 글자에 쓰지 않는다 */
+  /* 억양 — 하나. 맥OS 의 시스템 파랑 계열을 흰 면 위에서 AA 가 되게 한 단 눌렀다 */
+  --color-acc: #0064d1;
+  --color-acc2: #004c9f;      /* 억양 hover */
+  /* 억양색의 RGB 3원 — 투명도를 얹는 자리용. 리터럴 rgba 를 새로 쓰지 않는다 */
+  --acc-rgb: 0, 100, 209;
+  /* 파랑(D126) — 억양이 문서 글 속 링크의 색이라면 파랑은 **키보드가 닿은 것·움직이는 것**의 색이다: 키보드 포커스, 글자 선택,
+     입력칸 포커스, 캔버스의 루프 엣지·선택·연결 손잡이·대기 링, 짓는 중인 초안.
+     대비: bg·panel·panel2·field 위에서 AA — `tests/governance/test_contrast_tokens.py` 가 잰다 */
+  --color-blue: #0060cf;
+  --blue-rgb: 0, 96, 207;
+  --mut-rgb: 72, 72, 78;      /* --color-mut 의 삼원색 — 건너뛴 엣지의 화살표 알파용(S10) */
+  /* 반전 면 — 켠 스위치 · 체크박스 · 라디오의 무채색 면이다(단추는 D742 부터 면이 없다). 라이트 판은 먹색 바탕 · 흰 글자, 다크 판은 흰 바탕 · 검은 글자 */
+  --color-inv: #1d1d1f;
+  --color-inv2: #343435;      /* 반전 면 hover - Chat 의 메시지 동작 hover 와 짝(test_chat_look_parity) */
+  --color-on-inv: #ffffff;    /* 반전 면 위의 글자 — 유틸(`text-on-inv`)로도 쓴다 */
+  --on-inv: var(--color-on-inv);
+  /* 의미색의 RGB 3원 — 링·글로우처럼 투명도를 얹는 자리용 */
+  --ok-rgb: 26, 127, 55;
+  --err-rgb: 196, 38, 46;
+  --warn-rgb: 58, 58, 63;
+  --on-acc: #ffffff;          /* 억양 · 의미색 면 위에 얹는 글자색 */
+  --color-ok: #1a7f37;        /* 성공 */
+  --color-err: #c4262e;       /* 실패 */
+  --color-warn: #3a3a3f;      /* 주의 - 색이 아니라 진하기로 말한다. 갈색 · 호박색은 쓰지 않는다(D723) */
+  --color-live: #137a3a;      /* 실행 중 */
+  /* 차트 범주색 — 모델별 스택 막대(Usage). 의미색(ok·warn·err)과 억양색을 쓰지 않는다: 모델 막대가 "오류 빨강" 이나
+     플랫폼 억양을 입으면 D118 의 "색은 상태에만" 이 깨진다(2차 감사). 순서는 다크 판과 같은 색상이고, 라이트 판은 흰 면 위
+     3:1 이상이 되게 눌렀다. 넷을 넘는 계열은 other(회색)로 접는다. */
+  --color-chart-1: #2f6fd6;   /* 파랑 */
+  --color-chart-2: #b4369a;   /* 오키드 */
+  --color-chart-3: #6c5ce0;   /* 보라 */
+  --color-chart-4: #0f7f8c;   /* 청록 */
+  --color-chart-other: #80868f;
+  /* 글꼴 스케일(D733, Paseo FONT_SIZE 기준) — 2xs 칩·배지(11) · xs 보조·작은 단추(12) · sm UI 기본·단추·행(14) · base 읽는 글(15) · lg(16) · xl(18) · 2xl(20) */
+  --text-2xs: 0.6875rem;      /* 11px */
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;         /* 12px */
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;        /* 14px */
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;     /* 15px */
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1rem;            /* 16px */
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.125rem;        /* 18px */
+  --text-xl--line-height: 1.625rem;
+  --text-2xl: 1.25rem;        /* 20px */
+  --text-2xl--line-height: 1.75rem;
+
+  /* 반경 — 맥OS 컨트롤의 눈금(D197): 목록 행 · 사이드바 줄 6px(md), 단추 · 입력칸 · 아이콘 단추는 크기와 상관없이 8px(D710 - 채팅 엔진의 컨트롤 모서리), 메뉴 · 팝오버 8px(lg), 카드 · 그룹
+     상자 10px(xl), 시트 · 모달 12px(2xl·3xl). 가장 작은 칸(칩 안쪽 · 코드 조각)은 3~4px(xs·sm). Tailwind 의 rounded-* 가 이 값을
+     읽는다. rounded-2xl·3xl 도 12px 로 묶는다 — 옛 말풍선(rounded-xl rounded-br-sm)이 공처럼 튀지 않게 */
+  --radius-xs: 0.1875rem;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.625rem;
+  --radius-2xl: 0.75rem;
+  --radius-3xl: 0.75rem;
+
+  /* 머리카락 선(D197) — 맨 `border` · `border-t/b/l/r/x/y` · `divide-x/y` 유틸의 굵기. Tailwind 가 이 키(`--default-border-width`)를 읽는다.
+     `--hairline` 은 아래 `:root` 가 정한다(2배 화면에서 0.5px = 기기 픽셀 한 개). 굵기를 적은 유틸(`border-2` · `border-b-2` ·
+     `last:border-b-0`)은 그대로다 */
+  --default-border-width: var(--hairline);
+
+  /* 그림자 넷 — 카드 · 떠 있는 메뉴 · 모달 · 컨트롤. 떠 있는 것(메뉴 · 모달)만 그림자가 있다: 라이트 판은 맥OS 창처럼 머리카락 선(0.5px) 한 겹 위에 가까운 그림자와 멀리 번지는
+     그림자를 겹치고(다크 판은 번지는 그림자 대신 선 한 겹 + 짧은 어둠 — 아래 다크 블록), 면에 붙은 카드와 컨트롤은 머리카락 선 하나로 선다.
+     예외(D579)는 버튼 블록 앞의 `--shadow-raised` 다 - 결정을 기다리는 카드(`.card-raised`)의 그림자. 단추는 쉴 때 면도 그림자도 없다(D742).
+     스위치 손잡이의 옅은 그림자(`--shadow-knob`, D748 - 스위치 블록 앞)도 예외다 - 손잡이가 트랙 위에 떠야 꺼진 트랙 위의 밝은 손잡이가 읽힌다 */
+  --shadow-card: 0 0 0 0 transparent;
+  --shadow-popover: 0 0 0 0.5px rgb(0 0 0 / 0.10), 0 4px 12px -2px rgb(0 0 0 / 0.10), 0 16px 36px -12px rgb(0 0 0 / 0.22);
+  --shadow-modal: 0 0 0 0.5px rgb(0 0 0 / 0.10), 0 28px 72px -16px rgb(0 0 0 / 0.35);
+  --shadow-control: 0 0 0 0 transparent;
+
+  /* 컨트롤 높이 셋(ui-overhaul §5 · §6) — 버튼 · 입력칸 · 세그먼트 · 칩 단추가 같은 눈금을 쓴다. 24px 는 WCAG 2.5.8 의 최소 누름 크기이고
+     기본은 28px(맥OS 컨트롤)이다. 크기는 클래스(`btn-sm` · `btn-lg` · `input-lg`)로만 고르고 호출부가 여백을 덮어쓰지 않는다 */
+  --control-sm: 1.5rem;       /* 24px */
+  --control-md: 1.75rem;      /* 28px */
+  --control-lg: 2rem;         /* 32px */
+  /* 움직임 — 펼침 · 팝오버 · hover 의 한 벌. 움직이는 길이를 더 늘리지 않는다(`prefers-reduced-motion` 은 아래 전역 규칙이 멈춘다) */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 260ms;
+  /* 로딩 글의 빛 흐름(§6.5) — 글자색(currentColor)의 불투명도 0.55 · 1 · 0.55 의 세 멈춤. `.shimmer-text` 가 글자 모양으로 비춰 1.6초에 한 바퀴 돌린다 */
+  --shimmer: linear-gradient(90deg, color-mix(in srgb, currentColor 55%, transparent) 0%, currentColor 50%, color-mix(in srgb, currentColor 55%, transparent) 100%);
+
+  /* 글꼴(D843) — 어느 PC 에서나 Pretendard 다. 시스템 글꼴을 앞에 두면 한국어 윈도에서는 영어까지 맑은 고딕이 되고, 중간 굵기가 없어 600 이 굵은 글자로 선다. 뒤의 목록은 글꼴을 받기 전에만 쓴다. 모노는 시스템의 것이다(+ 한글 모노 폴백) */
+  --font-sans: 'Pretendard Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', 'Nanum Gothic Coding', 'D2Coding', monospace;
+}
+
+/* 새 색 토큰(ui-overhaul §5)은 `@theme static` 이다. Tailwind 는 어디서도 쓰이지 않는 `@theme` 변수를 빌드에서 걷는데(어두운 판 블록은 층 밖의 일반 CSS 라
+   늘 남는다), 이 토큰을 쓰는 화면은 뒤따르는 묶음(UI2 의 엣지 · #176 의 Trace 막대)에서 생긴다 — 그 전에 밝은 판 값이 빠지면 쓰는 첫 화면이 밝은 판에서만
+   깨진다. `static` 이 두 판 모두 늘 내보내게 한다. 대비는 `tests/governance/test_contrast_tokens.py` 가 두 판에서 잰다(그 시험의 토큰 읽기가 이 블록도 읽는다) */
+@theme static {
+  /* 캔버스 엣지 · 축소판 선 · 손잡이 테두리. bg · panel · panel2 위에서 3:1 이상이다(뜻을 실은 그래픽 — WCAG 1.4.11). 엣지가 쓰던 `mut` 은 8:1 남짓이라
+     선이 굵고 짙어 보였다 */
+  --color-edge: #86868e;
+  /* 에이전트 · 모델마다의 범주색 여덟(Trace 막대 · 사용량 막대 · 조직도) — 1~4 는 chart-1~4 와 같은 값이다. 5~8 은 dataviz 검증기(`validate_palette.js`)로
+     1~8 을 한 줄로 세워 확인한 값이다: 인접 쌍의 색각 이상(CVD) 차이는 밝은 판 9.6 · 어두운 판 8.4 이상, 면(bg · panel · panel2) 대비는 두 판 모두 3:1
+     이상이다. **인접한 칸을 가르는 그림(스택 · 막대 · 선)과 사람이 고른 에이전트 얼굴(D737)에만 쓴다** - 모든 쌍을 가르지는 않으므로(색각 이상에서 파랑과 보라는 가까워진다) 이름이
+     같이 서야 하고, 의미색(ok · err · warn)과 억양색을 대신하지 않는다 */
+  --color-agent-1: #2f6fd6;   /* 파랑 */
+  --color-agent-2: #b4369a;   /* 오키드 */
+  --color-agent-3: #6c5ce0;   /* 보라 */
+  --color-agent-4: #0f7f8c;   /* 청록 */
+  --color-agent-5: #6c4289;   /* 자두 */
+  --color-agent-6: #aa56d7;   /* 자수정 */
+  --color-agent-7: #7704aa;   /* 짙은 보라 */
+  --color-agent-8: #d35180;   /* 장미 */
+  /* 레일 팝오버의 유리 면(`.rail-glass`, D576). 유리 면은 이 색을 92% 로 깔고 뒤를
+     흐린다. 92% 와 이 색(어두운 판은 아래 블록)은 뒤에 순검정 · 순흰색이 비쳐도 읽는 글자가 AA 인 가장 옅은 조합이다
+     (`tests/governance/test_contrast_tokens.py` 가 두 배경 위에 섞은 면으로 잰다) */
+  --color-glass: #fbfbfc;
+  /* 포인터가 올라간 사이드바 줄(D698) - 채팅 엔진의 `--sidebar-row-hover` 와 같은 값이다. 밝은 판은 hover 와 같다(`tests/governance/test_chat_look_parity.py`) */
+  --color-sidebar-hover: #ebebf0;
+}
+
+/* 다크 판 — D124 팔레트 복원(랜딩의 사본이 이 판을 옮겨 적는다). @theme 의 변수는 `@layer theme` 안에 놓이므로 층 밖의 이
+   규칙이 이긴다. 판을 거는 것은 <html data-theme> 이다(index.html 의 첫 스크립트 · src/lib/theme.js) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* 면 — 푸른 기가 없는 중립 검정(참조 이미지 배경 #090909) */
+  --color-bg: #090909;
+  --color-panel: #0e0e10;
+  --color-panel2: #141417;
+  --color-field: #0b0b0d;
+  --color-hover: #1b1b1f;
+  /* 사이드바 — 면은 panel 과 같은 검정이고 고른 항목의 면은 hover 와 같은 단 */
+  --color-sidebar: #0e0e10;
+  --color-sidebar-top: #0e0e10;
+  --color-sidebar-sel: #1b1b1f;
+  /* 포인터가 올라간 사이드바 줄(D698) - 엔진처럼 panel2 와 같은 단이다 */
+  --color-sidebar-hover: #141417;
+  /* 선 */
+  --color-line: #1f1f23;
+  --color-line2: #2a2a2f;
+  --color-line3: #37373d;
+  /* 글자 — 차분한 슬레이트 회색(mut 은 dim 보다 1.25 이상 한 단 밝다) */
+  --color-head: #ffffff;
+  --color-ink: #eef0f4;
+  --color-mut: #9ca5bc;
+  --color-dim: #8a91a6;
+  --color-faint: #3a3d45;
+  /* 억양 — 어두운 면 위의 하늘색 */
+  --color-acc: #a8c8f0;
+  --color-acc2: #c3e4f7;
+  --acc-rgb: 168, 200, 240;
+  /* 파랑 — 옛 Nabla 억양(D118 의 #4da3ff) */
+  --color-blue: #4da3ff;
+  --blue-rgb: 77, 163, 255;
+  --mut-rgb: 156, 165, 188;
+  /* 반전 면(흰 바탕 · 검은 글자) — 켠 스위치 · 체크박스. 옛 글자 칸 로고(D124)의 흰 칸에서 옮긴 색이다 */
+  --color-inv: #f2f4f7;
+  --color-inv2: #d5dae3;
+  --color-on-inv: #090909;
+  --on-inv: #090909;
+  --ok-rgb: 92, 184, 138;
+  --err-rgb: 229, 115, 111;
+  --warn-rgb: 212, 215, 222;
+  --on-acc: #08111c;
+  --color-ok: #5cb88a;        /* 저채도 그린 */
+  --color-err: #e5736f;       /* 저채도 레드 */
+  --color-warn: #d4d7de;      /* 주의 - 밝은 판과 같은 뜻의 중립색(D723) */
+  --color-live: #45d68a;
+  /* 차트 — dataviz 검증기로 panel·bg 위에서 인접 쌍 CVD ΔE ≥ 8.5 · 정상 시각 ≥ 15.8 · 면 대비 ≥ 3:1 을 확인한 넷 */
+  --color-chart-1: #3987e5;
+  --color-chart-2: #cf4fb2;   /* 오류 빨강과 ΔE 14.2 로 떨어뜨렸다 */
+  --color-chart-3: #9085e9;
+  --color-chart-4: #1f9fb0;
+  --color-chart-other: #6b7684;
+  /* 캔버스 엣지 · 에이전트 범주색 — 어두운 판의 값(밝은 판 값과 짝, 위의 `@theme static`). 엣지는 bg · panel · panel2 위에서 3:1 이상이고 1~4 는 chart-1~4 와 같다 */
+  --color-edge: #62677a;
+  --color-agent-1: #3987e5;
+  --color-agent-2: #cf4fb2;
+  --color-agent-3: #9085e9;
+  --color-agent-4: #1f9fb0;
+  --color-agent-5: #6061a6;
+  --color-agent-6: #a757e2;
+  --color-agent-7: #117ba2;
+  --color-agent-8: #c3496d;
+  --color-glass: #17171a;
+  /* 레일의 옅은 덧칠(D576) - 밝은 판은 아래 `:root` 에 있다. 어두운 판은 흰빛의 몇 % 로 면을 한 단 들어 올린다 */
+  --rail-menu-hover: rgb(255 255 255 / 0.07);
+  --rail-menu-sel: rgb(255 255 255 / 0.1);
+  --rail-sep: rgb(255 255 255 / 0.09);
+  --rail-hover: rgb(255 255 255 / 0.055);
+  --rail-tray: rgb(255 255 255 / 0.04);
+  --shadow-rail-menu: 0 0 0 0.5px rgb(255 255 255 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.55), 0 14px 36px -8px rgb(0 0 0 / 0.75);
+  /* 계정 메뉴 밖의 아바타에 쓰는 테(D710). */
+  --glass-hairline: rgb(255 255 255 / 0.12);
+  --glass-highlight: rgb(255 255 255 / 0.14);
+  --input-bezel: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --seg-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.5);
+  --seg-hover: rgb(255 255 255 / 0.05);
+  /* 그림자 — 번지는 그림자 대신 얇은 선 한 겹 + 짧은 어둠. 컨트롤은 어두운 면 위라 그림자가 없다 */
+  --shadow-card: 0 0 0 0 transparent;
+  --shadow-popover: 0 0 0 1px var(--color-line2), 0 8px 20px -12px rgb(0 0 0 / 0.9);
+  --shadow-modal: 0 0 0 1px var(--color-line2), 0 20px 48px -20px rgb(0 0 0 / 0.95);
+  --shadow-control: none;
+}
+
+/* z 스케일 — 쌓임 순서의 이름. 숫자를 흩뿌리지 않는다 */
+@utility z-sticky { z-index: 10; }
+@utility z-dropdown { z-index: 20; }
+@utility z-overlay { z-index: 30; }
+@utility z-popover { z-index: 40; }
+@utility z-modal { z-index: 50; }
+@utility z-dialog { z-index: 60; }
+@utility z-toast { z-index: 70; }
+
+:root {
+  color-scheme: light;
+  /* 레일의 옅은 덧칠(D576) - 맥OS 처럼 검정의 몇 % 로 면을 한 단 눌러 포인터 · 고름 · 경계를 말한다. 메뉴 줄의 포인터 · 고른 면, 구분선,
+     레일 항목 · 계정 줄의 포인터 면, 계정 줄의 쟁반, 레일 팝오버의 그림자(머리카락 테두리 + 짧은 그림자 + 넓고 옅은 그림자) */
+  --rail-menu-hover: rgb(0 0 0 / 0.055);
+  --rail-menu-sel: rgb(0 0 0 / 0.085);
+  --rail-sep: rgb(0 0 0 / 0.1);
+  --rail-hover: rgb(0 0 0 / 0.045);
+  --rail-tray: rgb(0 0 0 / 0.035);
+  --shadow-rail-menu: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 2px 6px -1px rgb(0 0 0 / 0.08), 0 14px 36px -8px rgb(0 0 0 / 0.24);
+  /* 계정 메뉴 밖의 아바타에 쓰는 테(D710). */
+  --glass-hairline: rgb(0 0 0 / 0.08);
+  --glass-highlight: rgb(255 255 255 / 0.7);
+  /* 봇 얼굴의 눈(D769) - 화면에 켜진 불이라 두 판에서 같다 */
+  --bot-eye: #f8faff;
+  /* 채팅 결(D710) - 입력칸이 쉴 때의 옅은 깊이, 세그먼트의 고른 칸 그림자와 쉬는 칸의 포인터 면 */
+  --input-bezel: 0 1px 2px rgb(0 0 0 / 0.05);
+  --seg-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.1);
+  --seg-hover: rgb(255 255 255 / 0.55);
+  /* 머리카락 선의 굵기(D197) — 위 @theme 의 `--default-border-width` 가 가리킨다. 보통 화면은 1px, 2배(레티나) 이상은 0.5px: 기기
+     픽셀 한 개라 선이 번지지 않고 가늘다. 입력칸 · 버튼의 테두리(1px 고정)와 `border-2` 처럼 굵기를 적은 선은 이 값을 읽지 않는다 */
+  --hairline: 1px;
+  /* 채팅 엔진과 같은 판의 눈금(D698) - 아래 `chat-first layout` 부품이 읽는다. 사이드바 폭 · 안쪽 여백 · 줄 높이는 엔진의 값이고, 상세 칸의 폭은 Settings 본문(720px)이다 */
+  --split-nav-w: 16rem;
+  --inset-sidebar: 0.5rem;
+  --inset-row: 0.625rem;
+  --inset-floating: 0.75rem;
+  --row-nav-h: 2rem;
+  --row-item-h: 2.75rem;
+  --content-w: 45rem;
+  /* 가린 글의 흐림 반경(D703) - 채팅 엔진의 `blur-xs` 와 같은 값. 색이 아니라 판마다 같다 */
+  --private-blur: 4px;
+}
+@media (min-resolution: 2dppx) {
+  :root { --hairline: 0.5px; }
+}
+html, body, #root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-size: 15px;
+}
+/* 모노 자리에서 `->`·`!=` 가 합자로 바뀌면 코드·id 를 옮겨 적을 때 헷갈린다 */
+code, pre, kbd, samp, .font-mono { font-variant-ligatures: none; }
+/* 플랫폼은 Nabla 하나다(D136) — `data-platform="nabla"` 는 index.html 에 고정으로 박힌다. 옛 `:root[data-platform="delp"]`
+   앰버 덮어쓰기(D124 에서 걷음)를 다시 만들지 않는다. */
+
+::selection { background: rgba(var(--blue-rgb), 0.32); }
+
+/* 탭 머리 제목(D733, Paseo ScreenTitle 기준) — 14px(`--text-sm`), 좁은 화면 400 · 데스크톱(600px 이상) 300 굵기의 가벼운 제목이다 */
+.pane-title { font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 400; color: var(--color-ink);
+  letter-spacing: -0.005em; display: inline-flex; align-items: center; }
+@media (min-width: 600px) { .pane-title { font-weight: 300; } }
+/* 키보드 포커스 — 전역 링(D118). 마우스 클릭에는 안 뜨고(:focus-visible) 입력칸은 자기 바깥 링을 쓴다. 바깥 +2px 링이라 칠한 컨트롤(주 동작 단추 · 켜진 스위치)에서도 면 밖으로 또렷하게 선다 */
+:where(a, button, summary, [tabindex], [role="button"], [role="switch"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="slider"]):focus-visible {
+  outline: 2px solid var(--color-blue);
+  outline-offset: 2px;
+}
+/* 스크롤 · 테두리 안쪽에 놓이는 메뉴 줄은 바깥 선이 잘리지 않게 안쪽(-2px)으로 그린다(RailItem 등 잘리는 스크롤 영역도 각자 -2px 다) */
+.menu-item:focus-visible { outline-offset: -2px; }
+/* 프로그램이 초점을 옮기는 제목(`tabIndex={-1}` - Settings 칸의 머리 따위)은 사람이 Tab 으로 닿는 자리가 아니라 링을 그리지 않는다. Ctrl+, 로 연 뒤에도 제목 둘레에 선이 없다 */
+.pane-title[tabindex="-1"]:focus-visible { outline: none; }
+/* 창 상자도 초점을 받아 둘 뿐 누르는 자리가 아니다 */
+[role="dialog"][tabindex="-1"]:focus-visible { outline: none; }
+/* 프로젝트 머리의 이름 단추(D747) - 쉴 때는 제목 글자 그대로이고 포인터 · 키보드 포커스에 단추의 덧칠(`--btn-hover`)이 둥글게 선다. 누르면 그 자리의 이름 칸(`.title-input`)이 된다 */
+.title-edit {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.125rem 0.375rem;
+  border-radius: var(--radius-md);
+  font: inherit;
+  color: inherit;
+  cursor: text;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.title-edit:hover, .title-edit:focus-visible { background-color: var(--btn-hover); }
+.title-input { width: min(22rem, 60vw); }
+
+/* 체크박스 · 라디오의 고른 표시는 켠 스위치와 같은 무채색(반전 면)이다 */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--color-inv); }
+
+/* 화면 밖 읽기 전용 텍스트 — 색·모양으로만 말하는 표시에 이름을 붙인다 */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ── 재사용 컴포넌트 클래스 ──
+   @layer components: 유틸리티(w-auto, pl-8 등)가 컴포넌트 클래스를 덮어쓸 수 있게 */
+@layer components {
+/* 카드는 머리카락 선(2배 화면에서 0.5px)이고 모서리는 10px(D197) */
+.card {
+  background: var(--color-panel);
+  border: var(--hairline) solid var(--color-line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+/* 사이드바 재질(D197) — 맥OS 사이드바의 vibrancy 를 흉내 낸 면이다: 위(`--color-sidebar-top`)에서 240px 아래까지 옅게 번져
+   `--color-sidebar` 로 가라앉는다. 두 판 모두 지금은 두 끝이 같은 색이라 기록 판과 이어지는 평평한 면이다. `backdrop-filter` 는 쓰지 않는다 — 사이드바 뒤에는 흐릴 것이 없고(앱 창 바탕은 단색이다), `backdrop-filter`
+   는 그 요소를 `position: fixed` 자손의 기준 상자로 바꿔 사이드바 안에서 여는 팝오버·모달의 위치가 어긋난다. 글자 대비는 두 끝의 면
+   모두에서 테스트가 잰다 */
+.sidebar-material {
+  background-color: var(--color-sidebar);
+  background-image: linear-gradient(180deg, var(--color-sidebar-top) 0, var(--color-sidebar) 240px);
+}
+.input, .inp {
+  width: 100%;
+  height: var(--control-md);
+  background: var(--color-field);
+  border: 1px solid var(--color-line2);
+  border-radius: var(--radius-lg);
+  padding: 0 0.625rem;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: var(--color-ink);
+  outline: none;
+  /* 쉴 때의 옅은 깊이(D710 - 채팅 엔진의 입력칸): 밝은 판은 아래로 떨어지는 옅은 그림자, 어두운 판은 윗변의 옅은 빛이다(`--input-bezel`, 판마다 `:root`) */
+  box-shadow: var(--input-bezel);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+/* 입력칸 높이는 28px(기본) · 넉넉한 창의 칸은 `.input-lg` 32px(§6.4). 글 칸(textarea)은 높이 규칙 밖이다.
+   글꼴은 본문의 UI 글꼴(sans)을 물려받는다. 코드를 담는 칸(경로 · JSON · 명령 · 인자 · id · 주소 · 열쇠)만 `font-mono` 를 직접 단다.
+   사람의 글(이름 · 설명 · System prompt · 스킬 글 · 모델 고르기 · 수 · 날짜)에는 달지 않는다(frontend/tests/form-typography.spec.js) */
+textarea.input, textarea.inp { height: auto; padding: 0.375rem 0.625rem; }
+.input-lg { height: var(--control-lg); }
+/* 포커스 - 채팅 엔진의 입력칸처럼(D710) 파란 테두리 안쪽에 3px 의 옅은 파란 띠(파랑 24%)가 서고 쉴 때의 깊이는 걷힌다(옛 D197 은 칸 밖으로 번지는 30% 고리였다).
+   입력칸은 전역 키보드 링(위 `:where(...):focus-visible`)의 대상이 아니라 이 띠가 포커스를 말한다 */
+.input:focus, .inp:focus {
+  border-color: var(--color-blue);
+  box-shadow: inset 0 0 0 3px rgba(var(--blue-rgb), 0.24);
+}
+.input:disabled, .inp:disabled { opacity: 0.64; box-shadow: none; cursor: default; }
+.input::placeholder, .inp::placeholder { color: var(--color-dim); }
+/* 셀렉트는 기본 `<select>` 그대로다(새 피커를 짓지 않는다). 바늘만 토큰 색의 두 그라디언트로 그려 판마다 따라간다 —
+   맞붙은 두 칸에 대각 띠(＼ · ／)를 하나씩 그어 열린 꺾쇠(V)를 짓는다. 옛 채운 삼각(▾)은 걷었다(2026-11-30 사용자 지시) */
+select.input, select.inp {
+  cursor: pointer;
+  appearance: none;
+  padding-right: 1.5rem;
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 1.1px), var(--color-dim) calc(50% - 0.5px), var(--color-dim) calc(50% + 0.5px), transparent calc(50% + 1.1px)),
+    linear-gradient(135deg, transparent calc(50% - 1.1px), var(--color-dim) calc(50% - 0.5px), var(--color-dim) calc(50% + 0.5px), transparent calc(50% + 1.1px));
+  background-position: calc(100% - 0.8125rem) 50%, calc(100% - 0.5rem) 50%;
+  background-size: 0.3125rem 0.3125rem, 0.3125rem 0.3125rem;
+  background-repeat: no-repeat;
+}
+select.input option, select.inp option { background: var(--color-panel); color: var(--color-ink); }
+/* 창이나 화면을 여는 고르기 - 셀렉트와 같은 칸에 그림이 든다 */
+.input-pick { display: flex; align-items: center; gap: 0.5rem; text-align: left; cursor: pointer; }
+.input-pick > :last-child { margin-left: auto; color: var(--color-dim); }
+.input-pick:hover { background-color: var(--btn-hover); }
+
+/* 방의 입력칸 · 세션의 답장 칸(D766 - MessageBox.jsx, 처음은 D747 의 컴포저) - 채팅 엔진의 입력칸처럼 한 칸 안에 글 칸과 아래 줄(상대 고르기 · 보내기)이 선다. 칸은 입력칸의 면 · 테두리 · 깊이를 쓰고,
+   안의 글 칸에 포커스가 오면 칸 전체가 입력칸의 포커스(파란 테두리 + 안쪽 띠)를 그린다. 상대 고르기는 쉴 때 테두리 없는 흐린 글자이고 포인터에 단추의 덧칠이 선다.
+   글 칸은 둥근 칸 모서리에 크기 손잡이를 그리지 않고 한 줄에서 글만큼 자란다(`field-sizing` - 못 하는 브라우저는 한 줄 높이에서 스크롤한다) */
+.composer {
+  background: var(--color-field);
+  border: 1px solid var(--color-line2);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--input-bezel);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.composer:focus-within { border-color: var(--color-blue); box-shadow: inset 0 0 0 3px rgba(var(--blue-rgb), 0.24); }
+.composer-input {
+  display: block;
+  width: 100%;
+  min-height: 2.5rem;
+  max-height: 14rem;
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
+  padding: 0.625rem 0.875rem;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: var(--color-ink);
+}
+.composer-input::placeholder { color: var(--color-dim); }
+.composer-line { display: flex; align-items: flex-end; min-width: 0; }
+.composer-line > button { flex: none; margin: 0 0.375rem 0.375rem 0; }
+.composer-bar { display: flex; align-items: flex-end; gap: 0.5rem; padding: 0 0.375rem 0.375rem; }
+.composer-bar > button { flex: none; }
+/* 상대 · 자리 · 볼 사람의 고르기 - 자리가 모자라면 아랫줄로 내려간다. 단추의 글자는 흐리고 포인터에 단추의 덧칠이 선다 */
+.composer-picks { display: flex; flex-wrap: wrap; align-items: center; flex: 1 1 auto; min-width: 0; }
+.composer-picks .btn-secondary { font-weight: 400; color: var(--color-mut); }
+.composer-picks .btn-secondary:hover, .composer-picks [aria-expanded="true"] { color: var(--color-ink); }
+.composer-pick { min-width: 0; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-note { padding: 0 0.875rem 0.625rem; }
+
+/* 단추의 덧칠(D742) - 단추는 쉴 때 면도 테두리도 그림자도 없이 아이콘과 글자만 표면 위에 선다. 포인터 · 키보드 포커스 · 열린 메뉴에서만 그 뒤로 옅은 둥근 면이
+   부드럽게(`--dur-fast`) 나타나 누를 수 있음을 알린다. 면은 색 토큰이 아니라 아래 면에 얹는 덧칠이다 - 밝은 판은 검정의 몇 %(연회색), 어두운 판은 흰빛의 몇 %(반투명 면)라
+   흰 본문 · 회색 사이드바 · 카드 어디에 서도 같은 한 단만큼 떠오른다. `hover` 는 포인터 · 포커스 · 열림, `on` 은 고른 상태(`aria-pressed`), `press` 는 누름이다.
+   덧칠 위 글자의 대비는 `tests/governance/test_contrast_tokens.py` 가 판마다 이 값을 읽어 잰다.
+   사람의 결정을 기다리는 카드(`.card-raised`)의 그림자도 여기 둔다. @theme 토큰이 아니다 - Tailwind 의 shadow 유틸은 밝은 판 값을 박아 넣어 어두운 판의 덮어쓰기를 못 읽는다 */
+:root {
+  --btn-hover: rgb(0 0 0 / 0.05);
+  --btn-on: rgb(0 0 0 / 0.075);
+  --btn-press: rgb(0 0 0 / 0.1);
+  --shadow-raised: 0 0 0 0.5px rgb(0 0 0 / 0.02), 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.14);
+}
+:root[data-theme="dark"] {
+  --btn-hover: rgb(255 255 255 / 0.07);
+  --btn-on: rgb(255 255 255 / 0.1);
+  --btn-press: rgb(255 255 255 / 0.13);
+  --shadow-raised: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 12px 32px -16px rgb(0 0 0 / 0.9);
+}
+/* 버튼(D742 - D733 의 채움 면을 걷었다) — 모양은 넷이고 모두 쉴 때 투명하다. 무게는 면이 아니라 글이 가른다: 주 동작은 제목색(head) 600 굵기,
+   보조 · 고스트는 본문색(ink) 500 에 흐린 아이콘(dim - 포인터가 오면 글자색), 위험은 빨간 글자(err)다. 모서리는 크기와 상관없이 8px(`--radius-lg`)이라 입력칸 · 메뉴 ·
+   카드와 한 눈금이고, 알약(9999px)은 쓰지 않는다. 크기는 Paseo 의 포인터 눈금을 따른다 - 기본 32px(좌우 12px · 14px · 아이콘 14px), sm 28px(좌우 8px · 12px · 아이콘 12px).
+   높이 · 좌우 여백 · 모서리는 크기 클래스가 `--btn-h` · `--btn-px` · `--btn-r` 로 정하고(문맥이 크기를 바꿔야 하면 `.empty-action` 처럼 이 변수만 바꾼다),
+   호출부는 `px-2` · `!py-0.5` · `text-[11px]` 로 덮어쓰지 않는다. 투명한 1px 테두리는 고대비 모드(forced-colors)에서 단추의 둘레로 드러난다 */
+.btn-primary, .btn-secondary, .btn-ghost, .btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: var(--btn-h, var(--control-lg));
+  border-radius: var(--btn-r, var(--radius-lg));
+  padding: 0.125rem var(--btn-px, 0.75rem);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: 500;
+  color: var(--color-ink);
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), opacity var(--dur-fast);
+  cursor: pointer;
+  white-space: nowrap;
+}
+/* 누름(Paseo button.tsx) — 크기 축소 없이 한 단 짙은 덧칠과 불투명도 0.85 로 응답한다 */
+.btn-primary:active:not(:disabled):not([aria-haspopup]), .btn-secondary:active:not(:disabled):not([aria-haspopup]),
+.btn-ghost:active:not(:disabled):not([aria-haspopup]), .btn-danger:active:not(:disabled):not([aria-haspopup]) { opacity: 0.85; }
+/* 꺼짐 - 64% 불투명도이고 덧칠이 서지 않는다(D653 - 0.45 는 글이 흐려 무엇이 꺼졌는지 읽기 어려웠다) */
+.btn-primary:disabled, .btn-secondary:disabled, .btn-ghost:disabled, .btn-danger:disabled { opacity: 0.64; cursor: default; box-shadow: none; }
+/* 아이콘은 크기마다 한 값이다(Paseo controlIconSize) — 기본 · lg 14px, sm 12px 이고 글과 세로 가운데에 선다 */
+:is(.btn-primary, .btn-secondary, .btn-ghost, .btn-danger) > svg { flex: none; width: 0.875rem; height: 0.875rem; transition: color var(--dur-fast) var(--ease-out); }
+/* 키보드 포커스 · 열린 메뉴 - 포인터와 같은 덧칠이 서고, 포커스에는 그 둘레에 전역 파란 링(D118)이 선다. 위험 단추의 덧칠은 아래의 붉은 물이다 */
+:is(.btn-primary, .btn-secondary, .btn-ghost):focus-visible, :is(.btn-primary, .btn-secondary, .btn-ghost)[aria-expanded="true"] { background: var(--btn-hover); }
+/* 주 동작 — 면 없이 제목색 600 굵기의 글자와 같은 색 아이콘이다. 창 · 카드의 단추 줄에서 끝(오른쪽)에 서고 무게는 글이 말한다. 검정 · 파랑의 칠한 면은 돌아오지 않는다 */
+.btn-primary { color: var(--color-head); font-weight: 600; }
+.btn-primary:hover:not(:disabled) { background: var(--btn-hover); }
+.btn-primary:active:not(:disabled) { background: var(--btn-press); }
+/* 보조 동작 — 본문색 글자에 흐린 아이콘이다(D710). 포인터가 오면 덧칠이 서고 아이콘이 글자색이 된다. 아이콘에 색 유틸을 단 호출부는 그 색이 이긴다(유틸 층) */
+:is(.btn-secondary, .btn-ghost):not([aria-pressed="true"]) > svg { color: var(--color-dim); }
+:is(.btn-secondary, .btn-ghost):is(:hover, :focus-visible):not(:disabled) > svg, :is(.btn-secondary, .btn-ghost)[aria-expanded="true"] > svg { color: currentColor; }
+.btn-secondary:hover:not(:disabled) { background: var(--btn-hover); }
+.btn-secondary:active:not(:disabled) { background: var(--btn-press); }
+/* 고스트 — 보조 동작과 같은 모양이다(두 이름은 남지만 둘 다 면이 없다). 툴바 · 머리 줄 · 줄 안의 동작이 쓴다 */
+.btn-ghost:hover:not(:disabled) { background: var(--btn-hover); color: var(--color-ink); }
+.btn-ghost:active:not(:disabled) { background: var(--btn-press); color: var(--color-ink); }
+/* 고른 상태(`aria-pressed`)는 한 단 짙은 덧칠(`on`)과 제목색 글자로 머문다 - 포인터가 와도 그대로다 */
+:is(.btn-secondary, .btn-ghost)[aria-pressed="true"], :is(.btn-secondary, .btn-ghost)[aria-pressed="true"]:hover:not(:disabled) { background: var(--btn-on); border-color: transparent; color: var(--color-head); }
+/* 고른 보기(`aria-current="true"` - Connect Apps 의 All · Connected 처럼 보기를 바꾸는 탭이라 켜고 끄는 `aria-pressed` 가 아니다)는 같은 `on` 덧칠 · 제목색에
+   600 굵기를 더한다. 덧칠은 면과의 대비가 약 1.2:1 이라 색이 아닌 단서가 하나 더 있어야 고른 탭이 읽힌다 */
+:is(.btn-secondary, .btn-ghost)[aria-current="true"], :is(.btn-secondary, .btn-ghost)[aria-current="true"]:hover:not(:disabled) { background: var(--btn-on); border-color: transparent; color: var(--color-head); font-weight: 600; }
+/* 위험 — 면 없이 빨간 글자(err)이고, 포인터 · 포커스 · 누름에는 그 빨강을 옅게 푼 물(7% · 8%)이 선다. 물은 반투명이라 아래 면을 따르고, 그 위 빨간 글자의 대비는
+   본문 · 카드 면에서 시험이 잰다. 지우기 · 멈추기 · 끊기가 이 모양이고, 채팅 · Inbox 의 결정 카드에서 거절(Deny · Reject)은 지우는 일이 아니라 보조 단추다 */
+.btn-danger { color: var(--color-err); }
+.btn-danger:hover:not(:disabled), .btn-danger:focus-visible { background: color-mix(in srgb, var(--color-err) 7%, transparent); border-color: transparent; }
+.btn-danger:active:not(:disabled) { background: color-mix(in srgb, var(--color-err) 8%, transparent); border-color: transparent; }
+/* 홀로 선 동작(`.btn-solo`, D742 2) - 단추 줄 밖에서 홀로 서는 다음 행동(로그인 관문 · 연결 창 · 업데이트 카드의 전폭 단추, 노드 편집기의 한 줄 동작)도
+   쉴 때 면 · 테두리가 없다(2026-12-13 확정 - 면을 되돌리지 않는다). 줄 끝이라는 자리 단서가 없으니 위계는 글이 더 크게 가른다: 주 동작은 위의 제목색 600 에
+   앞 아이콘을 들고(호출부가 단다), 보조 동작은 흐린 글자(mut) 400 굵기로 물러섰다가 포인터 · 포커스 · 누름 · 열림에 본문색이 된다. 덧칠은 위의 공용 규칙이 세운다 */
+.btn-secondary.btn-solo { color: var(--color-mut); font-weight: 400; }
+.btn-secondary.btn-solo:is(:hover, :focus-visible, :active, [aria-expanded="true"]):not(:disabled) { color: var(--color-ink); }
+.btn-sm { --btn-h: var(--control-md); --btn-px: 0.5rem; gap: 0.375rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); }
+.btn-sm > svg { width: 0.75rem; height: 0.75rem; }
+.btn-lg { --btn-h: var(--control-lg); --btn-px: 0.75rem; }
+.btn-lg > svg, .empty-action :is(.btn-primary, .btn-secondary, .btn-ghost, .btn-danger) > svg { width: 0.875rem; height: 0.875rem; }
+/* 창의 주 동작(btn-lg) 옆의 단추는 같은 높이다 - 무게는 글이 가른다. 호출부는 보조 단추의 크기를 따로 고르지 않는다 */
+:is(.btn-secondary, .btn-ghost, .btn-danger):has(~ .btn-lg), .btn-lg ~ :is(.btn-secondary, .btn-ghost, .btn-danger) { --btn-h: var(--control-lg); --btn-px: 0.75rem; }
+/* 바쁨 — 아이콘 자리에 그 크기의 아이콘과 같은 원 하나가 돈다(기본 · lg 14px, sm 12px - 글도 단추 폭도 그대로다). 도는 것은 단추 안의 이 원 하나뿐이다(§6.5) */
+:is(.btn-primary, .btn-secondary, .btn-ghost, .btn-danger)[aria-busy="true"] { cursor: progress; }
+:is(.btn-primary, .btn-secondary, .btn-ghost, .btn-danger)[aria-busy="true"]::before {
+  content: '';
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: btn-spin 0.7s linear infinite;
+}
+.btn-sm[aria-busy="true"]::before { width: 0.75rem; height: 0.75rem; }
+:is(.btn-primary, .btn-secondary, .btn-ghost, .btn-danger)[aria-busy="true"] > svg { display: none; }
+/* 빈 화면의 동작은 기본 32px 단추다(§6.1) — EmptyState 가 action 을 이 틀에 담는다. 크기 변수만 바꾸므로 호출부 클래스는 그대로다 */
+.empty-action { --btn-h: var(--control-lg); --btn-px: 0.75rem; }
+/* 아이콘 단추 묶음 — 되돌리기 · 다시 하기, 확대 · 축소처럼 한 뜻의 단추를 2px 사이로 나란히 둔다(§6.2). 묶음에는 면도 테두리도 없고 단추마다 제 덧칠이 선다 */
+.btn-group { display: inline-flex; align-items: center; gap: 0.125rem; }
+
+/* 글자 단추(D713) - 글 줄 안에서 다른 자리를 여는 · 다시 하는 · 거두는 작은 동작(Retry · Clear · Show all · 에이전트 이름 따위). 중간 굵기의
+   본문색이고(D733) 포인터와 키보드 포커스에 밑줄이 선다. 흐린 판(`.link-btn-quiet`)은 보조 동작(Details · 원문 보기 · 조건 더하기)이라 흐린 글자에 늘 밑줄이고 포인터에 ink 가 된다. 글 크기는 둘레 글을 따른다
+   (호출부의 `text-xs` 그대로). 옛 호출부는 `text-acc hover:underline` · `text-acc hover:text-acc2` · `text-acc2 hover:underline` · `underline underline-offset-2` 를 저마다 골랐다 */
+.link-btn { color: var(--color-ink); font-weight: 500; text-underline-offset: 2px; cursor: pointer; }
+.link-btn:hover:not(:disabled), .link-btn:focus-visible { text-decoration-line: underline; }
+.link-btn-quiet { color: var(--color-mut); text-decoration-line: underline; text-underline-offset: 2px; cursor: pointer; }
+.link-btn-quiet:hover:not(:disabled) { color: var(--color-ink); }
+.link-btn:disabled, .link-btn-quiet:disabled { opacity: 0.64; cursor: default; text-decoration-line: none; }
+
+/* 떠오른 카드(D579) — 사람의 결정을 기다리는 카드(채팅 · Inbox 의 승인 · 계획 · 연결 · 인계 카드)만 `.card` 에 더한다. 옅은 그림자로 대화 위에 뜬다.
+   모서리는 채팅 엔진의 승인 카드와 같은 10px 다(D710 - 12px 에서 옮겼다). 면에 붙은 다른 카드는 D562 대로 머리카락 선 하나다 */
+.card-raised { border-radius: var(--radius-xl); box-shadow: var(--shadow-raised); }
+
+/* 떠 있는 카드(메뉴 · 팝오버 · 툴팁 카드 - `.card` 에 `shadow-popover` 를 단 판)는 8px 모서리다. 면에 붙은 카드(10px)와 창(12px)보다 한 단 작다.
+   호출부가 `rounded-*` 를 주면 그것이 이긴다(유틸 층) */
+.card.shadow-popover { border-radius: var(--radius-lg); }
+
+/* 안내(D723) - 띠 · 상자 · 토스트 · 오류 줄이 뼈대 하나를 쓴다. 첫 줄은 작은 단추의 높이(24px)다. 그리는 것은 components/Notice.jsx 하나다 */
+.notice {
+  display: flex; align-items: flex-start; gap: 0.5rem; min-width: 0;
+  font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink);
+}
+.notice[data-surface="box"] { padding: 0.375rem 0.5rem 0.375rem 0.75rem; background: var(--color-panel); border: var(--hairline) solid var(--color-line2); border-radius: var(--radius-xl); }
+.notice[data-surface="strip"] { padding: 0.375rem 1rem; background: var(--color-panel2); }
+.notice[data-surface="float"] { padding: 0.5rem 0.5rem 0.5rem 0.75rem; background: var(--color-panel); border-radius: var(--radius-xl); box-shadow: var(--shadow-popover); }
+.notice-icon { display: inline-flex; flex: none; align-items: center; height: var(--control-sm); color: var(--color-dim); }
+/* 남는 폭을 차지하는 것은 안내의 줄 안에서만이다 - 혼자 서는 오류 줄(ErrorNote)은 세로로 쌓인 칸에서도 제 높이다 */
+.notice-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.5rem; min-width: 0; padding-block: 0.125rem; overflow-wrap: anywhere; }
+.notice > .notice-text { flex: 1; }
+/* 떠 있는 알림은 글 길이만큼만 넓어 줄을 바꾸지 않는다 */
+.notice:not([data-surface="float"]) { flex-wrap: wrap; }
+.notice:not([data-surface="float"]) > .notice-text { flex-basis: min(12rem, 100% - 3.5rem); }
+/* 글 길이만큼만 넓은 자리에서 짧은 글이 단추를 아랫줄로 밀지 않는다 */
+.notice[data-surface="plain"] > .notice-text { max-width: max-content; }
+.notice-title { font-weight: 500; }
+.notice-detail { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+/* 닫힌 Details 는 한 줄 옆에 서고, 펼친 글은 그 아래 한 줄을 다 쓴다(D736) */
+@supports selector(::details-content) {
+  .notice-text > .notice-detail { display: contents; }
+  .notice-text > .notice-detail::details-content { flex-basis: 100%; min-width: 0; }
+}
+.notice-actions { display: flex; flex: none; align-items: center; gap: 0.25rem; margin-left: auto; }
+.notice[data-tone="ok"] > .notice-icon { color: var(--color-ok); }
+.notice[data-tone="warn"] > .notice-icon { color: var(--color-warn); }
+.notice[data-tone="err"] > .notice-icon, .notice[data-tone="err"] .notice-title { color: var(--color-err); }
+
+/* 앱 아이콘(D769) - 브랜드 색의 둥근 사각에 마크를 얹는다. 테두리도 그림자도 없다. 그리는 것은 features/marketplace/AppLogo.jsx 이고 두 색(`--app-ground` · `--app-ink`)은 매니페스트에서 온다.
+   바탕이 거의 검은 아이콘(`data-flip`)은 어두운 판에서 두 색을 맞바꾼다. 제 색을 가진 그림은 밝은 판에서 옅은 회색에, 어두운 판에서 흰 바탕에 선다 */
+.app-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden; }
+.app-icon[data-ground="plain"] { background-color: color-mix(in srgb, var(--color-head) 6%, transparent); color: var(--color-mut); }
+:root[data-theme="dark"] .app-icon[data-logo="mark"][data-ground="plain"] { background-color: white; }
+:root[data-theme="dark"] .app-icon[data-logo="letters"] { background-color: color-mix(in srgb, var(--color-head) 12%, transparent); }
+.app-icon[data-ground="brand"] { background-color: var(--app-ground); color: var(--app-ink, white); }
+:root[data-theme="dark"] .app-icon[data-flip] { background-color: var(--app-ink, white); color: var(--app-ground); }
+
+/* 앱 아이콘 한 칸(D723) - 아이콘과 그 아래의 이름, 고칠 것이 있으면 그 낱말. 그리는 것은 components/ui/AppIconTile.jsx 다 */
+.app-tile { display: inline-flex; flex-direction: column; align-items: center; gap: 0.375rem; border-radius: 0.5rem; }
+.app-tile-face {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 2.5rem; height: 2.5rem;
+  color: var(--color-head); transition: transform var(--dur-fast) var(--ease-out);
+}
+.app-tile[data-size="lg"] > .app-tile-face { width: 3.75rem; height: 3.75rem; }
+button.app-tile { cursor: pointer; }
+button.app-tile:hover > .app-tile-face { transform: translateY(-1px); }
+button.app-tile:active > .app-tile-face { transform: scale(0.96); }
+.app-tile > .app-tile-word { justify-content: center; margin-top: -0.25rem; text-align: center; white-space: normal; line-height: 1rem; }
+.app-tile-name { max-width: 5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-ink); }
+
+/* 창(Modal) — 12px 모서리와 어두운 배경막(60% scrim, 흐림 없음). 바닥 띠 없이 평평한 단추 줄이다 */
+.modal-box { border-radius: var(--radius-2xl); }
+.modal-backdrop { background-color: color-mix(in srgb, var(--color-scrim) 60%, transparent); }
+
+/* 아이콘 버튼 — 정사각 칸은 둘뿐이다: 24px(아이콘 14, 기본) · 28px(아이콘 16, `data-size="md"`)(§6.2). 이름은 IconButton 의 label 이
+   aria-label 로 붙인다. 쉴 때는 흐린 아이콘(dim)만 서고, 포인터 · 포커스 · 열림에는 글 단추와 같은 덧칠(`--btn-hover`)이 부드럽게 서며 아이콘이 ink 가 된다(D742).
+   누름은 한 단 짙은 덧칠, 고른 상태(`aria-pressed`)는 `on` 덧칠에 제목색이다. 위험(`.danger`)은 포인터에서 빨강의 옅은 물과 빨간 아이콘이다 */
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--control-sm); height: var(--control-sm); padding: 0; border-radius: var(--radius-lg);
+  color: var(--color-dim);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.icon-btn[data-size="md"] { width: var(--control-md); height: var(--control-md); }
+.icon-btn[data-size="face"] { width: 2.5rem; height: 2.5rem; }
+.icon-btn:hover:not(:disabled), .icon-btn:focus-visible, .icon-btn[aria-expanded="true"] { color: var(--color-ink); background: var(--btn-hover); }
+.icon-btn:active:not(:disabled) { color: var(--color-ink); background: var(--btn-press); }
+.icon-btn[aria-pressed="true"] { color: var(--color-head); background: var(--btn-on); }
+.icon-btn:disabled, .icon-btn[aria-disabled="true"] { opacity: 0.64; cursor: default; }
+.icon-btn.danger:hover:not(:disabled), .icon-btn.danger:focus-visible { color: var(--color-err); background: color-mix(in srgb, var(--color-err) 7%, transparent); }
+
+/* 표지 글 - 판도 테두리도 점도 없는 흐린 낱말이다(D769 - 옛 칩을 걷었고 D786 - 앞의 점을 걷었다). 볼 일은 본문색의 중간 굵기, 오류만 빨간 글이다.
+   나란히 선 표지는 한 문장으로 읽히지 않게 8px 더 벌린다. 누를 수 있는 것은 아래 `.chip-button` 이다 */
+.chip {
+  display: inline-flex; align-items: center; gap: 0.375rem;
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); white-space: nowrap;
+}
+.chip:has(+ .chip) { margin-right: 0.5rem; }
+.chip-warn { color: var(--color-ink); font-weight: 500; }
+.chip-info { color: var(--color-ink); }
+.chip-err { color: var(--color-err); }
+/* 누를 수 있는 칩(§6.4) — `.chip` 은 표지 전용이다. 높이 24 · 6px 모서리(D710)이고 단추처럼 쉴 때 면도 테두리도 없는 보조 글자(mut)다(D742).
+   포인터 · 포커스에는 단추의 덧칠이 서고 글이 ink 가 되며, 고른 상태(`aria-pressed`)는 `on` 덧칠에 제목색이다. 칩의 글은 색이 있을 수 있다(Review 의 경고색) */
+.chip-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--control-sm);
+  font-size: var(--text-2xs);
+  line-height: var(--text-2xs--line-height);
+  padding: 0 0.5rem;
+  border-radius: var(--radius-md);
+  background: transparent;
+  border: var(--hairline) solid transparent;
+  color: var(--color-mut);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.chip-button:hover:not(:disabled), .chip-button:focus-visible { background: var(--btn-hover); color: var(--color-ink); }
+.chip-button:active:not(:disabled) { background: var(--btn-press); }
+.chip-button[aria-pressed="true"] { background: var(--btn-on); color: var(--color-head); }
+.chip-button:disabled { opacity: 0.64; cursor: default; }
+
+/* 플랫폼의 얼굴(D124 · D197 · D769) — 설계 어시스턴트 Del 의 ∇ 마크. 다른 로고처럼 판도 틀도 없이 얼굴 칸의 가운데에 선다 */
+.brand-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--color-head); user-select: none; }
+
+/* 팀 아이콘(D739) — 멤버 얼굴을 모아 앉힌 무리(components/cards/TeamIcon.jsx, 자리표는 lib/teamIcon.js). 자리에는 판이 없어 얼굴과 로고가 바탕에 바로 선다(D769). 자리끼리
+   닿지 않아 가리는 데도 도려낸 데도 없다(D855). 멤버가 없으면 빈 자리(`data-empty`)에 묵은 색 표지가 선다 */
+.team-icon { position: relative; display: inline-block; flex: none; }
+.team-seat { position: absolute; display: inline-flex; align-items: center; justify-content: center; color: var(--color-head); }
+.team-seat[data-empty] { color: var(--color-mut); }
+
+/* 특화 에이전트의 봇 얼굴(D769) - 머리는 그림 하나(assets/agent-heads)이고 눈은 그 위에 얹는 벡터다. 판도 테도 없이 바탕에 바로 선다. 눈의 빛은 화면에 켜진 불이라 두 판에서 같은
+   흰빛이고, 큰 얼굴에서만 옅게 번진다. 어두운 판의 짙은 몸(gray)은 바탕에 묻히지 않게 그림의 윤곽을 따라 옅은 빛을 두른다 */
+.bot-face { position: relative; display: inline-block; flex: none; }
+.bot-face > img, .bot-face > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.bot-face > svg { fill: var(--bot-eye); stroke: var(--bot-eye); stroke-linecap: round; stroke-linejoin: round; }
+.bot-face[data-glow] > svg > g { filter: drop-shadow(0 0 2.4px color-mix(in srgb, var(--bot-eye) 55%, transparent)); }
+:root[data-theme="dark"] .bot-face[data-face$=" gray"] > img { filter: drop-shadow(0 0 0.75px color-mix(in srgb, var(--color-head) 60%, transparent)); }
+/* 얼굴의 오른쪽 아래에 걸치는 하네스 로고(D769)와 내 모델의 원반에 걸치는 그 모델의 로고(D810) - 배경도 그림에 파낸 자리도 없이 투명한 로고만 선다. 칸 밖으로 4px 나가 머리의
+   둥근 모서리에 2px 남짓만 걸친다(로고가 그림의 크기를 따라 커져 어느 크기에서나 같다). 얼굴이 작은 줄에서는 이름 뒤에 선다(`.harness-mark`) */
+.agent-with-harness { position: relative; display: inline-block; flex: none; }
+.model-logo, .agent-harness { position: absolute; right: -4px; bottom: -4px; display: inline-flex; color: var(--color-head); }
+.harness-mark { display: inline-flex; flex: none; color: var(--color-head); }
+/* 얼굴을 고르는 단추 - 쉴 때는 얼굴만이고 포인터 · 포커스 · 열림에 옅은 덧칠이 얼굴 둘레 4px 까지 선다 */
+.face-button { display: inline-flex; flex: none; border-radius: var(--radius-lg); transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+.face-button:hover, .face-button:focus-visible, .face-button[aria-expanded="true"] { background-color: var(--btn-hover); box-shadow: 0 0 0 4px var(--btn-hover); }
+
+/* 개인 에이전트의 얼굴(D746 - D524 의 얼굴 판을 걷었다) — 소유자 그림 · 서비스 마크 · 하네스 마크 · 머리글자가 판 · 테 없이 바탕에 바로 선다. 소유자 그림은
+   흰 바탕을 투명하게 만든 PNG 라 두 판 모두 그림만 보이고, 마크와 머리글자는 그 판의 잉크(`--color-head`)와 그 판의 짝 파일(`.logo-light` · `.logo-dark`)을 쓴다 */
+.personal-face { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--color-head); }
+/* 어두운 판의 캐릭터 사진(`fill` - AgentLogo 가 `data-logo-photo` 를 단다)은 그림의 윤곽을 따라 옅은 빛을 두른다. 짙은 부분(dot 의 검은 베레모)이 어두운 바탕에
+   묻히지 않게 하려는 것이고, 판이나 네모 테가 아니라 실루엣을 따른다. 밝은 판에는 두르지 않는다 */
+:root[data-theme="dark"] img[data-logo-photo] { filter: drop-shadow(0 0 1px color-mix(in srgb, var(--color-head) 55%, transparent)); }
+/* 한 판에서 사라지는 그림(매니페스트 `flip` - AgentLogo 가 `data-logo-flip` 을 단다)은 배경을 깔지 않고 그 판에서만 명암을 뒤집는다. 색상은 그대로다. 검은 봇(Grok Bot)은
+   어두운 판에서 흰 몸통이 되고(D746 7), 흰 바람개비(Droid)는 밝은 판에서 검은 바람개비가 된다. 파일 안에 흰 판이 든 마크(goose)는 뒤집힌 검은 판이 바탕에 비쳐 마크만 남는다 */
+:root[data-theme="dark"] img[data-logo-flip="dark"], :root:not([data-theme="dark"]) img[data-logo-flip="light"] { filter: invert(1) hue-rotate(180deg); }
+:root[data-theme="dark"] img[data-logo-flip="dark"]:not([data-logo-photo]) { mix-blend-mode: screen; }
+
+/* 로딩 글의 빛 흐름(ui-overhaul §6.5) — `ActivityIndicator` 의 라벨이 쓴다. 글은 곧바로 멈춘 채 보이고(HIG: 되도록 빨리 무엇이든) 움직임은
+   1초 뒤부터다(NN/g: 1초 아래의 일에 반복 움직임을 쓰지 않는다). 1초 지연 동안은 글자 칠(`-webkit-text-fill-color`)이 그대로라 글자가 평범하게
+   보이고, 지연이 지나면 칠만 투명해져 `--shimmer`(글자색 기준)가 글자 모양으로 비친다. 움직임 줄이기면 멈춘 평범한 글이다(아래 미디어 규칙) */
+.shimmer-text {
+  background-image: var(--shimmer);
+  background-size: 200% 100%;
+  background-repeat: repeat-x;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: shimmer-fill 0.01s linear 1s both, shimmer-move 1.6s steps(24) 1s infinite;
+}
+/* 뼈대(§6.5) — 내용 자리와 같은 크기의 panel2 막대 · 원(반경은 호출부가 정한다). 첫 그림에 바로 서고 같은 빛이 1초 뒤부터 지나간다.
+   빛은 제목색의 6% 라 밝은 판에서는 옅게 어두워지고 어두운 판에서는 옅게 밝아진다. 기본 모서리는 3px 다(D710 - 12px 글줄 막대가 6px 모서리면 알약이었다) */
+.skeleton {
+  border-radius: var(--radius-xs);
+  background-color: var(--color-panel2);
+  background-image: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-head) 6%, transparent) 50%, transparent 100%);
+  background-size: 200% 100%;
+  background-repeat: repeat-x;
+  animation: shimmer-move 1.6s steps(24) 1s infinite;
+}
+/* 막대(§6.5) — 끝이 있는 긴 일(설치 · 클론). 끝을 알면 비율(`<i>` 의 width), 모르면(`data-indeterminate`) 짧은 조각이 오간다. 2px 본문색 막대다 —
+   진행의 채움도 파랗지 않다(D733). 2px 막대는 끝이 모나다(D710 - 1px 이상의 둥근 끝은 2px 에서 알약이다) */
+.progress { position: relative; height: 2px; overflow: hidden; border-radius: 0; background: var(--color-line); }
+.progress > i { display: block; height: 100%; border-radius: inherit; background: var(--color-ink); transition: width var(--dur) var(--ease-out); }
+.progress[data-indeterminate] > i { width: 30%; transition: none; animation: progress-slide 1.2s linear infinite; }
+/* 스위치(§6.4 · D748) — 설정의 참 · 거짓 칸. 알약 트랙 30×18 에 2px 띄운 14px 원 손잡이이고, 켜지면 손잡이가 12px(= 30 - 14 - 2 × 2) 옮긴다. 채팅 엔진의 기본
+   Switch 와 같은 크기 · 같은 꼴이라 Settings 에서 Nabla 의 줄과 엔진 틀의 줄이 한 눈금이다(엔진 쪽은 `nablaLook.css` 의 Switches 절). `Switch.jsx` 가 role="switch" ·
+   aria-checked 를 단다. 켜짐은 반전 면 트랙(D733 · D742 6)에 그 위 글자색 손잡이, 꺼짐은 line2 트랙에 밝은 손잡이(밝은 판 panel, 어두운 판 head)다. 손잡이는 옅은
+   그림자(`--shadow-knob`)로 트랙 위에 뜬다. 포인터가 오면 트랙이 한 단 짙어지고(꺼짐 line3 · 켜짐 inv2), 누르는 동안 손잡이가 옮겨 갈 쪽으로 2px 늘어난다(엔진 키트의
+   누름과 같은 몸짓). 꺼진 칸(`disabled` · `aria-disabled`)과 저장 중(`aria-busy`)은 64% 이고 포인터 · 누름에 반응하지 않는다. 키보드 포커스는 파란 링이 알약을 따라
+   트랙 바깥에 선다(전역 링의 2px, Settings 안에서는 그 화면의 모든 단추처럼 1px - settings.css). 알약은 이 부품 하나다(D748 - D713 6 의 둥근 네모를 되돌린다) - 단추 · 칩 · 스크롤바 손잡이는 그대로 크기의 모서리다.
+   손잡이 그림자는 @theme 토큰이 아니다 - Tailwind 의 shadow 유틸은 밝은 판 값을 박아 넣어 어두운 판의 덮어쓰기를 못 읽는다(엔진의 같은 이름 변수와 값이 같다 -
+   `tests/governance/test_chat_look_parity.py`) */
+:root {
+  --shadow-knob: 0 1px 2px rgb(0 0 0 / 0.2), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+}
+:root[data-theme="dark"] {
+  --shadow-knob: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+.switch {
+  --knob: var(--color-panel);
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--color-line2);
+  /* 꺼짐의 트랙은 line2 면이 바탕 위에서 1.5:1 도 안 돼 모양이 안 읽힌다 — 뜻을 실은 그래픽은 3:1(P5)이라 edge 색의 안쪽 선을 얹는다 */
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  cursor: pointer;
+  transition: background-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
+}
+:root[data-theme="dark"] .switch { --knob: var(--color-head); }
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--knob);
+  box-shadow: var(--shadow-knob);
+  transition: transform var(--dur) var(--ease-out), width var(--dur) var(--ease-out), background-color var(--dur) var(--ease-out);
+}
+.switch:not([aria-checked="true"]):hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background-color: var(--color-line3); }
+.switch[aria-checked="true"] { background: var(--color-inv); box-shadow: none; }
+.switch[aria-checked="true"]:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"]) { background-color: var(--color-inv2); }
+.switch[aria-checked="true"]::after { background: var(--color-on-inv); transform: translateX(12px); }
+/* 누름 - 단추를 누른 동안, 또는 스위치를 품은 label 줄(`SwitchRow` · `Switch` 의 label)을 누른 동안 손잡이가 옮겨 갈 쪽으로 늘어난다. 켜진 손잡이는 오른끝을 지키며 왼쪽으로 는다 */
+:is(.switch:active, label:active > .switch):not(:disabled, [aria-disabled="true"], [aria-busy="true"])::after { width: 16px; }
+:is(.switch:active, label:active > .switch)[aria-checked="true"]:not(:disabled, [aria-disabled="true"], [aria-busy="true"])::after { transform: translateX(10px); }
+.switch:disabled, .switch[aria-disabled="true"] { opacity: 0.64; cursor: default; }
+.switch[aria-busy="true"] { opacity: 0.64; cursor: progress; }   /* 저장 중 - 끄지 않아 초점은 남고(키보드), 모양은 꺼진 것과 같다 */
+/* 나타나는 알림(토스트 · 안내)의 짧은 등장 — 180ms 의 옅은 올라옴. 움직임 줄이기는 전역 규칙이 멈춘다 */
+.enter-fade { animation: enter-fade var(--dur) var(--ease-out) both; }
+
+/* ── 공용 부품 둘째 판(D662 3) — 화면마다 손으로 짓던 탭 머리 · 메뉴 · 설정 줄 · 묶음 이름을 한 벌씩 둔다(ui-overhaul P8). 엔진의 꼴을 Nabla 의 토큰으로 옮겼다(D648 8) ── */
+/* 탭 머리 — 채팅 엔진의 머리 줄과 같은 52px 이고 탭마다 좌우 20px 이다. 머리와 몸통은 한 바탕이라 사이에 선을 긋지 않는다(D769 - Chat 의 머리도 같다).
+   아래 `.canvas-body` 도 같은 20px 이라 머리의 제목과 몸통의 글이 한 선에 선다. 제목은 `.pane-title` 이다.
+   36px 까지의 컨트롤은 52px 안에 서고, 좁은 창에서 줄이 넘치면(호출부의 `flex-wrap`) 자란다 */
+.pane-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-shrink: 0;
+  min-height: 3.25rem;
+  padding: 0.5rem 1.25rem;
+  background-color: var(--color-bg);
+}
+/* 메뉴 — 떠 있는 판 하나(panel · 머리카락 선 · 8px 모서리 · 팝오버 그림자)와 28px 줄이다. 줄은 4px 모서리이고 포인터 · 키보드 포커스 · 목록의 커서(`data-active`)에
+   hover 면이 선다(D710 - 채팅 엔진의 메뉴 줄처럼. 옛 면은 panel2 였다). 꺼진 줄(`disabled` · `aria-disabled`)은 64% 이고 포인터에 면이 서지 않는다(화살표가 멈추는 키보드 포커스에는 선다). 위험한 줄(`.danger`)은 빨간 글자와
+   위험색 10% 를 판에 섞은 불투명 면이다(보조 단추의 위험 꼴과 같은 식 - 대비는 `tests/governance/test_contrast_tokens.py`). 레일의 팝오버 · 계정 메뉴(`rail-glass rail-menu`)는
+   이 부품이 아니다(`tests/surface/test_rail_parts_markup.py`) */
+.menu {
+  background: var(--color-panel);
+  border: var(--hairline) solid var(--color-line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+  padding: 0.25rem;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: var(--control-md);
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: var(--color-ink);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.menu-item > svg { flex: none; }
+.menu-item:not(:disabled):not([aria-disabled="true"]):hover, .menu-item:focus-visible, .menu-item[data-active] { background-color: var(--color-hover); }
+.menu-item:disabled, .menu-item[aria-disabled="true"] { opacity: 0.64; cursor: default; }
+/* 명령 팔레트의 커서(플랫폼 N7 수정 2) - 판(panel) 위의 panel2 면만으로는 대비가 1.1:1(라이트) · 1.05:1(다크)이라 다크 판에서 키보드 자리가 거의 안 보였다.
+   한 단 짙은 면(hover)에 안쪽 1px 링(dim 80% 를 판에 섞은 색 - 두 판 모두 줄의 면 · 판에 대해 3:1 이 넘는다)을 더한다. 왼쪽 막대는 그대로 없다(설계 5절 7).
+   마우스가 올라간 줄도 커서이므로 hover 규칙보다 뒤에 같은 무게로 둔다 */
+.menu-item.palette-row[data-active], .menu-item.palette-row[data-active]:hover {
+  background-color: var(--color-hover);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-dim) 80%, var(--color-panel));
+}
+.menu-item.danger { color: var(--color-err); }
+.menu-item.danger:not(:disabled):not([aria-disabled="true"]):hover, .menu-item.danger:focus-visible { background-color: color-mix(in srgb, var(--color-err) 10%, var(--color-panel)); }
+/* 묶음 이름(D662 3) — 목록 · 패널 · 메뉴 안의 작은 머리. 문장 꼴 12px medium 보조 글자다 - 옛 대문자 꾸밈(`uppercase tracking-wide`, D124 의 결)을 갈음한다.
+   메뉴 안의 것(`.menu-label`)은 줄과 같은 좌우 여백을 더한다. 나눔(`.menu-sep`)은 양옆을 들인 머리카락 선이다 */
+.group-label, .menu-label { font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: 500; color: var(--color-mut); }
+.menu-label { padding: 0.375rem 0.5rem; }
+.menu-sep { margin: 0.25rem 0.5rem; border-top: var(--hairline) solid var(--color-line); }
+/* 설정 묶음 · 줄(D662 3) — 엔진 설정 화면의 해부: 묶음 제목(호출부의 `text-base font-semibold`)이 머리카락 테두리 카드(`.settings-group` - `.card` 와 같은 면) 위에 서고,
+   카드 안의 줄은 나눔선으로 갈린 `px-4 py-3` 이다. 줄은 왼쪽에 이름(13px medium) · 흐린 설명(12px dim), 오른쪽에 컨트롤이다. 켜고 끄는 설정은 `<label class="settings-row">`
+   안의 Switch 라 이름을 눌러도 켜진다 */
+.settings-group {
+  background: var(--color-panel);
+  border: var(--hairline) solid var(--color-line);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+.settings-group > * + * { border-top: var(--hairline) solid var(--color-line); }
+/* 묶음 안의 묶음(D724 - 에이전트 상세의 Apps · Advanced)은 카드가 아니라 줄이다 */
+.settings-group .settings-group { border-width: var(--hairline) 0 0; border-radius: 0; background: none; box-shadow: none; }
+.settings-group details.settings-group { padding-left: 0.75rem; }
+.settings-group details.settings-group:last-child { border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 1rem; }
+.settings-row-text { display: flex; flex-direction: column; gap: 0.125rem; flex: 1 1 auto; min-width: 0; }
+.settings-row-title { font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 400; color: var(--color-ink); }
+.settings-row-desc { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+/* Settings 칸의 글 위계(D713 · D733) - 절 제목 18px(xl) medium · 묶음 제목 14px medium · 줄 이름 14px normal */
+.settings-title { font-size: var(--text-xl); line-height: var(--text-xl--line-height); font-weight: 500; color: var(--color-ink); letter-spacing: -0.01em; }
+/* Settings 본문의 좌우 여백 - 탭 머리와 같은 20px(좁은 창 16px)이다. 유틸리티(`px-4 md:px-5`)로 두면 채팅 엔진의 스타일시트가 실린 뒤 그쪽의 `.px-4` 가 나중 규칙으로
+   `md:px-5` 를 이겨(엔진에는 `md:px-5` 가 없다) Chat 을 한 번 연 뒤부터 본문이 4px 왼쪽으로 옮겨 섰다(D713) - 엔진에 같은 이름이 없는 클래스로 준다 */
+.settings-body { padding-inline: 1.25rem; }
+@media (width < 48rem) { .settings-body { padding-inline: 1rem; } }
+/* 폼의 저장 줄(D713) - 저장 단추가 있는 절(Approvals · Spend)은 단추를 카드 아래 오른쪽 끝(줄의 컨트롤과 같은 선)에 두고, 저장됨 · 사유 글은 그 왼쪽이다.
+   머리 오른쪽 · 카드 왼쪽 아래에 흩어져 있던 자리를 한 곳으로 모았다 */
+.settings-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; }
+
+/* ── chat-first layout ── */
+/* 채팅 엔진의 사이드바 꼴을 모든 탭이 함께 쓴다(D698): 회색 사이드바(`.split-nav`) 옆 흰 캔버스(`.canvas`), 32px 보기 줄(`.nav-row` - 고른 줄은 한 단 짙은 면과
+   제목색 글자, D769), 44px 두 줄 목록 줄(`.list-row`). 색은 토큰만 읽고 어두운 판의 부품 덮어쓰기는 없다(토큰이 판마다 바뀐다). 대비는 `tests/governance/test_contrast_tokens.py` 의
+   `chat-first layout` 행이 잰다. 좁은 창(900px 아래)은 `.split` 의 `data-pane` 으로 한 칸씩 보인다 */
+.split { display: flex; height: 100%; min-height: 0; }
+.split-nav {
+  flex: none; width: var(--split-nav-w); min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background-color: var(--color-sidebar);
+  border-right: var(--hairline) solid var(--color-line);
+}
+/* 쪽 머리 아래에서 시작하는 목록 열(Studio · Providers)은 머리와 같은 바탕이다(D769) - 바탕이 갈리면 그 자리에 가로 경계가 보인다. 열을 가르는 것은 세로 선 하나다 */
+.split[data-under-head] > .split-nav { background-color: var(--color-bg); }
+.split-nav-header {
+  display: flex; align-items: center; gap: 0.125rem; flex-shrink: 0;
+  min-height: 3.25rem; padding: 0 var(--inset-sidebar) 0 0.875rem;
+}
+.split-nav-title {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500;
+  letter-spacing: -0.01em; color: var(--color-ink);
+}
+/* 제목을 겸하는 고르기(자리 전환기) - 단추의 글이 글 제목과 한 선에 서고, 펴진 판이 잘리지 않는다 */
+.split-nav-title[data-control] { overflow: visible; margin-left: -0.625rem; }
+.split-nav-search { padding: 0 var(--inset-sidebar) var(--inset-sidebar); }
+/* 찾기 칸(D769 - components/SearchField.jsx) - 돋보기는 칸 안의 그림이라 누르면 입력칸이 받는다. 브라우저가 그리는 지우기 단추는 두지 않는다(Escape 가 지운다) */
+.search-field { position: relative; min-width: 0; }
+.search-field > svg { position: absolute; left: 0.625rem; top: 50%; translate: 0 -50%; color: var(--color-dim); pointer-events: none; }
+.search-field > .input { padding-left: 2rem; }
+.search-field > .input-lg { padding-left: 2.25rem; }
+.search-field > .input::-webkit-search-cancel-button { display: none; }
+.split-nav-search .input { font-size: var(--text-xs); }
+.split-nav-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 0.125rem;
+  padding: 0 var(--inset-sidebar) var(--inset-sidebar);
+}
+.split-nav-foot { flex: none; display: flex; flex-direction: column; gap: 0.125rem; padding: var(--inset-sidebar); border-top: var(--hairline) solid var(--color-line); }
+.split-nav-body > .group-label {
+  display: flex; align-items: center; gap: 0.25rem; min-height: 1.75rem;
+  padding: 0.75rem var(--inset-row) 0.125rem;
+}
+
+.nav-row {
+  position: relative; display: flex; align-items: center; gap: 0.5rem; width: 100%;
+  height: var(--row-nav-h); padding: 0 var(--inset-row); border-radius: var(--radius-md);
+  font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-mut);
+  text-align: left; transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+.nav-row > svg { flex: none; width: 0.9375rem; height: 0.9375rem; }
+.nav-row:hover { background-color: var(--color-sidebar-hover); color: var(--color-ink); }
+.nav-row[aria-current="page"] { background-color: var(--color-sidebar-sel); color: var(--color-head); font-weight: 500; }
+.nav-row-count { margin-left: auto; font-size: var(--text-2xs); font-weight: 400; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+
+.list-row {
+  --row-bg: var(--color-sidebar);
+  position: relative; display: flex; align-items: center; gap: 0.625rem; width: 100%;
+  min-height: var(--row-item-h); padding: 0.375rem var(--inset-row);
+  border-radius: var(--radius-md); text-align: left; transition: background-color var(--dur-fast);
+}
+.list-row:hover { --row-bg: var(--color-sidebar-hover); background-color: var(--row-bg); }
+.list-row[aria-current="true"] { --row-bg: var(--color-sidebar-sel); background-color: var(--row-bg); }
+:is(.canvas, .sessions-list, [data-under-head]) .list-row { --row-bg: var(--color-bg); }
+:is(.canvas, .sessions-list, [data-under-head]) .list-row:hover { --row-bg: var(--color-panel2); }
+:is(.canvas, .sessions-list, [data-under-head]) .list-row[aria-current="true"] { --row-bg: var(--color-hover); }
+.list-row-face { flex: none; display: inline-flex; }
+.list-row-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.list-row-title { font-size: var(--text-sm); line-height: 1.25rem; font-weight: 400; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row[aria-current="true"] .list-row-title { color: var(--color-head); }
+/* 메타 줄 · 꼬리(시각 · 수)는 12px 다(D710 - 11px 는 표지와 차트 눈금에만 남긴다). 줄은 최소 높이라 2px 자랄 뿐 잘리지 않는다 */
+.list-row-meta { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row-trail { flex: none; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.list-row-actions {
+  position: absolute; right: 0.375rem; top: 50%; transform: translateY(-50%);
+  display: flex; gap: 0.125rem; padding-left: 1rem;
+  background: linear-gradient(to left, var(--row-bg) 78%, transparent);
+  opacity: 0; pointer-events: none; transition: opacity var(--dur-fast);
+}
+/* 단추는 마우스를 올렸거나 키보드로 왔을 때만 뜨고, 그동안 같은 자리의 꼬리(시각 · 상태)는 비킨다. 누른 줄은 포커스를 쥐고 있어서 `:focus-within` 으로 재면 고른 줄의 꼬리를 늘 가린다 */
+.list-row:is(:hover, :has(:focus-visible), :has(.list-row-actions [aria-expanded="true"])) .list-row-actions { opacity: 1; pointer-events: auto; }
+@media (hover: hover) {
+  .list-row:has(.list-row-actions):is(:hover, :has(:focus-visible), :has(.list-row-actions [aria-expanded="true"])) .list-row-trail { opacity: 0; }
+}
+/* 올릴 마우스가 없는 화면(터치)에서는 단추가 늘 서므로 줄이 그 자리를 비워 둔다 */
+@media (hover: none) {
+  .list-row-actions { opacity: 1; pointer-events: auto; }
+  .list-row:has(.list-row-actions) { padding-right: calc(var(--control-md) + 0.75rem); }
+}
+
+.canvas { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background-color: var(--color-bg); }
+/* 몸통의 좌우 20px 는 `.pane-header` 와 같다(D710) - 머리의 제목과 몸통의 글이 한 선에 선다 */
+.canvas-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0.5rem 1.25rem 2.5rem; }
+.canvas-column { width: 100%; max-width: var(--content-w); margin-inline: auto; display: flex; flex-direction: column; gap: 1.75rem; }
+.section-title {
+  display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.625rem;
+  font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; color: var(--color-ink);
+}
+
+.settings-summary { cursor: pointer; user-select: none; list-style: none; border-radius: inherit; }
+.settings-summary::-webkit-details-marker { display: none; }
+button.settings-summary { width: 100%; text-align: left; }
+.settings-summary:hover { background-color: var(--color-panel2); }
+details[open] > .settings-summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+/* 다른 화면을 여는 줄들 - 첫 줄과 끝 줄만 카드의 모서리를 따른다 */
+.settings-group > button.settings-summary:not(:first-child) { border-top-left-radius: 0; border-top-right-radius: 0; }
+.settings-group > button.settings-summary:not(:last-child) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.settings-chevron { flex: none; color: var(--color-mut); transition: transform var(--dur-fast); }
+:is(details[open] > .settings-summary, .settings-summary[aria-expanded="true"]) > .settings-chevron { transform: rotate(90deg); }
+
+/* 접힌 자리(`<details>`)의 꺾쇠(D769) - 브라우저의 채운 세모 대신 글 뒤에 가는 꺾쇠 하나가 서고, 펴면 아래를 본다.
+   제 꺾쇠를 그리는 줄(`.settings-summary`)과 단추 · 제목이 곧 접힘인 자리(`.list-none`)는 빠진다 */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary:not(.settings-summary, .list-none)::after {
+  content: ""; display: inline-block; flex: none; width: 0.3125rem; height: 0.3125rem; margin-inline: 0.375rem 0.125rem; vertical-align: middle;
+  border: solid currentColor; border-width: 0 1.25px 1.25px 0; opacity: 0.8; transform: rotate(-45deg); transition: transform var(--dur-fast);
+}
+details[open] > summary:not(.settings-summary, .list-none)::after { transform: translateY(-0.125rem) rotate(45deg); }
+summary.flex:not(.settings-summary, .list-none)::after { margin-left: auto; }
+
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center; height: 1.125rem; min-width: 1.125rem;
+  padding: 0 0.3125rem; border-radius: var(--radius-sm); background-color: var(--color-panel2);
+  border: var(--hairline) solid var(--color-line2); font-family: var(--font-sans);
+  font-size: var(--text-2xs); line-height: 1; color: var(--color-ink);
+}
+/* 상태 낱말(D786, components/StateWord.jsx) - 앞에 점이 없다. 실패는 붉고, 사람이 볼 일은 본문색의 중간 굵기이고, 도는 중은 글자 위로 빛이 지나간다(`.shimmer-text`) */
+.status-text {
+  display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; max-width: 100%; white-space: nowrap;
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut);
+}
+.status-text[data-look="err"] { color: var(--color-err); }
+.status-text[data-look="attention"] { color: var(--color-ink); font-weight: 500; }
+.status-text[data-look="live"] { color: var(--color-ink); }
+.inline-panel {
+  margin: 0 1rem 0.75rem 3.5rem; padding: 0.75rem; border-radius: var(--radius-lg);
+  background-color: var(--color-panel2); display: flex; flex-direction: column; gap: 0.625rem;
+}
+
+/* ── Providers(D760 → D769) ── 틀은 `.split` · `.detail` · `.equip-group` 이다(ProviderPanes.jsx). 여기는 왼쪽 줄의 높이와 낱말, 상세 안의 열린 칸(로그인 · 설치 · 키)과 줄의 자리다 */
+.provider-pick { min-height: 2.25rem; }
+.provider-pick[data-off] > button > :not(.provider-word) { opacity: 0.55; }
+.provider-word { display: inline-flex; align-items: center; gap: 0.375rem; flex: none; }
+.provider-add-face { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 1.5rem; height: 1.5rem; color: var(--color-mut); }
+.provider-body { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.provider-body[hidden] { display: none; }
+.detail > .canvas-column > .inline-panel { margin: 0; }
+.detail > .canvas-column > .provider-err { padding: 0; }
+.provider-setup { flex: none; padding: 0.75rem 1.25rem; }
+.provider-setup > .inline-panel { margin: 0; }
+.provider-steps { padding: 1rem; }
+.provider-steps > * { max-width: 30rem; }
+/* 모델의 줄 아래에 서는 것(그 모델로 만든 에이전트 · 도구) - 아이콘이 모델의 이름과 한 줄에 선다(로고 칸 28px + 틈 12px 만큼 들인다) */
+.model-made { padding: 0 0.5rem 0.5rem 3rem; }
+.provider-err { padding: 0 1rem 0.75rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-err); }
+/* 장착판 안의 줄(계정 · 한도) - 글이 다른 묶음의 아이콘과 한 줄에 선다 */
+.equip-group[data-lines] .settings-row { min-height: 2.25rem; padding: 0.1875rem 0 0.1875rem 0.5rem; }
+.equip-group[data-lines] .inline-panel { margin: 0.25rem 0 0.5rem 0.5rem; }
+.equip-group[data-lines] .provider-err { padding: 0 0.5rem 0.5rem; }
+/* 접고 펴는 줄(D806 - features/repository/EvalFold.jsx). 글이 길어도 오른쪽의 사실은 남고, 펼친 것은 줄의 글과 한 선에 선다 */
+.equip-group[data-lines] .eval-fold > .settings-row { padding-right: 0.5rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); }
+.eval-fold { border-radius: var(--radius-lg); }
+.eval-fold-note { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--color-dim); }
+.eval-fold-body { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.25rem 0.5rem 0.875rem; }
+.eval-fold-body dd { white-space: pre-line; }
+/* 줄 아래의 단추들 - 면 없는 단추의 글이 줄의 글과 한 선에 선다 */
+.eval-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-left: -0.625rem; }
+.eval-actions:empty { display: none; }
+.equip-limits { padding: 0.5rem; }
+/* Advanced 의 계정 줄 - 그 CLI 의 이름과 한 줄에 선다(로고 22px + 틈 12px 만큼 들인다) */
+.account-lines { padding: 0 0 0.75rem 2.125rem; }
+.account-lines .settings-row { padding-block: 0.5rem; }
+.account-form { padding: 0.25rem 1rem; }
+
+/* ── Workspace 의 방(D766) ── 프로젝트 하나가 채널 하나다: 왼쪽 열(`.split-nav`)의 방 목록 옆에 흐름(`.room-main`)과 옆 칸 하나(`.room-panel`)가 선다. 흐름은 메시지(`.room-message`)가
+   위에서 아래로 늦어지며 쌓이고 맨 아래가 입력칸(`.room-foot`)이다. 방의 폭이 760px 에 못 미치면 옆 칸이 흐름을 덮는다(머리는 그대로다). 방의 부품은 겹치는 유틸리티를 쌓지 않고
+   여기의 이름만 쓴다 - 채팅 엔진의 스타일시트가 늦게 실려 같은 이름의 유틸리티를 다시 정하기 때문이다(`.settings-body` 의 까닭) */
+.room { position: relative; display: flex; flex: 1 1 auto; min-height: 0; container: room / inline-size; }
+.room-main { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.room-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.room-view[hidden] { display: none; }
+.room-stage { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.room-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* 글이 적으면 맨 아래부터 쌓인다 - 첫 메시지가 입력칸 바로 위에 선다 */
+.room-flow {
+  display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%;
+  width: 100%; max-width: calc(var(--content-w) + 2.5rem); margin-inline: auto; padding: 1rem 1.25rem 0.5rem;
+}
+.room-list { display: flex; flex-direction: column; gap: 0.125rem; margin: 0 -0.75rem; }
+.room-day {
+  display: flex; align-items: center; gap: 0.75rem; padding: 1rem 0.75rem 0.5rem;
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim);
+}
+.room-day::before, .room-day::after { content: ''; flex: 1 1 0; border-top: var(--hairline) solid var(--color-line); }
+.room-day[data-new] { color: var(--color-head); font-weight: 500; }
+.room-day[data-new]::before, .room-day[data-new]::after { border-color: var(--color-line3); }
+.room-message {
+  --row-bg: var(--color-bg);
+  position: relative; display: grid; grid-template-columns: 2rem minmax(0, 1fr); column-gap: 0.75rem;
+  padding: 0.5rem 0.75rem; border-radius: var(--radius-lg); cursor: pointer; transition: background-color var(--dur-fast);
+}
+.room-message:hover, .room-message:focus-within { --row-bg: var(--color-panel2); background-color: var(--row-bg); }
+.room-message[aria-current="true"] { --row-bg: var(--color-hover); background-color: var(--row-bg); }
+.room-message[data-gone] { cursor: default; opacity: 0.64; }
+/* 사람이 한 말(D780) - 누르는 줄이 아니라 읽는 글이다. 이어서 한 말은 앞의 말에 붙고 얼굴 자리의 시각은 포인터가 왔을 때만 보인다. 보내는 중인 말은 금방 닿지 않을 때만 옅어진다 */
+.room-message[data-said] { cursor: auto; }
+.room-message[data-cont] { padding-top: 0.125rem; }
+.room-message[data-said]:has(+ .room-message[data-cont]) { padding-bottom: 0.125rem; }
+.room-message[data-cont] .room-message-time { line-height: 1.25rem; opacity: 0; }
+.room-message[data-cont]:hover .room-message-time, .room-message[data-cont]:focus-within .room-message-time { opacity: 1; }
+.room-message[data-cont] .room-message-face { padding-top: 0; }
+.room-message[data-cont] .room-message-actions { top: 0; }
+.room-said { font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--radius-sm); }
+.room-said a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.room-message[data-sending] .room-said { animation: room-sending 0s 0.6s forwards; }
+@keyframes room-sending { to { opacity: 0.6; } }
+.room-message-face { display: inline-flex; padding-top: 0.125rem; }
+.room-message-head { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.room-message-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: 1.25rem; font-weight: 500; color: var(--color-ink); }
+.room-message-with { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; align-self: center; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.room-message-meta { min-width: 0; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.room-message-time { flex: none; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+/* 머리의 오른쪽 끝 - 상태 낱말(D786)과 시각. 방을 훑으면 볼 일이 한 세로줄에 선다 */
+.room-message-end { display: inline-flex; align-items: baseline; gap: 0.625rem; flex: none; margin-left: auto; }
+.room-message-title {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; border-radius: var(--radius-sm);
+  font-size: var(--text-sm); line-height: 1.25rem; font-weight: 400; color: var(--color-ink);
+}
+.room-message-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere;
+  margin-top: 0.125rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-mut); white-space: pre-line;
+}
+.room-message[data-source="report"] .room-message-text { -webkit-line-clamp: 8; }
+/* 답할 것의 단추 - 글이 제목과 한 선에 선다 */
+.room-message-do { display: flex; margin: 0.125rem 0 0 calc(-0.5rem - 1px); }
+/* 못 보낸 말의 까닭과 두 동작 */
+.room-unsent { display: flex; align-items: center; gap: 0.375rem; min-height: 1.5rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-err); }
+.room-message-actions {
+  position: absolute; right: 0.5rem; top: 0.375rem; display: flex; gap: 0.125rem; padding-left: 1.25rem;
+  background: linear-gradient(to left, var(--row-bg) 82%, transparent);
+  opacity: 0; pointer-events: none; transition: opacity var(--dur-fast);
+}
+.room-message:hover .room-message-actions, .room-message:focus-within .room-message-actions, .room-message-actions[data-open] { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .room-message-actions { opacity: 1; pointer-events: auto; } }
+.room-jump {
+  position: absolute; left: 50%; bottom: 0.75rem; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 0.375rem;
+  height: var(--control-md); padding: 0 0.75rem; border: var(--hairline) solid var(--color-line); border-radius: var(--radius-lg);
+  background-color: var(--color-panel); box-shadow: var(--shadow-popover); font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-ink);
+}
+.room-jump:hover { background-color: var(--color-hover); }
+.room-foot { flex: none; width: 100%; max-width: calc(var(--content-w) + 2.5rem); margin-inline: auto; padding: 0.25rem 1.25rem 1rem; }
+.room-line { padding: 0.25rem 0 0.5rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+/* 머리의 소개 한 줄 - 이름 옆에서 줄어들고 넘치면 자른다 */
+.room-topic { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.room-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-width: 0; }
+.room-tasks { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 1rem 1.25rem 2.5rem; }
+.room-composer { display: flex; flex-direction: column; gap: 0.5rem; }
+.room-panel { display: flex; flex-direction: column; flex: none; width: 25rem; min-width: 0; min-height: 0; border-left: var(--hairline) solid var(--color-line); background-color: var(--color-bg); }
+.room-panel-head { display: flex; align-items: center; gap: 0.5rem; flex: none; min-height: 2.75rem; padding: 0.375rem 0.5rem 0.375rem 1rem; }
+.room-panel-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; color: var(--color-ink); }
+.room-panel-title:focus { outline: none; }
+.room-panel-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.75rem; padding: 0 1rem 0.5rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.room-panel-who { display: inline-flex; align-items: center; gap: 0.375rem; color: var(--color-ink); }
+.room-panel-actions { display: flex; align-items: center; gap: 0.25rem; padding: 0 0.5rem 0.5rem; }
+.room-panel-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0.75rem 1rem 1.5rem; }
+.room-panel-foot { flex: none; padding: 0.5rem 0.75rem 0.75rem; }
+/* 맡은 개인 에이전트가 없는 칸(D813) - 맡을 수 있는 얼굴들과 할 말 한 줄이 칸의 가운데에 선다 */
+.room-ask { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 0.75rem; min-height: 100%; text-align: center; }
+.room-ask-faces { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+/* 세션의 차례 - 물은 말은 오른쪽의 옅은 면, 답은 면 없는 글이다(Chat 과 같은 읽기) */
+.room-turns { display: flex; flex-direction: column; gap: 0.75rem; }
+.room-turn { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.room-asked { align-self: flex-end; max-width: 88%; padding: 0.5rem 0.75rem; border-radius: var(--radius-xl); background-color: var(--color-panel2); font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-asked[data-by="agent"] { align-self: stretch; max-width: 100%; padding: 0; background: none; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.room-answered { min-width: 0; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); overflow-wrap: anywhere; }
+.room-turn-meta { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+
+/* ── 실행의 대화(D790) ── 왼쪽은 일하는 에이전트의 목록, 오른쪽은 고른 에이전트의 대화다. 자리가 760px 에 못 미치면 목록은 머리의 이름 단추(`.session-pick`)로 들어간다 */
+.sessions { container: sessions / inline-size; display: flex; width: 100%; height: 100%; min-height: 0; background-color: var(--color-bg); }
+.sessions-list { flex: none; width: 17rem; min-height: 0; overflow-y: auto; padding: 0.5rem; border-right: var(--hairline) solid var(--color-line); }
+.sessions-more { padding-left: 1.875rem; }
+.sessions-rest { padding-left: 3rem; }
+.session-state { display: inline-flex; align-items: center; gap: 0.375rem; }
+.session { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.session-head { display: flex; align-items: center; gap: 0.625rem; flex: none; min-height: 3rem; padding: 0.375rem 0.75rem 0.375rem 1.25rem; }
+.session-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; color: var(--color-ink); }
+.session-pick { display: none; align-items: center; gap: 0.25rem; margin-left: -0.25rem; padding: 0.25rem; border-radius: var(--radius-lg); }
+.session-pick:hover, .session-pick[aria-expanded="true"] { background-color: var(--btn-hover); }
+.session-pick > svg { flex: none; color: var(--color-dim); }
+.session-who { display: flex; gap: 0.5rem; flex: 0 2 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.session-flow { display: flex; flex-direction: column; gap: 1.5rem; width: 100%; max-width: calc(var(--content-w) + 2.5rem); margin-inline: auto; padding: 0.5rem 1.25rem 2rem; }
+.session-turn { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.session-round { display: flex; align-items: center; gap: 0.75rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: 400; color: var(--color-dim); }
+.session-round::after { content: ''; flex: 1 1 0; border-top: var(--hairline) solid var(--color-line); }
+/* 맡은 일 - 사람이 맡긴 글도 앞 에이전트가 넘긴 답도 오른쪽의 옅은 판이다. 넘긴 답에는 누가 넘겼는지가 위에 선다 */
+.session-given { display: flex; flex-direction: column; align-items: flex-end; gap: 0.625rem; }
+.session-passed { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; max-width: 88%; min-width: 0; }
+.session-from { display: inline-flex; align-items: center; gap: 0.375rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.session-bubble { min-width: 0; max-width: 100%; padding: 0.625rem 0.875rem; border-radius: var(--radius-2xl); background-color: var(--color-panel2); font-size: var(--text-base); line-height: var(--text-base--line-height); color: var(--color-ink); overflow-wrap: anywhere; }
+.session-bubble .markdown, .session-answer .markdown { line-height: inherit; }
+.session-clamp[data-clamp] { max-height: 9rem; overflow: hidden; mask-image: linear-gradient(to bottom, #000 62%, transparent); }
+.session-answer { position: relative; min-width: 0; font-size: var(--text-base); line-height: 1.625rem; color: var(--color-ink); overflow-wrap: anywhere; }
+.session-copy { margin: 0.25rem 0 -0.5rem -0.375rem; opacity: 0; transition: opacity var(--dur-fast); }
+.session-answer:hover .session-copy, .session-copy:focus-visible { opacity: 1; }
+@media (hover: none) { .session-copy { opacity: 1; } }
+.session-fields { display: flex; flex-direction: column; gap: 0.75rem; }
+.session-fields dt { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.session-line { font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-dim); }
+.session-empty { padding: 3rem 0; text-align: center; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-dim); }
+.session-terminal { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 1.25rem 1.25rem; }
+/* 스웜 지도의 옆 칸에 놓인 대화 - 이름은 그 칸의 머리가 말한다 */
+.swarm-session { display: flex; flex: 1 1 0; min-height: 0; padding-top: 0.75rem; }
+.swarm-session .session-flow { padding-inline: 1rem; }
+.session-screen { position: relative; flex: 1 1 auto; min-height: 16rem; overflow: hidden; border-radius: var(--radius-xl); }
+@container sessions (max-width: 47.4375rem) {
+  .sessions-list, .session-named { display: none; }
+  .session-pick { display: inline-flex; }
+}
+
+/* ── 한 일의 줄(D790) ── 그림(16px) · 한 일과 대상 · 결과가 한 격자에 선다. 앞의 일은 흐리고 지금 하는 일만 본문색에 빛이 지난다. 표지도 세로선도 체크도 없다 */
+.work { display: flex; flex-direction: column; min-width: 0; font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+.work-line { display: inline-flex; align-items: center; align-self: flex-start; gap: 0.25rem; min-height: 1.75rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-dim); font-variant-numeric: tabular-nums; }
+button.work-line:hover { color: var(--color-ink); }
+.work-chevron { flex: none; color: var(--color-dim); transition: transform var(--dur-fast); }
+.work-chevron-open { transform: rotate(90deg); }
+.work-item { min-width: 0; }
+.work-row {
+  display: grid; grid-template-columns: 1rem minmax(0, 1fr) auto; align-items: center; column-gap: 0.625rem; width: calc(100% + 1rem); min-height: 1.75rem; margin-inline: -0.5rem;
+  padding: 0.125rem 0.5rem; border-radius: var(--radius-lg); text-align: left; color: var(--color-mut);
+}
+button.work-row { transition: background-color var(--dur-fast); }
+button.work-row:hover { background-color: var(--color-panel2); }
+.work-icon { display: inline-flex; color: var(--color-dim); }
+.work-what { display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; overflow: hidden; white-space: nowrap; }
+.work-verb { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.work-item[data-state="running"] .work-verb { color: var(--color-ink); }
+.work-target, .work-code { flex: 1 2 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--color-dim); }
+.work-code { font-family: var(--font-mono); font-size: var(--text-xs); }
+.work-end { display: grid; grid-template-columns: auto 0.75rem; align-items: center; column-gap: 0.375rem; font-size: var(--text-xs); color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.work-row:not(:hover, :focus-visible) .work-end > .work-chevron:not(.work-chevron-open) { opacity: 0; }
+.work-out { margin-left: 1.625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.work-inside { margin-left: 1.625rem; }
+.work-detail { margin: 0.125rem 0 0.5rem 1.625rem; padding: 0.625rem 0.75rem; border-radius: var(--radius-xl); background-color: var(--color-panel2); }
+.work-detail pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25rem; color: var(--color-ink); }
+.work-detail pre + pre { margin-top: 0.5rem; padding-top: 0.5rem; border-top: var(--hairline) solid var(--color-line2); }
+.work-detail pre[data-output], .work-detail p { color: var(--color-mut); }
+.work-detail p { margin-top: 0.25rem; font-size: var(--text-xs); }
+.work-think, .work-said { padding-block: 0.25rem; }
+.work-think { color: var(--color-dim); }
+.work-think > p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-think > p[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.work-said .markdown { line-height: 1.375rem; }
+.work-status { min-height: 1.75rem; padding-block: 0.25rem; color: var(--color-dim); }
+.work-sent { padding-block: 0.25rem; }
+.work-more { font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: 500; color: var(--color-mut); }
+.work-more:hover { color: var(--color-ink); }
+@container room (max-width: 47.5rem) {
+  .room-panel { position: absolute; inset: 0; z-index: 1; width: auto; border-left: 0; }
+  .room[data-panel] > .room-main { visibility: hidden; }
+}
+/* 목록의 줄 - 안 본 일이 있는 방, 나를 기다리는 일이 있는 프로젝트는 이름이 굵다. 줄 끝에는 나를 기다리는 세션의 수나, 도는 중의 호가 선다 */
+.nav-row[data-unseen] { color: var(--color-head); font-weight: 600; }
+/* 프로젝트의 사진(D813) - 앱 아이콘처럼 모서리가 둥근 네모다. 그림이 없으면 이름의 첫 글자가 흰 글자로 선다 */
+.project-face { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 25%; object-fit: contain; font-weight: 600; line-height: 1; color: #ffffff; user-select: none; }
+.project-face[data-letter]::before { content: attr(data-letter); }
+.room-name { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.room-name > .project-face { margin-right: 0.375rem; }
+.room-row-end { display: inline-flex; flex: none; margin-left: auto; font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: 600; color: var(--color-head); font-variant-numeric: tabular-nums; }
+/* 방 목록에 끼는 것 - 알림 한 줄 · 더하는 일 · 거르기 · 컴퓨터 고르기 · 숨긴 프로젝트. 글이 방의 이름과 한 선에 선다 */
+.room-note { padding: 0.375rem var(--inset-row); }
+.room-job { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.125rem 0.25rem var(--inset-row); font-size: var(--text-sm); line-height: 1.25rem; }
+.room-filter { flex: none; margin-bottom: 0.25rem; font-size: var(--text-xs); }
+.room-nav-host { margin: 0 0 0.375rem var(--inset-row); }
+/* 목록은 구르는 칸이라 그 폭을 넘는 메뉴는 잘린다 - 긴 컴퓨터 이름은 메뉴 안에서 줄인다 */
+.room-nav-host > [role="dialog"] { width: calc(var(--split-nav-w) - 2 * (var(--inset-sidebar) + var(--inset-row))); }
+.room-hidden { margin-top: 0.5rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-mut); }
+.room-hidden > summary { padding: 0.375rem var(--inset-row); font-size: var(--text-xs); line-height: var(--text-xs--line-height); border-radius: var(--radius-md); cursor: pointer; }
+.room-hidden > summary:hover { color: var(--color-ink); }
+.room-hidden li { display: flex; align-items: center; gap: 0.5rem; min-height: var(--row-nav-h); padding-left: var(--inset-row); }
+/* 지금 여기 없는 사람(D780) - 있는 사람의 얼굴에 점을 얹는 대신 없는 사람이 흐리다 */
+.person-face[data-away] { opacity: 0.45; }
+.room-people { display: flex; flex-direction: column; gap: 0.25rem; }
+.room-people li { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+/* 조직의 보기의 몸 - 표가 드는 폭이다 */
+.place-body { width: 100%; max-width: 60rem; padding-top: 0.75rem; }
+
+/* 좁은 창 - 한 번에 한 칸이다. `.split` 의 `data-pane` 이 고른다 */
+@media (max-width: 899px) {
+  .split-nav { width: 100%; border-right: 0; }
+  .split[data-pane="detail"] > .split-nav { display: none; }
+  .split[data-pane="list"] > .canvas { display: none; }
+}
+}
+
+@keyframes soft-pulse { 50% { opacity: 0.35; } }
+
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+@keyframes shimmer-fill { from { -webkit-text-fill-color: currentColor; } to { -webkit-text-fill-color: transparent; } }
+/* 빛의 이동 — 이미지 폭(200%)을 한 바퀴로 돌아 처음과 같은 자리로 오므로 반복이 이어진다(왼쪽에서 오른쪽으로 지나간다) */
+@keyframes shimmer-move { from { background-position: 200% 0; } to { background-position: 0 0; } }
+@keyframes progress-slide { from { transform: translateX(-100%); } to { transform: translateX(333%); } }
+@keyframes enter-fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* 로딩 화면의 ∇(AppLoading · Chat 의 읽는 중 · 시작 중) - `index.html` 의 첫 그리기 맥동(`nabla-boot-pulse`)과 같은 모양이라 문서가 앱으로 바뀌어도 같은 숨이다 */
+@keyframes nabla-splash-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.48; } }
+.nabla-splash-mark { animation: nabla-splash-pulse 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .nabla-splash-mark { animation: none; } }
+
+/* ── D769 hub cards ── Agent Hub 홈의 카드. 이 표지부터 `end D769 hub cards` 까지가 Agent Hub 단위의 자리다.
+   카드 하나는 위에서 아래로 얼굴(`.hub-card-stage` > `.hub-card-face`, 48px) · 이름(`.hub-card-label`, 두 줄까지) · 흐린 한 줄(`.hub-card-sub` - 모델, 말할 상태가 있으면 그 낱말)이다. 하네스 로고는 얼굴의 오른쪽 아래에 걸친다(`.agent-harness`). 쉴 때는 테두리 · 면 · 그림자가
+   없고, 포인터 · 키보드 포커스에 단추와 같은 덧칠이 카드 전체에 서며 얼굴이 2px 뜬다. 얼굴 뒤에는 판이 없다 - 로고도 봇도 사진도 바탕에 바로 선다.
+   카드 전체가 여는 단추 하나(`.hub-card-open` - 카드를 덮는 투명 단추)이고, 얼굴 · 이름은 누름을 그 단추에 넘긴다. 카드의 오른쪽 위에는 24px `⋯`(`.hub-card-more`)가 호버 · 포커스 ·
+   열린 메뉴에만 선다. 한 줄이 늦게 와도 아래 묶음이 밀리지 않게 카드의 높이는 한 줄 이름의 카드와 같은 126px 부터다 */
+/* 격자 - 카드가 폭을 나눠 가진다. 카드 안의 여백만큼 바깥으로 당겨 덧칠의 왼쪽 끝이 묶음 제목보다 살짝 밖에 선다 */
+.hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 0.25rem; margin-inline: -0.75rem; }
+.hub-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  min-height: 7.875rem;
+  padding: 1rem 0.625rem 0.75rem;
+  border-radius: var(--radius-2xl);
+  text-align: center;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.hub-card:hover, .hub-card:has(> .hub-card-open:focus-visible), .hub-card:has(.hub-card-more [aria-expanded="true"]) { background-color: var(--btn-hover); }
+.hub-card:has(> .hub-card-open:active) { background-color: var(--btn-press); }
+.hub-card-open { position: absolute; inset: 0; border-radius: inherit; cursor: pointer; }
+.hub-card-stage {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: inline-flex;
+  pointer-events: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.hub-card-face { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 3rem; height: 3rem; color: var(--color-head); }
+.hub-card:hover .hub-card-stage, .hub-card:has(> .hub-card-open:focus-visible) .hub-card-stage { transform: translateY(-2px); }
+.hub-card:has(> .hub-card-open:active) .hub-card-stage { transform: scale(0.97); }
+.hub-card-more { position: absolute; top: 0.375rem; right: 0.375rem; z-index: 2; opacity: 0; transition: opacity var(--dur-fast); }
+.hub-card:hover .hub-card-more, .hub-card:focus-within .hub-card-more, .hub-card-more:has([aria-expanded="true"]) { opacity: 1; }
+@media (hover: none) { .hub-card-more { opacity: 1; } }
+/* 이름 - 두 줄까지(넘치면 말줄임). 낱말은 줄 끝에서 가르지 않고(`keep-all` - 한글 낱말이 가운데서 갈리지 않는다) 한 줄에 들지 않는 낱말만 가른다 */
+.hub-card-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  width: 100%;
+  margin-top: 0.75rem;
+  padding: 0 2px 2px;                               /* 아래 2px - 줄 상자보다 긴 글자 획(g · y)이 두 줄 자르기에 걸려 잘리지 않는다 */
+  font-size: var(--text-sm);
+  line-height: 1.125rem;
+  font-weight: 500;
+  color: var(--color-ink);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.hub-card-sub { display: flex; align-items: center; justify-content: center; gap: 0.3125rem; max-width: 100%; margin-top: 0.125rem; padding-inline: 2px; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); pointer-events: none; }
+/* 아직 이어지지 않은 비서(D873) - 얼굴에서 색을 빼고 흐리게 세운다. 포인터나 키보드가 닿으면 제 색으로 선다 */
+.hub-card-face { transition: filter var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
+.hub-card[data-quiet] .hub-card-label { color: var(--color-mut); }
+.hub-card[data-quiet]:not(:hover):not(:has(> .hub-card-open:focus-visible)) .hub-card-face { filter: grayscale(1); opacity: 0.45; }
+/* 읽는 동안의 뼈대 - 얼굴 자리와 이름 자리 */
+.hub-card-skeleton { width: 3rem; height: 3rem; border-radius: 1rem; }
+.hub-card-skeleton-label { width: 4.5rem; height: 0.625rem; margin-top: 1rem; margin-bottom: 0.25rem; }
+@media (prefers-reduced-motion: reduce) {
+  .hub-card:hover .hub-card-stage, .hub-card:has(> .hub-card-open:focus-visible) .hub-card-stage,
+  .hub-card:has(> .hub-card-open:active) .hub-card-stage { transform: none; }
+}
+/* ── end D769 hub cards ── */
+
+/* ── D769 detail ── 에이전트 · 팀 상세의 틀(components/DetailFrame.jsx)과 장착판(features/agent-hub/Equipment.jsx).
+   화면 전체가 구르고 위의 띠(`.detail-bar` - Back · 동작)만 남는다. 머리의 이름이 띠 뒤로 넘어가면 띠에 같은 이름이 작게 선다 - 그 글은 `data-title` 이라 문서에는 이름이 하나다 */
+.detail { flex: 1 1 auto; height: 100%; min-height: 0; overflow-y: auto; scroll-timeline: --detail block; }
+.detail[data-wide] { --content-w: 60rem; }
+.detail-bar { position: sticky; top: 0; z-index: 10; background-color: var(--color-bg); }
+.detail-bar-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); opacity: 0; }
+.detail-bar-title::before { content: attr(data-title); }
+@supports (animation-timeline: scroll()) {
+  .detail-bar-title { animation: detail-bar-title linear both; animation-timeline: --detail; animation-range: 3rem 5rem; }
+}
+@keyframes detail-bar-title { to { opacity: 1; } }
+.detail-hero { display: flex; align-items: center; gap: 1.25rem; width: 100%; max-width: calc(var(--content-w) + 2.5rem); margin-inline: auto; padding: 0.5rem 1.25rem 1.75rem; }
+/* 도구 · 스킬 · 서버의 머리 - 얼굴 대신 작은 단색 아이콘이 이름의 첫 줄에 맞춰 선다 */
+.detail-hero[data-mark] { align-items: flex-start; gap: 0.75rem; }
+.detail-mark { display: inline-flex; align-items: center; flex: none; height: 1.625rem; color: var(--color-mut); }
+.detail-hero:has(.detail-name-input) > .detail-mark { height: var(--control-lg); }
+.detail > .canvas-column { max-width: calc(var(--content-w) + 2.5rem); padding: 0 1.25rem 3rem; gap: 1rem; }
+/* 머리 아래의 알림 띠와 첫 묶음 사이 - 묶음끼리의 틈과 같다 */
+.detail > .notice[data-surface="strip"] + .canvas-column { padding-top: 1rem; }
+.detail-title { font-size: var(--text-2xl); line-height: 1.625rem; font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
+.detail-blurb { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; margin-top: 0.25rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-mut); }
+.detail-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; min-width: 0; margin-top: 0.5rem; font-size: var(--text-xs); line-height: 1.25rem; color: var(--color-mut); }
+
+/* 장착판 - 묶음마다 왼쪽에 이름, 오른쪽에 내용. 얼굴이 있는 것(앱 · 에이전트 · 팀)은 40px 얼굴과 이름의 타일이고, 도구 · 스킬 · 서버는 16px 단색 아이콘과 이름의 한 줄(32px)이다.
+   쉴 때는 어느 것에도 틀이 없다 */
+.equip-group { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); padding: 0.625rem 0.5rem 0.625rem 1rem; }
+.settings-group > [hidden]:first-child + * { border-top: 0; }
+.equip-title { display: flex; align-items: flex-start; gap: 0.25rem; padding-top: 0.375rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 400; color: var(--color-mut); }
+.equip-group[data-faces] > .equip-title { padding-top: 1.375rem; }
+.equip-open { display: inline-flex; align-items: center; gap: 0.125rem; height: 1.75rem; margin: -0.25rem 0 0 -0.5rem; padding-inline: 0.5rem 0.25rem; border-radius: 0.5rem; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.equip-open > svg { opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.equip-open:hover, .equip-open:focus-visible { background-color: var(--btn-hover); color: var(--color-ink); }
+.equip-open:hover > svg, .equip-open:focus-visible > svg { opacity: 1; }
+@media (hover: none) { .equip-open > svg { opacity: 1; } }
+/* 첫 얼굴의 왼쪽 끝이 아래 묶음의 아이콘과 한 줄에 선다 - 칸(6rem) 가운데의 얼굴(2.5rem)이 줄의 안쪽 여백(0.5rem)에 오도록 칸을 당긴다 */
+.equip-grid { display: grid; grid-template-columns: repeat(auto-fill, 6rem); grid-auto-flow: dense; gap: 0.125rem; margin-left: -1.25rem; }
+.equip-tile { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding-bottom: 0.125rem; border-radius: 0.625rem; transition: background-color var(--dur-fast) var(--ease-out); }
+.equip-tile > .app-tile { width: 100%; gap: 0.375rem; padding: 0.625rem 0.25rem 0.5rem; border-radius: inherit; }
+.equip-tile:has(> button.app-tile:not(:disabled):hover), .equip-tile:has(> button.app-tile:focus-visible) { background-color: var(--btn-hover); }
+.equip-tile:has(> button.app-tile:not(:disabled):active) { background-color: var(--btn-press); }
+.equip-tile:has(> button.app-tile[aria-expanded="true"]) { background-color: var(--btn-on); }
+.equip-tile > button.app-tile:disabled { cursor: not-allowed; opacity: 0.45; }
+.equip-tile .app-tile-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-width: 100%; white-space: normal; text-align: center; line-height: 1rem; word-break: keep-all; overflow-wrap: anywhere; }
+.equip-tile > [data-add] .app-tile-name { color: var(--color-mut); }
+.equip-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); grid-auto-flow: dense; column-gap: 0.25rem; }
+.equip-list[data-wide] { grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+.equip-item { position: relative; min-width: 0; border-radius: 0.5rem; transition: background-color var(--dur-fast) var(--ease-out); }
+.equip-line { display: flex; align-items: center; gap: 0.5rem; width: 100%; height: 2rem; padding-inline: 0.5rem; border-radius: inherit; font-size: var(--text-sm); text-align: left; color: var(--color-ink); }
+.equip-line > svg { color: var(--color-mut); }
+/* 20px 얼굴(에이전트 · 앱)은 16px 아이콘의 자리에 가운데를 맞춘다 - 얼굴의 줄과 아이콘의 줄에서 이름이 한 줄로 선다 */
+.equip-line > :not(svg):first-child { margin-inline: -0.125rem; }
+.equip-line[data-add] { color: var(--color-mut); }
+.equip-line[data-blocked] { opacity: 0.4; }
+button.equip-line { cursor: pointer; }
+.equip-item:has(> .equip-remove) > .equip-line { padding-right: 2rem; }
+.equip-item:has(> button.equip-line:not(:disabled):hover), .equip-item:has(> .equip-remove):hover, .equip-item:has(> button.equip-line:focus-visible) { background-color: var(--btn-hover); }
+.equip-item:has(> button.equip-line:not(:disabled):active) { background-color: var(--btn-press); }
+.equip-item:has(> button.equip-line[aria-expanded="true"]) { background-color: var(--btn-on); }
+.equip-item > button.equip-line:disabled { cursor: not-allowed; opacity: 0.45; }
+.equip-word { flex: none; font-size: var(--text-xs); color: var(--color-mut); }
+.equip-remove { position: absolute; top: 0; right: 0; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.equip-item > .equip-remove { top: 0.25rem; right: 0.25rem; }
+:is(.equip-tile, .equip-item):is(:hover, :focus-within) > .equip-remove { opacity: 1; }
+@media (hover: none) { .equip-remove { opacity: 1; } }
+.equip-panel { grid-column: 1 / -1; margin: 0.25rem 0.5rem 0.5rem 0; padding: 0.5rem 0.875rem; border-radius: 0.625rem; background-color: var(--color-panel2); }
+.equip-note { padding: 0.375rem 0.5rem; }
+/* 팀의 사람 · 중첩 팀 · 함수 단계 - 얼굴과 나란히 서는 옅은 동그라미 안의 아이콘이다(components/ToolIcon.jsx) */
+.step-face { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 9999px; background-color: color-mix(in srgb, var(--color-head) 8%, transparent); color: var(--color-mut); }
+@media (max-width: 40rem) {
+  .detail-hero { gap: 1rem; }
+  .equip-group { grid-template-columns: minmax(0, 1fr); padding-left: 0.5rem; }
+  .equip-group > .equip-title, .equip-group[data-faces] > .equip-title { padding: 0.25rem 0 0.25rem 0.5rem; }
+  .equip-group[data-text] > :last-child { padding-left: 0.5rem; }
+  .equip-grid { margin-left: -0.5rem; }
+}
+/* ── end D769 detail ── */
+
+/* ── D769 team shape ── 팀 모양 그림(features/agent-hub/TeamShape.jsx). 자리와 선은 px 로 정해져 있고(teamShape.js) 칸은 그 위에 놓인다.
+   쉴 때는 얼굴과 선만 보이고, 여는 칸은 포인터 · 키보드 포커스에 단추와 같은 덧칠이 선다 */
+.shape-scroll { overflow-x: auto; padding: 1.25rem 1rem 0.75rem; }
+.shape { position: relative; margin-inline: auto; }
+.shape-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.shape-lines path { fill: none; stroke: var(--color-line2); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.shape-cell { position: absolute; display: flex; flex-direction: column; align-items: center; padding: 0 0.375rem 0.625rem; border-radius: 0.75rem; text-align: center; transition: background-color var(--dur-fast) var(--ease-out); }
+.shape-cell:has(> .shape-open:hover), .shape-cell:has(> .shape-open:focus-visible), .shape-cell:has(.shape-more [aria-expanded="true"]) { background-color: var(--btn-hover); }
+.shape-cell:has(> .shape-open:active) { background-color: var(--btn-press); }
+.shape-open { position: absolute; inset: 0; border-radius: inherit; cursor: pointer; }
+.shape-face { display: inline-flex; align-items: center; justify-content: center; flex: none; pointer-events: none; color: var(--color-head); }
+.shape-name { padding-bottom: 1px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-width: 100%; margin-top: 0.5rem; font-size: var(--text-sm); line-height: 1.125rem; font-weight: 500; color: var(--color-ink); word-break: keep-all; overflow-wrap: anywhere; }
+.shape-sub { max-width: 100%; margin-top: 0.125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: 1rem; color: var(--color-mut); }
+.shape[data-tree] .shape-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+.shape-cell[data-tight] .shape-name { -webkit-line-clamp: 1; line-clamp: 1; margin-top: 0.25rem; }
+.shape-open ~ .shape-name, .shape-open ~ .shape-sub { pointer-events: none; }
+.shape-more { position: absolute; top: 0.25rem; right: 0.25rem; opacity: 0; transition: opacity var(--dur-fast); }
+.shape-cell:hover .shape-more, .shape-cell:focus-within .shape-more, .shape-more:has([aria-expanded="true"]) { opacity: 1; }
+@media (hover: none) { .shape-more { opacity: 1; } }
+/* 선 위의 글 - 카드의 면색으로 선을 끊고 그 사이에 선다 */
+.shape-note { position: absolute; display: flex; align-items: center; gap: 0.25rem; max-width: 7rem; padding-inline: 0.375rem; transform: translate(-50%, -50%); background-color: var(--color-panel); font-size: var(--text-2xs); line-height: 1rem; color: var(--color-mut); }
+.shape-note > [role="img"] { display: inline-flex; }
+/* ── end D769 team shape ── */
+
+/* ── D769 studio library ── Studio 의 도서관 보기(features/studio). 목록과 상세의 틀은 `.split` · `.detail` · `.equip-group` 이고 여기는 글 · 입력칸 · 시작 화면의 자리다 */
+.studio-tabs { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.studio-apps { display: flex; flex-direction: column; width: 100%; max-width: 66.5rem; height: 100%; min-height: 0; margin-inline: auto; padding: 1.25rem 1.25rem 0; }
+/* 장착판의 글 줄 - 이름의 첫 줄이 28px 칸의 가운데와 맞는다 */
+.equip-group[data-text] { padding-block: 0.75rem; padding-right: 1rem; }
+.equip-group[data-text] > .equip-title { padding-top: 0.25rem; }
+.equip-group[data-text] > :last-child { display: flex; flex-direction: column; gap: 0.5rem; }
+.detail-name-input { height: 2.5rem; font-size: var(--text-lg); font-weight: 500; }
+.detail .harness-setup > .inline-panel { margin-inline: 0; }
+/* 저장 줄 - 긴 폼에서도 화면 아래에 남는다. 위로는 본문이 옅어지며 사라진다 */
+.save-bar { position: sticky; bottom: 0; z-index: 10; margin-bottom: -3rem; padding-block: 0.75rem 1.25rem; background-color: var(--color-bg); }
+.save-bar::before { content: ''; position: absolute; inset: auto 0 100%; height: 1rem; background: linear-gradient(to top, var(--color-bg), transparent); pointer-events: none; }
+/* 하네스가 가진 도구 - 아이콘과 이름, 오른쪽 끝에 켜고 끄기나 고르기. 고르기는 쉴 때 글자뿐이고 꺼진 도구는 흐리다 */
+.kit { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr)); column-gap: 1.5rem; }
+.kit-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; min-height: 2.25rem; padding-left: 0.5rem; font-size: var(--text-sm); color: var(--color-ink); }
+.kit-row > svg { color: var(--color-mut); }
+.kit-row[data-off] > :is(svg, .kit-name) { opacity: 0.45; }
+.kit-row:has(> .switch) { padding-right: 0.5rem; }
+.kit-row:has(> .switch:not(:disabled)) { cursor: pointer; }
+.kit-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+select.input.kit-select { width: auto; flex: none; border-color: transparent; background-color: transparent; box-shadow: none; color: var(--color-mut); }
+select.input.kit-select:hover:not(:disabled) { background-color: var(--btn-hover); }
+select.input.kit-select[data-set], select.input.kit-select:focus { color: var(--color-ink); }
+/* 로고와 이름뿐인 타일(components/LogoTiles.jsx) - 하네스 고르기 · 공급자 더하기 */
+.logo-tiles { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem; width: 100%; }
+.logo-tile { display: flex; flex-direction: column; align-items: center; gap: 0.625rem; width: 8.5rem; padding: 1.125rem 0.25rem 0.875rem; border-radius: 0.75rem; font-size: var(--text-sm); line-height: 1.25rem; color: var(--color-ink); transition: background-color var(--dur-fast) var(--ease-out); }
+.logo-tile:hover, .logo-tile:focus-visible { background-color: var(--btn-hover); }
+.logo-tile:active { background-color: var(--btn-press); }
+.logo-tile[data-missing] { color: var(--color-mut); }
+.logo-tile-note { display: block; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.logo-tiles[data-small] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 10.625rem)); max-width: 43.75rem; }
+.logo-tiles[data-start] { justify-content: start; }
+.logo-tiles[data-small] > .logo-tile { flex-direction: row; width: auto; min-width: 0; padding: 0.4375rem 0.625rem; text-align: left; }
+.logo-tiles[data-small] > .logo-tile > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 고르는 타일(D769 - components/studio/ChoiceCards.jsx) - 그림과 이름뿐이고, 고른 것만 누른 단추와 같은 채움이다 */
+.choice-tile { display: flex; align-items: center; gap: 0.5rem; min-width: 0; min-height: 2.25rem; padding: 0.375rem 0.625rem; border-radius: 0.5rem; text-align: left; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); transition: background-color var(--dur-fast) var(--ease-out); }
+.choice-tile:hover { background-color: var(--btn-hover); }
+.choice-tile[aria-checked="true"] { background-color: var(--btn-on); color: var(--color-head); font-weight: 500; }
+.logo-tile[data-missing] > :first-child { opacity: 0.4; filter: grayscale(1); }
+.tool-input { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.75rem; align-items: start; font-size: var(--text-xs); line-height: 1.75rem; color: var(--color-mut); }
+.tool-input > textarea, .tool-template { field-sizing: content; resize: none; max-height: 20rem; }
+.tool-input > textarea { min-height: 1.75rem; }
+.tool-template { min-height: 9rem; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25rem; }
+.tool-source { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25rem; color: var(--color-mut); white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 0.25rem; }
+.tool-source > b { font-weight: 500; color: var(--color-ink); }
+.tool-output { position: relative; padding: 0.625rem 2.5rem 0.625rem 0.75rem; border-radius: 0.625rem; background-color: var(--color-panel2); font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-output > button { position: absolute; top: 0.375rem; right: 0.375rem; }
+.library-facts { display: flex; flex-direction: column; padding: 0.5rem 1rem 0.625rem; }
+.library-fact { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.75rem; padding-block: 0.25rem; font-size: var(--text-xs); line-height: 1.25rem; }
+.library-fact > dt { overflow: hidden; text-overflow: ellipsis; color: var(--color-mut); }
+.library-fact > dd { font-family: var(--font-mono); color: var(--color-ink); overflow-wrap: anywhere; }
+.library-fact > dd[data-plain] { font-family: inherit; }
+.server-variable { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem; }
+.settings-group:empty { display: none; }
+/* 글 - 읽는 글(`.board-text`)과 고치는 칸. 칸은 글만큼 자라고 크기 손잡이를 그리지 않는다 */
+.equip-group .markdown { font-size: var(--text-sm); line-height: 1.375rem; }
+.equip-group[data-text] .markdown > :first-child { margin-top: 0.1875rem; }
+.equip-group[data-text] .markdown > :last-child { margin-bottom: 0.1875rem; }
+.board-text { padding-block: 0.25rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-text.text-mut { color: var(--color-mut); }
+.board-input, .board-line, .skill-file { field-sizing: content; resize: none; }
+.board-input { min-height: 4.5rem; max-height: 24rem; line-height: 1.375rem; }
+.board-input[data-tall] { min-height: 9rem; }
+.board-line { min-height: 1.75rem; max-height: 12rem; padding-block: 0.1875rem; line-height: 1.25rem; }
+.skill-file { min-height: 26rem; max-height: none; padding: 0.875rem 1rem; border-radius: 0.625rem; line-height: 1.5rem; }
+.exact-text { max-height: 24rem; overflow: auto; margin: 0; padding: 0.75rem 0.875rem; border-radius: 0.625rem; background-color: var(--color-panel2); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.25rem; color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 번들이 싣는 서버 하나의 칸들 · 확인 창의 선언 */
+.bundle-server { display: flex; flex-direction: column; gap: 0.5rem; }
+.bundle-server + .bundle-server { padding-top: 0.75rem; border-top: var(--hairline) solid var(--color-line); }
+.declaration { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.375rem 0.75rem; font-size: var(--text-xs); line-height: 1.25rem; }
+.declaration > dt { color: var(--color-mut); }
+.declaration > dd { font-family: var(--font-mono); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 폴더 · 파일 목록 - 폴더 안의 파일은 한 단 들여 선다. 놓을 수 있는 폴더는 면과 안쪽 선이다 */
+.list-row[data-nested] { min-height: 2rem; padding-block: 0.1875rem; padding-left: 1.875rem; }
+.tree-folder { border-radius: var(--radius-md); transition: background-color var(--dur-fast), box-shadow var(--dur-fast); }
+.tree-folder[data-drop="ok"] { background-color: var(--btn-on); box-shadow: inset 0 0 0 1px var(--color-line2); }
+.split-nav-body > .starters { height: auto; flex: 1 0 auto; }
+/* 고르기 창의 줄(components/PickDialog.jsx) */
+.pick-row { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 2.75rem; padding: 0.375rem 0.75rem; border-radius: 0.5rem; text-align: left; transition: background-color var(--dur-fast); }
+.pick-row:hover:not(:disabled), .pick-row:focus-visible { background-color: var(--color-hover); }
+.pick-row:disabled { cursor: not-allowed; }
+.pick-face { display: inline-flex; justify-content: center; flex: none; min-width: 1.25rem; }
+.pick-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: 1.25rem; color: var(--color-ink); }
+.pick-row[data-blocked] .pick-face { opacity: 0.35; filter: grayscale(1); }
+.pick-row[data-blocked] .pick-name { color: var(--color-mut); }
+/* 붙인 것 한 줄(features/repository/AttachedRow.jsx) */
+.attached-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; min-height: 1.875rem; font-size: var(--text-sm); line-height: 1.25rem; color: var(--color-ink); }
+.attached-open { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 0.25rem; text-align: left; }
+.attached-open:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* 빈 도서관의 시작 화면 */
+.starters { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 1.25rem; height: 100%; overflow-y: auto; padding: 2rem 1.25rem; text-align: center; text-wrap: balance; }
+.starter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); gap: 0.25rem; width: 100%; max-width: 42rem; }
+.starter { display: flex; flex-direction: column; align-items: center; gap: 0.125rem; padding: 1rem 0.75rem; border-radius: 0.625rem; transition: background-color var(--dur-fast) var(--ease-out); }
+.starter:hover, .starter:focus-visible { background-color: var(--btn-hover); }
+.starter:active { background-color: var(--btn-press); }
+@media (max-width: 40rem) {
+  .studio-title { display: none; }
+  .tool-input, .library-fact, .declaration { grid-template-columns: minmax(0, 1fr); gap: 0.125rem; }
+  .server-variable { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .server-variable > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}
+/* ── end D769 studio library ── */
+
+/* 노드 상태의 빛(M3-B, D108 → D552) — 도는 노드는 파란 테두리와 둘째 줄 끝의 도는 호가 말하고(카드 둘레는 움직이지 않는다), 사람이 필요한 노드(waiting)만
+   카드 둘레 2px 기다림 고리(warn)의 불투명도가 0.25 ↔ 0.5 로 2초에 한 번 숨쉰다. box-shadow 를 통째로 덮으므로 카드 그림자(--shadow-card)를 keyframes 안에 같이 둔다.
+   stopped = 카드의 Stopped 낱말과 옅은 내용(.node-dim-content) · skipped = 카드 불투명도. 클래스는 BlockTile 의 stateClass 가 붙인다.
+   움직임 줄이기면 아래 전역 규칙이 고리를 멈춘다 */
+.node-waiting { animation: node-ring-waiting 2s steps(8, jump-none) infinite; }
+@keyframes node-ring-waiting {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(var(--warn-rgb), 0.25), var(--shadow-card); }
+  50%      { box-shadow: 0 0 0 2px rgba(var(--warn-rgb), 0.5), var(--shadow-card); }
+}
+/* 멈춘 카드 — 얼굴과 글만 옅게(상태 낱말은 또렷하게). 얼굴은 카드의 첫 자식, 글 두 줄은 자르는 줄(.truncate)이다(AgentCard compact 의 DOM) */
+.node-dim-content > :first-child, .node-dim-content .truncate { opacity: 0.6; }
+/* 타임라인의 열린 막대 — 아직 도는 노드 */
+.node-bar-live { animation: soft-pulse 1.6s steps(6, jump-none) infinite; }
+
+/* 카드 안의 작은 것들(ui-overhaul §8.1) — 제목 줄 오른쪽 끝의 12px 표지, 부제 줄 오른쪽 끝의 상태 낱말 · API 의 기억 · 도구 수 · 들여다보기.
+   그 글은 판 · 테두리 없는 mut 이다 */
+.node-mark { display: inline-flex; align-items: center; line-height: 1; }
+.node-ports { display: inline-flex; align-items: center; gap: 0.5rem; font-size: var(--text-2xs); line-height: 1; color: var(--color-mut); }
+/* 역할 줄(D552) — 역할 이름만 자른다. 상태는 그 줄의 오른쪽 끝에 선다(D769): 도는 호이거나 낱말이고, 사람을 기다리는 낱말은 또렷하고 실패한 낱말은 붉다 */
+.node-role { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; vertical-align: top; }
+.node-status { display: inline-flex; flex-shrink: 0; font-size: var(--text-2xs); line-height: 1; white-space: nowrap; color: var(--color-mut); }
+.node-status[data-tone="waiting"] { color: var(--color-ink); }
+.node-status[data-tone="err"] { color: var(--color-err); }
+.node-count { font-size: var(--text-2xs); line-height: 1; color: var(--color-mut); margin-left: 0.375rem; }
+.node-look { display: inline-flex; align-items: center; color: var(--color-mut); }
+.node-look:hover { color: var(--color-ink); }
+
+/* 로그 줄 — 실행 이벤트·출력 조각. 모노 글꼴 · 작은 크기 · 넓은 줄 간격 · 보조색으로 로그임을 말한다 */
+.term-log {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--color-mut);
+}
+
+/* ── markdown (본문은 UI 글꼴, 코드만 모노) ── */
+.markdown { color: var(--color-ink); line-height: 1.65; }
+.markdown p { margin: 0.4rem 0; }
+.markdown pre {
+  background: var(--color-field);
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+}
+.markdown code { font-family: var(--font-mono); font-size: 0.85em; }
+.markdown :not(pre) > code { background: var(--color-panel2); border: 1px solid var(--color-line); padding: 0.08rem 0.3rem; border-radius: var(--radius-sm); }
+/* 제목은 본문보다 한 단씩 크다(크기는 본문 기준 em - 글이 작은 자리에서도 비율이 같다). 위 여백을 더 줘 제목이 뒤의 글에 붙는다 */
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { font-weight: 600; line-height: 1.35; color: var(--color-head); margin: 1rem 0 0.3rem; }
+.markdown h1 { font-size: 1.2em; }
+.markdown h2 { font-size: 1.1em; }
+.markdown h3, .markdown h4, .markdown h5, .markdown h6 { font-size: 1em; }
+/* 목록 표지 - Tailwind 의 기본 규칙이 표지를 지우므로 여기서 되살린다. 표지는 글보다 옅다. 겹친 목록의 표지는 한 단 바뀌고 위아래 여백은 없다 */
+.markdown ul, .markdown ol { margin: 0.3rem 0 0.3rem 1.4rem; }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown ul ul, .markdown ol ul { list-style: circle; }
+.markdown li { margin: 0.15rem 0; }
+.markdown li::marker { color: var(--color-dim); }
+.markdown li > ul, .markdown li > ol { margin-top: 0.15rem; margin-bottom: 0.15rem; }
+.markdown li > p { margin: 0; }
+/* 맨 앞 · 맨 뒤 칸의 여백은 둘레의 틀이 정한다 */
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown a { color: var(--color-acc); }
+.markdown table { border-collapse: collapse; }
+.markdown th, .markdown td { border: 1px solid var(--color-line2); padding: 0.25rem 0.5rem; }
+.markdown blockquote { border-left: 2px solid var(--color-line2); margin: 0.4rem 0; padding-left: 0.75rem; color: var(--color-mut); }
+.markdown hr { border: none; border-top: 1px solid var(--color-line); margin: 0.8rem 0; }
+
+/* ── react flow (색은 판의 토큰을 따른다) ── */
+/* 캔버스(React Flow) — @xyflow/react 스타일이 지연 청크로 뒤에 붙어도 Nabla 덮어쓰기가 이기도록 `.react-flow` 로 명시도를 한 단계 높인다 */
+.react-flow .react-flow__attribution { display: none; }
+/* 바탕 점 격자 — 끌어 붙는 칸(20)과 같은 간격. 점은 강한 경계선(line2) 색이라 흰 바탕에서도 격자가 읽힌다(D552 — 참조 그림의 점 격자) */
+.react-flow.react-flow { background: var(--color-bg); --xy-background-pattern-color: var(--color-line2); }
+
+/* 손잡이(ui-overhaul §8.4 → D552) — 쉴 때는 보이지 않는다(선과 화살 끝이 카드 테두리에 닿는다). 이을 수 있는 캔버스에서 카드에 손이 오거나 고르거나
+   잇는 중이면 지름 10px 파랑으로 선다. 누름 영역은 보이지 않는 24px 둘레(::after)다 — 점은 작게, 영역은 크게. 크기는 width · height 로 바꾼다: xyflow 가
+   손잡이를 transform(translate ±50%)으로 변에 세우므로 transform 을 덮으면(옛 scale 규칙) 손잡이가 변에서 밀려났다 */
+.react-flow__handle.node-handle {
+  width: 8px;
+  height: 8px;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-panel);
+  border: 1px solid var(--color-edge);
+  cursor: crosshair;
+  opacity: 0;
+  transition: opacity var(--dur-fast), width var(--dur-fast), height var(--dur-fast), background var(--dur-fast), border-color var(--dur-fast);
+}
+.react-flow__handle.node-handle::after { content: ''; position: absolute; inset: -8px; border-radius: 9999px; }
+.react-flow__node:hover .react-flow__handle.node-handle.connectable,
+.react-flow__node.selected .react-flow__handle.node-handle.connectable,
+.react-flow__handle.node-handle.connectingfrom,
+.react-flow__handle.node-handle.connectionindicator:hover {
+  opacity: 1;
+  width: 10px;
+  height: 10px;
+  background: var(--color-blue);
+  border-color: var(--color-blue);
+}
+/* 끌어 잇는 동안 놓을 수 있는 손잡이 — 초록(놓으면 이어진다). 앞 규칙(카드 hover — 놓을 카드 위에 손이 있다)과 같은 무게라 뒤에 둬서 이긴다 */
+.react-flow .react-flow__handle.node-handle.connectingto,
+.react-flow .react-flow__handle.node-handle.valid {
+  opacity: 1;
+  width: 10px;
+  height: 10px;
+  background: var(--color-ok);
+  border-color: var(--color-ok);
+}
+
+/* 다음 노드 더하기 `+`(§8.4 → D552) — 오른쪽 손잡이 옆 20px 원. 카드에 손이 오거나 고른 때만 보인다 — 쉬는 캔버스에는 없다(나가는 엣지가 없는 노드도,
+   참조 그림 그대로). 손잡이의 누름 영역(카드 변에서 12px)과 겹치는 자리라 카드 → 손잡이 → `+` 로 가는 동안 hover 가 끊기지 않는다 */
+.add-from-handle {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 8px);
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: var(--hairline) solid var(--color-line2);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-control);
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--dur-fast), background var(--dur-fast);
+}
+.add-from-handle:hover { background: var(--color-panel2); }
+.react-flow__node:hover .add-from-handle,
+.react-flow__node.selected .add-from-handle,
+.add-from-handle:focus-visible { visibility: visible; opacity: 1; }
+
+.react-flow .react-flow__node { cursor: grab; }
+.react-flow .react-flow__node.dragging { cursor: grabbing; }
+/* 키보드 포커스가 보이게 — React Flow 기본 CSS 가 `.selectable:focus-visible { outline: none }` 으로 지운다(D118 감사 F-9) */
+.react-flow__node.selectable:focus-visible .node-tile { outline: 2px solid var(--color-blue); outline-offset: 3px; }
+
+/* 엣지(§8.2 → D552) — 줌과 무관한 굵기: 캔버스를 줄여도 1px 선이 0.5px 로 흐려지지 않는다(꺾쇠의 획도). hover 는 1.75 · mut,
+   고른 엣지(.is-selected — ExecutionView 가 단다)는 인라인 2px 파랑 그대로다. 경로의 굵기 · 색은 인라인 style 이라 !important 로 이긴다 */
+.react-flow__edge-path, .edge-fan, .edge-active, .react-flow__arrowhead polyline { vector-effect: non-scaling-stroke; }
+.react-flow__edge:not(.is-selected):hover .react-flow__edge-path,
+.react-flow__edge:not(.is-selected):hover .edge-fan,
+.react-flow__edge.edge-related .react-flow__edge-path,
+.react-flow__edge.edge-related .edge-fan { stroke-width: 1.75 !important; stroke: var(--color-mut) !important; }
+/* 손이 올라간 노드 · 엣지에 닿지 않은 엣지(D570) — 선 · 꺾쇠 · 배지 · 흐르는 파선이 같이 옅어진다. 누름은 그대로 받는다 */
+.react-flow__edge.edge-muted { opacity: 0.25; transition: opacity var(--dur-fast); }
+.edge-approval, .edge-badge { cursor: pointer; }
+/* 일감이 흐르는 엣지(D552) — 회색 선 위의 파란 파선(6 · 6)이 0.8초에 한 마디씩 타깃 쪽으로 흐른다. 누름은 아래 선이 받는다. 움직임 줄이기면 전역 규칙이 파선을 멈춘다 */
+.edge-active { pointer-events: none; animation: edge-flow 0.8s steps(12) infinite; }
+@keyframes edge-flow { to { stroke-dashoffset: -12; } }
+/* 루프 이름표의 글 — 고정폭 11px(edges.jsx 가 이 폭으로 이름표 길이를 잰다 - 배치가 글을 그리기 전에 상자를 잡으므로 비례 글꼴이면 상자가 글과 어긋난다.
+   D710 의 "낱말은 sans" 에서 일부러 남긴 자리다) */
+.edge-loop-text { font-family: var(--font-mono); font-size: var(--text-2xs); fill: var(--color-mut); }
+
+/* 캔버스 머리(D552) — 점 격자 위에 판 없이 뜨는 한 줄. 누름을 받지 않는다(캔버스 옮기기 · 상자 고르기가 그 아래에서 된다) */
+.canvas-header-panel { pointer-events: none; }
+.canvas-header { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+/* 팀 이름 - 제목이라 UI 글꼴의 500 본문색이다(D710 · D769 - 이름은 고정폭이 아니고 제목은 순검정이 아니다) */
+.canvas-header-name { font-weight: 500; font-size: var(--text-sm); color: var(--color-ink); max-width: 32ch; }
+
+/* 확대 · 축소 · 화면 맞춤 · Key — 28px 아이콘 단추의 세로 묶음(§6.2 · §8.4).
+   `@xyflow/react/dist/style.css` 가 지연 청크로 뒤에 로드돼도 우선순위가 뒤집히지 않게 `.react-flow` 하위 선택자로 명시도를 높인다. */
+.react-flow .react-flow__controls {
+  box-shadow: var(--shadow-control);
+  border: var(--hairline) solid var(--color-line2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.react-flow .react-flow__controls-button {
+  width: var(--control-md);
+  height: var(--control-md);
+  padding: 0;
+  background: var(--color-panel);
+  border-bottom: var(--hairline) solid var(--color-line);
+  color: var(--color-mut);
+}
+.react-flow .react-flow__controls-button:last-child { border-bottom: 0; }
+.react-flow .react-flow__controls-button:hover { background: var(--color-panel2); color: var(--color-ink); }
+/* 묶음의 모서리가 바깥 선을 자르므로 키보드 초점은 안쪽에 선다 */
+.react-flow .react-flow__controls-button:focus-visible { outline-offset: -2px; }
+.react-flow .react-flow__controls-button svg { fill: currentColor; }
+/* Key 단추의 ⓘ 는 획만 있는 아이콘이다 — xyflow 의 `svg { fill: currentColor }` 를 걷는다 */
+.react-flow .react-flow__controls-button.canvas-key-button svg { fill: none; max-width: 14px; max-height: 14px; }
+.react-flow .react-flow__controls-button.canvas-key-button[aria-expanded="true"] { background: var(--color-panel2); color: var(--color-ink); }
+
+/* ── 스웜 지도(D765 - components/swarm) ──
+   읽는 캔버스다 - 카드를 옮기지 못하므로 쉬는 포인터는 바탕에서만 손(옮기기)이고 누를 수 있는 것 위에서는 손가락이다.
+   깊이는 셋이다: 한 단 누른 바탕, 에이전트와 그 세션을 담는 옅은 판, 그 위에 뜬 카드와 타일. 카드의 그림자는 "면에 붙은 카드는 그림자가 없다" 의 예외다 -
+   바탕 위의 물건으로 떠야 선이 어디서 나와 어디로 가는지 읽힌다. 색은 상태뿐이다: 파랑 = 지금 흐르는 일, 초록 = 끝난 일, 빨강 = 실패.
+   글자는 멀리서 볼수록 커지고 말은 준다(`data-zoom` - SwarmMap 의 ZoomStep). 값은 모두 토큰에서 나온다 */
+.swarm-map {
+  --swarm-flow: var(--color-blue);     /* 파랑은 여기 한 번만 읽는다 - 캔버스의 선택과 흐름(docs/design-standard.md) */
+  --swarm-bg: color-mix(in srgb, var(--color-panel2) 55%, var(--color-bg));
+  --swarm-card: var(--color-panel);
+  --swarm-over: color-mix(in srgb, var(--color-panel2) 70%, var(--color-panel));
+  --swarm-lane: color-mix(in srgb, var(--color-head) 2.2%, var(--swarm-bg));
+  --swarm-wash: color-mix(in srgb, var(--color-head) 4%, transparent);
+  --swarm-ring: color-mix(in srgb, var(--color-head) 9%, transparent);
+  --swarm-wire: color-mix(in srgb, var(--color-edge) 62%, var(--swarm-bg));
+  --swarm-tint: 6%;
+  --swarm-name: var(--text-sm);
+  --swarm-fact: var(--text-xs);
+  --swarm-piece: var(--text-xs);
+  --swarm-note: var(--text-2xs);
+  --swarm-glyph: 1rem;
+  --swarm-stroke: 2;
+  background: var(--swarm-bg);
+}
+:root[data-theme="dark"] .swarm-map { --swarm-bg: var(--color-bg); --swarm-card: var(--color-panel2); --swarm-over: var(--color-hover); --swarm-ring: color-mix(in srgb, var(--color-head) 11%, transparent); --swarm-tint: 10%; }
+.swarm-map[data-zoom="mid"] { --swarm-name: var(--text-base); --swarm-fact: var(--text-sm); --swarm-piece: var(--text-sm); --swarm-note: var(--text-xs); --swarm-glyph: 1.125rem; --swarm-stroke: 2.5; }
+.swarm-map[data-zoom="far"] { --swarm-name: var(--text-xl); --swarm-fact: var(--text-lg); --swarm-piece: var(--text-lg); --swarm-note: var(--text-sm); --swarm-glyph: 1.375rem; --swarm-stroke: 3.5; }
+.swarm-map .react-flow.react-flow { background: transparent; --xy-background-pattern-color: var(--color-line2); }
+.swarm-map .react-flow .react-flow__node { cursor: default; }
+.swarm-map .react-flow .react-flow__node button { cursor: pointer; }
+/* 새로 선 것은 제자리에서 나타나고, 자리가 바뀐 것은 미끄러져 간다 */
+.swarm-map .react-flow .react-flow__node > * { animation: swarm-in var(--dur-slow) var(--ease-out); }
+.swarm-map .react-flow .react-flow__node { transition: transform var(--dur-slow) var(--ease-out), width var(--dur-slow) var(--ease-out), height var(--dur-slow) var(--ease-out); }
+@keyframes swarm-in { from { opacity: 0; } }
+.swarm-map .react-flow .react-flow__pane { cursor: grab; }
+.swarm-map .react-flow .react-flow__pane.dragging { cursor: grabbing; }
+
+/* 카드 - 코디네이터 · 에이전트 · 합치기 */
+.swarm-card, .swarm-tile {
+  background: var(--swarm-card);
+  box-shadow: 0 0 0 1px var(--swarm-ring), var(--shadow-raised);
+  transition: background-color var(--dur-fast) var(--ease-out), box-shadow var(--dur) var(--ease-out);
+}
+.swarm-card { position: relative; width: 100%; height: 100%; border-radius: var(--radius-2xl); }
+.swarm-card:has(> .swarm-head > button:hover), .swarm-tile:hover { background: var(--swarm-over); }
+.swarm-head { position: relative; display: flex; align-items: center; gap: 0.625rem; height: 4rem; padding: 0 0.75rem; border-radius: inherit; }
+.swarm-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); }
+.swarm-name { font-size: var(--swarm-name); line-height: 1.35; font-weight: 600; }
+.swarm-fact { display: flex; align-items: center; gap: 0.375rem; min-width: 0; font-size: var(--swarm-fact); line-height: 1.35; color: var(--color-dim); }
+.swarm-emblem { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 2rem; height: 2rem; border-radius: var(--radius-lg); background: var(--swarm-wash); color: var(--color-ink); }
+.swarm-track { background: var(--swarm-ring); }
+.swarm-card .swarm-fact { --color-acc: var(--color-mut); }
+.swarm-card[data-ghost] { background: transparent; box-shadow: none; outline: 1px dashed var(--swarm-wire); outline-offset: -1px; }
+.swarm-card[data-ghost] :is(.swarm-name, .swarm-emblem) { color: var(--color-dim); }
+.swarm-card[data-state="failed"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-err) 55%, transparent), var(--shadow-raised); }
+.swarm-card[data-state="running"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--swarm-flow) 50%, transparent), var(--shadow-raised); }
+
+/* 줄 선 조각 - 코디네이터 카드의 아래쪽 */
+.swarm-queue { padding: 0 0.375rem; border-top: 1px solid var(--swarm-ring); font-size: var(--swarm-piece); color: var(--color-mut); }
+.swarm-queue > div { padding: 0 0.375rem; }
+.swarm-queue > button { display: flex; align-items: center; gap: 0.375rem; width: 100%; padding: 0 0.375rem; border-radius: var(--radius-md); text-align: left; transition: background-color var(--dur-fast) var(--ease-out); }
+.swarm-queue > button:hover { background: var(--swarm-wash); }
+.swarm-queue > button[data-state="waiting"] { color: var(--color-dim); }
+.swarm-queue > button[data-state="waiting"] circle { stroke-dasharray: 2 2.2; }
+.swarm-queue > button[aria-pressed="true"] { background: var(--color-hover); color: var(--color-head); }
+
+/* 에이전트와 그 세션을 담는 판 */
+.swarm-lane { width: 100%; height: 100%; border-radius: 1.25rem; background: var(--swarm-lane); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-head) 4%, transparent); }
+
+/* 세션 타일 */
+.swarm-tile { display: flex; align-items: center; gap: 0.5rem; width: 100%; height: 100%; padding: 0 0.625rem; border-radius: var(--radius-xl); text-align: left; }
+.swarm-tile[data-density="small"] { border-radius: var(--radius-lg); padding: 0 0.5rem; }
+/* 이름은 두 줄까지 선다 - 덧붙일 말(2nd try · Check)이 있으면 한 줄이고 그 아래에 말이 선다. 아래 여백은 g · y 의 꼬리가 잘리지 않을 만큼이다 */
+.swarm-piece { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; padding-bottom: 0.15em; margin-bottom: -0.15em; font-size: var(--swarm-piece); line-height: 1.3; font-weight: 500; color: var(--color-ink); }
+.swarm-tile:is([data-density="small"], [data-marked]) .swarm-piece { display: block; text-overflow: ellipsis; white-space: nowrap; }
+.swarm-mark, .swarm-time { font-size: var(--swarm-note); line-height: 1.35; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.swarm-mark { display: block; }
+.swarm-time { flex-shrink: 0; }
+.swarm-tile[data-state="running"] { background: color-mix(in srgb, var(--swarm-flow) var(--swarm-tint), var(--swarm-card)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--swarm-flow) 55%, transparent), 0 0 0 4px color-mix(in srgb, var(--swarm-flow) 10%, transparent); }
+.swarm-tile[data-state="failed"] { background: color-mix(in srgb, var(--color-err) var(--swarm-tint), var(--swarm-card)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-err) 50%, transparent); }
+.swarm-tile[data-state="cancelled"] { opacity: 0.6; }
+.swarm-tile[data-kin] { box-shadow: 0 0 0 1.5px var(--color-mut); }
+.swarm-card[data-picked], .swarm-tile[data-picked], .swarm-cell[data-picked] { box-shadow: 0 0 0 2px var(--swarm-flow), 0 0 0 6px color-mix(in srgb, var(--swarm-flow) 16%, transparent), var(--shadow-raised); }
+
+/* 점 판 - 세션이 수백을 넘으면 에이전트마다 그림 한 장이다(D851). 모양은 lib/swarmLayout.js 의 `fieldDots` 가 정하고 여기는 굵기와 색만 정한다. `--dot` 은 칸의 크기(px)다 */
+.swarm-field { position: relative; display: block; width: 100%; height: 100%; border-radius: var(--radius-md); }
+.swarm-field > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.swarm-field path { fill: none; stroke: var(--color-faint); stroke-width: calc(var(--dot) * 0.16px); stroke-linecap: round; stroke-linejoin: round; }
+.swarm-field path[data-tone="ok"] { stroke: color-mix(in srgb, var(--color-ok) 72%, var(--swarm-lane)); stroke-width: calc(var(--dot) * 0.62px); }
+.swarm-field path[data-tone="live"] { stroke: var(--swarm-flow); stroke-width: calc(var(--dot) * 0.22px); }
+.swarm-field path[data-tone="err"] { stroke: var(--color-err); stroke-width: calc(var(--dot) * 0.2px); }
+.swarm-field path[data-tone="warn"] { stroke: var(--color-warn); }
+/* 멀리서는 고리의 구멍이 보이지 않아 옅은 줄로만 남는다 - 굵게 채워 끝난 점과 갈라 보이게 한다 */
+.swarm-map[data-zoom="far"][data-density="speck"] .swarm-field path[data-tone="live"] { stroke-width: calc(var(--dot) * 0.42px); }
+.swarm-field-live { animation: swarm-breathe 1.8s var(--ease-out) infinite alternate; }
+@keyframes swarm-breathe { from { opacity: 1; } to { opacity: 0.55; } }
+.swarm-cell { position: absolute; border-radius: calc(var(--dot) * 0.24px); box-shadow: 0 0 0 1.5px var(--color-mut); pointer-events: none; }
+
+/* 상태 하나 - 모양과 색 */
+.swarm-glyph { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: var(--swarm-glyph); height: var(--swarm-glyph); color: var(--color-faint); }
+.swarm-glyph svg { width: 100%; height: 100%; }
+.swarm-glyph circle { stroke: currentColor; stroke-width: 1.5; }
+.swarm-glyph[data-tone="ok"] { color: var(--color-ok); }
+.swarm-glyph[data-tone="err"] { color: var(--color-err); }
+.swarm-glyph:is([data-tone="warn"], [data-tone="waiting"]) { color: var(--color-warn); }
+.swarm-glyph[data-tone="live"] { color: var(--swarm-flow); }
+.swarm-glyph[data-tone="live"] svg { animation: spin 1s linear infinite; }
+.swarm-glyph[data-tone="live"] circle { stroke-opacity: 0.2; stroke-width: 2; }
+.swarm-glyph[data-tone="live"] path { stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+/* 아직 비어 있는 자리 - 에이전트 더하기 · 접은 에이전트들 */
+.swarm-slot { display: flex; align-items: center; justify-content: center; gap: 0.375rem; width: 100%; height: 100%; border: 1px dashed var(--swarm-wire); border-radius: var(--radius-xl); font-size: var(--swarm-fact); color: var(--color-mut); transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.swarm-slot:hover { background: var(--swarm-wash); color: var(--color-ink); }
+
+/* 선 - 카드 아래의 판 하나에 모두 그린다. 회색은 이어진 길, 파랑은 지금 일이 흐르는 길. 꼬리를 끄는 점이 받는 쪽으로 간다(움직임 줄이기면 점을 걷고 파란 선만 남긴다) */
+.swarm-wires { position: absolute; z-index: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.swarm-wires-over { z-index: 3; }
+.swarm-wires path { fill: none; }
+.swarm-wire { stroke: var(--swarm-wire); stroke-width: 1.5; vector-effect: non-scaling-stroke; transition: stroke var(--dur) var(--ease-out), d var(--dur-slow) var(--ease-out); animation: swarm-in var(--dur-slow) var(--ease-out); }
+.swarm-wire[data-tone="ahead"] { opacity: 0.45; }
+.swarm-wire[data-tone="flow"] { stroke: color-mix(in srgb, var(--swarm-flow) 45%, var(--swarm-bg)); }
+.swarm-run { animation: swarm-in var(--dur-slow) var(--ease-out) var(--dur-slow) backwards; }
+.swarm-tail, .swarm-spark { stroke: var(--swarm-flow); stroke-linecap: round; animation: swarm-flow linear infinite; transition: d var(--dur-slow) var(--ease-out); }
+.swarm-tail { stroke-width: var(--swarm-stroke); opacity: 0.45; }
+.swarm-spark { stroke-width: calc(var(--swarm-stroke) * 2.6); }
+@keyframes swarm-flow { from { stroke-dashoffset: calc(var(--from) * 1px); } to { stroke-dashoffset: calc(var(--to) * 1px); } }
+@media (prefers-reduced-motion: reduce) { .swarm-tail, .swarm-spark { display: none; } }
+.swarm-kin { stroke: var(--swarm-flow); stroke-width: 1.5; stroke-dasharray: 5 4; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.swarm-kin[data-kind="needs"] { stroke-dasharray: 1 4; }
+
+/* 멀리서 - 덧붙이는 말(특화 · 걸린 시간 · 몇 번째 시도)을 걷고 이름을 키운다 */
+.swarm-map[data-zoom="far"] :is(.swarm-fact > [data-testid="swarm-specialist"], .swarm-time, .swarm-mark) { display: none; }
+
+/* ── scrollbar — 맥OS 의 겹침(overlay) 스크롤바처럼(D197): 길과 모서리는 투명하고, 손잡이는 보조 글자색의 반투명한 4px 막대다. 옛 손잡이는 둘레
+   테두리를 배경색으로 칠해 흰 패널 위에서 얼룩 같은 고리가 보였다 — 여기서는 투명 테두리 + `background-clip: padding-box` 로 둘레를 비운다.
+   알약이 아니다(D713) - 바깥 4px 모서리에서 투명 테두리 3px 를 뺀 1px 가 보이는 막대의 모서리다 ── */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: rgba(var(--mut-rgb), 0.32);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover { background-color: rgba(var(--mut-rgb), 0.5); }
+
+/* ── 움직임 줄이기(D118) — 맥동·점멸·흐르는 점선을 멈춘다. 상태는 링의 정지 모양과 글자로 남는다 ── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* 움직임 줄이기에서 글 빛은 빛 없는 평범한 글이고(§6.5), 모르는 길이의 막대는 움직이는 조각 대신 멈춘 옅은 전체 줄이다 */
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-text { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
+  .skeleton { animation: none; background-image: none; }
+  .progress[data-indeterminate] > i { animation: none; width: 100%; opacity: 0.4; }
+}
+
+/* ═══ Nabla UX 개편: sprint 표지. 각 sprint 는 자기 표지 바로 아래에만 규칙을 더한다(마스터 플랜 §2.3). 표지 사이는 빈 줄 하나. ═══ */
+
+/* ── ux12-traycer-extras ── */
+
+/* 판마다 다른 공식 벤더 마크(D503, `AgentLogo` 의 `pair` — 키트가 판마다 따로 낸 두 파일) — 둘 다 그리고 지금 판의 것 하나만 보인다.
+   이 클래스를 단 `<img>` 에 인라인 `display` 를 주지 마라 — 이 규칙을 덮어 두 판의 그림이 함께 보인다 */
+.logo-light { display: block; }
+.logo-dark { display: none; }
+:root[data-theme="dark"] .logo-light { display: none; }
+:root[data-theme="dark"] .logo-dark { display: block; }
+/* 앱 아이콘 안에서는 판이 아니라 바탕이 고른다(D769) - 브랜드 색 바탕에는 흰 파일(`.logo-dark`), 밝은 바탕(제 색을 가진 그림 · 어두운 판에서 뒤집힌 아이콘)에는 검은 파일(`.logo-light`)이다 */
+.app-icon[data-ground="brand"] .logo-light, :root[data-theme="dark"] .app-icon[data-ground="brand"]:not([data-flip]) .logo-light { display: none; }
+.app-icon[data-ground="brand"] .logo-dark, :root[data-theme="dark"] .app-icon[data-ground="brand"]:not([data-flip]) .logo-dark { display: block; }
+:root[data-theme="dark"] .app-icon:is([data-ground="plain"], [data-flip]) .logo-light { display: block; }
+:root[data-theme="dark"] .app-icon:is([data-ground="plain"], [data-flip]) .logo-dark { display: none; }
+
+/* ── UI3 builder toolbar ── */
+/* Space 를 누르고 있는 동안의 캔버스(ExecutionView) - 왼쪽 끌기가 캔버스를 옮기므로 노드 위에서도 손 모양이다 */
+.canvas-panning, .canvas-panning .react-flow .react-flow__node { cursor: grab; }
+.canvas-panning:active, .canvas-panning .react-flow .react-flow__node:active { cursor: grabbing; }
+
+/* ── app frame ── */
+
+/* 레일(components/app/Rail.jsx)의 스크롤 영역 - 낮은 창에서 주 탭 영역(nav)만 세로로 스크롤하고, 창이 머리 띠 + 아래 묶음보다 낮은 마지막 수단으로 aside 도 같은 규칙을 쓴다.
+   위의 전역 스크롤바(10px)는 크로미움에서 자리를 먹어 48px 레일의 항목을 옆으로 밀어내므로 숨긴다 - 휠 · 터치패드 · 키보드 포커스 이동으로 스크롤된다.
+   scroll-padding 은 포커스가 가장자리 흐림 밑에 붙지 않게 하는 여백이다 */
+.rail-scroll { scrollbar-width: none; scroll-padding-block: 12px; }
+.rail-scroll::-webkit-scrollbar { display: none; }
+
+/* 잘려 있는 가장자리에만 12px 흐림 - Rail 이 스크롤 · 크기 바뀜마다 data-fade 를 정한다. mask 는 알파만 읽으므로 레일 면의 번지는 색과 맞출 일이 없고 색 값도 없다
+   (currentColor 는 불투명한 글자색의 알파 1 이다) */
+.rail-scroll[data-fade="top"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, currentColor 12px);
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor 12px);
+}
+.rail-scroll[data-fade="bottom"] {
+  -webkit-mask-image: linear-gradient(to top, transparent 0, currentColor 12px);
+  mask-image: linear-gradient(to top, transparent 0, currentColor 12px);
+}
+.rail-scroll[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, currentColor 12px, currentColor calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, currentColor 12px, currentColor calc(100% - 12px), transparent 100%);
+}
+
+/* 레일 팝오버의 유리 면(D576) - 맥OS 메뉴처럼 뒤가 흐려 비치는 반투명 면이다. 이 면은 body 로 portal 되어 레일 밖이라
+   `backdrop-filter` 가 고정 위치 자손의 기준 상자를 바꾸는 문제(위 `.sidebar-material`)에 걸리지 않는다. 흐림을 못 쓰는 브라우저와
+   투명도를 줄이라는 설정에서는 같은 색의 불투명한 면이다 */
+.rail-glass {
+  background-color: color-mix(in srgb, var(--color-glass) 92%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .rail-glass { background-color: var(--color-glass); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .rail-glass { background-color: var(--color-glass); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+.rail-menu { box-shadow: var(--shadow-rail-menu); }
+/* 메뉴 줄 - 포인터와 키보드 포커스에는 옅은 면만 켜고(글자색 · 굵기는 그대로) 열려 있는 보조 탭의 줄(`data-on`)은 한 단 짙은 면이다 */
+.rail-menu-row:hover, .rail-menu-row:focus-visible { background-color: var(--rail-menu-hover); }
+.rail-menu-row[data-on] { background-color: var(--rail-menu-sel); }
+/* 메뉴의 구분선 - 양옆을 들인 머리카락 선 */
+.rail-menu-sep { margin: 0.25rem 0.625rem; border-top: var(--hairline) solid var(--rail-sep); }
+/* 레일의 포인터 면 - 레일 항목 · 계정 줄 화살표 · 계정 칸이 같은 한 단을 쓴다 */
+.rail-hover:hover { background-color: var(--rail-hover); }
+/* 펼친 계정 줄을 묶는 쟁반(D703) - 글자가 없는 32px 칸들이다. 계정 이름 · 퍼센트 · 리셋은 칸의 툴팁이 말한다 */
+.rail-tray { background-color: var(--rail-tray); border-radius: var(--radius-2xl); }
+/* 계정이 여섯을 넘는 펼친 계정 줄(SidebarUsage 의 `STRIP_VISIBLE`) - 쟁반은 여섯째 칸의 아래 끝에서 서고 칸은 그 안에서만 스크롤한다. 칸이 모두 32px 정사각이라
+   높이 상한은 계산 없이 상수다: 여섯 칸 + 다섯 틈(4px) + 위아래 여백(4px 씩). 손잡이는 위 전역 스크롤바와 같은 보조 글자색 4px 막대(1px 모서리, D713)인데, 전역의 10px 길은 40px 쟁반에서
+   칸을 옆으로 밀어내므로(`.rail-scroll` 이 레일의 길을 숨기는 까닭) 길을 4px 로 좁히고 테두리 없이 길 폭 그대로 칠한다. 양쪽에 같은 홈(`both-edges`)을 둬 칸이
+   아래 화살표 · 고리와 같은 레일 가운데에 서고(안쪽 폭이 칸 폭 32px 그대로다), 길은 위아래를 들여 손잡이가 쟁반의 둥근 모서리(12px)에 걸리지 않게 한다.
+   `::-webkit-scrollbar` 를 모르는 브라우저(Firefox)는 길 폭을 정할 수 없어 넓은 홈 둘이 칸을 밀어내므로 길을 숨긴다 - 휠 · 터치패드 · 키보드로 스크롤된다 */
+.rail-tray-scroll { max-height: calc(6 * 2rem + 5 * 0.25rem + 0.5rem); }
+.rail-tray-scroll { overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+.rail-tray-scroll::-webkit-scrollbar { width: 4px; }
+.rail-tray-scroll::-webkit-scrollbar-track { margin-block: 8px; }
+.rail-tray-scroll::-webkit-scrollbar-thumb { border-width: 0; border-radius: 1px; }
+@supports not selector(::-webkit-scrollbar) {
+  .rail-tray-scroll { scrollbar-width: none; }
+}
+
+/* 레일의 계정 버튼은 32px 누름 칸을 유지한다. 키보드로 옮긴 포커스만 얼굴을 따라 둥글다. */
+.rail-avatar:focus-visible { border-radius: 9999px; }
+
+/* ── 가린 글(D703) ── */
+/* 계정 메일을 가리는 부품(components/PrivateText.jsx). 흐림은 글자 모양만 남기고, 가린 글은 고를 수 없으며 누르면 드러난다. 토큰만 읽고 어두운 판 덮어쓰기가 없다.
+   눈 단추는 24px 누름 칸 그대로 위아래로 3px 씩 줄 밖에 걸친다 - 12px 글줄(18px)도 13px 글줄(20px)도 높이가 그대로라, 로그인이 확인되어 메일이 설 때 아래 줄이
+   밀리지 않는다(글줄의 위에 맞춘다 - 가운데에 맞추면 글꼴에 따라 1px 이 늘어난다). 움직임 줄이기는 전역 규칙이 전환을 멈춘다 */
+.private-text { display: inline-flex; align-items: center; gap: 0.125rem; min-width: 0; max-width: 100%; vertical-align: top; }
+.private-text-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: filter var(--dur-fast) var(--ease-out); }
+.private-text[data-shown="false"] .private-text-value { filter: blur(var(--private-blur)); user-select: none; cursor: pointer; }
+.private-text[data-wrap="true"] .private-text-value { white-space: normal; overflow-wrap: anywhere; }
+.private-text-toggle { margin-block: -0.1875rem; }
+/* 메일이 든 한 줄(`Signed in as …`) - 좁으면 메일과 그 뒤의 글이 저마다 줄고, 앞의 낱말과 눈 단추는 남는다. 칸째 자르면(`truncate`) 긴 메일의 눈 단추가 잘려
+   보이지 않고, 단추의 포커스 테도 위아래가 잘린다 */
+.private-line { display: flex; min-width: 0; white-space: pre; }
+.private-line > * { min-width: 0; }
+.private-line > :not(.private-text, :last-child) { flex: none; }
+.private-line > :last-child:not(.private-text) { overflow: hidden; text-overflow: ellipsis; }
+
+/* ── first-run-ux ── */
+
+/* 사람의 얼굴(D512, features/profile/Avatar.jsx) - 원 하나. 사진이 없으면 머리글자를 CSS 가 그린다(`data-initials`) - 레일에는 보이는 낱말이 없어야 해서(D502 1)
+   글자 노드를 두지 않는다. 면은 hover 이고 글자는 본문색이다(D733).
+   계정 버튼과 메뉴는 사진과 머리글자 둘 다 테를 두르지 않는다. */
+.avatar {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  overflow: hidden; border-radius: 9999px;
+  background: var(--color-hover);
+  color: var(--color-ink);
+  font-weight: 600; line-height: 1; letter-spacing: 0.02em;
+  user-select: none;
+}
+.avatar:not(.account-avatar)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--glass-hairline), inset 0 1px 0 var(--glass-highlight);
+  pointer-events: none;
+}
+.account-avatar[data-picture] { background: transparent; }
+.avatar[data-initials]::before { content: attr(data-initials); }
+.avatar > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+/* 로그인 화면(D636 · D698, components/app/SignInScreen.jsx)과 공유 로비의 무대 - 창 전체가 판의 바탕 하나다(빛 · 격자 그림 없음) */
+.signin-stage { background-color: var(--color-bg); }
+/* 층 밖이라 상자의 `shadow-modal` 유틸(utilities 층)을 이긴다 - `@layer components` 안으로 옮기면 그림자가 돌아온다 */
+.first-run-box { background: none; border: 0; box-shadow: none; }
+.first-run-stage { padding-bottom: 0; }
+/* 첫 실행의 칸 하나 - 왼쪽에 이름, 오른쪽에 할 일이고 칸 사이는 머리카락 선이다. 안의 줄은 카드가 아니라 칸의 폭을 그대로 쓴다 */
+.first-run-step { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); padding-block: 1.25rem; border-top: var(--hairline) solid var(--color-line); }
+.first-run-label { font-size: var(--text-sm); line-height: 1.75rem; font-weight: 400; color: var(--color-dim); }
+.first-run-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 1.75rem; }
+.first-run-list .settings-group { background: none; border: 0; border-radius: 0; box-shadow: none; }
+.first-run-list .settings-group > * + * { border-top: 0; }
+.first-run-list .settings-row { padding: 0.375rem 0; }
+.first-run-list .provider-err { padding-inline: 0; }
+.first-run-list .inline-panel { margin: 0.25rem 0 0.5rem 2.75rem; }
+.first-run-list .section-title { margin: 0.25rem 0 0; font-weight: 400; color: var(--color-mut); }
+/* 긴 목록에서도 끝내는 단추는 창의 아래에 붙어 있다 */
+.first-run-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding-block: 1rem; background-color: var(--color-bg); border-top: var(--hairline) solid var(--color-line); }
+@media (width < 40rem) { .first-run-step { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; } }
+/* 로그인 카드 · 로비 카드 - 시트의 12px 모서리와 떠 있는 판의 그림자. 판마다 다른 `--shadow-popover` 를 변수로 직접 읽는다(Tailwind 의 shadow 유틸은 밝은 판 값을 박는다) */
+.signin-card { border-radius: var(--radius-2xl); box-shadow: var(--shadow-popover); }
+/* 카드 안의 경보 한 줄 - 왼쪽의 오류색 막대 하나만 더한다. 글은 경보 문장 그대로다(스펙이 글 전체를 잰다) */
+.signin-alert {
+  text-align: left; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-err);
+  border-left: 2px solid var(--color-err); padding-left: 0.625rem;
+}
+/* 다른 기기에서 연 주소의 호스트 - 고정폭 글자의 옅은 칸(4px 모서리) */
+.signin-host {
+  font-family: var(--font-mono); color: var(--color-ink); background: var(--color-panel2);
+  border-radius: var(--radius-sm); padding: 0.0625rem 0.375rem; overflow-wrap: anywhere;
+}
+/* 데스크톱 창의 기다림 - 끝을 모르는 2px 막대(.progress 와 같은 모양 - 끝이 모나다, D710). 자식 요소 없이 ::after 가 움직이는 조각이다 */
+.signin-wait { position: relative; height: 2px; overflow: hidden; border-radius: 0; background: var(--color-line); }
+.signin-wait::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 30%; border-radius: inherit;
+  background: var(--color-ink); animation: progress-slide 1.2s linear infinite;
+}
+/* 공유 로비의 구역 - 그려진 구역 사이에만 머리카락 선이 선다(그려지지 않는 구역은 요소가 없어 선도 없다) */
+.signin-sections > * + * { margin-top: 1.5rem; padding-top: 1.5rem; border-top: var(--hairline) solid var(--color-line); }
+
+@media (prefers-reduced-motion: reduce) {
+  .signin-wait::after { animation: none; width: 100%; opacity: 0.4; }
+}
+
+/* ── chat-session-mac-polish ── */
+
+/* 작은 동작 단추의 맥OS 결. 이 묶음의 나머지(떠 있는 반투명 판 · 입력창 그림자 · 사용자 말풍선 · 좁은 창의 기록 덮개)는 Nabla 의 Chat 화면과 함께 걷었다(D654) */
+@layer components {
+/* 줄 끝의 작은 동작(Trace 의 단추 · 안내 줄의 단추) - 맥OS 의 테 없는 단추처럼 쉴 때는 글뿐이고 손이 오면 옅은 면이 선다.
+   링크가 아니라 단추라서 글자색은 억양색이 아니라 dim 에서 ink 로만 바뀐다. 면은 공용 단추와 같은 덧칠이다 - 포인터 · 포커스 · 열림은 `--btn-hover`, 누름은 `--btn-press`(D742) */
+.tail-action {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-sm);
+  padding: 0 0.375rem;
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.tail-action:hover, .tail-action:focus-visible, .tail-action[aria-expanded="true"] { background-color: var(--btn-hover); color: var(--color-ink); }
+.tail-action:active { background-color: var(--btn-press); color: var(--color-ink); }
+}
+
+/* ── desktop hidden titlebar (Window Controls Overlay · macOS hiddenInset) ──
+   데스크톱 앱(`data-desktop-titlebar`)에서만 활성이다. 일반 웹 브라우저에는 속성이 걸리지 않아 레이아웃 변화가 0이다. */
+:root[data-desktop-titlebar] :is(.desktop-drag, .pane-header, .split-nav-header) {
+  -webkit-app-region: drag;
+}
+:root[data-desktop-titlebar] :is(.desktop-drag, .pane-header, .split-nav-header) > * {
+  -webkit-app-region: initial;
+}
+:root[data-desktop-titlebar] :is(.desktop-drag, .pane-header, .split-nav-header) :is(button, a, input, textarea, select, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex]) {
+  -webkit-app-region: no-drag;
+}
+:root[data-desktop-titlebar] :is([role="dialog"], [role="alertdialog"], [role="menu"], .modal-backdrop) {
+  -webkit-app-region: no-drag;
+}
+:root[data-desktop-titlebar="wco"] .pane-header {
+  padding-right: calc(1.25rem + var(--titlebar-right, 0px));
+}
+:root[data-desktop-titlebar="wco"] [data-testid="browser-strip"] > :first-child {
+  height: var(--titlebar-height, 3.25rem);
+}
+
+/* ── D710 shared parts ── 채팅 엔진의 결을 Nabla 의 토큰으로 옮긴 공용 부품(D710). 이 표지부터 `end D710 shared parts` 까지가 공용 부품 단위의 자리다.
+   단추 · 입력칸 · 탭 머리 · 몸통 여백 · 메뉴 줄 · 아이콘 단추 · 떠오른 카드의 결은 위 `@layer components` 의 그 부품 규칙 안에서 바꿨다(그 자리의 D710 주석) - 여기는 새 부품이다.
+   층 밖 규칙이라 같은 요소의 유틸을 이긴다 - 대비 표가 소스에서 찾는 클래스 조각을 지우지 않고 겉을 바꿀 때 쓴다 */
+/* 세그먼트(SegTabs) - 엔진의 고르기 묶음처럼 테두리 없는 옅은 틀(line2 를 40% 로 깐 면 · 8px 모서리 · 안쪽 2px · 칸 사이 2px) 안에서 고른 칸만 panel 면 + 옅은 그림자
+   (`--seg-shadow`)로 뜬다. 칸은 6px 모서리이고 쉬는 칸에는 포인터에 옅은 면(`--seg-hover`)이 선다. 고른 칸의 `bg-panel text-head shadow-card` 와 쉬는 칸의
+   `text-mut hover:text-ink`(대비 표의 조각)는 마크업에 그대로 두고 그 위에서 이 규칙이 그림자 · 모서리를 이긴다. 틀의 옛 유틸(`bg-panel2 border border-line rounded-md p-0.5`)이
+   남아 있어도 이 규칙이 이겨 겉이 같다 */
+.seg-tabs {
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background-color: color-mix(in srgb, var(--color-line2) 40%, transparent);
+}
+.seg-tab { border-radius: var(--radius-md); }
+/* 누름 단추로 지은 세그먼트(`aria-pressed` - 인스펙터의 엣지 종류 · Routines 의 제안 거르기)도 고른 칸이 같은 겉이다 */
+.seg-tab:not([aria-checked="true"]):not([aria-pressed="true"]):not(:disabled):hover { background-color: var(--seg-hover); }
+.seg-tab:is([aria-checked="true"], [aria-pressed="true"]) { box-shadow: var(--seg-shadow); }
+/* 어두운 판의 고른 칸 - panel 면은 틀(line2 40%)보다 어두워 고른 칸이 틀에 뚫린 구멍처럼 읽힌다. 채팅 엔진의 고르기 묶음처럼(`dark:data-pressed:bg-input/72`)
+   틀 위에 line2 72% 를 얹어 틀보다 한 단 밝게 뜬다. 밝은 판은 흰 panel 그대로다 - 고른 칸의 `bg-panel` 조각(대비 표)은 마크업에 그대로 둔다 */
+:root[data-theme="dark"] .seg-tab:is([aria-checked="true"], [aria-pressed="true"]) { background-color: color-mix(in srgb, var(--color-line2) 72%, transparent); }
+/* ── end D710 shared parts ── */
