@@ -1995,6 +1995,7 @@ it.effect(
           Layer.provide(Layer.succeed(NablaOrgDirectory.NablaOrgDirectory, orgDirectory)),
           Layer.provide(Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({})),
           Layer.provide(Layer.mock(NablaToolFiles.NablaToolFiles)({})),
+          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
           Layer.provide(
             Layer.mock(NablaControlPlane.NablaControlPlane)({
               skillsSave: (request) => receipt(request.id, request.target_agent_id),

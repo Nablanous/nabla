@@ -19,6 +19,7 @@ import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
 import * as NablaOrgDirectory from "../../../nabla/NablaOrgDirectory.ts";
 import * as NablaToolFiles from "../../../nabla/NablaToolFiles.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -186,6 +187,7 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
         agentDirectory,
         NablaOrgDirectory.layerStatic(orgThreads),
         Layer.mock(NablaToolFiles.NablaToolFiles)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
         }),

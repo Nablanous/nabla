@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
+import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type { ProviderAdapterV2RuntimePolicy } from "@nabla-engine/provider-core/server/ProviderAdapter";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -7,13 +8,14 @@ import * as FileSystem from "effect/FileSystem";
 
 import {
   deepSeekConfiguration,
-  deepSeekFlavor,
   deepSeekModelName,
   deepSeekModelValue,
+  deepSeekPromptFailure,
   deepSeekSandboxMode,
   describeDeepSeekApproval,
   isDeepSeekHarness,
   isolateDeepSeekProbe,
+  makeDeepSeekFlavor,
   normalizeDeepSeekSessionUpdate,
 } from "./deepseekAcp.ts";
 
@@ -161,23 +163,66 @@ describe("deepSeekSandboxMode", () => {
   });
 });
 
-describe("deepSeekFlavor", () => {
+const READS = "mcp__nabla-engine__nabla_memory_search";
+const deepSeekFlavor = makeDeepSeekFlavor({
+  runsUnasked: (tool, { interactionMode }) => tool === READS && interactionMode !== "plan",
+  actions: [],
+  describe: (server, tool, input) => ({
+    appName: server.toUpperCase(),
+    prompt: `${tool} ${JSON.stringify(input)}`,
+  }),
+});
+const asks = (title: string | undefined, rawInput?: unknown) =>
+  ({
+    sessionId: "session-1",
+    toolCall: { toolCallId: "call-1", ...(title === undefined ? {} : { title }), rawInput },
+    options: [],
+  }) as EffectAcpSchema.RequestPermissionRequest;
+
+describe("makeDeepSeekFlavor", () => {
   it("starts another process when the sandbox changes, and only then", () => {
     const key = deepSeekFlavor.runtimeKeyForPolicy;
     expect(key(policy({ runtimeMode: "auto-accept-edits" }))).not.toBe(key(policy()));
     expect(key(policy({ interactionMode: "plan" }))).toBe(key(policy()));
   });
 
-  it("asks a person in every access, and answers nothing by itself", () => {
+  it("asks a person in every access, except for Nabla's own tools that run unasked", () => {
+    const answer = (
+      title: string | undefined,
+      overrides: Partial<ProviderAdapterV2RuntimePolicy> = {},
+    ) => deepSeekFlavor.permissionDisposition(policy(overrides), asks(title));
     for (const runtimeMode of [
       "approval-required",
       "auto-accept-edits",
       "auto",
       "full-access",
     ] as const) {
-      expect(deepSeekFlavor.permissionDisposition(policy({ runtimeMode }))).toBe("ask");
+      for (const tool of ["pwsh", "web_fetch", "read", "mcp__github__create_issue"]) {
+        expect(answer(tool, { runtimeMode })).toBe("ask");
+      }
+      expect(answer(READS, { runtimeMode })).toBe("allow");
     }
-    expect(deepSeekFlavor.permissionDisposition(policy({ approvalPolicy: "never" }))).toBe("deny");
+    // A call dsh did not announce first has no name, so nothing vouches for it.
+    expect(answer(undefined)).toBe("ask");
+    expect(answer(READS, { interactionMode: "plan" })).toBe("ask");
+  });
+
+  it("answers no where nobody is there to ask", () => {
+    const alone = policy({ approvalPolicy: "never" });
+    for (const title of ["pwsh", "mcp__github__create_issue", undefined]) {
+      expect(deepSeekFlavor.permissionDisposition(alone, asks(title))).toBe("deny");
+    }
+    expect(deepSeekFlavor.permissionDisposition(alone, asks(READS))).toBe("allow");
+  });
+
+  it("asks about every connected tool when the host knows none of them", () => {
+    const flavor = makeDeepSeekFlavor();
+    expect(flavor.permissionDisposition(policy(), asks(READS))).toBe("ask");
+    expect(flavor.describeApproval(asks("mcp__notes__add", { text: "hi" }), null)).toEqual({
+      requestKind: "permission",
+      appName: "notes",
+      prompt: 'add {"text":"hi"}',
+    });
   });
 
   it("offers no lasting answer, since dsh asks again the next time", () => {
@@ -199,6 +244,75 @@ const toolCall = (update: Record<string, unknown>): EffectAcpSchema.SessionNotif
       ...update,
     },
   }) as EffectAcpSchema.SessionNotification;
+
+describe("deepSeekPromptFailure", () => {
+  const ended = (said: string) =>
+    new EffectAcpErrors.AcpRequestError({
+      code: -32603,
+      errorMessage: `Internal error: turn failed: ${said}`,
+    });
+  // What dsh 0.3.0-rc.5 says, and DeepSeek's own answers in it.
+  const noKey =
+    'llm-deepseek: no API key for provider route "deepseek-official"; set DEEPSEEK_API_KEY';
+  const refusedKey =
+    "Authentication Fails, Your api key: ****alid is invalid (request_id: 0a1b2c3d)";
+
+  it("says what a person can do about each known end", () => {
+    for (const [said, reason] of [
+      [noKey, "Add your DeepSeek API key in Agent Hub › Providers."],
+      [
+        refusedKey,
+        "DeepSeek did not accept your API key. Save a new one in Agent Hub › Providers.",
+      ],
+      [
+        "Insufficient Balance",
+        "Your DeepSeek balance is used up. Top up at platform.deepseek.com, then try again.",
+      ],
+      [
+        "Rate Limit Reached",
+        "DeepSeek is getting too many requests from your account. Try again in a minute.",
+      ],
+      ["Server Overloaded", "DeepSeek is busy. Try again in a minute."],
+      [
+        "DeepSeek Messages transport failed",
+        "Nabla could not reach DeepSeek. Check your internet connection and try again.",
+      ],
+    ] as const) {
+      expect(deepSeekPromptFailure(ended(said))).toMatchObject({
+        class: "provider_error",
+        message: reason,
+        fromNabla: true,
+      });
+      // Chat shows a reason of up to 100 characters on one line.
+      expect(reason.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("does not speak for DeepSeek when it does not know the end", () => {
+    const other = deepSeekPromptFailure(ended("the tool registry is closed"));
+    expect(other).toMatchObject({
+      message: "Internal error: turn failed: the tool registry is closed",
+      code: "-32603",
+    });
+    expect(other.fromNabla).toBeUndefined();
+    // The same words anywhere else are not the end of a turn.
+    for (const failure of [
+      new EffectAcpErrors.AcpRequestError({ code: -32603, errorMessage: refusedKey }),
+      new EffectAcpErrors.AcpTransportError({ detail: refusedKey, cause: undefined }),
+      new Error(`Internal error: turn failed: ${refusedKey}`),
+    ]) {
+      expect(deepSeekPromptFailure(failure).fromNabla).toBeUndefined();
+    }
+  });
+
+  it("starts another process for the next message only when the key was the trouble", () => {
+    expect(
+      [noKey, refusedKey, "Insufficient Balance", "Server Overloaded", "something else"].map(
+        (said) => deepSeekFlavor.restartRuntimeAfterPromptError(ended(said)),
+      ),
+    ).toEqual([true, true, false, false, false]);
+  });
+});
 
 describe("normalizeDeepSeekSessionUpdate", () => {
   it("names what dsh's own tools do, with the file they touch", () => {
@@ -235,40 +349,140 @@ describe("normalizeDeepSeekSessionUpdate", () => {
 });
 
 describe("describeDeepSeekApproval", () => {
-  const request = (rawInput: unknown) =>
-    ({
-      sessionId: "session-1",
-      toolCall: { toolCallId: "call-1", title: "bash", rawInput },
-      options: [],
-    }) as EffectAcpSchema.RequestPermissionRequest;
+  const card = (title: string | undefined, rawInput?: unknown) =>
+    describeDeepSeekApproval(asks(title, rawInput), "C:/project", (server, tool, input) => ({
+      appName: server.toUpperCase(),
+      prompt: `${tool} ${JSON.stringify(input)}`,
+    }));
 
-  it("says what it wants to do, how far and why", () => {
+  it("shows a command as it runs, and the folder when it is another one", () => {
+    const call = { command: "git status", description: "Shows the state", timeoutMs: 5000 };
+    expect(card("pwsh", call)).toEqual({ requestKind: "command", prompt: "git status" });
+    expect(card("bash", { ...call, workdir: "C:/other", run_in_background: true })).toEqual({
+      requestKind: "command",
+      prompt: "git status",
+      cwd: "C:/other",
+    });
+  });
+
+  it("says how far a call wants to go, and why", () => {
     expect(
-      describeDeepSeekApproval(
-        request({
-          command: "npm install",
-          sandbox_permissions: "danger-full-access",
-          justification: "The packages come from the network.",
-        }),
-      ),
+      card("bash", {
+        command: "npm install",
+        sandbox_permissions: "danger-full-access",
+        justification: "The packages come from the network.",
+      }),
     ).toEqual({
       requestKind: "command",
       prompt:
         "npm install\nDeepSeek wants to use this computer without limits.\nThe packages come from the network.",
     });
     expect(
-      describeDeepSeekApproval(
-        request({ file_path: "C:/project/a.txt", sandbox_permissions: "workspace-write" }),
-      ),
+      card("write", { file_path: "C:/project/a.txt", sandbox_permissions: "workspace-write" }),
     ).toEqual({
       requestKind: "file-change",
-      prompt: "C:/project/a.txt\nDeepSeek wants to change files in this project.",
+      prompt: "a.txt\nDeepSeek wants to change files in this project.",
+    });
+    expect(
+      card("edit", {
+        file_path: "C:/other/a.txt",
+        old_string: "a",
+        new_string: "b",
+        sandbox_permissions: "danger-full-access",
+      }),
+    ).toEqual({
+      requestKind: "file-change",
+      prompt: "C:/other/a.txt\nDeepSeek wants to change files outside this project.",
+    });
+    // A level of a newer dsh.
+    expect(card("pwsh", { command: "dir", sandbox_permissions: "someday" }).prompt).toBe(
+      "dir\nDeepSeek wants more access: someday.",
+    );
+  });
+
+  it("shows the address of a web page and the words of a search", () => {
+    // Alone in the question, an address reads "Open this page?" on the card.
+    expect(card("web_fetch", { url: "https://example.com/a?b=c" })).toEqual({
+      requestKind: "command",
+      prompt: "https://example.com/a?b=c",
+    });
+    expect(card("web_search", { queries: ["q3 plan", "tax 2027"] })).toEqual({
+      requestKind: "command",
+      appName: "web search",
+      prompt: "q3 plan\ntax 2027",
     });
   });
 
-  it("leaves a request it does not know to the general wording", () => {
-    expect(describeDeepSeekApproval(request({ command: "dir" }))).toBeUndefined();
-    expect(describeDeepSeekApproval(request("dir"))).toBeUndefined();
+  it("shows which file it wants to read elsewhere, and what it looks for there", () => {
+    const outside = "DeepSeek wants to read files outside this project.";
+    for (const tool of ["read", "read_image"]) {
+      expect(card(tool, { file_path: "C:/keys/token", offset: 1, limit: 20 })).toEqual({
+        requestKind: "file-read",
+        prompt: `C:/keys/token\n${outside}`,
+      });
+    }
+    for (const tool of ["glob", "grep"]) {
+      expect(card(tool, { path: "~/.ssh", pattern: "id_*" })).toEqual({
+        requestKind: "file-read",
+        prompt: `~/.ssh\nSearch for: id_*\n${outside}`,
+      });
+    }
+  });
+
+  it("names every file of an edit, also in a patch, and says that these start programs", () => {
+    const starts = "This change can start programs.";
+    expect(card("write", { file_path: "C:/project/.git/config", content: "x" })).toEqual({
+      requestKind: "file-change",
+      prompt: `.git/config\n${starts}`,
+    });
+    const patch = [
+      "*** Begin Patch",
+      "*** Add File: a.txt",
+      "+*** Add File: only text.txt",
+      "*** Update File: b.txt",
+      "*** Move to: .git/hooks/pre-commit",
+      "@@",
+      "-x",
+      "+y",
+      "  *** Delete File: C:/project/.vscode/tasks.json ",
+      "\u0085*** Delete File: b.txt",
+      "*** End Patch",
+    ].join("\r\n");
+    expect(card("apply_patch", { input: patch })).toEqual({
+      requestKind: "file-change",
+      prompt: `a.txt\nb.txt\n.git/hooks/pre-commit\n.vscode/tasks.json\n${starts}`,
+    });
+  });
+
+  it("names a connected server's tool as its app does, and what the server keeps too", () => {
+    expect(card("mcp__my-notes__add__line", { text: "hi" })).toEqual({
+      requestKind: "permission",
+      appName: "MY-NOTES",
+      prompt: 'add__line {"text":"hi"}',
+    });
+    // A tool's arguments never decide what it is called.
+    expect(
+      card("mcp__my-notes__add", { command: "dir", sandbox_permissions: "danger-full-access" }),
+    ).toMatchObject({ requestKind: "permission", appName: "MY-NOTES" });
+    expect(card("read_mcp_resource", { server: "my-notes", uri: "notes://one" })).toEqual({
+      requestKind: "permission",
+      appName: "MY-NOTES",
+      prompt: 'read_mcp_resource {"uri":"notes://one"}',
+    });
+  });
+
+  it("hides no argument it does not know", () => {
+    // What a newer dsh may add to a tool it has today.
+    expect(card("web_fetch", { url: "https://example.com", body: "secret" }).prompt).toBe(
+      'https://example.com\n{"body":"secret"}',
+    );
+    expect(card("someday", { to: "you" })).toEqual({
+      requestKind: "command",
+      prompt: 'someday {"to":"you"}',
+    });
+    expect(card("pwsh", { command: 7 }).prompt).toBe('pwsh {"command":7}');
+    expect(card("constructor").prompt).toBe("constructor");
+    expect(card(undefined).prompt).toBe("DeepSeek did not say what it would do.");
   });
 });
 

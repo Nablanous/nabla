@@ -3448,6 +3448,96 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
+  it.effect("asks for a connected tool and a web search in words a person knows", () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      const nativeSessionId = "native-opencode-app-asks";
+      const harness = yield* makeOpenCodeRuntimeHarness("app-asks", nativeSessionId, {
+        event: {
+          subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+            options.signal?.addEventListener("abort", () => nativeEvents.close(), { once: true });
+            return { stream: nativeEvents.stream };
+          },
+        },
+        session: {
+          create: async () => ({ data: { id: nativeSessionId, time: { created: 1, updated: 1 } } }),
+          promptAsync: async () => ({ data: true }),
+        },
+        mcp: { status: async () => ({ data: { "tinpot.stock": { status: "connected" } } }) },
+      });
+      yield* harness.startTurn();
+      const asks = [
+        ["tinpot_stock_search", { product: "mug" }, "tinpot_stock_search", ["*"]],
+        // OpenCode's own question about a call that repeats names no tool of the server.
+        ["tinpot_stock_search", { product: "mug" }, "doom_loop", ["tinpot_stock_search"]],
+        ["websearch", { query: "resting and memory" }, "websearch", ["resting and memory"]],
+        ["bash", { command: "pwd" }, "bash", ["pwd"]],
+      ] as const;
+      let requests = 0;
+      const received = yield* harness.runtime.events.pipe(
+        Stream.takeUntil(
+          (event) => event.type === "runtime_request.updated" && ++requests === asks.length,
+        ),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      for (const [index, [tool, input, permission, patterns]] of asks.entries()) {
+        const call = { messageID: "app-asks-assistant", callID: `app-asks-${index}` };
+        const toolPart = (state: object) => ({
+          type: "message.part.updated",
+          properties: {
+            sessionID: nativeSessionId,
+            part: {
+              ...call,
+              id: `app-asks-part-${index}`,
+              sessionID: nativeSessionId,
+              type: "tool",
+              tool,
+              state,
+            },
+          },
+        });
+        // OpenCode asks before it tells what the call was given.
+        const native = [
+          toolPart({ status: "pending", input: {}, raw: "" }),
+          {
+            type: "permission.asked",
+            properties: {
+              id: `app-asks-permission-${index}`,
+              sessionID: nativeSessionId,
+              permission,
+              patterns,
+              always: ["*"],
+              metadata: {},
+              tool: call,
+            },
+          },
+          toolPart({ status: "running", input, time: { start: 1 } }),
+        ];
+        for (const event of native) yield* Effect.promise(() => nativeEvents.push(event));
+      }
+      const events = yield* Fiber.join(received);
+      const words = events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
+          ? [[event.turnItem.requestKind, event.turnItem.appName, event.turnItem.prompt]]
+          : [],
+      );
+      assert.deepEqual(words, [
+        ["permission", "tinpot.stock", "search {}"],
+        ["permission", "tinpot.stock", 'search {"product":"mug"}'],
+        ["file-read", undefined, "tinpot_stock_search"],
+        ["permission", "web search", "resting and memory"],
+        ["command", undefined, "pwd"],
+      ]);
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "runtime_request.updated" ? [event.runtimeRequest.kind] : [],
+        ),
+        words.slice(1).map(([kind]) => kind),
+      );
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect(
     "marks foreign-message OpenCode v1 tool parts unprovenOrigin and ToolSearch non_substantive",
     () =>

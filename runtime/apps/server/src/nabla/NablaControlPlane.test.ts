@@ -888,6 +888,33 @@ describe("NablaControlPlane", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("reads what can be connected, and no older Nabla's silence as nothing", () =>
+    Effect.gen(function* () {
+      const deepseek = {
+        id: "dsh",
+        name: "DeepSeek",
+        also: ["DeepSeek Harness"],
+        worksIn: "chat_only",
+        agentId: "deepseek",
+        connected: false,
+      };
+      const list = { revision: "r5", agents: [], installed: [] };
+      const connectable = [
+        deepseek,
+        { ...deepseek, name: "" },
+        { ...deepseek, id: "newer", worksIn: "somewhere_new" },
+      ];
+      const replies = [json(200, { ...list, connectable }), json(200, list)];
+      const { controlPlane } = yield* makeControlPlane(() => Effect.succeed(replies.shift()!));
+
+      expect(yield* controlPlane.listAgents()).toEqual({
+        ...list,
+        connectable: [deepseek, { ...deepseek, id: "newer", worksIn: null }],
+      });
+      expect(yield* controlPlane.listAgents()).toEqual(list);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("fails to decode an answer that breaks the contract", () =>
     Effect.gen(function* () {
       const replies = [

@@ -1,4 +1,4 @@
-"""`tests/_free_ports.py` - 시험이 운영체제에서 받는 빈 포트는 봉인이 막는 상주 서비스 포트가 아니다."""
+"""`tests/_free_ports.py` - 시험이 운영체제에서 받는 빈 포트는 봉인이 막는 상주 서비스 포트가 아니고, 서버가 들을 때까지 다른 시험이 쓰지 못한다."""
 from __future__ import annotations
 
 import errno
@@ -68,3 +68,39 @@ def test_linux_hands_out_no_port_the_seal_blocks():
             sock.bind(("127.0.0.1", 0))
             given.add(sock.getsockname()[1])
     assert given and all(low <= port <= high for port in given)
+
+
+def test_a_kept_port_belongs_to_the_one_who_asked_until_a_server_takes_it():
+    port = free_ports.keep()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other, pytest.raises(OSError) as taken:
+        other.bind(("127.0.0.1", port))
+    assert taken.value.errno == errno.EADDRINUSE
+    [sock] = free_ports.kept(port)
+    with sock:
+        sock.listen()
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            pass
+    assert free_ports.kept(port) is None
+
+
+def test_a_refused_number_is_not_handed_out(monkeypatch):
+    first = free_ports.keep()
+    free_ports.kept(first)[0].close()
+    monkeypatch.setattr(free_ports.socket, "socket", lambda *_: _Numbered(next(numbers)))
+    numbers = iter([first, first + 1])
+    assert free_ports.keep({first}) == first + 1
+    assert free_ports.kept(first) is None and free_ports.kept(first + 1)
+
+
+class _Numbered:
+    def __init__(self, port):
+        self.port = port
+
+    def bind(self, address):
+        pass
+
+    def getsockname(self):
+        return "127.0.0.1", self.port
+
+    def close(self):
+        pass

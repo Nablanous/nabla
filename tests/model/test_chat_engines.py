@@ -924,6 +924,19 @@ def test_the_engine_hears_at_once_when_the_sign_in_card_sees_the_sign_in(root, m
     assert told == [True]
 
 
+def test_the_engine_tries_a_harness_again_before_the_answer_when_a_person_asks(root, monkeypatch):
+    """넣은 키나 새로 깐 Node 는 판정의 앞뒤에 보이지 않는다 - Nabla 가 띄우는 하네스(D880)는 늘 엔진에 알리고, 답을 받은 화면이 그 새 확인을 읽게 엔진이 들은 뒤에 답한다."""
+    from backend import roster_api
+
+    order = []
+    monkeypatch.setattr(roster_api, "agent_status", lambda doc, *, fresh: order.append("status") or {"id": doc["id"]})
+    monkeypatch.setattr(chat_engines, "tell_engine", lambda: order.append("engine"))
+    monkeypatch.setattr(chat_engines, "engine_driver", lambda doc: {"driver": "acpRegistry", "home": None, "harness": "dsh", "refusal": None})
+    monkeypatch.setattr(chat_engines, "setup_code", lambda doc: None)
+    assert roster_api._fresh_status(roster.get_agent("codex")) == {"id": "codex"}
+    assert order == ["status", "engine"]
+
+
 def test_cold_native_chat_cache_is_blocked_without_synchronously_probing(root, monkeypatch):
     from backend import roster_api
     from backend.accounts import store as accounts

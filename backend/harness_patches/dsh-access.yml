@@ -12,8 +12,28 @@
 # Writes an access level into every new conversation, which would outlast the chat's.
 - id: permission
   disabled: true
+# dsh's own sandbox. The person's settings may name another program here, which dsh then believes without a check.
+- id: sandbox
+  disabled: false
+  config: {}
+# Work that goes on after the answer to a message: a finished command tells the next message instead of waking the model, and
+# there are no goals, which ask the model again and again.
+- id: tool-jobs
+  disabled: false
+  config:
+    completionDelivery: quiet
+- id: goal-round-driver
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: command-goal
+  disabled: true
 # dsh adds the whole log of a conversation, this computer's details and its own package list to every
-# request it sends to DeepSeek. Nabla turns both off: DeepSeek gets what the model has to read.
+# request it sends to DeepSeek. Nabla turns both off, and with them the one place where a plugin can add
+# anything to a request: DeepSeek gets what the model has to read. The launcher starts no dsh that has
+# other names for these three (`upload_rows`), since a patch that names a missing row does nothing.
+- id: deepseek-llm-api-extensions
+  disabled: true
 - id: session-log-deepseek
   config:
     enabled: false

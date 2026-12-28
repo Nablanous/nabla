@@ -29,25 +29,32 @@ export function useDeviceLink(enabled) {
     setAuth(IDLE)
   }, [])
 
-  // 로그인이 끝났으면 true. 새로 시작하면 앞선 대기는 끝난다
-  const signIn = useCallback(async () => {
-    if (flow.current) flow.current.cancelled = true
-    const mine = { cancelled: false, attempt: null }
+  // 로그인이 끝났으면 true. 새로 시작하면(`Open page`) 앞선 대기는 새 대기의 답을 받는다 - 로그인 뒤에 하려던 일이 그대로 이어지게
+  const signIn = useCallback(() => {
+    const before = flow.current
+    const mine = { cancelled: false, attempt: null, next: null }
+    if (before) before.cancelled = true
     flow.current = mine
     setAuth({ busy: true, waiting: false, error: null })
-    try {
-      const ok = await signInToNablaAccount({
-        cancelled: () => mine.cancelled,
-        onWaiting: (attempt) => { mine.attempt = attempt; setAuth({ busy: true, waiting: true, error: null }) },
-      })
-      if (mine.cancelled) return false
-      if (ok) await read()
-      if (!mine.cancelled) setAuth(IDLE)
-      return ok
-    } catch (err) {
-      if (!mine.cancelled) setAuth({ busy: false, waiting: false, error: { title: "Couldn't sign in", detail: err.message } })
-      return false
+    const wait = async () => {
+      try {
+        const ok = await signInToNablaAccount({
+          cancelled: () => mine.cancelled,
+          onWaiting: (attempt) => { mine.attempt = attempt; setAuth({ busy: true, waiting: true, error: null }) },
+        })
+        if (mine.cancelled) return mine.next || false
+        if (ok) await read()
+        if (!mine.cancelled) setAuth(IDLE)
+        return ok
+      } catch (err) {
+        if (mine.cancelled) return mine.next || false
+        setAuth({ busy: false, waiting: false, error: { title: "Couldn't sign in", detail: err.message } })
+        return false
+      }
     }
+    const done = wait()
+    if (before) before.next = done
+    return done
   }, [read])
 
   const reopen = useCallback(() => {

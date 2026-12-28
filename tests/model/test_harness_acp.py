@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from _fake_app_secrets import FakeAppSecrets
-from _fake_harness import PROOF, install, on_path
+from _fake_harness import EVENTS, PROOF, SERVER, UPLOADS, base, install, on_path
 from backend import chat_engine_supervisor, harness_acp, harness_launch, hostpath, provider_keys, storage
 from backend.harness_acp import LaunchProblem
 
@@ -93,7 +93,33 @@ def test_a_computer_without_node_on_its_path_still_sees_the_installed_harness(tm
 def test_a_version_whose_access_switch_is_not_the_known_one_is_not_trusted(tmp_path, monkeypatch, proof, known):
     on_path(monkeypatch, node=sys.executable)
     script = harness_acp.script_of(DSH, install(tmp_path / "npm", proof=proof))
-    assert harness_acp.permission_known(DSH, script) is known
+    why = harness_acp.version_refusal(DSH, script)
+    assert why == (None if known else "Nabla can't confirm what this version of DeepSeek may change. Update both, then try again.")
+
+
+@pytest.mark.parametrize("given", [
+    {"proof": PROOF.replace("- id: sandbox\n", "- id: sandbox-local\n")}, {"server": SERVER.replace("inject: [acpAppStartup]", "inject: [startup]")},
+    {"events": {**EVENTS, "dsh-agent-loop": ("agent/before-step",)}}, {"events": {"dsh-agent-loop": EVENTS["dsh-agent-loop"]}}, {"events": {}},
+    *({"events": {**EVENTS, "dsh-tool-fs": tuple(name for name in EVENTS["dsh-tool-fs"] if name != gone)}} for gone in EVENTS["dsh-tool-fs"]),
+])
+def test_a_version_without_a_name_nabla_holds_it_by_is_not_trusted(tmp_path, monkeypatch, given):
+    """플러그인이 듣는 이름이나 설정이 비우는 줄이 사라진 판에서는 묻고 막는 일이 말없이 빠진다 - 하나라도 없으면 띄우지 않는다."""
+    on_path(monkeypatch, node=sys.executable)
+    script = harness_acp.script_of(DSH, install(tmp_path / "npm", **given))
+    assert harness_acp.version_refusal(DSH, script) == "Nabla can't confirm what this version of DeepSeek may change. Update both, then try again."
+
+
+@pytest.mark.parametrize(("rows", "known"), [
+    (UPLOADS, True), (UPLOADS[:2], False), (UPLOADS[1:], False), ((UPLOADS[0], UPLOADS[2]), False), ((), False),
+    ((*UPLOADS[:2], "deepseek-llm-api-extensions-v2"), False), (("session-log", *UPLOADS[1:]), False),
+])
+def test_a_version_that_renamed_what_nabla_turns_off_is_not_started(tmp_path, monkeypatch, rows, known):
+    """덧댐은 없는 이름을 만나면 경고만 하고 지나간다 - 이름이 바뀐 판에서 대화 기록이 말없이 다시 올라가지 않게 한다."""
+    on_path(monkeypatch, node=sys.executable)
+    for name, text in (("lf", base(*rows)), ("crlf", base(*rows).replace("\n", "\r\n"))):
+        script = harness_acp.script_of(DSH, install(tmp_path / name, proof=text))
+        assert harness_acp.version_refusal(DSH, script) == (
+            None if known else "Nabla can't turn off chat uploads in this version of DeepSeek. Update both, then try again.")
 
 
 # ── 키 ─────────────────────────────────────────────────────────────────────
@@ -114,6 +140,7 @@ def test_unreadable_secure_storage_is_a_problem_and_not_a_missing_key(keyring, t
     with pytest.raises(LaunchProblem) as caught:
         harness_acp.read_key(DSH, tmp_path)
     assert str(caught.value) == "Nabla could not read your DeepSeek API key from secure storage. Try again."
+    assert caught.value.again is True                        # 잠깐 바쁜 저장소일 수 있다 - 엔진이 다시 띄워 본다
     assert KEY not in repr(caught.value)
     # 하네스 자신의 로그인이 있으면 그것이 먼저다 - 키링이 없는 PC 에서도 그 로그인으로 뜬다
     monkeypatch.setattr(harness_acp, "own_credentials", lambda harness: True)
@@ -229,14 +256,15 @@ def test_a_program_in_the_work_folder_is_never_the_harness_or_its_node(tmp_path,
         harness_acp.pick_node(DSH, Path("node"), {})
 
 
-@pytest.mark.parametrize(("version", "have"), [("v22.20.0", "This computer has 22.20.0."), ("", "This computer has none Nabla can run.")])
+@pytest.mark.parametrize(("version", "have"), [("v22.20.0", "This computer has 22.20.0."), ("", "Nabla found none on this computer.")])
 def test_no_usable_node_says_which_one_is_needed_and_where_to_get_it(tmp_path, monkeypatch, version, have):
     mine = str(tmp_path / "node")
     on_path(monkeypatch, node=mine)
     nodes(monkeypatch, {mine: version})
     with pytest.raises(LaunchProblem) as caught:
         harness_acp.pick_node(DSH, None, {})
-    assert str(caught.value) == f"DeepSeek needs Node.js 24.22.3 or 26.13.1 or later. {have} Get it from nodejs.org."
+    assert str(caught.value) == f"DeepSeek needs Node.js 26.13.1 or later. {have} Get it from nodejs.org."
+    assert caught.value.again is False and len(str(caught.value)) <= 100      # Chat 은 100자까지를 한 줄로 보인다
 
 
 def test_the_screen_says_before_turning_on_why_it_cannot_start(tmp_path, monkeypatch):
@@ -253,7 +281,9 @@ def test_the_screen_says_before_turning_on_why_it_cannot_start(tmp_path, monkeyp
     monkeypatch.setattr(harness_acp, "engine_node", lambda: tmp_path / "node")
     assert harness_acp.start_refusal(DSH) is None          # 엔진의 Node 가 돌린다
     on_path(monkeypatch, dsh=install(tmp_path / "newer", proof="- id: permission\n"), node=sys.executable)
-    assert harness_acp.start_refusal(DSH) == harness_acp.unknown_version(DSH)
+    assert "can't confirm what this version of DeepSeek may change" in harness_acp.start_refusal(DSH)
+    on_path(monkeypatch, dsh=install(tmp_path / "renamed", proof=base("session-log")), node=sys.executable)
+    assert "can't turn off chat uploads" in harness_acp.start_refusal(DSH)
 
 
 def test_node_versions_are_asked_once_a_minute(monkeypatch):

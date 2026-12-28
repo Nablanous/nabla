@@ -56,8 +56,10 @@ import { ASK_PREFIX } from "./buildItem";
 import type {
   BuilderBase,
   NablaBuilder,
+  NablaProviderHost,
   NablaSwarmHost,
   NablaTestHost,
+  ProviderLook,
   SwarmAsk,
   SwarmCrew,
   SwarmLook,
@@ -1095,6 +1097,136 @@ it("tells the agent at once why a tool failed its tests, and tries again when Na
   await vi.waitFor(() =>
     expect(replies()).toEqual([`✓ Longest cue  ✕ Gear ratio\nGear ratio: ${why}`]),
   );
+});
+
+const deepseek: ProviderLook = {
+  id: "dsh",
+  name: "DeepSeek",
+  icon: BoxIcon,
+  worksIn: "chat_only",
+  agentId: null,
+  connected: false,
+  step: "install",
+  why: null,
+  command: "npm install -g @deepseek-ai/dsh",
+  guide: "https://example.com/install",
+  note: null,
+};
+
+/** A chat whose agent asked to connect DeepSeek, which stands as `look` says. */
+async function connectCard(
+  stack: DisposableStack,
+  name: string,
+  look: Partial<ProviderLook> = {},
+  reads: { readonly fails?: boolean } = {},
+) {
+  const seen = hostRead<ProviderLook>({ ...deepseek, ...look }, reads);
+  const retry = vi.spyOn(seen, "retry");
+  const run = vi.fn<NablaProviderHost["run"]>(async () => null);
+  const router = await openCard(
+    stack,
+    `connect-${name}`,
+    { ...makeTestBuilder(), connect: { look: () => seen, run } },
+    { tool: "nabla_build_provider", input: { provider: "deepseek" } },
+  );
+  return {
+    router,
+    run,
+    retry,
+    /** What Nabla finds the next time it looks. */
+    now: (next: Partial<ProviderLook>) =>
+      seen.set({ phase: "ready", data: { ...deepseek, ...look, ...next } }),
+  };
+}
+const connecting = page.getByRole("group", { name: "Connect DeepSeek" });
+
+it("shows the exact install command and tells the agent once the provider works", async () => {
+  using stack = new DisposableStack();
+  const { router, run, now } = await connectCard(stack, "install");
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(connecting.getByText("npm install -g @deepseek-ai/dsh")).toBeVisible();
+  await expect.element(connecting.getByText("Works in Chat", { exact: true })).toBeVisible();
+  expect(run).not.toHaveBeenCalled();
+
+  // The person closes Nabla's window with the program installed and no key yet.
+  let close = (_agentId: string | null) => {};
+  run.mockImplementation(() => new Promise((resolve) => (close = resolve)));
+  await connecting.getByRole("button", { name: "Install", exact: true }).click();
+  await expect.element(connecting.getByText("Connecting…")).toBeVisible();
+  await expect.element(connecting.getByRole("button")).not.toBeInTheDocument();
+  now({ step: "key", command: null });
+  close(null);
+  const addKey = connecting.getByRole("button", { name: "Add key" });
+  await expect.element(addKey).toBeVisible();
+  await expect.element(connecting.getByText(/npm install/)).not.toBeInTheDocument();
+  expect(replies()).toEqual([]);
+
+  await addKey.click();
+  close("hub-deepseek");
+  await vi.waitFor(() =>
+    expect(replies()).toEqual([
+      "✓ DeepSeek\nDeepSeek works in Chat now. Its agent id is hub-deepseek.",
+    ]),
+  );
+  expect(run.mock.calls).toEqual([["deepseek"], ["deepseek"]]);
+  await expect.element(connecting.getByText("Connected", { exact: true })).toBeVisible();
+  await expect.element(connecting.getByRole("button")).not.toBeInTheDocument();
+});
+
+it("says that a provider works when the person connected it somewhere else", async () => {
+  using stack = new DisposableStack();
+  const { router, run, now } = await connectCard(stack, "elsewhere", { step: "signin" });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(connecting.getByRole("button", { name: "Sign in" })).toBeVisible();
+  now({ step: null, connected: true, agentId: "hub-deepseek", worksIn: "chat" });
+  await connecting.getByRole("button", { name: "Continue" }).click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual([
+      "✓ DeepSeek\nDeepSeek works in Chat and teams now. Its agent id is hub-deepseek.",
+    ]),
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("connects nothing when the person cancels", async () => {
+  using stack = new DisposableStack();
+  const { router, run } = await connectCard(stack, "cancel");
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await connecting.getByRole("button", { name: "Cancel Connect DeepSeek" }).click();
+  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+  await expect.element(connecting.getByText("Cancelled")).toBeVisible();
+  await expect.element(connecting.getByText(/npm install/)).not.toBeInTheDocument();
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "a program Nabla has no command for",
+    { command: null },
+    "Nabla can't install it on this computer yet",
+    "Install guide",
+    "here",
+  ],
+  [
+    "a provider that did not start",
+    { step: null, command: null, why: "DeepSeek needs Node.js 26.13.1 or later." },
+    "DeepSeek needs Node.js 26.13.1 or later.",
+    "Open Agent Hub",
+    // Nabla's window has it tried again; looking alone would only repeat what was found before.
+    "window",
+  ],
+] as const)("looks again at %s", async (name, look, line, other, where) => {
+  using stack = new DisposableStack();
+  const { router, run, retry: again, now } = await connectCard(stack, name, look);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(connecting.getByText(line)).toBeVisible();
+  await expect.element(connecting.getByRole("button", { name: other })).toBeVisible();
+  await connecting.getByRole("button", { name: "Check again" }).click();
+  expect([again, run].map((asked) => asked.mock.calls.length)).toEqual(
+    where === "here" ? [1, 0] : [0, 1],
+  );
+  now({ step: "key", command: null });
+  await expect.element(connecting.getByRole("button", { name: "Add key" })).toBeVisible();
 });
 
 it("asks for research consent without saving or connecting anything", async () => {
@@ -2398,9 +2530,14 @@ it("goes on with what was approved after its card left the page", async () => {
 it.each([
   ["nabla_build_agent", AGENT, "Create"],
   ["nabla_build_summary", { team: "bracket" }, "Open"],
+  ["nabla_build_provider", { provider: "deepseek" }, "Install"],
 ] as const)("reads what %s shows again when that failed", async (tool, input, next) => {
   using stack = new DisposableStack();
-  const builder = makeTestBuilder({ state: "connected" }, { fails: true });
+  const look = hostRead(deepseek, { fails: true });
+  const builder = {
+    ...makeTestBuilder({ state: "connected" }, { fails: true }),
+    connect: { look: () => look, run: async () => null },
+  };
   const router = await openCard(stack, `unread-${next}`, builder, { tool, input });
   await using _app = await render(<AppRoot router={router} />, { router: false });
 

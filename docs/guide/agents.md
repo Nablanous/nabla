@@ -49,6 +49,10 @@ Select its face to pick another one or to upload a photo. **⋯** at the top rig
 
 ## Connect a provider
 
+Ask an agent in Chat: *Connect DeepSeek*. Its card shows where the provider works and the exact command that installs it. Select **Install**, and a window takes you through the rest. It closes when the provider works. Your key or your sign-in goes into that window, so the agent never sees it.
+
+To do it yourself:
+
 1. In **Agent Hub**, select **Providers**, then **Add provider**.
 2. Choose one. If its program is not on this computer yet, select **Install** and **Run install**. You can read the command first.
 3. Select **Sign in** and finish in your browser. If the page gives you a code, paste it back.
@@ -68,6 +72,8 @@ An API key is kept in the credential store of Windows, and Nabla never shows it 
 
 The switch on a provider's page turns the provider off in Nabla. You stay signed in to it.
 
+If a provider can't start in Chat, its page says why. Fix that and select **Check again**.
+
 ### DeepSeek
 
 DeepSeek runs through **DeepSeek Harness**, DeepSeek's own coding agent. Its page in **Providers** shows one step at a time.
@@ -76,9 +82,15 @@ DeepSeek runs through **DeepSeek Harness**, DeepSeek's own coding agent. Its pag
 2. Select **Add key** and paste your key from DeepSeek. If you already saved one under **API keys**, Nabla uses it and skips this step.
 3. Start a chat and pick **DeepSeek**. Next to the model you choose how long it thinks.
 
-DeepSeek bills each answer to your key. It works in Chat, and not yet in teams or routines.
+DeepSeek bills each answer to your key, so only you can start it: teams, routines, scheduled prompts and other agents can't use it yet.
 
-On its own, DeepSeek Harness also uploads the log of each conversation to DeepSeek. Nabla starts it with that turned off. What stays is a random ID of your installation in each request.
+In **Supervised** and **Auto-accept edits** it asks before it runs a command, opens a web page, searches the web, uses a connected app or reads a file outside the project. When you stop it, its subagents stop too.
+
+MCP servers from your own DeepSeek Harness settings start in an empty folder here. If one needs a folder, set its `cwd`.
+
+If DeepSeek can't answer, the chat says why and what to do, for example when your key was refused or your balance is used up. After you save a new key, send your message again in the same chat.
+
+On its own, DeepSeek Harness also uploads the log of each conversation to DeepSeek. Nabla starts it with that turned off, and does not start a version in which it can't. What stays is a random ID of your installation in each request.
 
 ### Cursor is now Grok Build
 

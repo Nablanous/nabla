@@ -20,6 +20,7 @@ import websockets
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
+import _free_ports
 from backend import chat_engine_supervisor as sup, connect_protocol as cp
 from backend.connect_client import (
     FORBIDDEN_PORTS,
@@ -40,13 +41,15 @@ pytestmark = pytest.mark.no_api_auth
 
 
 def _free_port() -> int:
-    for _ in range(64):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
-            port = int(s.getsockname()[1])
-        if port not in FORBIDDEN_PORTS:
-            return port
-    raise RuntimeError("no free port outside FORBIDDEN_PORTS")
+    """For a server of these tests: the port stays taken until `_LiveUvicorn` listens on it."""
+    return _free_ports.keep(FORBIDDEN_PORTS)
+
+
+def _port_to_bind() -> int:
+    """For what binds the port itself, as LocalDeviceProxy does."""
+    port = _free_port()
+    _free_ports.kept(port)[0].close()
+    return port
 
 
 class _LiveUvicorn:
@@ -57,7 +60,7 @@ class _LiveUvicorn:
         self._config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
         self._server = uvicorn.Server(self._config)
         self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread = threading.Thread(target=self._server.run, args=(_free_ports.kept(port),), daemon=True)
 
     @property
     def http_url(self) -> str:
@@ -2280,7 +2283,7 @@ async def test_v2_p1_1_direct_transport_auth_tls_loopback_and_config_generation_
         )
         tls_srv = uvicorn.Server(tls_cfg)
         tls_srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-        t_thread = threading.Thread(target=tls_srv.run, daemon=True)
+        t_thread = threading.Thread(target=tls_srv.run, args=(_free_ports.kept(tls_port),), daemon=True)
         t_thread.start()
         deadline = time.monotonic() + 5.0
         while not tls_srv.started and time.monotonic() < deadline:
@@ -4325,9 +4328,9 @@ async def test_connect_manager_start_restores_saved_proxies_on_saved_port(tmp_pa
     monkeypatch.setenv("NABLA_CONNECT_KEYRING", "off")
     connect_dir = tmp_path / "restore-proxies"
     store1 = ConnectStore(connect_dir)
-    saved_port = _free_port()
-    disconnected_port = _free_port()
-    colliding_port = _free_port()
+    saved_port = _port_to_bind()
+    disconnected_port = _port_to_bind()
+    colliding_port = _port_to_bind()
     store1.upsert_saved_device(
         device_id="direct_restored_01",
         name="Lab Workstation",
@@ -4372,7 +4375,7 @@ async def test_connect_manager_start_restores_saved_proxies_on_saved_port(tmp_pa
         engine_environment_id="env-relay-02",
         relay_url="https://connect.nablanous.com",
         direct_endpoints=[],
-        local_proxy_port=_free_port(),
+        local_proxy_port=_port_to_bind(),
     )
     store1.close()
 
@@ -4436,7 +4439,7 @@ async def test_local_device_proxy_start_cleans_up_socket_on_failure_and_restore_
 
     monkeypatch.setenv("NABLA_CONNECT_KEYRING", "off")
     store = ConnectStore(tmp_path / "proxy-cleanup-store")
-    port = _free_port()
+    port = _port_to_bind()
 
     # 1. LocalDeviceProxy.start() cleans up socket & serve_task when uvicorn.Server.serve fails immediately
     class _FailingServer:
@@ -4476,7 +4479,7 @@ async def test_local_device_proxy_start_cleans_up_socket_on_failure_and_restore_
     monkeypatch.setenv("NABLA_CONNECT_KEYRING", "off")
 
     # 2. Concurrent disconnect_device() while _restore_saved_proxies awaits proxy.start() discards the proxy
-    race_port = _free_port()
+    race_port = _port_to_bind()
     store.upsert_saved_device(
         device_id="direct_race_01",
         name="Race Box",
@@ -4520,7 +4523,7 @@ async def test_local_device_proxy_start_cleans_up_socket_on_failure_and_restore_
 
     # 3. Cancelling restore AFTER proxy.start() returns while awaiting get_saved_device STILL stops & frees the socket
     store_cancel = ConnectStore(tmp_path / "proxy-cancel-after-start")
-    cancel_port = _free_port()
+    cancel_port = _port_to_bind()
     store_cancel.upsert_saved_device(
         device_id="direct_cancel_01",
         name="Cancel Box",

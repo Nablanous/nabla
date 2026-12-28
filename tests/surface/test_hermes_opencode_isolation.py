@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from backend.executor import acp
 from backend.executor.adapters import external_cli, isolation
 from backend.executor.adapters.acp_cli import AcpCLIAdapter, acp_env
 from backend.executor.adapters.cli_common import ProcResult
@@ -314,10 +315,35 @@ def test_a_file_reference_that_stands_on_its_own_is_left_alone(real, path):
     assert isolation._opencode_files(held, real["opencode_config"]) == held
 
 
-def test_an_unreadable_opencode_config_is_not_carried(real):
-    (real["opencode_config"] / "opencode.json").write_text("{ \"model\": ", encoding="utf-8")
+@pytest.mark.parametrize("entry", [OPENCODE_ENTRY, OPENCODE_ACP])
+@pytest.mark.parametrize("text", ['{ "enabled_providers": ["local"], "model": ', "// nothing yet\n", "[]", '{ "model": "local/a" } }'])
+def test_a_settings_file_that_cannot_be_read_stops_a_sealed_run(monkeypatch, ws, real, entry, text):
+    """빼고 돌면 이 PC 의 모델만 쓰게 해 둔 사람의 글이 OpenCode 의 바깥 모델로 간다. 1.x 는 스스로 멈추고 2.x 는 말없이 돈다."""
+    (real["opencode_config"] / "opencode.jsonc").write_text(text, encoding="utf-8")
+    started: list = []
+
+    async def run(args, **_kw):
+        started.append(args)
+        return ProcResult(0, "answer", "", 0.1, False)
+
+    monkeypatch.setattr(external_cli, "run_cli", run)
+    monkeypatch.setattr(acp.AcpConnection, "open", run)
+    adapter = (ExternalCLIAdapter if entry["adapter"] == "external" else AcpCLIAdapter)(entry)
+    result = asyncio.run(adapter.call("p", dict(ISOLATED), ws))
+    assert (result.ok, result.error, started) == (False, "Fix opencode.jsonc in OpenCode's settings folder, because Nabla can't read it as JSON.", [])
+
+
+def test_a_settings_file_with_a_byte_order_mark_is_carried(real):
+    (real["opencode_config"] / "opencode.jsonc").write_text('{ "enabled_providers": ["local"], "model": "local/a" }', encoding="utf-8-sig")
     env = isolation.isolation_env("opencode", env={**os.environ}, instance="n")
-    assert not (Path(env["XDG_CONFIG_HOME"]) / "opencode" / "opencode.json").exists()
+    carried = json.loads((Path(env["XDG_CONFIG_HOME"]) / "opencode" / "opencode.jsonc").read_text(encoding="utf-8"))
+    assert (carried["enabled_providers"], carried["model"]) == (["local"], "local/a")
+
+
+def test_an_empty_settings_file_is_no_settings(real):
+    (real["opencode_config"] / "opencode.jsonc").write_text("", encoding="utf-8")
+    env = isolation.isolation_env("opencode", env={**os.environ}, instance="n")
+    assert json.loads((Path(env["XDG_CONFIG_HOME"]) / "opencode" / "opencode.jsonc").read_text(encoding="utf-8")) == {}
 
 
 @pytest.mark.parametrize("entry", [HERMES_ENTRY, OPENCODE_ENTRY, HERMES_ACP, OPENCODE_ACP])

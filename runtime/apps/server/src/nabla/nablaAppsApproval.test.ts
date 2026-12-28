@@ -1,5 +1,7 @@
+import type { ProviderAdapterV2RuntimePolicy } from "@nabla-engine/provider-core/server/ProviderAdapter";
 import { describe, expect, it } from "vite-plus/test";
 
+import { connectedTools } from "../provider/ProviderHostLive.ts";
 import {
   claudeNablaAppToolRequest,
   codexNablaAppToolRequest,
@@ -188,5 +190,59 @@ describe("Nabla Apps relay approvals", () => {
     // Another server's tool of the same name, and the engine's other tools, stay as they were.
     expect(codex("someone-else", "preview_open")).toBeNull();
     expect(codex("nabla-engine-direct", "delegate_task")).toBeNull();
+  });
+});
+
+describe("connected tools of an agent that asks Chat before each one (D880)", () => {
+  const policy = (
+    overrides: Partial<ProviderAdapterV2RuntimePolicy> = {},
+  ): ProviderAdapterV2RuntimePolicy => ({
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    cwd: "C:\\work",
+    ...overrides,
+  });
+  const own = (tool: string) => `mcp__nabla-engine__${tool}`;
+
+  it("runs Nabla's own tools without a question, as Claude's chats do", () => {
+    expect(connectedTools.runsUnasked(own("nabla_memory_search"), policy())).toBe(true);
+    expect(connectedTools.runsUnasked(own("nabla_memory_write"), policy())).toBe(true);
+    // The server's own tools that a person answers for every time.
+    for (const tool of ["ci_rerun", "pull_request_merge", "pull_request_review"]) {
+      expect(connectedTools.runsUnasked(own(tool), policy())).toBe(false);
+      expect(connectedTools.actions).toContain(tool);
+    }
+    // OpenCode asks by the second list: no tool is unasked in one chat and asked about in another.
+    for (const tool of connectedTools.actions) {
+      expect(connectedTools.runsUnasked(own(tool), policy())).toBe(false);
+    }
+  });
+
+  it("runs only the reading ones in a turn that may change nothing", () => {
+    for (const overrides of [
+      { interactionMode: "plan" },
+      { maxRuntimeMode: "approval-required" },
+      { sandboxPolicy: { type: "readOnly" } },
+    ] as const) {
+      expect(connectedTools.runsUnasked(own("nabla_memory_search"), policy(overrides))).toBe(true);
+      expect(connectedTools.runsUnasked(own("nabla_memory_write"), policy(overrides))).toBe(false);
+    }
+  });
+
+  it("asks about every tool of another server, whatever it is called", () => {
+    for (const tool of [
+      "mcp__nabla-apps__github__create_issue",
+      "mcp__notes__nabla_memory_search",
+      "mcp__nabla-engine-two__nabla_memory_search",
+      "nabla_memory_search",
+      "pwsh",
+      "",
+    ]) {
+      expect(connectedTools.runsUnasked(tool, policy({ runtimeMode: "full-access" }))).toBe(false);
+    }
+    expect(connectedTools.describe("nabla-apps", "github__create_issue", { title: "x" })).toEqual({
+      appName: "GitHub",
+      prompt: 'create_issue: {"title":"x"}',
+    });
   });
 });

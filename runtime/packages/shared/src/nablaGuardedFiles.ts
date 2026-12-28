@@ -18,6 +18,7 @@ const FOLDERS = [
   ".claude",
   ".codex",
   ".cursor",
+  ".dsh",
   ".factory",
   ".gemini",
   ".grok",
@@ -85,6 +86,12 @@ export function isGuardedFile(relativePath: string): boolean {
   return (
     FOLDERS.some((folder) => opened.includes(`/${folder}/`)) || FILES.includes(names.at(-1) ?? "")
   );
+}
+
+/** Whether a file, by its path inside a project, holds keys: an agent asks before it reads one. */
+export function holdsKeys(relativePath: string): boolean {
+  const name = openedName(relativePath.split(/[\\/]+/u).at(-1) ?? "");
+  return /\.env(?:\.|$)/u.test(name) && !name.endsWith(".env.example");
 }
 
 /** Every way to write `.git`: a rule may mind the case where the folder's file system does not. */

@@ -172,13 +172,15 @@ export function subscriptionRows(catalog, roster = []) {
  *   id        — `more-<하네스>`. 상세 · 타일 · 열린 칸이 같이 쓴다(구독 줄의 id 와 겹치지 않는다)
  *   installed — 깔렸지만 아직 들이지 않았다 · distro — 그 자리의 WSL 배포판(이 PC 면 null)
  *   typed     — 이 PC 의 설치 명령은 없고 WSL 의 것만 있다: 첫 배포판의 셸에 쳐 둘 문장(설치 카드의 `typed`). 그 밖은 null 이고 카드가 서버의 표를 읽는다
+ * `off` 를 주면 들였다가 꺼 둔 것도 싣는다 - Chat 의 연결 카드가 `Add` 로 다시 켠다(D880)
  */
-export function moreAgentRows(catalog, roster = []) {
+export function moreAgentRows(catalog, roster = [], { off = false } = {}) {
   const installed = Array.isArray(catalog?.installed) ? catalog.installed : []
   const available = Array.isArray(catalog?.available) ? catalog.available : []
   const distros = Array.isArray(catalog?.distros) ? catalog.distros.filter((d) => typeof d === 'string' && d) : []
-  const elsewhere = new Set([...SUBSCRIPTIONS.map((s) => s.harness), ...installed.filter((r) => r.agent_id).map((r) => r.id),
-    ...rosterRows(roster).filter((a) => !isSpecialized(a)).map((a) => a?.harness_id)])
+  const stands = (entry) => !(off && entry?.enabled === false)
+  const elsewhere = new Set([...SUBSCRIPTIONS.map((s) => s.harness), ...installed.filter((r) => r.agent_id && stands(r)).map((r) => r.id),
+    ...rosterRows(roster).filter((a) => !isSpecialized(a) && stands(a)).map((a) => a?.harness_id)])
   const row = (r, here) => ({
     id: `more-${r.id}`, harness: r.id, name: r.name, website: r.website || null, worksIn: r.works_in,
     installed: here, distro: (here && r.distro) || null,

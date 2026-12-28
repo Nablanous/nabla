@@ -3,8 +3,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AcpRegistryOperationError,
   ProviderInstanceId,
+  type RuntimeMode,
   type ServerProvider,
 } from "@nabla-engine/contracts";
+import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
+import { NablaHarnessStartError } from "@nabla-engine/provider-core/server/failure";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@nabla-engine/provider-core/server/ProviderEventLoggers";
@@ -21,6 +24,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { grokSessionMeta, isGrokBuild } from "./adapter.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
@@ -138,7 +142,7 @@ describe("acpRegistrySnapshotReadiness", () => {
     ).toBeNull();
   });
 
-  it("shows a harness that Nabla starts with its own logo and its own access levels", () => {
+  it("shows a harness that Nabla starts with its own logo, and offers no agent Auto", () => {
     const snapshotOf = (config: Parameters<typeof decodeSettings>[0]) =>
       buildCheckedAcpRegistrySnapshot({
         ...identity,
@@ -158,15 +162,33 @@ describe("acpRegistrySnapshotReadiness", () => {
       });
     const deepseek = snapshotOf({ source: "local", commandPath: "python", harness: "dsh" });
     expect(deepseek.iconUrl).toBe("nabla-harness:dsh");
-    // dsh has no level between editing the project and full access.
-    expect(deepseek.supportedRuntimeModes).toEqual([
-      "approval-required",
-      "auto-accept-edits",
-      "full-access",
-    ]);
     const other = snapshotOf({ source: "local", commandPath: "python" });
     expect(other.iconUrl).toBeUndefined();
-    expect(other.supportedRuntimeModes).toBeUndefined();
+    for (const { supportedRuntimeModes } of [deepseek, other]) {
+      expect(supportedRuntimeModes).toEqual([
+        "approval-required",
+        "auto-accept-edits",
+        "full-access",
+      ]);
+    }
+  });
+
+  it("starts Grok without the person's own always-approve", () => {
+    const sent = (runtimeMode: RuntimeMode, grokShell: boolean) =>
+      grokSessionMeta({ runtimeMode, cwd: null })({ protocolVersion: 1, _meta: { grokShell } });
+    for (const mode of ["approval-required", "auto-accept-edits"] as const) {
+      expect(sent(mode, true)).toEqual({ yoloMode: false, autoMode: false });
+      expect(sent(mode, false)).toBeUndefined();
+    }
+    expect(sent("full-access", true)).toBeUndefined();
+
+    const local = (commandPath: string, ...commandArgs: ReadonlyArray<string>) =>
+      isGrokBuild(decodeSettings({ source: "local", commandPath, commandArgs }));
+    expect(isGrokBuild(decodeSettings({ agentId: "grok-build" }))).toBe(true);
+    expect(local("C:\\Tools\\grok.exe", "agent", "stdio")).toBe(true);
+    expect(local("npx", "-y", "@xai-official/grok@1.0.121", "agent", "stdio")).toBe(true);
+    expect(isGrokBuild(decodeSettings({ agentId: "kimi-code" }))).toBe(false);
+    expect(local("/usr/bin/kimi", "acp")).toBe(false);
   });
 
   it("treats a live empty command advertisement as an authoritative replacement", () => {
@@ -568,6 +590,31 @@ describe("acpRegistrySnapshotReadiness", () => {
       });
     },
   );
+
+  it("says in plain words that an agent Nabla starts did not start", () => {
+    const exited = new EffectAcpErrors.AcpProcessExitedError({
+      code: 2,
+      cause: new NablaHarnessStartError({ reason: "Add your key first.", retryable: false }),
+    });
+    const message = (harness: string, cause?: unknown) =>
+      buildCheckedAcpRegistrySnapshot({
+        ...identity,
+        displayName: "DeepSeek",
+        settings: decodeSettings({ source: "local", commandPath: "agent", harness }),
+        checkedAt: "2026-12-28T00:00:00.000Z",
+        inspection: { status: "ready", agentId: "agent", version: null, distribution: "local" },
+        probeError: new AcpRegistryOperationError({
+          reason: "probe_failed",
+          message: "The check's own words.",
+          ...(cause === undefined ? {} : { cause }),
+        }),
+      }).message;
+
+    expect(message("dsh", exited)).toBe("The check's own words.");
+    expect(message("dsh", new Error("spawn EPERM"))).toBe("DeepSeek didn't start");
+    expect(message("dsh")).toBe("DeepSeek didn't start");
+    expect(message("")).toBe("The check's own words.");
+  });
 
   it.effect("runs the disposable probe only after local inspection is ready", () =>
     Effect.gen(function* () {

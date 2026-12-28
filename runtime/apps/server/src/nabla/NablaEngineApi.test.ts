@@ -45,7 +45,39 @@ const snapshot = (overrides: Partial<ServerProvider>): ServerProvider => ({
   ...overrides,
 });
 
-const layerWith = (running: Option.Option<ReadonlySet<ProviderInstanceId>>) =>
+const harness = (overrides: Partial<ServerProvider>) =>
+  snapshot({
+    instanceId: deepseek,
+    driver: ProviderDriverKind.make("acpRegistry"),
+    version: "0.3.0",
+    auth: { status: "unknown" },
+    ...overrides,
+  });
+
+const PROVIDERS = Layer.mock(ProviderRegistry.ProviderRegistry)({
+  getProviders: Effect.succeed([
+    snapshot({}),
+    snapshot({
+      instanceId: codex,
+      driver: ProviderDriverKind.make("codex"),
+      auth: { status: "unauthenticated", ended: true },
+      status: "warning",
+      message: "Sign in to Codex.",
+      setup: { canAuthenticate: true, canInstall: true },
+    }),
+    harness({}),
+    // A driver's own status for an instance that is off, as it words it outside Nabla.
+    snapshot({
+      instanceId: ProviderInstanceId.make("opencode"),
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: false,
+      status: "disabled",
+      message: "OpenCode is disabled in Nabla settings.",
+    }),
+  ]),
+});
+
+const layerWith = (running: Option.Option<ReadonlySet<ProviderInstanceId>>, registry = PROVIDERS) =>
   Layer.mergeAll(
     ServerSettings.layerTest({
       keepAwakeWhileAgentsWork: false,
@@ -71,33 +103,7 @@ const layerWith = (running: Option.Option<ReadonlySet<ProviderInstanceId>>) =>
         },
       },
     }),
-    Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed([
-        snapshot({}),
-        snapshot({
-          instanceId: codex,
-          driver: ProviderDriverKind.make("codex"),
-          auth: { status: "unauthenticated", ended: true },
-          status: "warning",
-          message: "Sign in to Codex.",
-          setup: { canAuthenticate: true, canInstall: true },
-        }),
-        snapshot({
-          instanceId: deepseek,
-          driver: ProviderDriverKind.make("acpRegistry"),
-          version: "0.3.0",
-          auth: { status: "unknown" },
-        }),
-        // A driver's own status for an instance that is off, as it words it outside Nabla.
-        snapshot({
-          instanceId: ProviderInstanceId.make("opencode"),
-          driver: ProviderDriverKind.make("opencode"),
-          enabled: false,
-          status: "disabled",
-          message: "OpenCode is disabled in Nabla settings.",
-        }),
-      ]),
-    }),
+    registry,
     Layer.succeed(
       NablaEngineRegistry.NablaEngineRegistry,
       NablaEngineRegistry.NablaEngineRegistry.of({
@@ -125,12 +131,13 @@ const EMBED_SECRET = "synthetic-embed-secret";
 const serveEngines = Effect.fn(function* (
   verify: EmbedTicket.EmbedTicket["Service"]["verifySecret"],
   readAgents: Effect.Effect<void> = Effect.die("not called"),
+  services: typeof layer = layer,
 ) {
   const embedTicket = EmbedTicket.EmbedTicket.of({
     verifySecret: verify,
     issue: () => Effect.die("not called"),
   });
-  const services = yield* Layer.build(
+  const built = yield* Layer.build(
     HttpRouter.serve(
       NablaEngineApi.layerRoutes.pipe(
         HttpRouter.provideRequest(Layer.succeed(EmbedTicket.EmbedTicket, embedTicket)),
@@ -138,11 +145,11 @@ const serveEngines = Effect.fn(function* (
       { disableListenLog: true, disableLogger: true },
     ).pipe(
       Layer.provideMerge(NodeHttpServer.layerTest),
-      Layer.provide(layer),
+      Layer.provide(services),
       Layer.provide(Layer.succeed(NablaAgentRegistry.NablaAgentRegistry, { sync: readAgents })),
     ),
   );
-  return Context.get(services, HttpClient.HttpClient);
+  return Context.get(built, HttpClient.HttpClient);
 });
 
 describe("NablaEngineApi.listEngines", () => {
@@ -230,6 +237,29 @@ describe("NablaEngineApi.listEngines", () => {
       expect(JSON.stringify(listing)).not.toContain("person@example.com");
       expect(JSON.stringify(listing)).not.toContain(".claude-work");
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("knows nothing of a harness while its first session is still tried", () =>
+    Effect.gen(function* () {
+      const listing = yield* NablaEngineApi.listEngines();
+      expect(listing.instances.find(({ instanceId }) => instanceId === deepseek)).toMatchObject({
+        installed: true,
+        status: "unknown",
+      });
+    }).pipe(
+      Effect.provide(
+        layerWith(
+          Option.none(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([
+              harness({
+                message: "Checking ACP authentication, models, and commands in the background...",
+              }),
+            ]),
+          }),
+        ),
+      ),
+    ),
   );
 
   it.effect("offers no second sign-in where Antigravity runs on the agy CLI's own", () =>
@@ -357,6 +387,48 @@ describe("POST /api/nabla/lists/read", () => {
       expect(answered.status).toBe(200);
       expect(yield* answered.json).toEqual({ ok: true });
       expect(reads).toBe(1);
+    }),
+  );
+
+  it.effect("tries only the harnesses again that did not start", () =>
+    Effect.gen(function* () {
+      const looked: Array<string> = [];
+      const others = [
+        // Their own checks look after these.
+        snapshot({ status: "error" }),
+        snapshot({
+          instanceId: kimi,
+          driver: ProviderDriverKind.make("acpRegistry"),
+          status: "warning",
+        }),
+        snapshot({ instanceId: claudeWork, status: "error" }),
+      ];
+      for (const [state, again] of [
+        [{ status: "warning" }, [deepseek]],
+        [{ status: "error" }, [deepseek]],
+        [{ status: "ready" }, []],
+        [{ status: "warning", enabled: false }, []],
+      ] as const) {
+        const providers = [...others, harness(state)];
+        const client = yield* serveEngines(
+          () => Effect.void,
+          Effect.void,
+          layerWith(
+            Option.none(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed(providers),
+              refreshInstance: (instanceId) =>
+                Effect.sync(() => {
+                  looked.push(instanceId);
+                  return providers;
+                }),
+            }),
+          ),
+        );
+        const answered = yield* client.execute(HttpClientRequest.post("/api/nabla/lists/read"));
+        expect(answered.status).toBe(200);
+        expect(looked.splice(0), JSON.stringify(state)).toEqual(again);
+      }
     }),
   );
 });

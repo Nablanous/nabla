@@ -9,7 +9,12 @@
 - **권한은 띄울 때마다 다시 건다**(`access`). 엔진이 준 단을 이 프로세스의 모든 대화에 거는 설정을 늘 맨 뒤에 붙인다 - 대화의 기록에 남은 옛 권한과 사람의 하네스
   설정이 그보다 앞서지 못한다. 엔진이 단을 주지 않았거나 모르는 값이면 가장 좁은 단이다.
 - **키는 자식의 환경에만 있다.** 값을 찍지 않고 인자 · 파일에 싣지 않는다. Nabla 의 키를 넘길 때는 물려받은 접속 주소와 `NODE_OPTIONS` 를 뺀다.
-- **stdout 은 프로토콜의 것이다.** 이 파일은 stdout 에 아무것도 쓰지 않는다. 못 띄우면 까닭 한 문장을 stderr 에 쓰고 2 로 끝난다.
+- **Nabla 의 도구는 MCP 로만 닿는다.** 엔진은 ACP 에이전트의 환경에 제 도구를 터미널로 부르는 열쇠(`NABLAENGINE_ACP_MCP_*`)를 싣는다. 하네스의 명령이 그 열쇠를 보면
+  늘 묻기로 한 도구(PR 병합 등)를 묻지 않고 부른다(2026-12-28 실측). 그래서 넘기지 않는다.
+- **하네스는 Nabla 의 빈 폴더에서 뜬다**(`start_folder`). 뜬 폴더의 `.env` 를 하네스가 제 환경에 더하고, 사람의 설정에 있는 서버(`npx …`)가 그 폴더의 파일을 먼저 찾는다.
+  작업 폴더에서 띄우면 받아 온 프로젝트나 편집만 허락한 채팅이 적은 파일이 샌드박스 밖에서 프로그램을 돌린다(2026-12-28 실측). 대화의 작업 폴더는 엔진이 ACP 로 따로 말한다.
+- **stdout 은 프로토콜의 것이다.** 이 파일은 stdout 에 아무것도 쓰지 않는다. 못 띄우면 `nabla: <까닭 한 줄>` 을 stderr 에 쓰고 끝난다. 엔진은 그 줄을 Chat 에 그대로
+  보인다(`nablaHarness.ts`). 끝난 값이 2 면 사람이 무엇을 해야 하는 것이라 엔진이 다시 띄우지 않고, 3 이면 다시 띄워 볼 만한 것이다.
 - **하네스가 남지 않는다.** Windows 에서는 자신을 kill-on-close Job 에 넣어 이 프로세스가 끝나면 하네스와 그 자식도 끝난다. 그 밖에서는 이 프로세스가 곧
   하네스가 된다(`execve`).
 """
@@ -32,6 +37,9 @@ from backend import _winexec, _winjob, harness_acp, hostpath  # noqa: E402
 from backend.harness_acp import AcpHarness, LaunchProblem  # noqa: E402
 
 _PATCH_MAX = 16_384
+#: 엔진의 도구를 터미널로 부르는 열쇠와 주소의 이름 앞머리(`packages/provider-acp` 의 `acpMcpContext`)
+_TERMINAL_TOOLS = "NABLAENGINE_ACP_MCP"
+REFUSED, TRY_AGAIN = 2, 3
 
 
 def _arguments(argv: Sequence[str]) -> argparse.Namespace:
@@ -87,8 +95,8 @@ def program(harness: AcpHarness, found: str, node: str) -> list[str]:
     script = harness_acp.script_of(harness, found, node)
     if script is None:
         raise LaunchProblem(f"The {harness.command} command on this computer isn't the {harness.package} package. Install {harness.name} with npm.")
-    if not harness_acp.permission_known(harness, script):
-        raise LaunchProblem(harness_acp.unknown_version(harness))
+    if why := harness_acp.version_refusal(harness, script):
+        raise LaunchProblem(why)
     return [node, str(script)]
 
 
@@ -98,8 +106,8 @@ def access(harness: AcpHarness) -> list[str]:
 
 
 def child_environment(harness: AcpHarness, root: Path, environ: Mapping[str, str]) -> dict[str, str]:
-    """하네스가 받는 환경 - 엔진이 준 것에 권한 단과 키 하나를 더한다. 키는 이미 그 이름이 있으면(엔진의 환경 설정에 사람이 적었다) 그대로 둔다."""
-    env = dict(environ)
+    """하네스가 받는 환경 - 엔진이 준 것에서 도구를 터미널로 부르는 열쇠를 빼고, 권한 단과 키 하나를 더한다. 키는 이미 그 이름이 있으면(엔진의 환경 설정에 사람이 적었다) 그대로 둔다."""
+    env = {name: text for name, text in environ.items() if not name.upper().startswith(_TERMINAL_TOOLS)}
     if harness.access_levels and env.get(harness.access_env) not in harness.access_levels:
         env[harness.access_env] = harness.access_levels[0]
     if harness.key is None or env.get(harness.key):
@@ -113,11 +121,22 @@ def child_environment(harness: AcpHarness, root: Path, environ: Mapping[str, str
     return env
 
 
-def run(argv: list[str], env: dict[str, str]) -> int:
+def start_folder(harness: AcpHarness, root: Path) -> Path:
+    """하네스가 뜨는 빈 폴더 `<데이터 뿌리>/config/harness/run` - 이어진 앱이 뜨는 `config/apps/run` 과 같은 뜻의, 하네스만의 것이다."""
+    folder = root.absolute() / "config" / "harness" / "run"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise LaunchProblem(f"Nabla could not make the folder that {harness.name} starts in. Try again.", again=True) from None
+    return folder
+
+
+def run(argv: list[str], env: dict[str, str], folder: Path) -> int:
     if os.name != "nt":
+        os.chdir(folder)
         os.execve(argv[0], argv, env)            # 돌아오지 않는다 - 신호와 표준 입출력이 하네스의 것이 된다
     _winjob.install()
-    child = subprocess.Popen(argv, env=env, stdin=0, stdout=1, stderr=2, creationflags=_winexec.NO_WINDOW)
+    child = subprocess.Popen(argv, env=env, cwd=folder, stdin=0, stdout=1, stderr=2, creationflags=_winexec.NO_WINDOW)
     while True:
         try:
             return child.wait()
@@ -134,10 +153,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         node = harness_acp.pick_node(harness, options.node, os.environ)
         command = [*program(harness, found, node), *harness.args, *patch, *access(harness)]
         env = child_environment(harness, options.root, os.environ)
+        folder = start_folder(harness, options.root)
     except LaunchProblem as problem:
         print(f"nabla: {problem}", file=sys.stderr, flush=True)
-        return 2
-    return run(command, env)
+        return TRY_AGAIN if problem.again else REFUSED
+    return run(command, env, folder)
 
 
 if __name__ == "__main__":

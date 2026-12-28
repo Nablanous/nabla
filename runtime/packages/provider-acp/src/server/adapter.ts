@@ -99,6 +99,8 @@ import {
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   type AcpPermissionDisposition,
+  acpPolicyAsks,
+  describeAcpApproval,
   makeAcpClientPolicyGrants,
   unknownRecord,
 } from "./clientPolicy.ts";
@@ -6218,8 +6220,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
+          const { cwd: workspace } = context.input.runtimePolicy;
           const { requestKind: describedKind, ...described } =
-            flavor.describeApproval?.(params, context.input.runtimePolicy.cwd) ?? {};
+            flavor.describeApproval?.(params, workspace) ??
+            describeAcpApproval(
+              params,
+              workspace,
+              context.tools.get(params.toolCall.toolCallId)?.data,
+            ) ??
+            {};
           const approvalOptions = flavor.approvalOptions?.(params);
           const nativeRequestId = params.toolCall.toolCallId;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
@@ -8137,6 +8146,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
           if (policyMode !== undefined) {
             yield* runtime.setMode(policyMode);
+          }
+          // Nabla: an agent starts in the mode of its own settings, which may ask nothing (Kimi's and
+          // Gemini CLI's `yolo`). Where this access asks, so does the agent, unless the chat picked one.
+          const startMode = (yield* runtime.getModeState)?.currentModeId;
+          if (
+            policyMode === undefined &&
+            startMode !== undefined &&
+            startMode !== "default" &&
+            !isAcpPlanModeId(startMode) &&
+            acpPolicyAsks(runtimePolicy) &&
+            !optionSelections.some((selection) => isModeChoice(selection.id)) &&
+            (yield* runtime.getModeState)?.availableModes.some(({ id }) => id === "default")
+          ) {
+            yield* runtime.setMode("default");
           }
           const modeState = yield* runtime.getModeState;
           if (

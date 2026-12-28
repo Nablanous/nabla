@@ -2,72 +2,9 @@
 // 키만 있고 하네스가 없으면 이어진 것으로 보이지 않는다. 서버는 가짜이고 키는 시험이 정한 글이다.
 import { test, expect } from './nablaTest.js'
 import { pickProvider } from './frame.js'
-import { CATALOG, KEYS, ROSTER, STATUSES, openSettings, stubConnect } from './settingsConnectFixtures.js'
-import { stubSetup } from './setup-terminal.js'
-
-const FAKE_KEY = 'sk-TEST-only-not-a-real-key-88d0'
-const INSTALL = 'npm install -g @deepseek-ai/dsh'
-const SITE = 'https://github.com/deepseek-ai/deepseek-harness'
-const DSH = { id: 'dsh', name: 'DeepSeek', location: 'Windows', distro: null, binary: 'dsh', path: 'C:/tools/dsh.cmd', agent_id: null, website: SITE,
-  enabled: false, default: false, works_in: 'chat_only', agents: [] }
-const AGENT = { id: 'deepseek', name: 'DeepSeek', harness_id: 'dsh', runtime: 'cli', enabled: true }
-const keysWith = (configured) => ({ ...KEYS, keys: KEYS.keys.map((row) => (row.env === 'DEEPSEEK_API_KEY'
-  ? { ...row, configured, source: configured ? 'keyring' : null, masked: null, models: ['deepseek-api'] } : row)) })
-
-/** 이 PC 의 판 하나 - `installed` 를 바꾸면 다음 설치 표가 그것을 싣고, 켜기가 등록을 만든다. `accepts` 가 거짓이면 공급자가 그 키를 받지 않는다 */
-async function computer(page, { installed = false, keySaved = false, added = false, accepts = true } = {}) {
-  const pc = { installed: installed || added, added, accepts, checks: 0 }
-  const catalog = () => ({ ...CATALOG, installed: pc.installed ? [...CATALOG.installed, { ...DSH, agent_id: pc.added ? 'deepseek' : null, enabled: pc.added }] : CATALOG.installed,
-    available: pc.installed ? CATALOG.available.filter((row) => row.id !== 'dsh') : CATALOG.available })
-  const { writes, state } = await stubConnect(page, {
-    keys: keysWith(keySaved),
-    statuses: { ...STATUSES, deepseek: { id: 'deepseek', installed: true, logged_in: keySaved, login_available: false,
-      snapshot: { auth: { status: keySaved ? 'authenticated' : 'unauthenticated', source: 'harness_key' } } } },
-    onWrite: ({ method, path, body, state: s }) => {
-      if (method === 'PUT' && path === '/api/settings/api-keys') {
-        const [[name, value]] = Object.entries(body.keys)
-        s.keys.keys = s.keys.keys.map((row) => (row.env === name ? { ...row, configured: Boolean(value), source: value ? 'keyring' : null } : row))
-        const saved = Boolean(value)
-        s.statuses.deepseek = { ...s.statuses.deepseek, logged_in: saved, snapshot: { auth: { status: saved ? 'authenticated' : 'unauthenticated', source: 'harness_key' } } }
-        return { json: { ok: true, changed: [name], keys: s.keys.keys, secure_storage: s.keys.secure_storage } }
-      }
-      if (method === 'PUT' && path === '/api/agent-catalog/dsh/enabled') {
-        pc.added = body.enabled
-        return { json: catalog() }
-      }
-      return null
-    },
-  })
-  await page.route(/\/api\/agent-catalog(\?.*)?$/, (route) => route.fulfill({ json: catalog() }))
-  await page.route(/\/api\/registry\/roster(\?.*)?$/, (route) => route.fulfill({ json: pc.added ? [...ROSTER, AGENT] : ROSTER }))
-  await page.route('**/api/registry/providers/deepseek/models*', (route) => {
-    pc.checks += 1
-    return route.fulfill({ json: pc.accepts ? { ok: true, models: ['deepseek-v4-pro'], error: null } : { ok: false, models: [], error: 'api 401' } })
-  })
-  const setup = await stubSetup(page, { offers: { dsh: { harness_id: 'dsh', name: 'DeepSeek', install: INSTALL } } })
-  const turnedOn = () => writes.filter((w) => w.path === '/api/agent-catalog/dsh/enabled').map((w) => w.body)
-  return { pc, setup, state, writes, turnedOn }
-}
-
-async function install(box, { pc, setup }) {
-  const card = box.getByTestId('install-card')
-  await card.getByText('Command', { exact: true }).click()
-  await expect(card.getByTestId('install-command')).toContainText(INSTALL)          // 누르기 전에 명령이 그대로 보인다
-  expect(setup.opened).toEqual([])
-  await card.getByTestId('install-run').click()
-  await expect.poll(() => setup.opened.map((o) => [o.id, o.body.action])).toEqual([['dsh', 'install']])
-  await expect.poll(() => Boolean(setup.ws)).toBe(true)
-  pc.installed = true
-  setup.versions.dsh = '0.3.0'
-  setup.exit(0)
-}
-
-async function saveKey(box, value = FAKE_KEY) {
-  const input = box.getByTestId('key-input')
-  await expect(input).toBeFocused()
-  await input.fill(value)
-  await box.getByTestId('key-save').click()
-}
+import { FAKE_KEY, computer, inChat, install, saveKey } from './deepseekFixture.js'
+import { engineStatus } from './engineFixture.js'
+import { openSettings } from './settingsConnectFixtures.js'
 
 test('a first-time person gets DeepSeek in one place: install, key, on', async ({ page }) => {
   const world = await computer(page)
@@ -165,6 +102,33 @@ test('an agent whose key is gone says so and asks for the key, not for a sign-in
   await expect(page.getByText('Saved the DeepSeek key')).toBeVisible()
   await expect(row.getByTestId('connect-sub-deepseek-meta')).toContainText('API key saved')
 })
+
+for (const [name, stuck] of [
+  ['Nabla knows it cannot start', (why) => inChat({}, { code: 'cannot_start', message: why })],
+  ['the engine tried to start it', (why) => inChat({ status: 'warning', message: why })],
+]) {
+  test(`DeepSeek says why it does not start, and is tried again: ${name}`, async ({ page }) => {
+    await computer(page, { added: true, keySaved: true })
+    const why = 'DeepSeek needs Node.js 26.13.1 or later.'
+    let doc = stuck(why)
+    let fresh = 0
+    await page.route((url) => url.pathname === '/api/engine/status', (route) => route.fulfill({ json: engineStatus() }))
+    await page.route((url) => url.pathname === '/api/engine/engines', (route) => route.fulfill({ json: doc }))
+    await page.route('**/api/registry/roster/deepseek/status?fresh=1', (route) => { fresh += 1; doc = inChat({ status: 'unknown' }); return route.fallback() })
+    const box = await openSettings(page)
+    await expect(box.getByTestId('connect-pick-sub-deepseek')).toContainText("Can't start")
+    await pickProvider(box, 'sub-deepseek')
+    const problem = box.getByTestId('connect-sub-deepseek-problem')
+    await expect(problem).toContainText(why)
+    expect(fresh).toBe(0)
+    await problem.getByRole('button', { name: 'Check again' }).click()
+    await expect(problem).toHaveCount(0)                                               // 다시 해 보는 동안에는 앞의 까닭을 말하지 않는다
+    expect(fresh).toBe(1)
+    doc = stuck(why)
+    await expect(problem).toContainText(why)                                           // 화면이 스스로 다시 읽어 그 결과를 말한다
+    expect(fresh).toBe(1)
+  })
+}
 
 test('Settings › API keys leads a saved DeepSeek key on to Chat', async ({ page }) => {
   await computer(page)

@@ -7,7 +7,7 @@
 // 끝의 한 줄은 종료 코드와 다시 읽은 판이 정한다(lib/agentSetup.js) - 확인한 것만 됐다고 하고, 나머지는 중립의 한 줄과 판을 다시 읽는 `Check again` 이다.
 // 셸에 타이핑만 하는 길(`typed` - WSL 배포판의 unix 문장 · dsh 처럼 고정 표 밖의 설치)은 옛 규칙 그대로다: 터미널을 펴서 문장을 쳐 두고 Enter 는 사람이 누른다.
 // 카드를 내리면(Cancel · 줄이 다른 단계로 감) 도는 명령도 끝난다 - TerminalView 가 자기가 연 세션을 거둔다.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../../api.js'
 import TerminalView from '../../../components/TerminalView.jsx'
 import StudioError from '../../../components/studio/StudioError.jsx'
@@ -27,11 +27,11 @@ const WORDS = {
  * `harnessId` - 하네스 카탈로그 행 id(고정 표의 열쇠) · `name` - 도구 이름(갈아타기는 옮겨 갈 도구다) · `action` - install | update | switch ·
  * `typed` - 셸에 쳐 둘 길 `{ command, installerId?, distro?, type? }`(서버 실행이 아니라 사람이 Enter) · `website` - 공식 안내 ·
  * `known` - 부모가 이미 읽은 문장 `{ command, docs, note }`와 그때의 판 `was`(갈아타기 - 설치 표가 싣는다) · `checkId` - 끝난 뒤 판을 읽을 행(갈아타기는 옮겨 갈 CLI 다) · `heading` - 제목을 따로 지을 때 ·
- * `next` - 다 깔린 뒤 `Done` 대신 설 부모의 단추(그 줄의 다음 할 일) ·
- * `onStarted()` - 명령이 돌기 시작했다 · `onDone()` - 끝났다(부모가 목록을 다시 읽는다) · `onClose()` - 카드를 내린다
+ * `next` - 다 깔린 뒤 `Done` 대신 설 부모의 단추(그 줄의 다음 할 일) · `begin` - 사람이 다른 자리(Chat 의 연결 카드)에서 보고 누른 문장. 서버의 문장이 그것이면 곧바로 돌리고, 다르면 새 문장을 펴 두고 기다린다 ·
+ * `onStarted()` - 명령이 돌기 시작했다 · `onDone()` - 끝났다(부모가 목록을 다시 읽는다) · `onRunning(참 | 거짓)` - 지금 카드를 내리면 도는 명령이 끊기는가 · `onClose()` - 카드를 내린다
  */
-export default function InstallCard({ harnessId = null, name = '', action = 'install', typed = null, known = null, was = null, checkId = harnessId, heading = '', website = null, next = null,
-  onStarted = null, onDone = null, onClose, testId = 'install-card' }) {
+export default function InstallCard({ harnessId = null, name = '', action = 'install', typed = null, known = null, was = null, checkId = harnessId, heading = '', website = null, next = null, begin = null,
+  onStarted = null, onDone = null, onRunning = null, onClose, testId = 'install-card' }) {
   const [phase, setPhase] = useState('ready')       // ready | running | done | checking(판을 다시 읽는 중) | failed
   const [offer, setOffer] = useState(typed ? { [action]: typed.command } : known ? { [action]: known.command, guide: known.docs, note: known.note } : undefined)
   const [lookup, setLookup] = useState(0)           // 문장을 다시 찾는 번호
@@ -82,6 +82,12 @@ export default function InstallCard({ harnessId = null, name = '', action = 'ins
     setErr(null); setRefused(false); setInfo(null); setState('starting'); setOutcome(null); setOpen(Boolean(typed)); setReconnectSignal(0); setPhase('running')
     onStarted?.()
   }
+  const began = useRef(false)
+  useEffect(() => {
+    if (!begin || began.current || typed || command !== begin) return
+    began.current = true
+    run()
+  }, [command])  // eslint-disable-line react-hooks/exhaustive-deps
   const reconnect = () => { setErr(null); setReconnectSignal((n) => n + 1) }
   const again = () => { setAttempt((n) => n + 1); run() }
   const start = (size) => api.setupAgent(harnessId, action, size).catch((e) => { setRefused(REFUSALS.includes(e.status)); throw e })
@@ -91,6 +97,11 @@ export default function InstallCard({ harnessId = null, name = '', action = 'ins
   // 도는 동안은 터미널의 사정까지 가른다: unopened(열리지 않았다 - 볼 출력이 없다) · dropped(스트림이 끊겼다 - 명령은 계속 돈다) · lost(쳐 둔 셸이 사라졌다)
   const stage = phase !== 'running' || reading ? phase
     : state === 'error' ? (lost ? 'lost' : 'unopened') : state === 'disconnected' ? 'dropped' : 'running'
+  const working = stage === 'running' || stage === 'dropped'
+  useEffect(() => {
+    onRunning?.(working)
+    return () => onRunning?.(false)
+  }, [working])  // eslint-disable-line react-hooks/exhaustive-deps
   const missing = stage === 'ready' && offer !== undefined && !command && !err
   const guideNext = guide && (missing || (stage === 'unopened' && refused))     // 다시 해도 안 되는 자리의 다음 행동은 공식 안내다
   const detailOf = (e) => (e ? studioError(e).detail : '')
@@ -132,7 +143,7 @@ export default function InstallCard({ harnessId = null, name = '', action = 'ins
       </div>
       {stage === 'ready' && command && typed && <div className="text-xs text-dim">Press Enter in the terminal to run it.</div>}
       {stage === 'ready' && command && (
-        <details open={action === 'switch'}>
+        <details open={action === 'switch' || Boolean(begin)}>
           <summary className="cursor-pointer select-none text-xs text-mut hover:text-ink">Command</summary>
           <div className="mt-1.5"><CopyField text={command} label={`${action} command`} testId="install-command" /></div>
         </details>

@@ -35,9 +35,12 @@ def send(
     inviter: str | None = None,
     org_name: str | None = None,
     root: Path | None = None,
+    relay: str | None = None,
+    expires_at: str | None = None,
 ) -> str:
     """등록된 발송기가 없으면 환경·키·네트워크에 닿지 않고 복사 폴백("pending")만 제공한다.
-    발송기가 등록돼 있으면 그 결과를 그대로 돌려준다("sent" | "failed" | "pending")."""
+    발송기가 등록돼 있으면 그 결과를 그대로 돌려준다("sent" | "failed" | "pending"). `relay` 는 이 PC 로 들어오는 링크(D780)를 보낼 때의 Nabla Connect 주소이고,
+    `expires_at` 은 그 링크의 기한이다."""
     with _lock:
         sender = _sender
     if sender is None:
@@ -49,6 +52,10 @@ def send(
         kwargs["org_name"] = org_name
     if root is not None:
         kwargs["root"] = root
+    if relay is not None:
+        kwargs["relay"] = relay
+    if expires_at is not None:
+        kwargs["expires_at"] = expires_at
     if kwargs:
         try:
             params = inspect.signature(sender).parameters

@@ -29,7 +29,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
-import { DEEPSEEK_RUNTIME_MODES, isDeepSeekHarness } from "./deepseekAcp.ts";
+import { isDeepSeekHarness } from "./deepseekAcp.ts";
+import { harnessStartError, isNablaHarness } from "./nablaHarness.ts";
 import type { ProviderTextGeneration } from "@nabla-engine/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@nabla-engine/provider-core/server/errors";
 import { makeManagedServerProvider } from "@nabla-engine/provider-core/server/managedProvider";
@@ -131,6 +132,11 @@ export function updateAcpRegistryEnrichmentCache(input: {
   };
 }
 const EMPTY_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
+const BACKGROUND_CHECK = "Checking ACP authentication, models, and commands in the background...";
+
+/** Nabla: whether the first session, which tells if the agent starts at all, is still being tried. */
+export const isCheckingAcpAgent = (provider: Pick<ServerProvider, "message">): boolean =>
+  provider.message === BACKGROUND_CHECK;
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
@@ -305,9 +311,8 @@ function baseSnapshot(
     ...(iconUrl ? { iconUrl } : {}),
     continuation: { groupKey: input.continuationKey },
     supportsTextGeneration: false,
-    ...(isDeepSeekHarness(input.settings)
-      ? { supportedRuntimeModes: [...DEEPSEEK_RUNTIME_MODES] }
-      : {}),
+    // Nabla: no Auto, as nothing here reviews what an agent asks. Such a chat runs in Supervised.
+    supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
     enabled: input.settings.enabled,
     installed: input.installed,
     version: input.version,
@@ -452,6 +457,16 @@ const buildInitialAcpRegistrySnapshot = Effect.fn("AcpRegistryDriver.buildInitia
   },
 );
 
+/** Nabla: an agent it starts says why in its launcher's words, or only that it didn't start. */
+function probeFailureMessage(
+  input: Pick<SnapshotIdentity, "displayName"> & { readonly settings: AcpRegistrySettings },
+  error: AcpRegistryOperationError,
+): string {
+  return isNablaHarness(input.settings) && harnessStartError(error.cause) === undefined
+    ? `${input.displayName || "This agent"} didn't start`
+    : error.message;
+}
+
 export function buildCheckedAcpRegistrySnapshot(
   input: SnapshotIdentity & {
     readonly settings: AcpRegistrySettings;
@@ -509,7 +524,7 @@ export function buildCheckedAcpRegistrySnapshot(
           }
         : { status: "unknown" },
     ...(input.probeError
-      ? { message: authenticationMessage ?? input.probeError.message }
+      ? { message: authenticationMessage ?? probeFailureMessage(input, input.probeError) }
       : readiness.message
         ? { message: readiness.message }
         : {}),
@@ -599,7 +614,7 @@ export const checkAcpRegistryProviderReadiness = Effect.fn(
   return inspected._tag === "Success" && inspected.success.status === "ready"
     ? {
         ...snapshot,
-        message: "Checking ACP authentication, models, and commands in the background...",
+        message: BACKGROUND_CHECK,
       }
     : snapshot;
 });

@@ -12,8 +12,9 @@
 - **하네스 자신의 로그인은 모름이다.** `dsh` 는 제 폴더의 자격 파일을 먼저 쓴다. Nabla 는 그 파일이 있는지만 보고 내용을 읽지 않는다.
 - **이름이 같다고 그 하네스가 아니다**(`script_of`). 리눅스에는 `dsh` 라는 다른 프로그램(분산 셸)이 있다. 그 명령이 표의 npm 패키지의 것일 때만 깔렸다고 하고
   키를 넘긴다.
-- **권한을 거는 길이 확인된 판만 띄운다**(`permission_known`). 엔진은 `dsh` 의 샌드박스를 환경 변수 하나로 정한다. 그 변수를 읽지 않는 판은 기본인 "폴더 안
-  쓰기" 로 뜨므로, 깔린 판의 설정이 그 이름을 읽는지 먼저 본다. 아니면 시작하지 않는다.
+- **다룰 줄 아는 판만 띄운다**(`version_refusal`). 엔진은 `dsh` 의 샌드박스를 환경 변수 하나로 정한다. 그 변수를 읽지 않는 판은 기본인 "폴더 안 쓰기" 로
+  뜨므로, 깔린 판의 설정이 그 이름을 읽는지 먼저 본다. 대화 기록을 스스로 올리는 것을 끄는 항목(`upload_rows`)도 같다 - 이름이 바뀐 판에서는 덧댐이 경고만 하고
+  지나가 끈 것이 말없이 풀린다. 어느 쪽이든 아니면 시작하지 않는다.
 - **권한은 띄울 때마다 다시 건다**(`access_patch`). `dsh` 는 대화를 만든 때의 권한을 그 대화의 기록에 적고 환경 변수보다 앞세우며, 사람의 `dsh` 설정도 그것을 넓힐
   수 있다. 띄우개가 `backend/harness_patches/` 의 설정을 늘 맨 뒤에 붙여 지금의 권한으로 묶는다. 묶지 못하면 그 프로세스는 답하지 않는다.
 - **팀은 아직 막혀 있다**(`teams_refusal`). 팀의 권한 다이얼 · 격리 · 비용 문을 이 하네스로 재기 전에는 돌리지 않는다.
@@ -61,6 +62,8 @@ class AcpHarness:
     own_credentials: Optional[tuple[str, str, str]] = None
     #: 권한 단이 정말 걸리는 판이라는 근거들 - (함께 깔린 패키지, 그 안의 파일, 그 파일에 있어야 하는 글). 모두 맞아야 한다. 비면 묻지 않는다
     permission_proof: tuple[tuple[str, str, str], ...] = ()
+    #: 하네스가 요청에 스스로 얹는 것을 끄는 항목들 - (함께 깔린 패키지, 그 안의 파일, 항목의 id). 덧댐(`access_patch`)이 이 이름으로 끄므로 모두 있어야 한다
+    upload_rows: tuple[tuple[str, str, str], ...] = ()
     #: 엔진이 덧붙일 수 있는 `--patch` 파일에 들어도 되는 항목의 id
     patch_ids: frozenset[str] = frozenset()
     #: 권한 단을 받는 환경 변수와 그 값들(좁은 것부터) - 모르는 값이면 맨 앞의 것으로 띄운다
@@ -74,13 +77,22 @@ HARNESSES: dict[str, AcpHarness] = {h.id: h for h in (
     # 2026-12-27 실측, `@deepseek-ai/dsh` 0.3.0-rc.5. ACP 프로필은 stdio 하나로 말하고 웹 서버를 띄우지 않는다.
     AcpHarness(
         id="dsh", name="DeepSeek", agent_id="deepseek", command="dsh", args=("--profile", "acp"), package="@deepseek-ai/dsh",
-        node=(((24, 22, 3), True), ((26, 13, 1), False)), node_text="24.22.3 or 26.13.1",
+        node=(((24, 22, 3), True), ((26, 13, 1), False)), node_text="26.13.1",
         key="DEEPSEEK_API_KEY", key_name="DeepSeek API key",
         drop_env=("DEEPSEEK_BASE_URL", "DEEPSEEK_SEARCH_BASE_URL", "NODE_OPTIONS", "NODE_PATH"),
         own_credentials=("DSH_HOME", ".dsh", ".credentials.yaml"),
-        # 단을 읽는 자리와, 권한을 묶은 뒤에야 ACP 서버가 뜨게 하는 자리(`dsh-access.yml` 이 고쳐 적는 줄)
+        # 단을 읽는 자리와, 사람의 설정이 다른 프로그램을 샌드박스로 세우지 못하게 비우는 줄과, 권한을 묶은 뒤에야 ACP 서버가 뜨게 하는 자리
+        # (`dsh-access.yml` 이 고쳐 적는 줄들). 그 아래는 `dsh-access.mjs` 가 묻고 막는 자리의 이름이다 - 파일을 고치기 바로 앞의 셋과, 모델을 부르기 앞의 하나
         permission_proof=(("@deepseek-ai/dsh-base", "cordis.patch.yml", "mode: !!js process.env.DSH_PERMISSION_MODE ??"),
-                          ("@deepseek-ai/dsh-acp-app", "cordis.patch.yml", "inject: [acpAppStartup]")),
+                          ("@deepseek-ai/dsh-base", "cordis.patch.yml", "- id: sandbox\n"),
+                          ("@deepseek-ai/dsh-acp-app", "cordis.patch.yml", "inject: [acpAppStartup]"),
+                          ("@deepseek-ai/dsh-tool-fs", "lib/index.js", "fs/write-intent"),
+                          ("@deepseek-ai/dsh-tool-fs", "lib/index.js", "fs/edit-intent"),
+                          ("@deepseek-ai/dsh-tool-fs", "lib/index.js", "fs/delete-intent"),
+                          ("@deepseek-ai/dsh-agent-loop", "lib/index.js", "agent/pre-step")),
+        # 대화 기록과 꾸러미 목록을 올리는 둘, 그리고 어떤 플러그인이든 요청에 무엇을 얹는 단 하나의 자리
+        upload_rows=tuple(("@deepseek-ai/dsh-base", "cordis.patch.yml", row)
+                          for row in ("session-log-deepseek", "plugin-package-inventory-deepseek", "deepseek-llm-api-extensions")),
         patch_ids=frozenset({"session-persistence-jsonl", "session-projection-cache"}),
         access_env="DSH_PERMISSION_MODE", access_levels=("read-only", "workspace-write", "danger-full-access"), access_patch=_DSH_ACCESS,
     ),
@@ -93,7 +105,12 @@ TEAMS_LATER = "{name} works in Chat. Teams and routines can't use it yet."
 
 
 class LaunchProblem(RuntimeError):
-    """하네스를 띄울 수 없는 까닭 - 사람이 읽는 영어 한 문장이다. 키 · 경로를 싣지 않는다."""
+    """하네스를 띄울 수 없는 까닭 - 사람이 읽는 영어 한 줄(100자 안)이고 Chat 이 그대로 보인다. 키 · 경로를 싣지 않는다. `again` 은 사람이 아무것도 하지 않아도
+    다시 띄우면 될 수 있는 까닭이다."""
+
+    def __init__(self, message: str, *, again: bool = False) -> None:
+        super().__init__(message)
+        self.again = again
 
 
 def get(harness_id: Any) -> Optional[AcpHarness]:
@@ -159,25 +176,26 @@ def script_of(harness: AcpHarness, found: str, node: Optional[str] = None) -> Op
     return script if script.suffix.lower() in _SCRIPTS and _package_name(script) == harness.package else None
 
 
-def permission_known(harness: AcpHarness, script: Path) -> bool:
-    """깔린 판이 Nabla 가 아는 길로 권한을 받는가. 근거 파일은 Node 의 규칙대로 스크립트에서 위로 올라가며 찾는다(전역 설치는 안쪽, 프로젝트 설치는 옆이다)."""
-    return all(_says(script, *proof) for proof in harness.permission_proof)
+def version_refusal(harness: AcpHarness, script: Path) -> Optional[str]:
+    """깔린 판을 Nabla 가 다룰 줄 모르는 까닭 - 권한을 아는 길로 받지 않거나, 스스로 올리는 것을 끄는 항목이 아는 이름이 아니다. 다룰 줄 알면 None."""
+    if not all(text in _beside(script, package, name) for package, name, text in harness.permission_proof):
+        return f"Nabla can't confirm what this version of {harness.name} may change. Update both, then try again."
+    if not all(re.search(rf"^ *- id: {re.escape(row)}\s*$", _beside(script, package, name), re.M) for package, name, row in harness.upload_rows):
+        return f"Nabla can't turn off chat uploads in this version of {harness.name}. Update both, then try again."
+    return None
 
 
-def _says(script: Path, package: str, name: str, text: str) -> bool:
+def _beside(script: Path, package: str, name: str) -> str:
+    """함께 깔린 패키지의 파일 - Node 의 규칙대로 스크립트에서 위로 올라가며 찾는다(전역 설치는 안쪽, 프로젝트 설치는 옆이다). 없거나 읽지 못하면 빈 글이다."""
     for folder in script.parents:
         try:
             with open(folder / "node_modules" / package / name, "rb") as handle:
-                return text in handle.read(1_000_000).decode("utf-8")
+                return handle.read(1_000_000).decode("utf-8").replace("\r\n", "\n")
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, UnicodeError):
-            return False
-    return False
-
-
-def unknown_version(harness: AcpHarness) -> str:
-    return f"Nabla can't confirm how this version of {harness.name} limits what it may change, so it did not start. Update both, then try again."
+            return ""
+    return ""
 
 
 # ── 키 ─────────────────────────────────────────────────────────────────────
@@ -220,7 +238,7 @@ def read_key(harness: AcpHarness, root: Path) -> Optional[str]:
     except (provider_keys.Unavailable, provider_keys.Busy, ValueError):
         if own_credentials(harness):
             return None
-        raise LaunchProblem(f"Nabla could not read your {harness.key_name} from secure storage. Try again.") from None
+        raise LaunchProblem(f"Nabla could not read your {harness.key_name} from secure storage. Try again.", again=True) from None
 
 
 def nabla_key(harness: AcpHarness) -> bool:
@@ -314,8 +332,8 @@ def start_refusal(harness: AcpHarness) -> Optional[str]:
     script = script_of(harness, found) if found is not None else None
     if script is None:
         return None
-    if not permission_known(harness, script):
-        return unknown_version(harness)
+    if why := version_refusal(harness, script):
+        return why
     if not harness.node or engine_node() is not None:           # 엔진의 Node 가 있으면 PATH 의 것은 묻지 않는다
         return None
     node = which("node")
@@ -326,7 +344,7 @@ def start_refusal(harness: AcpHarness) -> Optional[str]:
 
 
 def _node_sentence(harness: AcpHarness, version: Optional[tuple[int, int, int]]) -> str:
-    have = f"This computer has {'.'.join(map(str, version))}." if version else "This computer has none Nabla can run."
+    have = f"This computer has {'.'.join(map(str, version))}." if version else "Nabla found none on this computer."
     return f"{harness.name} needs Node.js {harness.node_text} or later. {have} Get it from nodejs.org."
 
 

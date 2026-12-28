@@ -66,6 +66,7 @@ out.settling = {
   notYetOn: m.engineSettling({ ...codex, instance: inst({ ...cold, enabled: false, status: 'disabled' }) }),
   notYetChecked: m.engineSettling({ ...codex, instance: inst(cold) }),
   whoseAccount: m.engineSettling({ ...codex, enabled: false, refusal: { code: 'account_unverified' }, instance: inst(cold) }),
+  triedOut: m.engineSettling({ ...codex, instance: inst({ status: 'unknown', auth: 'unknown' }) }),
   ready: m.engineSettling(codex),
   missing: m.engineSettling({ ...codex, instance: inst({ installed: false, status: 'error' }) }),
   signedOut: m.engineSettling({ ...codex, enabled: false, refusal: { code: 'signed_out' }, instance: inst(cold) }),
@@ -74,6 +75,17 @@ out.settling = {
   turnedOff: m.engineSettling({ ...codex, useInChat: false, enabled: false, instance: inst(cold) }),
   gone: [m.engineSettling(null), m.engineSettling({ ...codex, instance: null })],
   word: word({ ...codex, instance: inst(cold) }, { state: 'ready', runningKnown: true }),
+}
+const starts = (over, refusal = null, engine = {}) => m.chatStarts({ ...data, engines: [{ ...codex, name: 'Codex', ...engine, instance: over && inst(over) }], agents: { codex: { ...data.agents.codex, refusal } } }, 'codex')
+out.starts = {
+  ready: starts({}),
+  triedOut: starts({ status: 'unknown', message: 'Checking ACP authentication ...' }),
+  notYetOn: starts({ ...cold, enabled: false, status: 'disabled' }),
+  failed: starts({ status: 'warning', auth: 'unknown', message: 'Codex needs a newer Node.js.' }),
+  wordless: starts({ status: 'error' }),
+  refused: starts({ status: 'warning', message: 'Old news.' }, { code: 'key_missing', message: 'Add your key.' }),
+  switchedOff: starts({ status: 'warning', message: 'Old news.' }, null, { useInChat: false, enabled: false }),
+  noEngine: [starts(null), m.chatStarts(data, 'kimi'), m.chatStarts(data, 'nobody'), m.chatStarts(null, 'codex')],
 }
 out.switches = {
   live: m.switchState(m.chatEngineOf(data, 'codex')),
@@ -149,8 +161,18 @@ def test_state_words_never_read_idle_while_the_engine_cannot_read_its_turns(resu
 def test_an_engine_that_chat_still_checks_is_not_a_problem(result):
     settling = result["settling"]
     assert settling["word"] == "Not checked yet"
-    assert [name for name, value in settling.items() if value is True] == ["notYetOn", "notYetChecked", "whoseAccount"]
+    assert [name for name, value in settling.items() if value is True] == ["notYetOn", "notYetChecked", "whoseAccount", "triedOut"]
     assert settling["gone"] == [False, False]
+
+
+def test_an_agent_works_in_chat_only_after_the_engine_started_it(result):
+    """Nabla 는 깔렸고 키가 있다는 것까지만 안다. 엔진이 시작해 본 것이 실패했으면 그 까닭을, 아직 해 보는 중이면 아무 까닭도 말하지 않는다. 다른 거절은 제 말이 따로 있다."""
+    starts, waiting = result["starts"], {"works": False, "why": ""}
+    assert starts["ready"] == {"works": True, "why": ""}
+    assert starts["failed"] == {"works": False, "why": "Codex needs a newer Node.js."}
+    assert starts["wordless"] == {"works": False, "why": "Codex didn't start"}
+    assert [starts[name] for name in ("triedOut", "notYetOn", "refused", "switchedOff")] == [waiting] * 4
+    assert starts["noEngine"] == [waiting] * 4
 
 
 def test_use_in_chat_locks_only_turning_on(result):

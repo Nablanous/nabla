@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { GUARDED_FILE_WILDCARDS, isGuardedFile } from "./nablaGuardedFiles.ts";
+import { GUARDED_FILE_WILDCARDS, holdsKeys, isGuardedFile } from "./nablaGuardedFiles.ts";
 
 const GUARDED = [
   ".git",
@@ -12,6 +12,7 @@ const GUARDED = [
   ".husky/pre-commit",
   ".claude/settings.json",
   ".codex/config.toml",
+  ".dsh/skills/go/SKILL.md",
   "packages/app/.vscode/tasks.json",
   ".config/git/config",
   ".mcp.json",
@@ -53,5 +54,14 @@ describe("guarded files", () => {
       expect(isGuardedFile(path)).toBe(true);
     }
     expect(GUARDED_FILE_WILDCARDS.some((wildcard) => matches("GIT~1/config", wildcard))).toBe(true);
+  });
+
+  it("knows the files that hold keys", () => {
+    for (const path of [".env", "app/.ENV.local", "prod.env", "app\\.env::$DATA", ".env. "]) {
+      expect(holdsKeys(path), path).toBe(true);
+    }
+    for (const path of ["", "src/env.ts", ".env.example", ".envrc", "src/.environment", ".env/a"]) {
+      expect(holdsKeys(path), path).toBe(false);
+    }
   });
 });

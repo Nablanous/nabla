@@ -21,6 +21,7 @@ import * as OpenCode2Server from "@nabla-engine/provider-opencode/server/v2/Open
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { connectedTools } from "../../provider/ProviderHostLive.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@nabla-engine/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
@@ -291,7 +292,13 @@ const makeReplayAdapter = (
     );
   });
 
-const layerReplayHost = TestProviderHost.layer().pipe(
+const layerReplayHost = Layer.effect(
+  ProviderHost.ProviderHost,
+  Effect.map(ProviderHost.ProviderHost, (host) =>
+    ProviderHost.ProviderHost.of({ ...host, connectedTools }),
+  ),
+).pipe(
+  Layer.provide(TestProviderHost.layer()),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 

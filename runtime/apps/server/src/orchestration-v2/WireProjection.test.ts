@@ -21,6 +21,8 @@ import {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
 } from "@nabla-engine/contracts";
+import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
+import { deepSeekPromptFailure } from "@nabla-engine/provider-acp-registry/testing";
 import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -496,6 +498,40 @@ describe("why a turn failed, as clients see it", () => {
     ]) {
       expect(seen({ message, fromNabla: true })).toBe(general);
     }
+  });
+
+  it("is what a person can do when an agent that Nabla starts did not start or answer", () => {
+    // `backend/harness_acp.py`, `backend/harness_launch.py` and `backend/harness_patches/dsh-access.mjs`
+    for (const message of [
+      "DeepSeek isn't installed on this computer. Install it in Agent Hub › Providers.",
+      "The dsh command on this computer isn't the @deepseek-ai/dsh package. Install DeepSeek with npm.",
+      "DeepSeek needs Node.js 26.13.1 or later. This computer has 22.20.0. Get it from nodejs.org.",
+      "Nabla could not read your DeepSeek API key from secure storage. Try again.",
+      "Nabla can't turn off chat uploads in this version of DeepSeek. Update both, then try again.",
+      "DeepSeek isn't using its sandbox here, so Nabla did not start it. Check your own dsh settings.",
+    ]) {
+      expect(seen({ message, fromNabla: true })).toBe(message);
+    }
+    const ended = (said: string) =>
+      deepSeekPromptFailure(
+        new EffectAcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: `Internal error: turn failed: ${said}`,
+        }),
+      );
+    for (const said of [
+      "llm-deepseek: no API key for provider route",
+      "Authentication Fails, Your api key is invalid",
+      "Insufficient Balance",
+      "Rate Limit Reached",
+      "Server Overloaded",
+      "DeepSeek Messages transport failed",
+    ]) {
+      const failure = ended(said);
+      expect(failure.fromNabla).toBe(true);
+      expect(seen(failure)).toBe(failure.message);
+    }
+    expect(seen(ended("a tool of C:\\Users\\someone\\project failed"))).toBe(general);
   });
 
   it("tells Antigravity's busy model, ended sign-in and lost network apart", () => {

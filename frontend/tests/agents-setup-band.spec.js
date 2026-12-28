@@ -290,6 +290,17 @@ test('Test connection sends one test, says in one line that it works, and keeps 
   await expect(title(page, 'Band Headless')).toBeFocused()
 })
 
+test('Test connection started from the top bar of a scrolled page shows that it runs, and its result', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 })
+  await openHome(page)
+  await openAgentCard(page, 'band-headless')
+  await openAdvanced(page)
+  await expect.poll(() => page.getByTestId('agent-detail').evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop })).toBeGreaterThan(150)
+  await page.getByTestId('agent-detail-more').click()
+  await page.getByTestId('agent-detail-test').dispatchEvent('click')             // click() 은 누르기 전에 화면을 스스로 끌어올려 이 결함을 가린다
+  await expect(page.getByTestId('probe-headline')).toBeInViewport({ ratio: 1 })
+})
+
 // ACP 프로브의 재개는 프로토콜의 능력 선언을 읽은 값이다 — null 은 "안 쟀다" 가 아니라 "안 된다" 이고, 같은 결과의 경고와 같은 말을 해야 한다
 test('An ACP test without session reopen says no resume, not unchecked', async ({ page }) => {
   await openHome(page, { probe: {

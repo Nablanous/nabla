@@ -11,6 +11,8 @@ export {
   normalizeDevinToolCall,
 } from "./server/devinAcp.ts";
 export { extractCopilotSubagentUpdate, makeCopilotSubagentRouting } from "./server/copilotAcp.ts";
+export { deepSeekPromptFailure } from "./server/deepseekAcp.ts";
+export { harnessExitCause } from "./server/nablaHarness.ts";
 export {
   acpRegistryProbeFailure,
   acpRegistryProbeResult,

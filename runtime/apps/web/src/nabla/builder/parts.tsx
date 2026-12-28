@@ -29,6 +29,8 @@ import type { NablaBuilder } from "./builderHost";
 
 export function BuildFrame(props: {
   readonly tool: NablaBuildToolName;
+  /** Names the card for a screen reader, where a button's own word could be another card's. */
+  readonly label?: string;
   /** The line with the answers (`CardFoot`), where the card has any. */
   readonly foot?: ReactNode;
   readonly children: ReactNode;
@@ -36,6 +38,7 @@ export function BuildFrame(props: {
   return (
     <div
       data-nabla-build={props.tool}
+      {...(props.label === undefined ? {} : { role: "group", "aria-label": props.label })}
       className="@container flex min-w-0 flex-col rounded-lg border border-border bg-card"
     >
       <div className={cn("flex min-w-0 flex-col gap-3 p-5", props.foot && "pb-3")}>

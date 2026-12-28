@@ -15,7 +15,7 @@ async function loadChatBuilder() {
     'stub:placeOpener': 'export const openPlace=(...a)=>globalThis.__chatBuilderMocks.openPlace(...a);export const subscribeChatShown=()=>()=>{};export const chatShownNow=()=>globalThis.__chatBuilderMocks.chatShown!==false',
   }
   const result = await build({
-    entryPoints: [path.join(FRONTEND_DIR, 'src/features/chat/chatBuilder.js')],
+    stdin: { contents: "export * from '../../src/features/chat/chatBuilder.js'; export { openProvider } from '../../src/features/connect-apps/openStep.js'", resolveDir: import.meta.dirname },
     bundle: true, format: 'esm', platform: 'node', write: false, jsx: 'automatic',
     // 로고 지도(lib/agentLogos.js)는 그림을 Vite 의 `import.meta.glob` 으로 묶는다 - 여기서는 빈 표다
     define: { 'import.meta.glob': 'emptyGlob', 'import.meta.env': '{}' }, banner: { js: 'const emptyGlob = () => ({});' },
@@ -449,6 +449,117 @@ describe('chatBuilder.saveAgent', () => {
     const rollbackMocks = resetMocks({ api: { saveRosterAgent: async () => { throw Object.assign(new Error('Prompt rejected'), { status: 400 }) } } })
     await assert.rejects(() => chatBuilder.saveAgent(AGENT, apiPlace), /Couldn't create Email Draft Assistant/)
     assert.equal(rollbackMocks.calls.some((c) => c[0] === 'deleteRosterAgent'), false)
+  })
+})
+
+describe('chatBuilder.connect', () => {
+  const ROW = { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat_only', agentId: null, connected: false }
+  const OFFER = { install: 'npm install -g @deepseek-ai/dsh', guide: 'https://example.com/dsh', note: "Needs Node.js, which isn't installed." }
+  const PROGRAM = { id: 'dsh', name: 'DeepSeek', location: 'Windows', distro: null, path: 'C:/tools/dsh.cmd', agent_id: null, enabled: false, works_in: 'chat_only', agents: [] }
+
+  /** 이 PC 의 판 하나 - 시험이 고치면 다음 읽기가 그것을 싣는다 */
+  function computer(first = {}) {
+    const pc = { row: ROW, installed: [], available: [{ id: 'dsh', name: 'DeepSeek', works_in: 'chat_only', install: OFFER.install }], keySaved: false, refusals: [], roster: [],
+      instance: { enabled: true, installed: true, auth: 'authenticated', status: 'ready', message: null }, ...first }
+    const { calls } = resetMocks({
+      api: {
+        engine: {
+          agents: async () => { calls.push('agents'); return { revision: 'r1', agents: pc.refusals, installed: [], connectable: [pc.row] } },
+          // Chat 이 그 에이전트로 스스로 시작해 본 답(GET /api/engine/engines)
+          engines: async () => {
+            calls.push('engines')
+            return { state: 'ready', agents: { 'hub-deepseek': { instanceId: 'dsh-1', refusal: null } },
+              engines: [{ instanceId: 'dsh-1', name: 'DeepSeek', enabled: true, useInChat: true, instance: pc.instance }] }
+          },
+        },
+        agentCatalog: async () => { calls.push('catalog'); return { installed: pc.installed, available: pc.available, distros: [], errors: [], logins: {} } },
+        agentVersion: async (id) => { calls.push(['version', id]); return { offer: OFFER } },
+        agentStatus: async () => ({ installed: true, logged_in: true }),
+        apiKeys: async () => ({ keys: [{ env: 'DEEPSEEK_API_KEY', configured: pc.keySaved, masked: '••••••••TEST' }] }),
+      },
+      refreshRegistry: async () => ({ roster: pc.roster, models: [] }),
+    })
+    return { pc, calls }
+  }
+  const reading = async (source) => {
+    await source.refresh()
+    return source.current()
+  }
+
+  test('says what is left and what an install runs, and never carries a key', async () => {
+    const { chatBuilder } = await loadChatBuilder()
+    const { pc, calls } = computer()
+    const source = chatBuilder.connect.look('deepseek harness')
+    assert.equal(chatBuilder.connect.look('deepseek harness'), source, 'one name has one source')
+    const { icon, ...look } = (await reading(source)).data
+    assert.deepEqual(look, { id: 'dsh', name: 'DeepSeek', worksIn: 'chat_only', agentId: null, connected: false, step: 'install', why: null,
+      command: OFFER.install, guide: OFFER.guide, note: OFFER.note })
+    assert.equal(typeof icon, 'function')
+    Object.assign(pc, { installed: [PROGRAM], available: [] })
+    calls.length = 0
+    const next = (await reading(source)).data
+    assert.deepEqual([next.step, next.command, next.guide, next.note], ['key', null, null, null])
+    assert.equal(next.icon, icon, 'the logo stays the same part')
+    assert.deepEqual(calls, ['agents', 'catalog'], 'only an install needs its command')
+    pc.keySaved = true
+    const last = (await reading(source)).data
+    assert.equal(last.step, 'turn-on')
+    assert.doesNotMatch(JSON.stringify([look, next, last]), /TEST|DEEPSEEK_API_KEY/)
+  })
+
+  test('calls a provider connected once Chat has started it, and says why one does not work', async () => {
+    const { chatBuilder } = await loadChatBuilder()
+    const { pc, calls } = computer({ row: { ...ROW, agentId: 'hub-deepseek', connected: true } })
+    const source = chatBuilder.connect.look('dsh')
+    const said = async () => { const { step, connected, agentId, why } = (await reading(source)).data; return [connected, agentId, step, why] }
+    assert.deepEqual(await said(), [true, 'hub-deepseek', null, null])
+    assert.deepEqual(calls, ['agents', 'engines'], 'nothing is left to do, so nothing more is read')
+    // 서버가 아는 것은 다 갖췄는데 Chat 이 시작하지 못했거나 아직 해 보는 중이다
+    const ready = pc.instance
+    pc.instance = { ...ready, status: 'warning', message: "DeepSeek didn't start" }
+    assert.deepEqual(await said(), [false, 'hub-deepseek', null, "DeepSeek didn't start"])
+    pc.instance = { ...ready, status: 'unknown', message: 'Checking' }
+    assert.deepEqual(await said(), [false, 'hub-deepseek', null, null])
+    // Chat 에서 돌지 않는 것은 서버의 말이 전부다
+    calls.length = 0
+    pc.row = { ...ROW, agentId: 'hub-deepseek', connected: true, worksIn: 'teams' }
+    assert.deepEqual(await said(), [true, 'hub-deepseek', null, null])
+    assert.deepEqual(calls, ['agents'])
+    // 등록되고 켜져 있어 창에 할 일이 없는데 Chat 이 거절한다
+    Object.assign(pc, { row: { ...ROW, agentId: 'hub-deepseek' }, installed: [{ ...PROGRAM, agent_id: 'hub-deepseek', enabled: true }], available: [],
+      roster: [{ id: 'hub-deepseek', harness_id: 'dsh', enabled: true }], refusals: [{ agentId: 'hub-deepseek', refusal: { code: 'cannot_start', message: 'Update Node.js to use DeepSeek' } }] })
+    const refused = (await reading(source)).data
+    assert.deepEqual([refused.step, refused.why], [null, 'Update Node.js to use DeepSeek'])
+    const other = chatBuilder.connect.look('딥시크')
+    assert.deepEqual([(await reading(other)).phase, other.current().data], ['failed', null])
+  })
+
+  test('opens the window on what the card showed, and reads again before it shows the next step', async () => {
+    const { chatBuilder, openProvider } = await loadChatBuilder()
+    const { pc, calls } = computer()
+    const source = chatBuilder.connect.look('dsh')
+    await reading(source)
+    const closed = chatBuilder.connect.run('dsh')
+    assert.equal(openProvider.current().provider, source.current().data)
+    Object.assign(pc, { installed: [PROGRAM], available: [] })
+    openProvider.current().done()
+    assert.equal(await closed, null)
+    assert.equal(openProvider.current(), null)
+    assert.equal(source.current().data.step, 'key', 'the card is right the moment the window is gone')
+
+    calls.length = 0
+    const done = chatBuilder.connect.run('dsh')
+    pc.row = { ...ROW, agentId: 'hub-deepseek', connected: true }
+    openProvider.current().done('hub-deepseek')
+    assert.equal(await done, 'hub-deepseek')
+    assert.ok(calls.includes('refreshEngineAgents'), 'the lists of agents follow')
+
+    // 다른 카드를 누르면 앞의 창은 답 없이 닫힌다
+    const first = chatBuilder.connect.run('dsh')
+    const second = chatBuilder.connect.run('dsh')
+    assert.equal(await first, null)
+    openProvider.current().done()
+    assert.equal(await second, null)
   })
 })
 

@@ -13,11 +13,25 @@ Work on a project together with other people. You send a link, and the project's
 
 The window tells you when they have joined. **Waiting to join** lists the links that nobody has used yet. If you select **Cancel** beside one, it no longer works.
 
+### Invite by email
+
+1. Choose the organization at the top of the Workspace list, open **Members**, select **Invite** and then **Invite by email**. You can also write the addresses while you create an organization.
+2. Write the email addresses of their Google accounts and select **Send invitations**. The first time, you also sign in to Nabla, and the people you invite can then reach this computer.
+3. Nabla sends the invitations from your own email account. Without one, select **Set up email** and enter it once. For Gmail, you need an app password, and the window links to the page where you create it.
+
+The email shows who invited them, to which organization, and one button that opens the invitation. Only that Google account can open the link. It works once, within seven days, while your computer is on and Nabla is open. If you prefer not to set up email, **Copy link** gives you the link to send yourself.
+
+**Members** lists the invitations and says which ones were not emailed. The menu **⋯** beside each has two actions. **Send again** sends the invitation once more. It may carry a new link, and the earlier link then stops working. **Revoke** ends the invitation. When an invitation has ended, **Send again** is a button on its row.
+
+Someone who already joined one of your organizations can be invited to another one the same way. Invite them again, too, when they want to use a new computer.
+
 ## Join with a link
 
 1. Open the link in your browser and select **Open in Nabla**. If you do not have Nabla yet, select **Get Nabla**, install it and open the link again. You can also paste the link in **Workspace › Join an organization…**.
 2. Sign in to Nabla if it asks.
 3. You see who invited you and what you may do. They will see your name and email. Select **Join**.
+
+An invitation that came by email opens only for the Google account it was sent to. If you are signed in with another one, the window says which, and **Change account** takes you to **Settings › Account**.
 
 You now find the organization in the menu at the top of the Workspace list, next to **Personal**. Joining costs nothing.
 
@@ -69,6 +83,7 @@ Choose the organization at the top of the list. Above its projects you find:
 | *Pat's computer is offline* | Wait. It opens again when that computer is on and Nabla is open there. |
 | *Sign in to … again* | Seven days have passed. Select **Sign in** on the computer you joined from. Another computer needs a new link. |
 | *Sign in to Nabla to open …* | You signed out of Nabla. Select **Sign in**. |
+| *Sign in to Nabla with the account you joined … with* | You use another Nabla account now. Select **Change account** and sign in with the one you joined with. |
 | *You're no longer in …* | The owner removed you, or you left. Select **Remove from list**. |
 
 To leave, open the menu at the top of the list and select **Leave organization…**. You need a new link to come back.

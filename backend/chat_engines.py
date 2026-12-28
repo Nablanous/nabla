@@ -309,6 +309,17 @@ def harness_of(instance_id: str) -> Optional[harness_acp.AcpHarness]:
     return harness_acp.get(engine_driver(roster.get_agent(instance_id[len(HUB_PREFIX):]))["harness"])
 
 
+def persons_only(instance_id: Any, driver: Any) -> Optional[str]:
+    """그 instance 의 대화를 사람만 시작하면(사람의 키로 도는 하네스, D880) 그것을 부르는 이름, 아니면 None(둘째 계정의 `hub-*` 도 None 이다). 로스터에서 지운 편은 어느
+    하네스였는지 몰라도 사람만의 것으로 본다. 막는 것은 비용 문이고(`spend_chat_engine.key_owners_turn`), 이것은 그 까닭을 먼저 말하는 곳의 것이다."""
+    if not isinstance(instance_id, str) or not instance_id.startswith(HUB_PREFIX):
+        return None
+    harness = harness_of(instance_id)
+    if harness is not None:
+        return harness.name
+    return "this agent" if driver == harness_acp.DRIVER else None
+
+
 def _catalog_id(doc: dict[str, Any]) -> Optional[str]:
     """Claude Code · Codex 밖의 CLI 의 하네스 카탈로그 id - 엔진 드라이버를 이것으로 찾는다. CLI 런타임이고 WSL 이 아니며 종량 끝점이 아닌 행만이다(같은 CLI 라도
     다른 끝점의 API 호출은 엔진의 구독 instance 가 아니다 - `usage._provider_id` 와 같은 규칙)."""

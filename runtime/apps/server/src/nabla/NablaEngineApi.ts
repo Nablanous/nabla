@@ -24,6 +24,7 @@ import * as AntigravityCliSignIn from "./antigravityCliSignIn.ts";
 import * as NablaHttp from "./http.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaEngineRegistry from "./NablaEngineRegistry.ts";
+import { checkedStatus } from "./providerCheck.ts";
 
 const ENGINES_ROUTE = "/api/nabla/engines";
 const READ_LISTS_ROUTE = "/api/nabla/lists/read";
@@ -114,7 +115,7 @@ export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () 
           enabled: resolveProviderInstanceEnabled(instance),
           installed: provider?.installed ?? false,
           version: provider?.version ?? null,
-          status: provider?.status ?? "unknown",
+          status: checkedStatus(provider),
           checkedAt: provider?.checkedAt ?? null,
           message: statusMessageInNabla(provider?.message ?? null),
           auth: provider?.auth.status ?? "unknown",
@@ -155,6 +156,25 @@ const layerListEngines = HttpRouter.add(
 );
 
 /**
+ * Tries the harnesses again that did not start. What a person does about it, such as installing
+ * Node.js, shows in no list, and the engine looks again by itself only minutes later.
+ */
+const retryFailedHarnesses = Effect.gen(function* () {
+  const registry = yield* ProviderRegistry.ProviderRegistry;
+  const failed = (yield* registry.getProviders).filter(
+    ({ driver, enabled, instanceId, status }) =>
+      enabled &&
+      (status === "warning" || status === "error") &&
+      driver === NABLA_HARNESS_DRIVER &&
+      isNablaHubInstanceId(instanceId),
+  );
+  yield* Effect.forEach(failed, ({ instanceId }) => registry.refreshInstance(instanceId), {
+    concurrency: "unbounded",
+    discard: true,
+  });
+});
+
+/**
  * `POST /api/nabla/lists/read`: reads Nabla's agents and engines (4.1, 4.8) now, not at the next
  * poll. Nabla asks after a person changed one, so that person's next message meets the change.
  */
@@ -168,6 +188,7 @@ const layerReadLists = HttpRouter.add(
     const agents = yield* NablaAgentRegistry.NablaAgentRegistry;
     const engines = yield* NablaEngineRegistry.NablaEngineRegistry;
     yield* Effect.all([agents.sync, engines.sync], { concurrency: "unbounded", discard: true });
+    yield* retryFailedHarnesses;
     return NablaHttp.jsonResponse({ ok: true });
   }),
 );

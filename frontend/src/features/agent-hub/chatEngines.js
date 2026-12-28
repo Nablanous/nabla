@@ -68,13 +68,26 @@ const SETUP_REFUSALS = new Map([
 export const chatSetupProblem = (engine, refusal = engine?.refusal) =>
   engine?.useInChat === true ? SETUP_REFUSALS.get(refusal?.code) : undefined
 
-/** 켜진 엔진을 Chat 이 아직 확인하는 중인가 - 로그인했거나 켠 뒤 몇 초다. 엔진은 아직 적용하지 않은 스위치를 옛 모습으로, 아직 확인하지 않은 CLI 를 "안 깔림" 에 `warning` 으로 싣고,
- *  서버는 어느 계정인지 확인하기 전을 `account_unverified` 로 싣는다. 그것을 그대로 읽으면 멀쩡한 CLI 가 이어지지 않은 것으로 보인다. 도는 턴을 기다리는 스위치는 `Waiting` 이다 */
+/** 켜진 엔진을 Chat 이 아직 확인하는 중인가 - 로그인했거나 켠 뒤 몇 초다. 엔진은 아직 적용하지 않은 스위치를 옛 모습으로, 아직 확인하지 않은 CLI 를 "안 깔림" 에 `warning` 으로,
+ *  시작해 보는 중인 하네스를 `unknown` 으로 싣고, 서버는 어느 계정인지 확인하기 전을 `account_unverified` 로 싣는다. 그것을 그대로 읽으면 멀쩡한 CLI 가 이어지지 않은 것으로 보인다. 도는 턴을 기다리는 스위치는 `Waiting` 이다 */
 export function engineSettling(engine) {
   const inst = isObj(engine?.instance) ? engine.instance : null
   if (engine?.useInChat !== true || !inst || typeof inst.pendingEnabled === 'boolean') return false
   if (engine.refusal) return engine.refusal.code === 'account_unverified'
-  return engine.enabled === true && (inst.enabled === false || inst.status === 'disabled' || (inst.installed === false && inst.status === 'warning'))
+  return engine.enabled === true && (inst.enabled === false || ['disabled', 'unknown'].includes(inst.status) || (inst.installed === false && inst.status === 'warning'))
+}
+
+/** 깔렸고 로그인이나 키도 있는데 Chat 이 스스로 시작해 보니 되지 않은 까닭(D880) - 없으면 빈 글. 다른 거절이 있는 편은 그 거절이 말하고, 꺼진 편과 아직 확인하는 편에는 말하지 않는다 */
+export function startProblem({ agent, engine } = {}) {
+  if (agent?.refusal || engine?.enabled !== true || engineSettling(engine) || !['warning', 'error'].includes(engine.instance?.status)) return ''
+  return engine.instance.message || `${engine.name} didn't start`
+}
+
+/** Chat 이 그 에이전트를 지금 쓸 수 있는가 `{works, why}` - 쓸 수 없는데 까닭도 없으면 아직 확인하는 중이다 */
+export function chatStarts(data, agentId) {
+  const { agent, engine } = chatEngineOf(data, agentId) || {}
+  const why = startProblem({ agent, engine })
+  return { works: !why && !agent?.refusal && engine?.enabled === true && engine.instance?.status === 'ready' && !engineSettling(engine), why }
 }
 
 /** 상태 낱말 `{word, tone, title}` - tone 은 StateWord 의 tone(ok · live · warn · err · unknown) 이다. 엔진 문장(`message`)은 메일이 없을 때만 툴팁에 둔다 */

@@ -43,6 +43,7 @@ import {
   isolateDeepSeekProbe,
   tryDeepSeekModels,
 } from "./deepseekAcp.ts";
+import { harnessExitCause, harnessStartError, isNablaHarness } from "./nablaHarness.ts";
 import * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 
 const MAX_AUTH_METHODS = 32;
@@ -359,6 +360,15 @@ export function acpRegistryProbeFailure(
   authMethods: ReadonlyArray<AcpRegistryProbeAuthMethod> = [],
   authAction?: AcpRegistryUrlAuthAction,
 ): AcpRegistryOperationError {
+  // Nabla: its launcher says why an agent did not start, which has nothing to do with a sign-in.
+  const refused = harnessStartError(error);
+  if (refused !== undefined) {
+    return new AcpRegistryOperationError({
+      reason: "probe_failed",
+      message: refused.reason,
+      cause: error,
+    });
+  }
   const detail = error._tag === "AcpTransportError" && error.detail ? error.detail : error.message;
   const authenticationFailed =
     (error._tag === "AcpRequestError" && error.code === -32000) ||
@@ -457,6 +467,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
               }),
             ),
           ...(input.settings.authMethodId ? { authMethodId: input.settings.authMethodId } : {}),
+          ...(isNablaHarness(input.settings) ? { exitCause: harnessExitCause } : {}),
         }).pipe(
           Layer.provide(
             Layer.mergeAll(

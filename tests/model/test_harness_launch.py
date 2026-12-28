@@ -13,19 +13,20 @@ from pathlib import Path
 
 import pytest
 
-from _fake_harness import PROOF, install, on_path
+from _fake_harness import PROOF, base, install, on_path
 from _paths import REPO_ROOT
-from backend import harness_acp, harness_launch
+from backend import harness_acp, harness_launch, provider_keys
 from backend.harness_acp import LaunchProblem
 
 DSH = harness_acp.HARNESSES["dsh"]
 #: 띄우개가 늘 맨 뒤에 붙이는 권한 설정
 ACCESS = ["--patch", str(harness_acp.LAUNCHER.parent / "harness_patches" / "dsh-access.yml")]
 KEY = "sk-test-NOT-A-REAL-KEY-" + "9d02"
-#: 가짜 하네스 - 받은 인자와 관심 있는 환경 이름을 한 줄로 말하고, stdin 의 한 줄을 되돌린다
+#: 가짜 하네스 - 받은 인자와 관심 있는 환경 이름과 제 폴더를 한 줄로 말하고, stdin 의 한 줄을 되돌린다
 SCRIPT = ("import json, os, sys\n"
           "names = ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'NODE_OPTIONS', 'DSH_PERMISSION_MODE', 'KEEP_ME']\n"
-          "print(json.dumps({'args': sys.argv[1:], 'env': {n: os.environ.get(n) for n in names}, 'echo': sys.stdin.readline().strip()}), flush=True)\n"
+          "print(json.dumps({'args': sys.argv[1:], 'env': {n: os.environ.get(n) for n in names}, 'echo': sys.stdin.readline().strip(),\n"
+          "                  'folder': os.getcwd(), 'beside': os.listdir()}), flush=True)\n"
           "raise SystemExit(7)\n")
 #: 엔진이 띄우는 것과 같은 `main` 을 부르되, Node 고르기 · PATH · 이 PC 의 저장된 환경만 갈아 끼운다
 DRIVER = ("import os, sys\n"
@@ -59,9 +60,22 @@ def test_the_key_reaches_only_the_harness_process_and_the_protocol_streams_stay_
     done = start(tmp_path, "dsh", env={"DEEPSEEK_BASE_URL": "https://elsewhere.example", "NODE_OPTIONS": "--require ./evil.js",
                                        "DSH_PERMISSION_MODE": "read-only", "KEEP_ME": "yes"})
     said = json.loads(done.stdout)                           # stdout 은 하네스의 한 줄뿐이다
+    assert Path(said.pop("folder")).samefile(tmp_path / "config" / "harness" / "run") and said.pop("beside") == []
     assert said == {"args": ["--profile", "acp", *ACCESS], "echo": "hello",
                     "env": {"DEEPSEEK_API_KEY": KEY, "DEEPSEEK_BASE_URL": None, "NODE_OPTIONS": None, "DSH_PERMISSION_MODE": "read-only", "KEEP_ME": "yes"}}
     assert done.returncode == 7 and KEY not in done.stderr
+
+
+def test_the_harness_never_starts_in_the_project(tmp_path, monkeypatch):
+    """`dsh` 는 뜬 폴더의 `.env` 를 제 환경에 더하고, 사람의 설정에 있는 `npx` 서버는 그 폴더의 파일을 먼저 찾는다. 받아 온 프로젝트의 파일이 묻지 않고 프로그램을 돌린다."""
+    (tmp_path / "config").write_text("not a folder", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(LaunchProblem, match="^Nabla could not make the folder that DeepSeek starts in. Try again.$") as stopped:
+        harness_launch.start_folder(DSH, Path("."))
+    assert stopped.value.again is True
+    (tmp_path / "config").unlink()
+    folder = harness_launch.start_folder(DSH, Path("."))
+    assert folder.is_absolute() and folder.samefile(tmp_path / "config" / "harness" / "run")
 
 
 def test_without_a_nabla_key_the_harness_runs_on_its_own_sign_in(tmp_path):
@@ -82,10 +96,40 @@ def test_a_known_access_level_is_passed_on(tmp_path, given):
     assert harness_launch.child_environment(DSH, tmp_path, {"DEEPSEEK_API_KEY": "sk-test-mine", "DSH_PERMISSION_MODE": given})["DSH_PERMISSION_MODE"] == given
 
 
-def test_a_version_with_an_unknown_access_switch_never_starts(tmp_path):
-    done = start(tmp_path, "dsh", proof=None)
-    assert (done.returncode, done.stdout) == (2, "")
-    assert done.stderr.strip() == f"nabla: {harness_acp.unknown_version(DSH)}"
+@pytest.mark.parametrize("own_key", [{}, {"DEEPSEEK_API_KEY": "sk-test-mine"}])
+def test_a_shell_command_never_sees_the_key_to_nablas_tools(tmp_path, monkeypatch, own_key):
+    """그 열쇠가 보이면 하네스의 셸이 늘 묻기로 한 도구를 묻지 않고 부른다. 스레드의 id 는 아무것도 열지 않고, 셸이 연 포트를 제 스레드에 잇는 데 쓰인다."""
+    monkeypatch.setattr(harness_launch.harness_acp, "read_key", lambda *_: KEY)
+    names = ("ENDPOINT", "AUTHORIZATION", "NODE", "ENTRYPOINT", "ACP", "HTTP")
+    given = {**{f"NABLAENGINE_ACP_MCP_{name}": "x" for name in names}, "NablaEngine_Acp_Mcp_Authorization": "x", "NABLAENGINE_THREAD_ID": "thread-1", **own_key}
+    got = harness_launch.child_environment(DSH, tmp_path, given)
+    assert set(got) == {"NABLAENGINE_THREAD_ID", "DEEPSEEK_API_KEY", "DSH_PERMISSION_MODE"} and got["NABLAENGINE_THREAD_ID"] == "thread-1"
+
+
+@pytest.mark.parametrize(("proof", "why"), [
+    (None, "Nabla can't confirm what this version of DeepSeek may change. Update both, then try again."),
+    (base("session-log", "plugin-package-inventory"), "Nabla can't turn off chat uploads in this version of DeepSeek. Update both, then try again."),
+])
+def test_a_version_nabla_cannot_hold_never_starts(tmp_path, proof, why):
+    """권한을 받는 줄이나 올리는 것을 끄는 이름이 아는 것이 아니면 프로세스를 만들지 않고, 엔진이 읽는 한 줄을 말한다."""
+    done = start(tmp_path, "dsh", proof=proof)
+    assert (done.returncode, done.stdout, done.stderr.strip()) == (harness_launch.REFUSED, "", f"nabla: {why}")
+
+
+def test_a_key_that_could_not_be_read_ends_with_the_value_that_says_try_again(tmp_path, monkeypatch, capsys):
+    """2 는 사람이 무엇을 해야 하는 것(다시 띄우지 않는다), 3 은 다시 띄워 볼 만한 것이다 - 엔진이 이 값으로 가른다(`nablaHarness.ts`)."""
+    on_path(monkeypatch, dsh=install(tmp_path / "npm"), node=sys.executable)
+    monkeypatch.setattr(harness_acp, "pick_node", lambda *args: sys.executable)
+    monkeypatch.setattr(harness_acp, "_saved_environment", lambda name: None)
+    monkeypatch.setattr(harness_acp, "own_credentials", lambda harness: False)
+    monkeypatch.setattr(harness_launch, "run", lambda *args: pytest.fail("the harness started without its key"))
+
+    def busy(*args, **kwargs):
+        raise provider_keys.Busy("busy")
+    monkeypatch.setattr(provider_keys, "secret", busy)
+    assert harness_launch.main(["--root", str(tmp_path), "dsh"]) == harness_launch.TRY_AGAIN == 3
+    said = capsys.readouterr()
+    assert (said.out, said.err) == ("", "nabla: Nabla could not read your DeepSeek API key from secure storage. Try again.\n")
 
 
 def test_the_real_file_answers_in_one_sentence_when_nothing_is_installed(tmp_path):

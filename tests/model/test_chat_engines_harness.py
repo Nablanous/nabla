@@ -11,6 +11,7 @@ import pytest
 
 from _agent_specs import base_doc
 from _chat_engine_world import engine_connection, world
+from _engine_fake import write_record
 from _fake_harness import install, on_path
 from _paths import REPO_ROOT
 from backend import (agent_readiness, agent_status, audit, availability, chat_engine, chat_engines, engine_threads, harness_acp, harness_catalog, roster,
@@ -133,6 +134,36 @@ def test_the_switch_and_the_name_work_like_any_other_agent(pc, monkeypatch):
     assert row()["enabled"] is False
 
 
+# ── 대화에서 이어 달라고 할 수 있는 것(`nabla_build_provider`) ─────────────────
+def connectable():
+    return next(r for r in chat_engine.listing()["connectable"] if r["id"] == "dsh")
+
+
+def test_an_agent_can_ask_to_connect_it_until_it_works(pc, monkeypatch):
+    engine(monkeypatch, harnesses=True)
+    ready = connectable()
+    assert ready == {"id": "dsh", "name": "DeepSeek", "also": ["DeepSeek Harness"], "worksIn": "chat_only", "agentId": "deepseek", "connected": True}
+    save_key(pc, None)
+    assert connectable() == {**ready, "connected": False}
+    save_key(pc)
+    roster.save_agent({**roster.get_agent("deepseek"), "enabled": False})
+    assert connectable() == {**ready, "connected": False}
+    before = chat_engine.listing()["revision"]
+    roster.delete_agent("deepseek")
+    assert connectable() == {**ready, "agentId": None, "connected": False}
+    assert chat_engine.listing()["revision"] != before                       # 엔진은 판이 바뀌어야 새 목록을 받는다
+
+
+def test_what_can_be_connected_names_no_path_or_key_and_goes_to_no_other_engine(pc, monkeypatch):
+    engine(monkeypatch, harnesses=True)
+    rows = chat_engine.listing()["connectable"]
+    assert all(set(r) == {"id", "name", "also", "worksIn", "agentId", "connected"} for r in rows)
+    text = json.dumps(rows)
+    assert KEY not in text and str(pc) not in text
+    assert chat_engine.listing(conn_id=chat_engine.CONNECTION_ID)["connectable"] == rows
+    assert chat_engine.listing(conn_id="other-engine")["connectable"] == []
+
+
 # ── 아직 쓸 수 없을 때 ──────────────────────────────────────────────────────
 def test_a_saved_key_is_what_turns_it_on(pc, monkeypatch):
     engine(monkeypatch, harnesses=True)
@@ -159,7 +190,7 @@ def test_a_computer_without_a_usable_node_hears_it_before_the_first_message(pc, 
     engine(monkeypatch, harnesses=True)
     monkeypatch.setattr(harness_acp, "_node_version", lambda node, environ=None: (22, 20, 0))
     assert row()["enabled"] is False
-    assert refusal() == {"code": "cannot_start", "message": "DeepSeek needs Node.js 24.22.3 or 26.13.1 or later. This computer has 22.20.0. Get it from nodejs.org."}
+    assert refusal() == {"code": "cannot_start", "message": "DeepSeek needs Node.js 26.13.1 or later. This computer has 22.20.0. Get it from nodejs.org."}
 
 
 def test_only_the_official_package_counts_as_installed(pc, tmp_path, monkeypatch):
@@ -233,6 +264,13 @@ def test_the_label_never_changes_a_decision(pc, monkeypatch):
     assert strip(spend_chat_engine.decide(req)) == strip(spend_chat_engine.decide(other))
 
 
+PERSON_ONLY = {"code": "not_delegatable", "message": "Only a person can start DeepSeek.", "hint": "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet."}
+
+
+def decided(**changes) -> dict:
+    return spend_chat_engine.decide(spend_chat_engine.admission_request(turn(**changes)))
+
+
 #: 사람이 시작하지 않은 차례 - 판정표(`persons_turn`)의 낱말이다
 BY_AN_AGENT = [{"threadCreatedBy": "agent", "threadCreationSource": "mcp"}, {"messageCreatedBy": "agent", "messageCreationSource": "mcp"}, {"subagent": True},
                {"delegatedFromThreadId": "t-0"}, {"lineage": {"launchedByThreadId": "t-0", "ancestors": ["t-0"], "rootThreadId": "t-0", "truncated": False}},
@@ -243,14 +281,58 @@ BY_AN_AGENT = [{"threadCreatedBy": "agent", "threadCreationSource": "mcp"}, {"me
 def test_only_a_person_starts_a_turn_on_the_persons_key(pc, monkeypatch, changes):
     """다른 에이전트가 맡기거나 말을 넣은 차례는 사람의 DeepSeek 키를 쓰지 못한다 - 사람이 스스로 더한 ACP 에이전트의 판정은 그대로다."""
     engine(monkeypatch, harnesses=True)
-    got = spend_chat_engine.decide(spend_chat_engine.admission_request(turn(**changes)))
-    assert (got["decision"], got["ticket"]) == ("refuse", None)
-    assert got["reason"] == {"code": "not_delegatable", "message": "Only a person can start DeepSeek.", "hint": "Other agents can't use it yet."}
-    other = spend_chat_engine.decide(spend_chat_engine.admission_request(turn(instanceId="kimi_acp", **changes)))
-    assert other["decision"] == "allow"
+    got = decided(**changes)
+    assert (got["decision"], got["ticket"], got["reason"]) == ("refuse", None, PERSON_ONLY)
+    assert decided(instanceId="kimi_acp", **changes)["decision"] == "allow"
+
+
+def test_a_scheduled_prompt_or_webhook_never_uses_the_persons_key(pc, monkeypatch):
+    """예약 작업과 webhook 의 배달은 그 작업을 만든 사람의 도장을 단다(계약 4.3) - 메시지 id 로 알아보고, 구독으로 도는 에이전트의 배달은 그대로 지난다."""
+    engine(monkeypatch, harnesses=True)
+    delivery = {"messageId": "scheduled-task-message:daily:1:schedule"}
+    assert decided(**delivery)["reason"] == PERSON_ONLY
+    assert decided(**delivery, instanceId="claudeAgent", driver="claudeAgent", model="claude-sonnet-5-5")["decision"] == "allow"
+    assert decided(messageId="scheduled-task")["decision"] == "allow"                          # 앞머리가 다른 id 는 사람의 말이다
+
+
+SERVER = {"messageCreatedBy": "user", "messageCreationSource": "server"}
+CARRY_ON = {"messageCreatedBy": "agent", "messageCreationSource": "server"}
+
+
+@pytest.mark.parametrize("engine_made", ["user", "system"])
+def test_a_routines_chat_that_was_switched_to_it_answers_only_the_person(pc, monkeypatch, engine_made):
+    """Routine 이 연 대화를 사람이 Chat 에서 DeepSeek 으로 바꾸면 다음 시각의 걸음이 사람의 키로 돌았다. 그 걸음 · 이어가기는 거절하고, 사람이 쓴 말은 지난다."""
+    engine(monkeypatch, harnesses=True)
+    record = write_record(caller_kind="routine", caller_key="tidy-up", sender="person")
+    there = {"threadId": record["thread_id"], "threadCreatedBy": engine_made, "threadCreationSource": "server"}
+    assert decided(**there, **SERVER, messageId=record["dispatches"][0]["message_id"])["reason"] == PERSON_ONLY
+    assert decided(**there, **SERVER, messageId="async-answer:1")["reason"] == PERSON_ONLY
+    assert decided(**there, **CARRY_ON, messageId="message:restart-continuation:1")["reason"] == PERSON_ONLY
+    for screen in ("web", "mobile"):
+        assert decided(**there, messageId="typed", messageCreationSource=screen)["decision"] == "allow"
+    assert decided(**there, messageId="typed", subagent=True)["reason"] == PERSON_ONLY
+
+
+def test_the_persons_own_chat_goes_on_by_itself_and_from_the_terminal(pc, monkeypatch):
+    """사람이 연 대화의 이어가기와 질문의 답, 터미널 화면(TUI)에서 사람이 보낸 말은 그 사람의 것이다. 터미널 대화에 다른 에이전트가 넣은 말은 아니다."""
+    engine(monkeypatch, harnesses=True)
+    assert decided(**CARRY_ON, messageId="message:restart-continuation:1")["decision"] == "allow"
+    assert decided(**SERVER, messageId="async-answer:1")["decision"] == "allow"
+    record = write_record(caller_kind="tui", sender="person")
+    there = {"threadId": record["thread_id"], "threadCreatedBy": "user", "threadCreationSource": "server"}
+    assert decided(**there, **SERVER, messageId=record["dispatches"][0]["message_id"])["decision"] == "allow"
+    assert decided(**there, messageCreatedBy="agent", messageCreationSource="mcp")["reason"] == PERSON_ONLY
+
+
+def test_the_name_said_before_sending_is_for_harnesses_on_a_persons_key_only(pc, monkeypatch):
+    engine(monkeypatch, harnesses=True)
+    roster.save_agent(base_doc("claude2", "claude-cli", name="Claude (work)"))
+    assert chat_engines.persons_only(IID, "acpRegistry") == "DeepSeek"
+    assert chat_engines.persons_only("hub-gone", "acpRegistry") == "this agent"
+    for instance, driver in (("hub-claude2", "claudeAgent"), ("claudeAgent", "claudeAgent"), ("kimi_acp", "acpRegistry"), (None, None)):
+        assert chat_engines.persons_only(instance, driver) is None
 
 
 def test_a_harness_nabla_no_longer_knows_is_refused_to_agents_too(pc, monkeypatch):
     engine(monkeypatch, harnesses=True)
-    got = spend_chat_engine.decide(spend_chat_engine.admission_request(turn(instanceId="hub-gone", subagent=True)))
-    assert got["reason"]["message"] == "Only a person can start this agent."
+    assert decided(instanceId="hub-gone", subagent=True)["reason"]["message"] == "Only a person can start this agent."

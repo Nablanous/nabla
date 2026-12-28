@@ -556,6 +556,14 @@ export const NablaBuildTestInput = Schema.Struct({
 });
 export type NablaBuildTestInput = typeof NablaBuildTestInput.Type;
 
+/** The card's words come from Nabla: the agent only says what to connect. */
+export const NablaBuildProviderInput = Schema.Struct({
+  provider: line(64).annotate({
+    description: "Its name, such as DeepSeek, Grok Build or Qwen Code.",
+  }),
+});
+export type NablaBuildProviderInput = typeof NablaBuildProviderInput.Type;
+
 export const NABLA_BUILD_INPUTS = {
   nabla_build_ask: NablaBuildAskInput,
   nabla_build_agent: NablaBuildAgentInput,
@@ -566,6 +574,7 @@ export const NABLA_BUILD_INPUTS = {
   nabla_build_summary: NablaBuildSummaryInput,
   nabla_build_swarm: NablaBuildSwarmInput,
   nabla_build_test: NablaBuildTestInput,
+  nabla_build_provider: NablaBuildProviderInput,
 } as const;
 export type NablaBuildToolName = keyof typeof NABLA_BUILD_INPUTS;
 

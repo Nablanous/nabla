@@ -97,14 +97,14 @@ def _assert_gaps(check: str, actual: set[str]) -> None:
 
 
 def _subscriptions() -> list[dict[str, str | None]]:
-    """`connectModel.js` 의 `SUBSCRIPTIONS` 줄을 글자 그대로 읽는다 - 줄마다 {id, harness, method}."""
+    """`connectModel.js` 의 `SUBSCRIPTIONS` 줄을 글자 그대로 읽는다 - 줄마다 {id, name, harness, method}."""
     text = CONNECT_MODEL.read_text(encoding="utf-8")
     block = re.search(r"export const SUBSCRIPTIONS = Object\.freeze\(\[(.*?)\n\]\)", text, re.S)
     assert block, "connectModel.js 에서 SUBSCRIPTIONS 표를 찾지 못했다"
     body = block.group(1)
-    rows = [{"id": m.group(1), "harness": m.group(2), "method": m.group(3)}
-            for m in re.finditer(r"\{\s*id:\s*'([^']+)'[^{}]*?harness:\s*(?:'([^']+)'|null)[^{}]*?method:\s*'([^']+)'", body, re.S)]
-    assert len(rows) == len(re.findall(r"\{\s*id:\s*'", body)) and rows, "SUBSCRIPTIONS 의 줄 모양(id · harness · method)이 바뀌었다 - 이 읽개를 맞춘다"
+    rows = [{"id": m.group(1), "name": m.group(2), "harness": m.group(3), "method": m.group(4)}
+            for m in re.finditer(r"\{\s*id:\s*'([^']+)',\s*name:\s*'([^']+)'[^{}]*?harness:\s*(?:'([^']+)'|null)[^{}]*?method:\s*'([^']+)'", body, re.S)]
+    assert len(rows) == len(re.findall(r"\{\s*id:\s*'", body)) and rows, "SUBSCRIPTIONS 의 줄 모양(id · name · harness · method)이 바뀌었다 - 이 읽개를 맞춘다"
     return rows
 
 
@@ -167,6 +167,20 @@ def test_installer_rows_match_the_harness_catalog():
             expected = [row["detect"]] if row.get("detect") else []
             assert installers[row["id"]]["bins"][:1] == expected, (
                 f"{row['id']}: 설치 표의 첫 실행 파일 {installers[row['id']]['bins']} 와 카탈로그 detect `{row.get('detect')}` 가 다르다")
+
+
+def test_every_name_a_person_reads_leads_to_one_provider():
+    """대화에서 "ChatGPT 연결해줘" 라고 하면 에이전트는 Providers 화면에서 읽은 이름으로 카드를 청한다(D880). 엔진과 화면은 설치 표의 `id` · `name` · `also` 를
+    영문 소문자와 숫자만 남겨 견준다 - 한 이름이 두 CLI 를 가리키면 엉뚱한 것을 깐다."""
+    names: dict[str, str] = {}
+    for row in agent_installers.CATALOG:
+        for name in (row["id"], row["name"], *row["also"]):
+            key = re.sub(r"[^a-z0-9]", "", name.lower())
+            assert key and names.setdefault(key, row["id"]) == row["id"], f"`{name}` 은 {names[key]} 와 {row['id']} 둘을 가리킨다"
+        assert row["name"] not in row["also"] and len(set(row["also"])) == len(row["also"])
+    for line in _subscriptions():
+        if line["harness"]:
+            assert names.get(re.sub(r"[^a-z0-9]", "", line["name"].lower())) == line["harness"], f"Providers 의 `{line['name']}` 을 설치 표가 모른다"
 
 
 def test_command_tables_name_catalog_ids_and_their_binaries():

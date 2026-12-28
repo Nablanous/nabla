@@ -32,6 +32,7 @@ const decodeCall = Schema.decodeUnknownOption(
       call("nabla_build_summary"),
       call("nabla_build_swarm"),
       call("nabla_build_test"),
+      call("nabla_build_provider"),
     ]),
   ),
 );

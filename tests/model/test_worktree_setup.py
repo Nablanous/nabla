@@ -559,14 +559,15 @@ def _windows_group(process):
     pytest.param("windows_job", marks=_WINDOWS_ONLY),
     pytest.param("windows_setup_job", marks=_WINDOWS_ONLY),
 ])
-def test_setup_command_that_outlives_its_owner_never_overlaps_a_new_setup_or_run(failed_worktree, monkeypatch, isolated_worktrees, model):
+def test_setup_command_that_outlives_its_owner_never_overlaps_a_new_setup_or_run(failed_worktree, monkeypatch, isolated_worktrees, tmp_path, model):
     """정리문 없이 죽은 소유자(SIGKILL · TerminateProcess)의 준비 명령이 살아 있는 동안 임대를 넘기지 않는다.
 
     `posix` 는 신원이 맞는 고아 그룹을 끝내고 회수한다(Windows 에서는 소유자에 묶이지 않은 준비와 프로세스 그룹만 흉내 낸다).
     `unbound_alive` 는 그룹째 끝낼 수 없는 고아(Windows 기록의 판정)가 끝날 때까지 임대를 보존한다. `windows_job` 은 소유자의 전역
     kill-on-close Job 이, `windows_setup_job` 은 전역 Job 이 없을 때 준비마다의 kill-on-close 잡이 준비 트리를 소유자와 함께 끝낸 경우다.
     """
-    _, _, row = failed_worktree(setup=[_step("import time\ntime.sleep(300)", timeout=600)])
+    ran = tmp_path / "setup-command-ran.txt"
+    _, _, row = failed_worktree(setup=[_step(_WRITES_THEN_SLEEPS, str(ran), timeout=600)])
     wid = row["worktree_id"]
     owner = _owner(wid, {"windows_job": "job", "windows_setup_job": "plain"}.get(model, "unbound"))
     process = None
@@ -577,6 +578,8 @@ def test_setup_command_that_outlives_its_owner_never_overlaps_a_new_setup_or_run
             assert time.monotonic() < deadline, "The owner did not start its setup command"
             time.sleep(0.05)
         process = lease["setup_process"]
+        # 기록은 명령이 돌기 전에 적힌다. 그 사이에 소유자를 끝내면 명령은 시작하지 않고 끝나므로(아래 시험) 돌기 시작한 것을 보고 끝낸다.
+        _wait_until(ran.exists, "the setup command to run", timeout=30)
         assert _alive(process) is True
         owner.kill()
         owner.wait(timeout=30)

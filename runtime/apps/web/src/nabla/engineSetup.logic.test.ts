@@ -5,12 +5,14 @@ import {
 } from "@nabla-engine/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { resolveRuntimeModeOptions } from "../components/chat/runtimeModeConfig";
 import routeTreeSource from "../routeTree.gen.ts?raw";
 import {
   canResetEngine,
   engineInstanceKind,
   engineSetupNavigationAllowed,
   engineSetupView,
+  isPersonAddedAgent,
   keepNablaSwitch,
   resetKeepingNablaSwitch,
 } from "./engineSetup.logic";
@@ -136,6 +138,27 @@ describe("engineSetupView", () => {
         }),
       ).toEqual({ kind: "outside" });
     }
+  });
+});
+
+describe("the access menu", () => {
+  it("says that an agent a person added decides itself when to ask", () => {
+    const words = (instanceId: string, of: string) =>
+      resolveRuntimeModeOptions(
+        ["approval-required", "auto-accept-edits", "full-access"],
+        undefined,
+        isPersonAddedAgent(
+          provider({ instanceId: ProviderInstanceId.make(instanceId), driver: driver(of) }),
+        ),
+      ).map(({ description }) => description);
+    const usual = words("claudeAgent", "claudeAgent");
+    // Nabla starts DeepSeek itself, with rules that make it ask.
+    expect(words("hub-dsh", "acpRegistry")).toEqual(usual);
+    expect(words("kimi_acp", "acpRegistry")).toEqual([
+      "This agent decides when to ask, and may read files or go online without asking.",
+      "Auto-approve edits; this agent may also read files or go online without asking.",
+      usual[2],
+    ]);
   });
 });
 

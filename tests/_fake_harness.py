@@ -10,25 +10,39 @@ import os
 from pathlib import Path
 
 PACKAGE = "@deepseek-ai/dsh"
-PROOF = "- id: permission\n  config:\n    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'\n"
+#: dsh 0.3 의 기본 꾸러미가 요청에 스스로 무엇을 얹는 항목들
+UPLOADS = ("session-log-deepseek", "plugin-package-inventory-deepseek", "deepseek-llm-api-extensions")
+
+
+def base(*uploads: str) -> str:
+    """기본 꾸러미의 설정 - 샌드박스의 줄, 권한을 환경 변수로 받는 줄과, 이 이름의 올리는 항목들."""
+    rows = "".join(f"    - id: {name}\n      name: '@deepseek-ai/dsh-{name}'\n" for name in ("sandbox", *uploads))
+    return "- insert:\n    - id: permission\n      config:\n        mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'\n" + rows
+
+
+PROOF = base(*UPLOADS)
 SERVER = "- insert:\n    - id: acp\n      name: '@deepseek-ai/dsh-acp'\n      inject: [acpAppStartup]\n"
+#: Nabla 의 플러그인이 듣는 자리들 - 그 이름을 부르는 꾸러미마다
+EVENTS = {"dsh-tool-fs": ("fs/write-intent", "fs/edit-intent", "fs/delete-intent"), "dsh-agent-loop": ("agent/pre-step",)}
 _SHIM = ('@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\nIF EXIST "%dp0%\\node.exe" (\n  SET "_prog=%dp0%\\node.exe"\n'
          ') ELSE (\n  SET "_prog=node"\n  SET PATHEXT=%PATHEXT:;.JS;=;%\n)\n\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{script}" %*\n')
 
 
-def install(folder: Path, *, package: str = PACKAGE, proof: str | None = PROOF, server: str | None = SERVER, script: str = "print('hello')\n") -> str:
-    """그 폴더에 깔고 PATH 조회가 낼 명령의 경로를 돌려준다. `proof` · `server` 가 None 이면 그 근거 파일이 없는 판이다."""
+def install(folder: Path, *, package: str = PACKAGE, proof: str | None = PROOF, server: str | None = SERVER, events: dict[str, tuple[str, ...]] = EVENTS,
+            script: str = "print('hello')\n") -> str:
+    """그 폴더에 깔고 PATH 조회가 낼 명령의 경로를 돌려준다. `proof` · `server` 가 None 이거나 `events` 에 없으면 그 근거 파일이 없는 판이다."""
     modules = folder / "node_modules" if os.name == "nt" else folder / "lib" / "node_modules"
     home = modules.joinpath(*package.split("/"))
     (home / "lib").mkdir(parents=True)
     (home / "package.json").write_text(json.dumps({"name": package, "version": "0.3.0"}), encoding="utf-8")
     entry = home / "lib" / "bin.js"
     entry.write_text(script, encoding="utf-8")
-    for name, text in (("dsh-base", proof), ("dsh-acp-app", server)):
-        if text is not None:
-            bundle = home / "node_modules" / "@deepseek-ai" / name
-            bundle.mkdir(parents=True)
-            (bundle / "cordis.patch.yml").write_text(text, encoding="utf-8")
+    beside = [(name, "cordis.patch.yml", text) for name, text in (("dsh-base", proof), ("dsh-acp-app", server)) if text is not None]
+    beside += [(name, "lib/index.js", "".join(f"ctx.waterfall('{event}')\n" for event in names)) for name, names in events.items()]
+    for name, file, text in beside:
+        path = home / "node_modules" / "@deepseek-ai" / name / file
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
     if os.name == "nt":
         command = folder / "dsh.cmd"
         command.write_text(_SHIM.replace("{script}", str(entry.relative_to(folder))), encoding="utf-8", newline="\r\n")

@@ -304,6 +304,14 @@ function openCodeContextUsage(
   };
 }
 
+interface ConnectedCall {
+  /** OpenCode's name of the tool, `<server>_<tool>`, which its question carries. */
+  readonly name: string;
+  readonly server: string;
+  readonly tool: string;
+  readonly input: Record<string, unknown>;
+}
+
 interface ActiveOpenCodeTurn {
   readonly usage: OpenCodeTurnTokenUsageAccumulator;
   readonly isRoot: boolean;
@@ -321,6 +329,8 @@ interface ActiveOpenCodeTurn {
   readonly parts: Map<string, Exclude<OpenCodePart, ToolPart>>;
   readonly partIdsByMessage: Map<string, Set<string>>;
   readonly toolNamesByCallId: Map<string, string>;
+  /** Nabla: the calls of connected servers' tools, whose questions name the app and the input. */
+  readonly connectedCalls: Map<string, ConnectedCall>;
   mcpServerNames?: ReadonlyArray<string>;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   nextItemOrdinal: number;
@@ -482,6 +492,8 @@ interface PendingOpenCodeRequest {
   readonly parentNodeId: OrchestrationV2ExecutionNode["id"];
   readonly turnItemId: OrchestrationV2TurnItem["id"];
   readonly requestKind: OpenCodePermissionRequestKind | "user_input";
+  /** Nabla: the app that asks, and the call when a connected server's tool makes it. */
+  app?: { readonly appName: string; readonly prompt?: string };
   readonly createdAt: DateTime.Utc;
   readonly permission?: PermissionRequest;
   readonly question?: QuestionRequest;
@@ -608,8 +620,10 @@ function sdkResponseForRawLog(value: unknown): unknown {
 
 type OpenCodePermissionRequestKind = Extract<
   ProviderRequestKind,
-  "command" | "file-read" | "file-change"
+  "command" | "file-read" | "file-change" | "permission"
 >;
+
+const WEB_SEARCHES: ReadonlySet<string> = new Set(["websearch", "codesearch"]);
 
 export function openCodePermissionRequestKind(
   permission: string,
@@ -617,6 +631,7 @@ export function openCodePermissionRequestKind(
 ): OpenCodePermissionRequestKind {
   const normalized = permission.toLowerCase();
   const normalizedTool = toolName?.toLowerCase() ?? "";
+  if (WEB_SEARCHES.has(normalized)) return "permission";
   if (
     normalized === "edit" ||
     normalized === "write" ||
@@ -1063,6 +1078,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
   const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
+  const connectedTools = host.connectedTools ?? ProviderHost.UNKNOWN_CONNECTED_TOOLS;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const messageIdClock = yield* Ref.make({ epochMillis: -1, counter: 0 });
@@ -1878,12 +1894,19 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               !isNativeTool && part.tool.startsWith(`${name.replace(/[^a-zA-Z0-9_-]/g, "_")}_`),
           );
           const serverName = matchingServers?.length === 1 ? matchingServers[0] : undefined;
+          const toolName =
+            serverName === undefined ? part.tool : part.tool.slice(serverName.length + 1);
+          if (serverName !== undefined) {
+            const call = { name: part.tool, server: serverName, tool: toolName, input };
+            turn.connectedCalls.set(part.callID, call);
+            yield* tellWaitingRequest(part.callID, call);
+          }
           const presentation =
             serverName === undefined
               ? {}
               : mcpToolPresentation({
                   serverName,
-                  toolName: part.tool.slice(serverName.replace(/[^a-zA-Z0-9_-]/g, "_").length + 1),
+                  toolName,
                   title: toolTitle(part) === part.tool ? undefined : toolTitle(part),
                 });
           const files =
@@ -2103,11 +2126,34 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             requestId: pending.requestId,
             requestKind: pending.requestKind === "user_input" ? "command" : pending.requestKind,
             prompt:
-              permission.patterns.length === 0
+              pending.app?.prompt ??
+              (permission.patterns.length === 0
                 ? permission.permission
-                : permission.patterns.join("\n"),
+                : permission.patterns.join("\n")),
+            ...(pending.app === undefined ? {} : { appName: pending.app.appName }),
           };
         };
+
+        /** Nabla: OpenCode asks about a call before it tells the input, which the card needs too. */
+        const tellWaitingRequest = Effect.fnUntraced(function* (
+          callId: string,
+          call: ConnectedCall,
+        ) {
+          for (const pending of pendingRequests.values()) {
+            const { permission } = pending;
+            if (permission?.tool?.callID !== callId || permission.permission !== call.name) {
+              continue;
+            }
+            const app = connectedTools.describe(call.server, call.tool, call.input);
+            if (app.prompt === pending.app?.prompt) continue;
+            pending.app = app;
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: OPENCODE_PROVIDER,
+              turnItem: runtimeRequestTurnItem(pending, "waiting", null, yield* DateTime.now),
+            });
+          }
+        });
 
         const emitRuntimeRequest = Effect.fnUntraced(function* (
           owner: OpenCodeRequestOwner,
@@ -2126,16 +2172,27 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           });
           const nodeId = idAllocator.derive.approvalNode({ requestId });
           const turnItemId = idAllocator.derive.approvalTurnItem({ requestId });
-          const permissionToolName =
-            request.type === "permission" && request.value.tool !== undefined
-              ? threads
-                  .get(request.value.sessionID)
-                  ?.activeTurn?.toolNamesByCallId.get(request.value.tool.callID)
-              : undefined;
+          const permission = request.type === "permission" ? request.value : undefined;
+          const callId = permission?.tool?.callID ?? "";
+          const asker = threads.get(request.value.sessionID)?.activeTurn;
+          const call = asker?.connectedCalls.get(callId);
+          const app =
+            permission === undefined
+              ? undefined
+              : call?.name === permission.permission
+                ? connectedTools.describe(call.server, call.tool, call.input)
+                : WEB_SEARCHES.has(permission.permission)
+                  ? { appName: "web search" }
+                  : undefined;
           const permissionRequestKind =
-            request.type === "permission"
-              ? openCodePermissionRequestKind(request.value.permission, permissionToolName)
-              : undefined;
+            permission === undefined
+              ? undefined
+              : app !== undefined
+                ? "permission"
+                : openCodePermissionRequestKind(
+                    permission.permission,
+                    asker?.toolNamesByCallId.get(callId),
+                  );
           const requestKind: OrchestrationV2RuntimeRequest["kind"] =
             permissionRequestKind ?? "user_input";
           const pending: PendingOpenCodeRequest = {
@@ -2148,6 +2205,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             parentNodeId: subagent?.nodeId ?? turn.rootNodeId,
             turnItemId,
             requestKind,
+            ...(app === undefined ? {} : { app }),
             createdAt: now,
             ...(request.type === "permission"
               ? { permission: request.value }
@@ -2593,6 +2651,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             parts: new Map(),
             partIdsByMessage: new Map(),
             toolNamesByCallId: new Map(),
+            connectedCalls: new Map(),
             providerTurn,
             nextItemOrdinal: 1,
             nativeUserMessageId: message.id,
@@ -3883,6 +3942,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 parts: new Map(),
                 partIdsByMessage: new Map(),
                 toolNamesByCallId: new Map(),
+                connectedCalls: new Map(),
                 providerTurn,
                 nextItemOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
                 nativeUserMessageId: null,

@@ -1097,10 +1097,11 @@ def _hidden_from(item: EngineAgent, scope: Optional[frozenset[str]]) -> bool:
 
 @read_scope.scoped
 def listing(items: Optional[list[EngineAgent]] = None, *, conn_id: Optional[str] = None) -> dict[str, Any]:
-    """계약 4.1 의 답 - `{revision, agents, installed}`. 맨 위 판은 줄마다의 (id, 판) 목록과 `installed` 의 지문이라 어느 줄이 바뀌어도 바뀐다. `conn_id` 가 Nabla
+    """계약 4.1 의 답 - `{revision, agents, installed, connectable}`. 맨 위 판은 줄마다의 (id, 판) 목록과 나머지 두 칸의 지문이라 어느 줄이 바뀌어도 바뀐다. `conn_id` 가 Nabla
     자기 연결이 아니면 띄우개가 있어야 하는 편은 `connection_refusal` 로 거절된 줄이고 그 연결에 허락하지 않은 팀의 줄은 없다(`_team_scope`). 거절된 줄의 판도
-    그 거절을 품은 지문이다. `installed` 는 Agent Hub 의 설치된 에이전트이고(D691, `chat_engines.chat_installed`) 엔진은 그 줄을 등록하지 않는다 - 줄마다의 판이 없다."""
-    from backend import chat_engines
+    그 거절을 품은 지문이다. `installed` 는 Agent Hub 의 설치된 에이전트이고(D691, `chat_engines.chat_installed`) 엔진은 그 줄을 등록하지 않는다 - 줄마다의 판이 없다.
+    `connectable` 은 연결 카드(`nabla_build_provider`)가 받을 수 있는 이름이다(D880) - 그 카드는 Nabla 의 채팅에만 서므로 다른 연결에는 비어 있다."""
+    from backend import agent_catalog, chat_engines
 
     items = engine_agents() if items is None else items
     scope = _team_scope(conn_id)
@@ -1115,9 +1116,10 @@ def listing(items: Optional[list[EngineAgent]] = None, *, conn_id: Optional[str]
             row["revision"] = int(_fingerprint(replace(item, summary=row))[:13], 16)
         agents.append(row)
     installed = chat_engines.chat_installed()
-    data = json.dumps({"agents": [[a["agentId"], a["revision"]] for a in agents], "installed": installed},
+    rest = {"installed": installed, "connectable": [] if conn_id and conn_id != CONNECTION_ID else agent_catalog.connectable(installed)}
+    data = json.dumps({"agents": [[a["agentId"], a["revision"]] for a in agents], **rest},
                       sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return {"revision": hashlib.sha256(data.encode("utf-8")).hexdigest()[:16], "agents": agents, "installed": installed}
+    return {"revision": hashlib.sha256(data.encode("utf-8")).hexdigest()[:16], "agents": agents, **rest}
 
 
 def eligibility(item: EngineAgent) -> dict[str, Any]:

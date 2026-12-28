@@ -88,6 +88,8 @@ export interface NablaBuilder {
   readonly swarm?: NablaSwarmHost;
   /** The tests a chat starts. Missing in an older host. */
   readonly test?: NablaTestHost;
+  /** The providers a chat's cards connect. Missing in an older host. */
+  readonly connect?: NablaProviderHost;
 }
 
 /** A program or a library an agent works with, such as Blender. */
@@ -454,4 +456,40 @@ export interface TestRun {
         readonly without: ReadonlyArray<string>;
       })
     | null;
+}
+
+/**
+ * The providers the chat's cards connect (`nabla_build_provider`). Installing, signing in and keys
+ * stay in Nabla's own window: the card and the agent learn only whether the provider works.
+ */
+export interface NablaProviderHost {
+  /** A provider by the name the agent used, and what is left to do before it works. */
+  readonly look: (name: string) => BuilderSource<ProviderLook>;
+  /**
+   * Opens Nabla's window, which does the step the card showed at once and then what is left. Gives
+   * the id of the agent that works now; null when the person closed the window before that.
+   */
+  readonly run: (name: string) => Promise<string | null>;
+}
+
+export interface ProviderLook {
+  readonly id: string;
+  readonly name: string;
+  readonly icon: NablaApp["icon"];
+  /** `terminal` is a team member that works in a terminal window. */
+  readonly worksIn: "chat" | "chat_only" | "teams" | "terminal";
+  /** Null until Nabla has an agent for it. */
+  readonly agentId: string | null;
+  /** Whether it works now everywhere `worksIn` says. */
+  readonly connected: boolean;
+  /** What the person does next; null when Nabla's window has nothing left to do. */
+  readonly step: "install" | "key" | "signin" | "turn-on" | "add" | "connect" | null;
+  /** What keeps it from working, where there is no step. */
+  readonly why: string | null;
+  /** What `install` runs, word for word; null where the maker has no command for this computer. */
+  readonly command: string | null;
+  /** The maker's own page on installing it. */
+  readonly guide: string | null;
+  /** What the command needs first, such as Node.js. */
+  readonly note: string | null;
 }

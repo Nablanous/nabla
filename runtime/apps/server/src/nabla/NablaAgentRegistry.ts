@@ -428,9 +428,11 @@ export const make = Effect.gen(function* () {
       ),
     );
     if (Option.isNone(listed)) return;
-    // Every subscribed client receives each published list, so an unchanged one is skipped.
-    if (!NodeUtil.isDeepStrictEqual(yield* directory.snapshot, listed.value)) {
-      yield* directory.replace(listed.value);
+    // Every subscribed client receives each published list, so an unchanged one is skipped. No client
+    // reads `connectable`: the tool that does asks Nabla each time.
+    const { connectable: _, ...published } = listed.value;
+    if (!NodeUtil.isDeepStrictEqual(yield* directory.snapshot, published)) {
+      yield* directory.replace(published);
     }
     yield* reconcile(listed.value.agents).pipe(
       Effect.andThen(Ref.set(lastFailure, undefined)),

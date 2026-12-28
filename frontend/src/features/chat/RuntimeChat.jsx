@@ -17,6 +17,7 @@ import { api } from '../../api.js'
 import { IconChat } from '../../components/icons.jsx'
 import NablaMark from '../../components/brand/NablaMark.jsx'
 import EmptyState from '../../components/EmptyState.jsx'
+import ErrorBoundary from '../../components/ErrorBoundary.jsx'
 import ErrorState from '../../components/ui/ErrorState.jsx'
 import { titlebarRightOverlap, useDesktopTitlebar } from '../../lib/desktopTitlebar.js'
 import { errorText } from '../../lib/errorText.js'
@@ -29,6 +30,7 @@ import { isCharacter } from '../../lib/botPicture.js'
 import { faceOf, listAvatars, operatorIdentity, operatorName } from '../../lib/operatedChat.js'
 import { addSources, clonePath } from '../../lib/projects.js'
 import { useBotChats } from '../bot-chats/useBotChats.js'
+import { openProvider } from '../connect-apps/openStep.js'
 import { CONNECT_AUTH_CHANGED } from '../../lib/connectAccount.js'
 import { syncConnectedHostsToRuntime } from '../../lib/connectHosts.js'
 import { setEngineBooting, setRuntimeReady } from '../engine-chat/chatViews.js'
@@ -52,6 +54,7 @@ provideRuntimeRoutines(routineCards)
 
 // 런타임이 청할 때만 뜨는 창이라 그때 읽는다
 const AddProjectDialog = lazyComponent(() => import('../workspace/AddProjectDialog.jsx'))
+const ConnectProviderWindow = lazyComponent(() => import('../agent-hub/connect/ConnectProviderWindow.jsx'))
 
 const NO_RUNTIME = Object.freeze({ phase: 'idle', error: null, attempt: -1, View: null })
 const NOT_ASKING = Object.freeze({ busy: false, repair: false, error: null })
@@ -117,6 +120,9 @@ export default function RuntimeChat({ quick = false }) {
   // 이 칸 위에 연 Create project 창(D697 - `openPlace` 의 `source` 가 있으면 그 길의 폼에서 연다) - 닫혀 있으면 null
   const [creating, setCreating] = useState(null)
   const projects = useLiveProjects(creating !== null)
+  // 연결 카드가 연 공급자 창(D880) - 이 칸이 사라지면 물음도 거둔다
+  const connecting = useSyncExternalStore(openProvider.subscribe, openProvider.current)
+  useEffect(() => () => openProvider.current()?.done(), [])
   // 이 PC 주인의 창인가 - 기억하는 목록은 주인의 것이라 그 밖의 세션에는 먼저 그리지 않는다
   const { status: access } = useAccessStatus()
   const owner = isSignedIn(access) && !isAccountSession(access)
@@ -441,6 +447,11 @@ export default function RuntimeChat({ quick = false }) {
         <AddProjectDialog key={creating.seq} initialSource={creating.source} listAvailable={projects.available === true}
           onClose={() => { createSeqRef.current += 1; setCreating(null) }}
           onAdded={(project, jobId) => onCreated(project, jobId, creating.seq, creating.requestId)} />
+      )}
+      {connecting && (
+        <ErrorBoundary key={connecting.id} label="Connect" overlay onClose={() => connecting.done()}>
+          <ConnectProviderWindow provider={connecting.provider} onDone={connecting.done} />
+        </ErrorBoundary>
       )}
     </div>
   )

@@ -514,12 +514,17 @@ async def roster_agent_status(agent_id: str, fresh: bool = False, cached_only: b
 
 def _fresh_status(doc: dict[str, Any]) -> dict[str, Any]:
     """로그인 창의 확인 - 그 자리에서 다시 잰다. 그 답으로 Chat 의 스위치가 바뀌면 엔진에 바로 알린다(D864). 로그인을 마친 사람은 곧 Chat 으로 돌아가는데, 엔진은 목록을 10초마다
-    읽는다. 엔진이 목록을 되묻는 동안 이 답을 붙잡지 않는다."""
+    읽는다. 엔진이 목록을 되묻는 동안 이 답을 붙잡지 않는다.
+
+    Nabla 가 띄우는 하네스(D880)는 늘 알리고 엔진이 들은 뒤에 답한다. 방금 넣은 키나 새로 깐 Node 는 앞뒤의 판정에 보이지 않지만, 엔진은 그 말을 들을 때 시작하지 못한 하네스를 다시
+    해 본다. 이 답을 받은 화면은 곧 그 확인을 읽는다."""
     from backend import chat_engines
 
     before = chat_engines.setup_code(doc)
     status = agent_status(doc, fresh=True)
-    if chat_engines.setup_code(doc) != before:
+    if chat_engines.engine_driver(doc)["harness"] is not None:
+        chat_engines.tell_engine()
+    elif chat_engines.setup_code(doc) != before:
         threading.Thread(target=chat_engines.tell_engine, daemon=True, name="nabla-tell-engine").start()
     return status
 

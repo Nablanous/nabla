@@ -57,10 +57,15 @@ _CONTENT = "OPENCODE_CONFIG_CONTENT"
 
 NEEDS_MODEL = "Choose a model for this agent, because OpenCode 2 can't set an effort without one."
 UNREADABLE = "Nabla couldn't read OPENCODE_CONFIG_CONTENT, so it can't keep OpenCode's plugins out of this run."
+BROKEN = "Fix {name} in OpenCode's settings folder, because Nabla can't read it as JSON."
 
 
 class NeedsModel(ValueError):
     """강도는 골랐는데 모델은 고르지 않았다 - 2.x 는 강도를 모델 이름에 붙여 받는다(`제공자/모델#강도`). 글이 화면에 그대로 간다."""
+
+
+class BrokenSettings(ValueError):
+    """사람의 설정 파일을 읽지 못한다 - 바깥 모델을 막아 두었는지 알 수 없으니 격리 실행은 시작하지 않는다. 글이 화면에 그대로 간다."""
 
 
 def is_opencode(command: object) -> bool:
@@ -72,6 +77,21 @@ def parse_settings(text: str) -> Any:
     """OpenCode 의 설정 글. 어느 파일이든 주석과 끝 쉼표가 들 수 있다(JSONC). 글자열 안의 `//` 와 쉼표는 그대로 둔다. 그러고도 JSON 이 아니면 ValueError."""
     bare = _COMMENT.sub(lambda found: found[1] or " ", text.removeprefix("\ufeff"))
     return json.loads(_END_COMMA.sub(lambda found: found[1] or "", bare))
+
+
+def read_settings(path: Path) -> Optional[dict]:
+    """설정 파일 하나. 파일이 없으면 None, 0 바이트면 빈 설정이다(OpenCode 도 그렇게 받는다). JSON 객체로 읽지 못하면 BrokenSettings: 1.19.6 은 그때 시작하지 않지만,
+    2.6.7 은 그 파일을 말없이 건너뛰고 OpenCode 의 바깥 무료 모델을 내놓는다(2026-12-27 실측)."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")          # Windows PowerShell 이 쓴 파일은 앞에 BOM 이 있다
+        data = parse_settings(text) if text else {}
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError) as exc:
+        raise BrokenSettings(BROKEN.format(name=path.name)) from exc
+    if not isinstance(data, dict):
+        raise BrokenSettings(BROKEN.format(name=path.name))
+    return data
 
 
 def version(command: Optional[str]) -> Optional[tuple[int, int, int]]:

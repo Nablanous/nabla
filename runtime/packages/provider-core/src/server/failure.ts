@@ -35,6 +35,21 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
   }
 }
 
+/** Nabla: why a coding agent that Nabla starts itself did not start, in Nabla's words for people. */
+export class NablaHarnessStartError extends Schema.TaggedError<NablaHarnessStartError>()(
+  "NablaHarnessStartError",
+  {
+    reason: Schema.String,
+    /** Whether starting it again can work before the person does anything. */
+    retryable: Schema.Boolean,
+  },
+) {
+  override get message() {
+    return this.reason;
+  }
+}
+export const isNablaHarnessStartError = Schema.is(NablaHarnessStartError);
+
 export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
@@ -84,10 +99,12 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
  * Walks a cause chain for curated text without reading arbitrary provider
  * defect text. `known` is the message of a domain error Nabla raised itself;
  * `category` is the generic message of the innermost provider wrapper seen.
+ * `fromNabla` marks a `known` that Nabla wrote for the screen.
  */
 function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
+  readonly fromNabla?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -152,7 +169,18 @@ function curatedCauseMessages(cause: unknown): {
           }
           break;
         }
+        case "NablaHarnessStartError":
+          return {
+            known: stringField(cause, "message"),
+            category: categoryMessage(),
+            fromNabla: true,
+          };
         case "AcpProcessExitedError": {
+          const said = (cause as Record<string, unknown>).cause;
+          if (isNablaHarnessStartError(said)) {
+            cause = said;
+            continue;
+          }
           const exit = `provider process exited${processExitStatus(cause)}`;
           const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
           return {
@@ -301,6 +329,7 @@ export function makeProviderFailure(input: {
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
+  const fromNabla = input.fromNabla || (curated.fromNabla === true && rawMessage === curated.known);
   const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
@@ -315,7 +344,7 @@ export function makeProviderFailure(input: {
     Number.isFinite(Date.parse(input.resetAt))
       ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
       : {}),
-    ...(input.fromNabla ? { fromNabla: true } : {}),
+    ...(fromNabla ? { fromNabla: true } : {}),
   };
 }
 

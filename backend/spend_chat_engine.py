@@ -38,8 +38,8 @@ D320(종량 API 비용 문)을 엔진 턴에 한해 고친 결정이 D649 다 �
    `metered` 이고 `meteredBy: nabla_relay` 를 단다(`relay_metered`, D671 결정 11). 판정 · 거절은 그대로이고 엔진에 돌려주는 답(계약 4.3 의 `billingClass`)도
    그대로다 - 그 턴의 돈은 이 문이 아니라 Del 의 월간 몫이 묶는다(중계의 예약, D673 결정 10). 일일 비용 상한은 Del 을 묶지 않는다(주인 결정 2026-11-05).
    API 키로 도는 하네스(DeepSeek, D880)도 CLI 전송이지만 돈은 사람의 키로 나간다 - 감사 줄은 `metered` 이고 `meteredBy: harness_key` 다(`key_metered`). 그 턴의
-   값을 Nabla 는 모른다(하네스가 알리지 않는다). 그래서 사람이 시작한 차례만 지난다 - 4 의 판정표(`persons_turn`)로 재고, 다른 에이전트가 낸 차례는
-   `not_delegatable` 로 거절한다. 답의 꼴은 다른 CLI 와 같다.
+   값을 Nabla 는 모른다(하네스가 알리지 않는다). 그래서 키의 주인이 그때 시작한 차례만 지난다(`key_owners_turn` - 4 의 판정표보다 좁다). 다른 에이전트가 낸 차례와
+   사람의 도장을 달고 저절로 오는 차례(예약 · webhook 의 배달, Routine · Task 의 걸음)는 `not_delegatable` 로 거절한다. 답의 꼴은 다른 CLI 와 같다.
 """
 from __future__ import annotations
 
@@ -126,6 +126,8 @@ NABLA_RESERVED = "nabla_thread_reserved"
 RELAY_METER = "nabla_relay"
 #: 사람의 API 키로 도는 하네스의 턴(D880) - 구독 턴이 아니다
 KEY_METER = "harness_key"
+#: 엔진이 예약 작업 · webhook 의 배달에 붙이는 메시지 id 의 앞머리(포크의 `ScheduledTaskService.ts`) - 도장은 그 작업을 만든 사람의 짝이라 이것으로만 알아본다
+SCHEDULED_MESSAGE = "scheduled-task-message:"
 UNKNOWN_SENDER = "unknown_sender"
 RESERVED_MESSAGE = "This conversation belongs to a Nabla task. Other agents can't send to it."
 UNKNOWN_MESSAGE = "Nabla could not tell who sent this message, so this turn was not started."
@@ -450,6 +452,19 @@ def nabla_harness(req: dict[str, Any]) -> bool:
     return req["driver"] == harness_acp.DRIVER and req["instanceId"].startswith(chat_engines.HUB_PREFIX)
 
 
+def key_owners_turn(req: dict[str, Any]) -> bool:
+    """사람의 키로 도는 하네스(D880)의 차례를 그 키의 주인이 시작했는가. `persons_turn` 에서 사람의 도장을 달고도 저절로 오는 것을 뺀다: 예약 작업 · webhook 의
+    배달과, Routine · Task 가 연 스레드의 걸음 · 답 · 이어가기다. 그 두 스레드에서는 사람이 Chat 에 쓴 말과 메시지 없는 입구만 사람의 것이다(읽히지 않는 기록은
+    `nabla_thread` 가 먼저 거절한다). 조직 메시지는 도장도 id 도 사람의 것과 같아 여기서 가르지 못하고, 보내는 쪽이 거절한다(`people_org_messages`)."""
+    if (req["messageId"] or "").startswith(SCHEDULED_MESSAGE):
+        return False
+    _, record = engine_threads.admission_record(req["threadId"])
+    if record is None or record["caller"]["kind"] == "tui":
+        return persons_turn(req)
+    message = (req["messageCreatedBy"], req["messageCreationSource"])
+    return not req["subagent"] and (message in PERSON_THREADS or (message == (None, None) and req["phase"] in NO_MESSAGE_PHASES))
+
+
 def key_metered(req: dict[str, Any]) -> bool:
     """이 턴이 사람의 API 키로 값을 치르는 하네스의 것인가(D880) - 감사 줄의 과금 분류를 정한다. 어느 하네스인지 모르면 종량이다."""
     from backend import chat_engines
@@ -493,12 +508,11 @@ def decide(req: dict[str, Any], *, door_open: bool = True, seen: Optional[dict[s
     if agent_id is None:
         if req["instanceId"].startswith("nabla-"):
             return refuse("unknown_agent", "A specialized agent's chat instance must name its agent.")
-        if nabla_harness(req) and not (nabla_person or persons_turn(req)):
+        if nabla_harness(req) and not key_owners_turn(req):
             from backend import chat_engines
 
-            harness = chat_engines.harness_of(req["instanceId"])
-            return refuse("not_delegatable", f"Only a person can start {harness.name if harness is not None else 'this agent'}.",
-                          "Other agents can't use it yet.")
+            return refuse("not_delegatable", f"Only a person can start {chat_engines.persons_only(req['instanceId'], req['driver'])}.",
+                          "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet.")
         return {"decision": "allow", "ticket": _ticket(), "billingClass": billing, "reason": None}
     item = chat_engine.find(agent_id, conn_id=conn_id)
     if item is None:

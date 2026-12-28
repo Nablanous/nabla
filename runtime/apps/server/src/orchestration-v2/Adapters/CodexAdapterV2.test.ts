@@ -2478,6 +2478,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         "nabla_build_summary",
         "nabla_build_swarm",
         "nabla_build_test",
+        "nabla_build_provider",
       ];
       assert.deepEqual(requests, [
         {

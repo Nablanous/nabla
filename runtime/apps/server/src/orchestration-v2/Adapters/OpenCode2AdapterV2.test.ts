@@ -24,6 +24,8 @@ import {
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
   type ProviderReplayEntry,
 } from "@nabla-engine/contracts";
 import * as Cause from "effect/Cause";
@@ -54,6 +56,7 @@ import {
 } from "@nabla-engine/provider-opencode/testing";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { classifyTurnItemEvidence } from "../../nabla/NablaMemoryLifecycle.ts";
+import { connectedTools } from "../../provider/ProviderHostLive.ts";
 import { openCode2ReplayRuntime } from "./OpenCode2AdapterV2.testkit.ts";
 import {
   makeProviderReplayGate,
@@ -101,6 +104,15 @@ const mcpRules = [
   { action: "nabla-engine-thread_opencode2-adapter_*", resource: "*", effect: "allow" },
 ];
 const engineRules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
+/** Outside full access the engine's tools for GitHub and the chat's servers ask, as Claude's do. */
+const askedMcpRules = [
+  ...mcpRules,
+  ...connectedTools.actions.map((tool) => ({
+    action: `nabla-engine-thread_opencode2-adapter_${tool}`,
+    resource: "*",
+    effect: "ask",
+  })),
+];
 const TITLE = "Prime check";
 const sessionInfo = (overrides: Record<string, unknown> = {}) => ({
   id: SESSION,
@@ -288,12 +300,52 @@ const agentList = {
     },
   ],
 };
-const supervisedRules = [
+const agentsWith = (id: string, permissions: ReadonlyArray<unknown>) => ({
+  ...agentList,
+  data: [
+    ...agentList.data.filter((agent) => agent.id !== id),
+    { ...agentList.data[0]!, id, name: id, permissions },
+  ],
+});
+/** What OpenCode's agents do unasked beyond the project: pages, searches, connected tools. */
+const webAndToolAsks = ["webfetch", "websearch", "*_*"].map((action) => ({
+  action,
+  resource: "*",
+  effect: "ask",
+}));
+const supervisedAsks = [
+  ...webAndToolAsks,
   { action: "shell", resource: "*", effect: "ask" },
   { action: "edit", resource: "*", effect: "ask" },
   { action: "external_directory", resource: "*", effect: "ask" },
-  ...buildPaths,
-  ...mcpRules,
+];
+const supervisedRules = [...supervisedAsks, ...buildPaths, ...askedMcpRules];
+const standing = (action: string) => ({ action, resource: "*", effect: "allow" });
+
+const pageAsk = (id: string, url: string, sessionID = SESSION) =>
+  event("permission.asked", {
+    id,
+    sessionID,
+    action: "webfetch",
+    resources: [url],
+    save: [new URL(url).origin, `${new URL(url).origin}/*`],
+    metadata: { url, format: "markdown" },
+  });
+const searchAsk = event("permission.asked", {
+  id: "per_search",
+  sessionID: SESSION,
+  action: "websearch",
+  resources: ["resting and memory"],
+  save: ["*"],
+  metadata: { query: "resting and memory" },
+});
+const allowedOnce = (
+  requestID: string,
+  sessionID = SESSION,
+): ReadonlyArray<ProviderReplayEntry> => [
+  out("permission.reply", { sessionID, requestID, decision: "once" }),
+  reply("permission.reply", null),
+  event("permission.replied", { sessionID, requestID, reply: "once" }),
 ];
 
 const shellAsk = {
@@ -334,6 +386,8 @@ const resumed = (
     readonly goal?: OrchestrationV2ProviderThread["goal"];
     readonly external?: boolean;
     readonly supervised?: boolean;
+    /** The agents a supervised session reads, when they are not the default ones, and its rules. */
+    readonly agents?: { readonly list: unknown; readonly rules: ReadonlyArray<unknown> };
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly borrowers?: { current: number };
@@ -366,8 +420,11 @@ const resumed = (
           ...(options?.supervised === true
             ? [
                 out("agent.list", "<any>"),
-                reply("agent.list", agentList),
-                out("session.update", { sessionID: SESSION, permissions: supervisedRules }),
+                reply("agent.list", options.agents?.list ?? agentList),
+                out("session.update", {
+                  sessionID: SESSION,
+                  permissions: options.agents?.rules ?? supervisedRules,
+                }),
                 reply("session.update", null),
               ]
             : []),
@@ -1627,7 +1684,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         reply("session.update", null),
         out("session.update", {
           sessionID: CHILD,
-          permissions: [...supervisedRules.slice(0, 3), ...mcpRules],
+          permissions: [...supervisedAsks, ...askedMcpRules],
         }),
         reply("session.update", null),
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -3205,9 +3262,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           out("session.update", {
             sessionID: SESSION,
             permissions: [
-              ...supervisedRules.slice(0, 3),
+              ...supervisedAsks,
               { action: "shell", resource: "echo *", effect: "allow" },
-              ...supervisedRules.slice(3),
+              ...buildPaths,
+              ...askedMcpRules,
             ],
           }),
           reply("session.update", null),
@@ -3229,6 +3287,323 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         requestId: request!.id,
         decision: "acceptForSession",
       });
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  /** The turn's requests once `count` of them wait, and its approval cards by native ID. */
+  const waitingRequests = (
+    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+    count: number,
+  ) =>
+    Effect.gen(function* () {
+      const requests = new Map<string, Array<OrchestrationV2RuntimeRequest>>();
+      const cards = new Map<string, OrchestrationV2TurnItem>();
+      const waiting = yield* Deferred.make<void>();
+      const ended = yield* runtime.events.pipe(
+        Stream.tap((event) => {
+          if (event.type === "turn_item.updated" && event.turnItem.type === "approval_request") {
+            cards.set(event.turnItem.nativeItemRef!.nativeId!, event.turnItem);
+          }
+          if (event.type !== "runtime_request.updated") return Effect.void;
+          const id = event.runtimeRequest.nativeRequestRef!.nativeId!;
+          requests.set(id, [...(requests.get(id) ?? []), event.runtimeRequest]);
+          return requests.size === count ? Deferred.succeed(waiting, undefined) : Effect.void;
+        }),
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      return { requests, cards, waiting: Deferred.await(waiting), ended: Fiber.join(ended) };
+    });
+
+  it.effect("asks for a page, a search and a connected tool in words a person knows", () =>
+    Effect.gen(function* () {
+      const toolAsk = (id: string, action: string, asked: Record<string, unknown>) =>
+        event("permission.asked", { id, sessionID: SESSION, action, save: ["*"], ...asked });
+      const connected = [
+        out("GET /api/mcp", "<any>"),
+        reply("GET /api/mcp", {
+          location: { directory: WORK },
+          data: ["tinpot", "tinpot-stock", "nabla-engine-thread_opencode2-adapter"].map((name) => ({
+            name,
+            status: { status: "connected" },
+          })),
+        }),
+      ];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          pageAsk("per_page", "https://a.example/one"),
+          searchAsk,
+          toolAsk("per_tool", "tinpot-stock_stock_count", {
+            resources: ["*"],
+            metadata: { input: { product: "mug" } },
+          }),
+          ...connected,
+          toolAsk("per_plain", "tinpot-stock_list", { resources: ["*"], metadata: { input: {} } }),
+          toolAsk("per_long", "tinpot-stock_note", {
+            resources: ["*"],
+            metadata: { input: { text: "x".repeat(900) } },
+          }),
+          toolAsk("per_engine", "nabla-engine-thread_opencode2-adapter_create_issue", {
+            resources: ["*"],
+            metadata: { input: { title: "Mugs", body: "Two are missing." } },
+          }),
+          toolAsk("per_unnamed", "image_generate", { resources: ["maker/image-1"] }),
+          ...connected,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        { supervised: true },
+      );
+      const { cards, ended } = yield* waitingRequests(runtime, 7);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      yield* ended;
+      const words = (id: string) => {
+        const card = cards.get(id);
+        if (card?.type !== "approval_request") return undefined;
+        return [
+          card.requestKind,
+          card.appName,
+          card.prompt,
+          card.options?.map(({ label }) => label),
+        ];
+      };
+      const answers = (always: string) => ["Cancel", "Decline", always, "Approve"];
+      assert.deepEqual(words("per_page"), [
+        "command",
+        undefined,
+        "https://a.example/one",
+        answers("Always allow web pages"),
+      ]);
+      assert.deepEqual(words("per_search"), [
+        "permission",
+        "web search",
+        "resting and memory",
+        answers("Always allow web searches"),
+      ]);
+      const tool = answers("Always allow this session");
+      assert.deepEqual(words("per_tool"), [
+        "permission",
+        "Tinpot Stock",
+        'stock_count: {"product":"mug"}',
+        tool,
+      ]);
+      assert.deepEqual(words("per_plain"), ["permission", "Tinpot Stock", "list", tool]);
+      assert.equal(String(words("per_long")?.[2]).length, 400);
+      assert.deepEqual(words("per_engine"), [
+        "permission",
+        "Nabla",
+        "Create an issue\ntitle: Mugs\nbody: Two are missing.",
+        tool,
+      ]);
+      assert.deepEqual(words("per_unnamed"), [
+        "permission",
+        undefined,
+        'image_generate: "maker/image-1"',
+        tool,
+      ]);
+    }),
+  );
+
+  it.effect("keeps a standing answer for one of Nabla's own tools", () =>
+    Effect.gen(function* () {
+      const action = "nabla-engine-thread_opencode2-adapter_create_issue";
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("permission.asked", {
+            id: "per_first",
+            sessionID: SESSION,
+            action,
+            resources: ["*"],
+            save: ["*"],
+            metadata: { input: { title: "Mugs" } },
+          }),
+          out("GET /api/mcp", "<any>"),
+          reply("GET /api/mcp", { location: { directory: WORK }, data: [] }),
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [
+              ...supervisedAsks,
+              standing(action),
+              ...buildPaths,
+              ...askedMcpRules.filter((entry) => entry.action !== action),
+            ],
+          }),
+          reply("session.update", null),
+          ...allowedOnce("per_first"),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        { supervised: true },
+      );
+      const { requests, waiting, ended } = yield* waitingRequests(runtime, 1);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      yield* waiting;
+      yield* runtime.respondToRuntimeRequest({
+        requestId: requests.get("per_first")![0]!.id,
+        decision: "acceptForSession",
+      });
+      yield* ended;
+    }),
+  );
+
+  it.effect("lets every page of the chat through once the person always allows web pages", () =>
+    Effect.gen(function* () {
+      const tool = { sessionID: SESSION, assistantMessageID: "msg_assistant", id: "call-spawn" };
+      const granted = [...supervisedAsks, standing("webfetch")];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.tool.input.started", { ...tool, name: "subagent" }),
+          event("session.tool.called", {
+            ...tool,
+            name: "subagent",
+            input: { agent: "general", description: "Sleep", prompt: "sleep" },
+            executed: false,
+          }),
+          event("session.created", { ...childCreated(CHILD), permissions: supervisedRules }),
+          event("session.tool.progress", {
+            ...tool,
+            metadata: { sessionID: CHILD, status: "running" },
+          }),
+          searchAsk,
+          pageAsk("per_first", "https://a.example/one"),
+          pageAsk("per_second", "https://b.example/two"),
+          pageAsk("per_child", "https://c.example/three", CHILD),
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [...granted, ...buildPaths, ...askedMcpRules],
+          }),
+          reply("session.update", null),
+          out("session.update", { sessionID: CHILD, permissions: [...granted, ...askedMcpRules] }),
+          reply("session.update", null),
+          ...allowedOnce("per_first"),
+          ...allowedOnce("per_second"),
+          ...allowedOnce("per_child", CHILD),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        { supervised: true },
+      );
+      const { requests, waiting, ended } = yield* waitingRequests(runtime, 4);
+      yield* runtime.startTurn({
+        ...withLineage(thread),
+        runtimePolicy: policy("approval-required"),
+      });
+      yield* waiting;
+      yield* runtime.respondToRuntimeRequest({
+        requestId: requests.get("per_first")![0]!.id,
+        decision: "acceptForSession",
+      });
+      yield* ended;
+      const told = (id: string) =>
+        requests.get(id)!.map(({ status, decision }) => [status, decision]);
+      // The orchestrator records the answer it was given; the others are this adapter's to tell.
+      assert.deepEqual(told("per_first"), [["pending", undefined]]);
+      for (const id of ["per_second", "per_child"]) {
+        assert.deepEqual(told(id), [
+          ["pending", undefined],
+          ["resolved", "accept"],
+        ]);
+      }
+      // The button said web pages, so the search waited until the turn ended.
+      assert.deepEqual(told("per_search"), [
+        ["pending", undefined],
+        ["cancelled", undefined],
+      ]);
+    }),
+  );
+
+  it.effect("never opens what the person's OpenCode settings refuse", () =>
+    Effect.gen(function* () {
+      const closed = { action: "webfetch", resource: "https://inside.example/*", effect: "deny" };
+      const deleting = { action: "tinpot_delete", resource: "*", effect: "deny" };
+      const own = [standing("*"), closed, { ...standing("tinpot_*") }, deleting];
+      const asked = [
+        ...webAndToolAsks,
+        closed,
+        { action: "tinpot_*", resource: "*", effect: "ask" },
+        deleting,
+        ...supervisedAsks.slice(webAndToolAsks.length),
+      ];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          pageAsk("per_first", "https://a.example/one"),
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [
+              ...asked,
+              standing("webfetch"),
+              standing("webfetch"),
+              closed,
+              ...askedMcpRules,
+            ],
+          }),
+          reply("session.update", null),
+          ...allowedOnce("per_first"),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        {
+          supervised: true,
+          agents: { list: agentsWith("build", own), rules: [...asked, ...askedMcpRules] },
+        },
+      );
+      const { requests, waiting, ended } = yield* waitingRequests(runtime, 1);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      yield* waiting;
+      yield* runtime.respondToRuntimeRequest({
+        requestId: requests.get("per_first")![0]!.id,
+        decision: "acceptForSession",
+      });
+      yield* ended;
+    }),
+  );
+
+  it.effect("keeps a new subagent to what its own agent refuses", () =>
+    Effect.gen(function* () {
+      const explore = [
+        { action: "*", resource: "*", effect: "deny" },
+        standing("webfetch"),
+        standing("read"),
+      ];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          // Its parent's rules would ask for the connected tools that this agent never uses.
+          event("session.created", {
+            ...childCreated(CHILD),
+            agent: "explore",
+            permissions: supervisedRules,
+          }),
+          out("session.update", {
+            sessionID: CHILD,
+            permissions: [
+              ...webAndToolAsks.map((entry) => ({ ...entry, effect: "deny" })),
+              { action: "webfetch", resource: "*", effect: "ask" },
+              ...supervisedAsks.slice(webAndToolAsks.length),
+              ...askedMcpRules,
+            ],
+          }),
+          reply("session.update", null),
+          event("session.created", {
+            ...childCreated("ses_f1485c529ffeBBBBBBBBBBBBBB"),
+            permissions: supervisedRules,
+          }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        {
+          supervised: true,
+          agents: { list: agentsWith("explore", explore), rules: supervisedRules },
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }),
   );

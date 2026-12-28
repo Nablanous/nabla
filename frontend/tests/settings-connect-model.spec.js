@@ -88,6 +88,10 @@ test('every coding agent Nabla can start is listed once, by name, with the way t
   const here = { ...catalog, installed: [...catalog.installed, found], available: catalog.available.filter((r) => r.id !== 'goose') }
   expect(moreAgentRows(here, ROSTER).find((r) => r.id === 'more-goose')).toMatchObject({ installed: true, distro: 'Ubuntu', typed: null })
   expect(moreAgentRows({ ...here, installed: [...catalog.installed, { ...found, agent_id: 'goose' }] }, ROSTER).map((r) => r.id)).toEqual(['more-aider', 'more-rovo'])
+  // 꺼 둔 등록은 Other providers 의 줄이 말한다. Chat 의 연결 카드만 다시 들일 것으로 싣는다(D880)
+  const off = [{ ...catalog, installed: [...catalog.installed, { ...found, agent_id: 'goose', enabled: false }] }, [...ROSTER, { id: 'goose', harness_id: 'goose', enabled: false }]]
+  expect(moreAgentRows(...off).map((r) => r.id)).not.toContain('more-goose')
+  expect(moreAgentRows(...off, { off: true }).find((r) => r.id === 'more-goose')).toMatchObject({ installed: true })
   expect(moreAgentRows(null)).toEqual([])
   expect(['chat', 'chat_only', 'teams', 'terminal', null, 'constructor'].map(worksInText)).toEqual(['Chat and teams', 'Chat', 'Teams', 'Teams, in a terminal', '', ''])
 })

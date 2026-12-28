@@ -350,6 +350,13 @@ def test_opencode_2_is_tested_the_way_it_runs(reg_hermes, monkeypatch):
     roster.save_agent({**saved, "engine": {**saved["engine"], "args": ["run", "--variant", "high", "{prompt}"]}})
     with pytest.raises(hp.ProbeError, match=re.escape(opencode_cli.NEEDS_MODEL)):
         asyncio.run(hp.probe_agent_async("opencode"))
+    said = opencode_cli.BROKEN.format(name="opencode.jsonc")
+
+    def refuse(*_args, **_kw):
+        raise opencode_cli.BrokenSettings(said)
+    monkeypatch.setattr(hp.isolation, "isolated_opencode_home", refuse)                       # 읽지 못한 설정도 500 이 아니라 그 까닭이 보인다
+    with pytest.raises(hp.ProbeError, match=re.escape(said)):
+        asyncio.run(hp.probe_agent_async("opencode"))
     assert len(calls) == 1
 
 

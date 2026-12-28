@@ -42,6 +42,7 @@ import {
   type PlanId,
   type ProviderApprovalDecision,
   type ProviderInstanceId,
+  type ProviderRequestKind,
   type RunId,
   type RuntimeRequestId,
 } from "@nabla-engine/contracts";
@@ -474,12 +475,20 @@ export const engineMcpServerName = Effect.fn("engineMcpServerName")(function* (t
 });
 
 // Last match wins: deny all threads' Nabla chat engines, then allow only this thread's.
-const mcpRules = (mcpServerName: string | null): ReadonlyArray<Rule> =>
+const mcpRules = (
+  mcpServerName: string | null,
+  asked: ReadonlyArray<string>,
+): ReadonlyArray<Rule> =>
   mcpServerName === null
     ? []
     : [
         { action: "nabla-engine-*", resource: "*", effect: "deny" },
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
+        ...asked.map((tool): Rule => ({
+          action: `${mcpServerName}_${tool}`,
+          resource: "*",
+          effect: "ask",
+        })),
       ];
 
 /** Nabla: files that start programs by themselves, which "Auto-accept edits" still asks about. */
@@ -489,27 +498,102 @@ const GUARDED_EDITS = GUARDED_FILE_WILDCARDS.map((resource): Rule => ({
   effect: "ask",
 }));
 
+/** Nabla: how a page and a search ask, and their answers for the whole chat (Nabla D845). */
+const WEB_REQUESTS: ReadonlyMap<
+  string,
+  { readonly requestKind: ProviderRequestKind; readonly always: string; readonly appName?: string }
+> = new Map([
+  ["webfetch", { requestKind: "command", always: "Always allow web pages" }],
+  [
+    "websearch",
+    { requestKind: "permission", always: "Always allow web searches", appName: "web search" },
+  ],
+]);
+
+// OpenCode's other actions: its agent's rules or the ones below decide them.
+const OWN_ACTIONS: ReadonlySet<string> = new Set([
+  "browser",
+  "edit",
+  "external_directory",
+  "glob",
+  "grep",
+  "question",
+  "read",
+  "shell",
+  "skill",
+  "subagent",
+  "todowrite",
+]);
+
+/**
+ * Nabla: OpenCode's agents open pages, search and use connected tools (`<server>_<tool>`) unasked.
+ * Each such allowance becomes a question; a refusal by the agent or the person's settings stays.
+ */
+const askedRules = (agentRules: ReadonlyArray<Rule>): ReadonlyArray<Rule> =>
+  agentRules.flatMap((entry): ReadonlyArray<Rule> => {
+    const effect = entry.effect === "allow" ? "ask" : entry.effect;
+    if (entry.action === "*") {
+      return [...WEB_REQUESTS.keys(), "*_*"].map((action) => ({ ...entry, action, effect }));
+    }
+    return OWN_ACTIONS.has(entry.action) ? [] : [{ ...entry, effect }];
+  });
+
+const actionPattern = (action: string) =>
+  new RegExp(
+    `^${action
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replaceAll("*", ".*")
+      .replaceAll("?", ".")}$`,
+  );
+
+/** Nabla: a standing answer about the web lifts the question, never a refusal. */
+const grantRules = (grant: Rule, agentRules: ReadonlyArray<Rule>): ReadonlyArray<Rule> => {
+  if (!WEB_REQUESTS.has(grant.action)) return [grant];
+  const own = agentRules
+    .filter((entry) => actionPattern(entry.action).test(grant.action))
+    .map(({ resource, effect }) => ({
+      action: grant.action,
+      resource,
+      effect: effect === "deny" ? effect : grant.effect,
+    }));
+  return own.some((entry) => entry.effect === "deny") ? [grant, ...own] : [grant];
+};
+
 const sessionRules = (
   policy: RulesPolicy,
+  agentRules: ReadonlyArray<Rule>,
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
+  /** The engine's own tools that ask, as they do in Claude's chats. */
+  actions: ReadonlyArray<string>,
 ): ReadonlyArray<Rule> => [
   ...(policy.runtimeMode === "full-access"
     ? [rule("*", "allow")]
     : [
+        ...askedRules(agentRules),
         rule("shell", "ask"),
         ...(policy.runtimeMode === "auto-accept-edits"
           ? [rule("edit", "allow"), ...GUARDED_EDITS]
           : [rule("edit", "ask")]),
         rule("external_directory", "ask"),
       ]),
-  ...grants,
+  ...grants.flatMap((grant) => grantRules(grant, agentRules)),
   // Plan edits are re-allowed only for plan paths; free-tier sessions refuse denied shell/read.
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
   ...paths,
-  ...mcpRules(mcpServerName),
+  ...mcpRules(
+    mcpServerName,
+    policy.runtimeMode === "full-access"
+      ? []
+      : actions.filter(
+          (tool) => !grants.some((grant) => grant.action === `${mcpServerName}_${tool}`),
+        ),
+  ),
 ];
+
+const webGrants = ({ grants }: Pick<ThreadState, "grants">) =>
+  grants.filter((grant) => WEB_REQUESTS.has(grant.action));
 
 const sameRules = (left: ReadonlyArray<Rule> | undefined, right: ReadonlyArray<Rule>) =>
   left?.length === right.length &&
@@ -850,6 +934,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
+  const connectedTools = host.connectedTools ?? ProviderHost.UNKNOWN_CONNECTED_TOOLS;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
@@ -2717,15 +2802,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const settleRequest = Effect.fnUntraced(function* (
       entry: PendingRequest,
       status: "resolved" | "cancelled",
+      // Nabla: set when another request's answer covers this one, which nobody recorded yet.
+      covered?: Pick<OrchestrationV2RuntimeRequest, "decision">,
     ) {
-      if (!(yield* forgetRequest(entry)) || entry.answering) return;
+      if (!(yield* forgetRequest(entry)) || (entry.answering && covered === undefined)) return;
       const now = yield* DateTime.now;
       const itemStatus = status === "resolved" ? "completed" : "cancelled";
       yield* emit({
         type: "runtime_request.updated",
         driver,
         threadId: entry.turn.input.threadId,
-        runtimeRequest: { ...entry.request, status, resolvedAt: now },
+        runtimeRequest: { ...entry.request, ...covered, status, resolvedAt: now },
       });
       yield* emit({
         type: "node.updated",
@@ -2795,6 +2882,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               { type: "approval_request" }
             >["requestKind"];
             readonly prompt: string;
+            readonly appName?: string;
             readonly options: Extract<
               OrchestrationV2TurnItem,
               { type: "approval_request" }
@@ -2868,6 +2956,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               requestId,
               requestKind: body.requestKind,
               prompt: body.prompt,
+              ...(body.appName === undefined ? {} : { appName: body.appName }),
               ...(body.options === undefined ? {} : { options: body.options }),
             }
           : {
@@ -2899,18 +2988,68 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* setSessionStatus("waiting", null);
     });
 
+    const connectedServers = new Map<string, ReadonlyArray<string>>();
+    /** Nabla: the connected server whose tool an action names, by the longest name that fits. */
+    const serverOf = Effect.fnUntraced(function* (directory: string, action: string) {
+      const named = () =>
+        (connectedServers.get(directory) ?? [])
+          .filter((server) => action.startsWith(`${server.replace(/[^a-zA-Z0-9_-]/g, "_")}_`))
+          .toSorted((left, right) => right.length - left.length)[0];
+      if (named() === undefined) {
+        const listed = yield* client.mcp
+          .list({ location: { directory } })
+          .pipe(Effect.timeout(INVENTORY_TIMEOUT), Effect.option);
+        if (listed._tag === "Some") {
+          connectedServers.set(
+            directory,
+            listed.value.data.map((server) => server.name),
+          );
+        }
+      }
+      return named();
+    });
+
+    /** Nabla: a connected tool's question in the words of every chat (interface 9). */
+    const appRequest = Effect.fnUntraced(function* (
+      directory: string,
+      { action, resources, metadata }: Permission.Request,
+    ) {
+      const server = yield* serverOf(directory, action);
+      const { appName, prompt } = connectedTools.describe(
+        server?.startsWith("nabla-engine-") ? "nabla-engine" : (server ?? ""),
+        server === undefined ? action : action.slice(server.length + 1),
+        metadata?.["input"] ??
+          (resources.every((resource) => resource === "*") ? undefined : resources.join(", ")),
+      );
+      return server === undefined ? { prompt } : { prompt, appName };
+    });
+
     const onPermissionAsked = Effect.fnUntraced(function* (data: Permission.Request) {
       const turn = threads.get(data.sessionID)?.active;
       const toolName =
         data.source === undefined ? undefined : turn?.tools.get(data.source.id)?.name;
-      const save = data.save ?? [];
+      const web = WEB_REQUESTS.get(data.action);
+      const directory = ownerOf(data.sessionID)?.directory;
+      const app =
+        web !== undefined || OWN_ACTIONS.has(data.action) || directory === undefined
+          ? undefined
+          : yield* appRequest(directory, data);
+      // OpenCode's own standing answer for a page covers its site alone.
+      const save = web === undefined ? (data.save ?? []) : ["*"];
+      const always = web?.always ?? (app === undefined ? undefined : "Always allow this session");
+      const appName = app?.appName ?? web?.appName;
       yield* showRequest(
         data.sessionID,
         { type: "permission", id: data.id, action: data.action, resources: data.resources, save },
         {
           type: "approval_request",
-          requestKind: openCodePermissionRequestKind(data.action, toolName),
-          prompt: data.resources.length === 0 ? data.action : data.resources.join("\n"),
+          requestKind:
+            app === undefined
+              ? (web?.requestKind ?? openCodePermissionRequestKind(data.action, toolName))
+              : "permission",
+          prompt:
+            app?.prompt ?? (data.resources.length === 0 ? data.action : data.resources.join("\n")),
+          ...(appName === undefined ? {} : { appName }),
           options: [
             { decision: "cancel", label: "Cancel" },
             { decision: "decline", label: "Decline" },
@@ -2918,7 +3057,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ? [
                   {
                     decision: "acceptForSession" as const,
-                    label: sessionGrantLabel(data.action, save),
+                    label: always ?? sessionGrantLabel(data.action, save),
                   },
                 ]
               : []),
@@ -3646,6 +3785,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (owner !== undefined) {
           childOwners.set(event.data.sessionID, owner);
           announced.set(event.data.sessionID, event.data);
+          if (event.data.agent !== undefined) {
+            yield* keepRefusals(event.data.sessionID, event.data.agent, owner).pipe(
+              Effect.timeout(REQUEST_REPLY_TIMEOUT),
+              Effect.ignore({ log: true }),
+            );
+          }
           holderOf(event.data.parentID)?.wakes.at(-1)?.children.add(event.data.sessionID);
         }
         return;
@@ -4411,14 +4556,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.option,
         );
         if (listed._tag === "None") return [];
-        known = new Map(
-          listed.value.data.map((agent) => [agent.id, agentPaths(agent.permissions)]),
-        );
+        known = new Map(listed.value.data.map((agent) => [agent.id, agent.permissions]));
         agentRules.set(directory, known);
       }
       const paths = new Map<string, Rule>();
       for (const agent of agents) {
-        for (const entry of known.get(agent) ?? []) {
+        for (const entry of agentPaths(known.get(agent) ?? [])) {
           paths.set(`${entry.action}\u0000${entry.resource}`, entry);
         }
       }
@@ -4437,14 +4580,41 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
       return sessionRules(
         policy,
+        agentRules.get(thread.directory)?.get(thread.agent) ?? [rule("*", "allow")],
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
         appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
+        connectedTools.actions,
       );
     });
 
+    /**
+     * Nabla: a new subagent runs under its parent's rules, which ask where its own agent refuses:
+     * `explore` uses no connected tool, and a person's agent may be kept off the web.
+     */
+    const keepRefusals = Effect.fnUntraced(function* (
+      sessionId: string,
+      agent: string,
+      owner: ThreadState,
+    ) {
+      if (owner.policy.runtimeMode === "full-access") return;
+      const rules = yield* rulesFor(
+        { directory: owner.directory, agent, grants: owner.grants },
+        owner.policy,
+        owner.providerThread.appThreadId,
+      );
+      const own = askedRules(agentRules.get(owner.directory)?.get(agent) ?? []);
+      if (!own.some((entry) => entry.effect === "deny")) return;
+      yield* client.session.update({ sessionID: Session.ID.make(sessionId), permissions: rules });
+    });
+
     const writeRules = Effect.fnUntraced(function* (state: ThreadState, policy: RulesPolicy) {
-      const rules = yield* rulesFor(state, policy, rootOf(state).providerThread.appThreadId);
+      const root = rootOf(state);
+      const rules = yield* rulesFor(
+        root === state ? state : { ...state, grants: [...webGrants(root), ...state.grants] },
+        policy,
+        root.providerThread.appThreadId,
+      );
       if (!sameRules(state.rules, rules)) {
         yield* client.session.update({
           sessionID: Session.ID.make(state.sessionId),
@@ -5636,11 +5806,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           entry.answering = true;
           // Native always grants persist in the asking subagent's project, not its parent's.
           const asker = threads.get(entry.sessionId) ?? entry.state;
-          if (
-            native.type === "permission" &&
-            (decision === "acceptForSession" || decision === "acceptAlways")
-          ) {
-            const state = asker;
+          const lasting = decision === "acceptForSession" || decision === "acceptAlways";
+          // Nabla: a standing answer about the web is the whole chat's (Nabla D845).
+          const wholeChat =
+            native.type === "permission" && lasting && WEB_REQUESTS.has(native.action);
+          if (native.type === "permission" && lasting) {
+            const state = wholeChat ? rootOf(asker) : asker;
             for (const resource of native.save) {
               if (
                 !state.grants.some(
@@ -5650,7 +5821,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 state.grants.push({ action: native.action, resource, effect: "allow" });
               }
             }
-            yield* writeRules(state, rootOf(state).policy).pipe(Effect.ignore({ log: true }));
+            for (const session of wholeChat ? sessionsOf(state) : [state]) {
+              yield* writeRules(session, rootOf(session).policy).pipe(Effect.ignore({ log: true }));
+            }
           }
           const sessionID = Session.ID.make(entry.sessionId);
           if (native.type === "permission" && decision === "decline") {
@@ -5690,7 +5863,30 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 ).pipe(Effect.catchTags(formGone)),
               );
           yield* forgetRequest(entry);
-          if (!delivered) yield* abandonRequest(asker, "answer not delivered");
+          if (!delivered) return yield* abandonRequest(asker, "answer not delivered");
+          if (!wholeChat) return;
+          for (const other of pending.values()) {
+            if (
+              other.answering ||
+              other.state !== entry.state ||
+              other.native.type !== "permission" ||
+              other.native.action !== native.action
+            ) {
+              continue;
+            }
+            other.answering = true;
+            const allowed = yield* deliver(
+              client.permission
+                .reply({
+                  sessionID: Session.ID.make(other.sessionId),
+                  requestID: Permission.ID.make(other.native.id),
+                  decision: "once",
+                })
+                .pipe(Effect.catchTags(permissionGone)),
+            );
+            if (allowed) yield* settleRequest(other, "resolved", { decision: "accept" });
+            else other.answering = false;
+          }
         },
         (effect, requestInput) =>
           effect.pipe(

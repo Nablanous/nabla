@@ -9,8 +9,9 @@ import {
   extractDevinSubagentUpdate,
   devinAnswerablePermissionOptions,
 } from "./devinAcp.ts";
-import { deepSeekFlavor, deepSeekSandboxMode, isDeepSeekHarness } from "./deepseekAcp.ts";
+import { deepSeekSandboxMode, isDeepSeekHarness, makeDeepSeekFlavor } from "./deepseekAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
+import { harnessExitCause, isNablaHarness, nablaHarnessFlavor } from "./nablaHarness.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import {
@@ -47,6 +48,11 @@ import {
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
+import {
+  acpApprovalOptions,
+  acpPolicyAsks,
+  type AcpRuntimePolicy,
+} from "@nabla-engine/provider-acp/server/clientPolicy";
 import { makeAcpNativeLoggerFactory } from "@nabla-engine/provider-acp/server/nativeLogging";
 import * as ProviderEventLoggers from "@nabla-engine/provider-core/server/ProviderEventLoggers";
 import { mergeProviderInstanceEnvironment } from "@nabla-engine/provider-core/server/instanceEnvironment";
@@ -135,9 +141,30 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
   });
 }
 
+/** Nabla: Grok Build, from the registry or as a command of the person's own. */
+export const isGrokBuild = (settings: AcpRegistrySettings): boolean =>
+  settings.source === "local"
+    ? [settings.commandPath, ...settings.commandArgs].some((word) =>
+        /(?:^|[\\/])grok(?:-native)?(?:\.(?:exe|cmd|js))?(?:@[\w.-]+)?$/iu.test(word),
+      )
+    : settings.agentId === "grok-build";
+
+/**
+ * Nabla: Grok opens a session in the person's own "always approve" or "auto", which leave nothing
+ * to Nabla, and offers no mode to switch. Told this, it asks as it does by default. Full access
+ * keeps the person's own choice.
+ */
+export const grokSessionMeta =
+  (policy: AcpRuntimePolicy): NonNullable<AcpAdapterV2RuntimeInput["sessionMeta"]> =>
+  ({ _meta }) =>
+    _meta?.grokShell === true && acpPolicyAsks(policy)
+      ? { yoloMode: false, autoMode: false }
+      : undefined;
+
 function makeAcpRegistryRuntime(
   options: AcpRegistryAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
+  host: ProviderHost.ProviderHost["Service"],
 ) {
   return (
     input: AcpAdapterV2RuntimeInput,
@@ -147,10 +174,15 @@ function makeAcpRegistryRuntime(
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   > =>
     Effect.gen(function* () {
-      // Nabla: dsh reads its sandbox from the environment once, when it starts.
+      // Nabla: dsh reads its sandbox from the environment once, when it starts, and with it where
+      // Chat keeps the files a person attached, which it may read without a question.
       const { processEnvironment: given, ...runtimeInput } = input;
       const processEnvironment = isDeepSeekHarness(options.settings)
-        ? { ...given, DSH_PERMISSION_MODE: deepSeekSandboxMode(input.runtimePolicy) }
+        ? {
+            ...given,
+            DSH_PERMISSION_MODE: deepSeekSandboxMode(input.runtimePolicy),
+            DSH_NABLA_ATTACHMENTS: host.paths.attachmentsDir,
+          }
         : given;
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
@@ -165,6 +197,7 @@ function makeAcpRegistryRuntime(
         );
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
+          sessionMeta: grokSessionMeta(input.runtimePolicy),
           ...runtimeInput,
           spawn:
             processEnvironment === undefined
@@ -174,6 +207,7 @@ function makeAcpRegistryRuntime(
                   env: { ...resolved.spawn.env, ...processEnvironment },
                 },
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
+          ...(isNablaHarness(options.settings) ? { exitCause: harnessExitCause } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
             (entry) => entry.slug,
           ),
@@ -189,6 +223,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   options: AcpRegistryAdapterV2Options,
 ) {
   const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+  const host = yield* ProviderHost.ProviderHost;
   const runtimeCoordinator = Option.getOrUndefined(
     yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator),
   );
@@ -245,6 +280,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     promptFailure: (cause) => acpRegistryPromptFailure(registryAgentId, cause),
+    approvalOptions: (request) =>
+      acpApprovalOptions(isDevin ? devinAnswerablePermissionOptions(request) : request.options),
     ...(registryAgentId === "factory-droid"
       ? { extractElicitationForm: extractDroidElicitationForm }
       : isOmp
@@ -252,6 +289,10 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         : isOpenCode
           ? { extractElicitationForm: extractOpenCodeElicitationForm }
           : {}),
+    // Nabla: only a session that opens again learns that it has to ask now.
+    ...(isGrokBuild(options.settings)
+      ? { runtimeKeyForPolicy: (policy) => (acpPolicyAsks(policy) ? "asks" : "full-access") }
+      : {}),
     // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
     ...(registryAgentId === "glm-acp-agent" ? { reportsPerTurnPromptUsage: true } : {}),
     ...(registryAgentId === "mistral-vibe"
@@ -291,9 +332,10 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           // session/new reports a built-in default, not the model Copilot runs (github/copilot-cli#5363).
           alwaysSetModel: true,
         }),
-    ...(isDeepSeekHarness(options.settings) ? deepSeekFlavor : {}),
+    ...(isNablaHarness(options.settings) ? nablaHarnessFlavor : {}),
+    ...(isDeepSeekHarness(options.settings) ? makeDeepSeekFlavor(host.connectedTools) : {}),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
+    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog, host),
     ...(runtimeCoordinator === undefined
       ? {}
       : {

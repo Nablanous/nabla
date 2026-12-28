@@ -314,6 +314,53 @@ def test_toggle_registers_wsl_without_creating_a_headless_declaration(registry, 
     assert roster.node_overlay(roster.get_agent("claude-ubuntu")) == roster.node_overlay(doc)
 
 
+def test_what_a_chat_can_ask_to_connect_follows_where_each_cli_works(registry, monkeypatch):
+    """팀에서만 도는 CLI 는 Chat 에 없다는 거절만 남아도 이어진 것이고, Chat 에서 도는 CLI 는 아니다. 등록이 없는 옛 Cursor 와 띄울 길이 없는 행은 내놓지 않는다(D862, D880)."""
+    here = {"claude", "goose"}
+    monkeypatch.setattr(harness_catalog, "installed_path", lambda command: f"/fake/{command}" if command in here else None)
+    rows = [{"id": hid, "name": hid, "detect": hid, "launch": launch, "inject": "argv", "orca_hosted": False, "headless": None, "measured": False, **more}
+            for hid, launch, more in (("claude", ["claude"], {}), ("goose", ["goose"], {}), ("amp", ["amp"], {}), ("crush", [], {}),
+                                      ("cursor", ["cursor-agent"], {"successor": "claude"}))]
+    (registry / "harnesses.json").write_text(json.dumps({"harnesses": rows}), encoding="utf-8")
+    for aid in ("claude", "goose"):
+        roster.save_agent(harness_catalog._pty_manifest(harness_catalog.get(aid), {"command": aid, "path": f"/fake/{aid}"}, aid))
+
+    def connected(**refusals):
+        got = catalog.connectable([{"agentId": aid, "refusal": code and {"code": code, "message": "Why."}} for aid, code in refusals.items()])
+        assert [row["id"] for row in got] == ["claude", "goose", "amp"]
+        return {row["id"]: (row["agentId"], row["connected"]) for row in got}
+
+    assert connected() == {"claude": (None, False), "goose": (None, False), "amp": (None, False)}
+    assert connected(claude="unsupported_base", goose="unsupported_base") == {"claude": ("claude", False), "goose": ("goose", True), "amp": (None, False)}
+    assert connected(claude=None, goose="disabled") == {"claude": ("claude", True), "goose": ("goose", False), "amp": (None, False)}
+
+
+def test_a_cli_outside_chat_is_connected_only_while_it_can_run(registry, monkeypatch):
+    """Chat 은 제 자리가 아닌 CLI 에게 늘 같은 말만 한다. 지운 프로그램, 끈 에이전트, 로그아웃을 이어졌다고 말하지 않는다(D880)."""
+    from backend import agent_status
+
+    (registry / "harnesses.json").write_text(json.dumps({"harnesses": [
+        {"id": "kimi", "name": "Kimi", "detect": "kimi", "launch": ["kimi"], "inject": "argv", "orca_hosted": False, "headless": None, "measured": False}]}), encoding="utf-8")
+    roster.save_agent(harness_catalog._pty_manifest(harness_catalog.get("kimi"), {"command": "kimi", "path": "/fake/kimi"}, "kimi"))
+    pc = {"path": "/fake/kimi", "auth": "authenticated"}
+    monkeypatch.setattr(harness_catalog, "installed_path", lambda command: pc["path"])
+    monkeypatch.setattr(agent_status, "auth_status", lambda *a, **kw: agent_status.AuthEvidence(agent_status.AuthStatus(pc["auth"], "auth_file")))
+
+    def connected():
+        return catalog.connectable([{"agentId": "kimi", "refusal": {"code": "unsupported_base", "message": "Why."}}])[0]["connected"]
+
+    assert connected() is True
+    pc["auth"] = "unauthenticated"
+    assert connected() is False
+    pc["auth"] = "unknown"                      # 물을 길이 없는 CLI 는 깔린 것으로 본다
+    assert connected() is True
+    pc["path"] = None
+    assert connected() is False
+    pc["path"] = "/fake/kimi"
+    roster.save_agent({**roster.get_agent("kimi"), "enabled": False})
+    assert connected() is False
+
+
 def test_toggle_rejects_stale_detection_and_non_boolean(registry):
     with pytest.raises(ValueError, match="no longer installed"):
         catalog.set_enabled("codex", None, True)

@@ -4,6 +4,7 @@ import { errorText } from '../../lib/errorText.js'
 import { newFace } from '../../lib/agentFaces.js'
 import { otherFaces } from '../../lib/agentPictures.js'
 import { refreshEvals, refreshRegistry, refreshSkills, refreshTeams } from '../../lib/liveData.js'
+import { openProvider } from '../connect-apps/openStep.js'
 import { refreshEngineAgents } from '../engine-chat/engineStatus.js'
 import { appConnections } from './appConnections.js'
 import { hostSource } from './hostSource.js'
@@ -115,6 +116,8 @@ async function movingSwarm(card, doing, send, fixable = [400]) {
 const runOf = (card) => swarmLook(card).current().data.run.id
 
 const agentsChanged = () => Promise.allSettled([refreshEngineAgents(), refreshRegistry(true)])
+
+const providerLook = answersTo(async (name) => (await import('../agent-hub/connect/readProvider.jsx')).readProvider(name))
 
 const saving = (verb, request, refresh) => async (thing, ...rest) => {
   let result
@@ -322,6 +325,20 @@ export const chatBuilder = {
     return api.patchTeamAttachment(id, { field: 'evals', value, node_id: graph.final_output, base_version })
   }, refreshEvals),
   apps: appConnections,
+  /** 공급자를 잇는 카드(D880) - 설치 · 로그인 · 키 · 켜기는 Nabla 의 창(ConnectProviderWindow.jsx)이 사람에게서 받고, 창은 카드가 보인 걸음을 곧바로 시작한다 */
+  connect: {
+    look: providerLook,
+    async run(name) {
+      const source = providerLook(name)
+      openProvider.current()?.done()
+      const agentId = await openProvider.ask({ provider: source.current().data })
+      // 그냥 닫은 창은 어디까지 됐는지 다시 읽고 나서 다음 걸음을 보인다. 이어졌으면 카드가 곧바로 답한다
+      const read = source.refresh()
+      if (agentId === null) await read
+      else void agentsChanged()
+      return agentId
+    },
+  },
   swarm: {
     look: swarmLook,
     crew: swarmCrew,

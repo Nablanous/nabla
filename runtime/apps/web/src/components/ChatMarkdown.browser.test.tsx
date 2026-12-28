@@ -2,7 +2,7 @@ import { MISSING_FILE_ACCESS_MESSAGE } from "@nabla-engine/client-runtime/state/
 import { EnvironmentId, ThreadId } from "@nabla-engine/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
@@ -351,25 +351,40 @@ it("typesets dollar math in prose and leaves dollars in code alone", async () =>
 
 describe("ChatMarkdown outside media", () => {
   const PICTURE = "https://pictures.example.com/chart.png?said=secret";
+  const media = "img, video, audio";
   const drawn = (container: HTMLElement) =>
-    [...container.querySelectorAll("img, video, audio")].map((media) => media.getAttribute("src"));
+    [...container.querySelectorAll(media)].map((element) => element.getAttribute("src"));
+  const asking = (container: HTMLElement) =>
+    [...container.querySelectorAll("[data-outside-media]")].map((button) => button.textContent);
 
   it("asks before it fetches what an answer draws from the web", async () => {
     setup();
+    // The address leads nowhere: a drawn picture gives way to "unavailable" as soon as the network refuses it. So keep what was ever drawn.
+    const seen: Array<string | null> = [];
+    const watch = new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (!(node instanceof Element)) continue;
+        for (const element of [node, ...node.querySelectorAll("*")]) {
+          if (element.matches(media)) seen.push(element.getAttribute("src"));
+        }
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => watch.disconnect());
     const text = `![Sales](${PICTURE})\n\n![Clip](https://pictures.example.com/clip.mp4)\n\n![Song](https://pictures.example.com/song.mp3)`;
+    const [picture, ...others] = ["picture", "video", "audio"].map(
+      (noun) => `Load ${noun} from pictures.example.com`,
+    );
     await using screen = await render(<ChatMarkdown cwd="/tmp/project" text={text} />);
-    const { container } = screen;
-    expect(drawn(container)).toEqual([]);
-    for (const noun of ["picture", "video", "audio"]) {
-      await expect
-        .element(screen.getByRole("button", { name: `Load ${noun} from pictures.example.com` }))
-        .toBeVisible();
-    }
-    await screen.getByRole("button", { name: "Load picture from pictures.example.com" }).click();
-    expect(drawn(container)).toEqual([PICTURE]);
+    await vi.waitFor(() => expect(asking(screen.container)).toEqual([picture, ...others]));
+    expect(seen).toEqual([]);
+    await screen.getByRole("button", { name: picture! }).click();
+    await vi.waitFor(() => expect(seen).toEqual([PICTURE]));
+    expect(asking(screen.container)).toEqual(others);
     // A row that scrolled away and came back does not ask twice.
     await using again = await render(<ChatMarkdown cwd="/tmp/project" text={text} />);
-    expect(drawn(again.container)).toEqual([PICTURE]);
+    await vi.waitFor(() => expect(seen).toEqual([PICTURE, PICTURE]));
+    expect(asking(again.container)).toEqual(others);
   });
 
   it("draws this computer's own picture, an opened file and a pull request at once", async () => {

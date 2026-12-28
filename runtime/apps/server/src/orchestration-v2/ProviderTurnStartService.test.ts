@@ -70,6 +70,7 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
+import { NablaHarnessStartError } from "@nabla-engine/provider-core/server/failure";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -2928,6 +2929,34 @@ effectIt.effect("fails the run without a retry when the provider needs sign-in",
             "The provider session could not be opened. Check that the provider is installed and signed in, then retry the turn.",
         },
       },
+    ]);
+  }),
+);
+
+effectIt.effect("shows Nabla's own reason at once when Nabla did not start the provider", () =>
+  Effect.gen(function* () {
+    const reason =
+      "DeepSeek isn't installed on this computer. Install it in Agent Hub › Providers.";
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      openFailure: new ProviderAdapter.ProviderAdapterOpenSessionError({
+        driver: ProviderDriverKind.make("acpRegistry"),
+        providerSessionId: ProviderSessionId.make("new-provider-session"),
+        requiresSignIn: true,
+        cause: {
+          _tag: "AcpProcessExitedError",
+          code: 2,
+          cause: new NablaHarnessStartError({ reason, retryable: false }),
+        },
+      }),
+    });
+
+    yield* harness.startWithRetry;
+
+    expect(harness.open).toHaveBeenCalledOnce();
+    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+    expect(harness.projection().turnItems).toMatchObject([
+      { type: "error", status: "failed", failure: { message: reason, fromNabla: true } },
     ]);
   }),
 );

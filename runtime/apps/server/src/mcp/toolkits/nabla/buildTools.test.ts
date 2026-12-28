@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type NablaConnectable,
   type NablaEngineAgent,
   type NablaEvalDetail,
   type NablaInstalledAgent,
@@ -8,6 +9,7 @@ import {
   type NablaTool,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   ThreadId,
 } from "@nabla-engine/contracts";
 import * as Effect from "effect/Effect";
@@ -19,6 +21,7 @@ import * as NablaAgentDirectory from "../../../nabla/NablaAgentDirectory.ts";
 import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
 import * as NablaOrgDirectory from "../../../nabla/NablaOrgDirectory.ts";
 import * as NablaToolFiles from "../../../nabla/NablaToolFiles.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
@@ -92,7 +95,53 @@ const installed = [
     refusal: { code: "unsupported_base", message: "It works in teams and routines." },
   },
   { ...claude, agentId: "codex", refusal: { code: "signed_out", message: "Sign in to it." } },
+  { ...claude, agentId: "opencode", instanceId: ProviderInstanceId.make("opencode") },
+  { ...claude, agentId: "hermes", instanceId: ProviderInstanceId.make("hub-hermes") },
 ];
+
+const deepseek: NablaConnectable = {
+  id: "dsh",
+  name: "DeepSeek",
+  also: ["DeepSeek Harness"],
+  worksIn: "chat_only",
+  agentId: null,
+  connected: false,
+};
+const connectable: ReadonlyArray<NablaConnectable> = [
+  { ...deepseek, id: "claude", name: "Claude Code", also: [], agentId: "claude", connected: true },
+  { ...deepseek, id: "codex", name: "Codex", also: ["ChatGPT"], worksIn: "chat" },
+  deepseek,
+  { ...deepseek, id: "goose", name: "Goose", also: [], worksIn: "teams", connected: true },
+  { ...deepseek, id: "newer", name: "Newer", also: [], worksIn: null, connected: true },
+  // Nothing is left to set up for these, but one did not start and Chat still tries the other.
+  {
+    ...deepseek,
+    id: "opencode",
+    name: "OpenCode",
+    worksIn: "chat",
+    agentId: "opencode",
+    connected: true,
+  },
+  { ...deepseek, id: "hermes", name: "Hermes", agentId: "hermes", connected: true },
+];
+const provider = (
+  instanceId: string,
+  status: ServerProvider["status"],
+  message?: string,
+): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(instanceId),
+  driver: ProviderDriverKind.make("claudeAgent"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status,
+  auth: { status: "unknown" },
+  checkedAt: "2026-12-28T00:00:00.000Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+  ...(message === undefined ? {} : { message }),
+});
 
 const savedTools = new Map<string, Pick<NablaTool, "operation" | "inputs">>([
   [
@@ -121,6 +170,17 @@ const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
       NablaOrgDirectory.layerStatic([]),
       liveThreadsLayer,
       Layer.mock(NablaToolFiles.NablaToolFiles)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([
+          provider("claudeAgent", "ready"),
+          provider("opencode", "warning", "OpenCode did not start."),
+          provider(
+            "hub-hermes",
+            "ready",
+            "Checking ACP authentication, models, and commands in the background...",
+          ),
+        ]),
+      }),
       Layer.mock(NablaControlPlane.NablaControlPlane)({
         toolsCheck: ({ expression }) =>
           expression === "away"
@@ -180,7 +240,7 @@ const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
                 }),
               );
         },
-        listAgents: () => Effect.succeed({ revision: "r1", agents, installed }),
+        listAgents: () => Effect.succeed({ revision: "r1", agents, installed, connectable }),
         agentKit: ({ work: [work] }) =>
           work === "Nabla is away"
             ? Effect.fail(
@@ -602,6 +662,11 @@ it.layer(layer)("builder tools", (it) => {
       ),
     ],
     ["nabla_build_test", testOf([task], { evalId: "gear_tasks", baseVersion: 3 })],
+    // The name on its row, its id, another name for it and any spelling of these.
+    // One that Chat could not start, or has not finished trying, is not connected yet either.
+    ...["DeepSeek", "dsh", "deepseek-harness", "chatgpt", "OpenCode", "hermes"].map(
+      (provider) => ["nabla_build_provider", { provider }] as const,
+    ),
   ])("%s shows a card only where a person reads it", ([tool, params]) =>
     Effect.gen(function* () {
       expect(yield* call(tool, params)).toMatchObject({ shown: true });
@@ -999,6 +1064,24 @@ it.layer(layer)("builder tools", (it) => {
       "nabla_build_test",
       { ...savedTest, compare: [{ effort: "high" }, { agent: "someone" }] },
     ],
+    [
+      "can't connect `Notion`. It can connect Claude Code, Codex, DeepSeek, Goose, Newer, OpenCode, Hermes.",
+      "nabla_build_provider",
+      { provider: "Notion" },
+    ],
+    // A name in another script is no name Nabla has.
+    ["can't connect `딥시크`", "nabla_build_provider", { provider: "딥시크" }],
+    [
+      "Claude Code is connected already and works in Chat. The person changes its account or key in",
+      "nabla_build_provider",
+      { provider: "claude" },
+    ],
+    [
+      "Goose is connected already and works in teams. The person changes",
+      "nabla_build_provider",
+      { provider: "Goose" },
+    ],
+    ["Newer is connected already. The", "nabla_build_provider", { provider: "Newer" }],
   ])("refuses a plan the card could not save: %s", ([words, tool, params]) =>
     Effect.gen(function* () {
       expect(yield* call(tool, params)).toMatchObject({
@@ -1015,6 +1098,14 @@ it.layer(layer)("builder tools", (it) => {
     Effect.gen(function* () {
       expect(yield* call(tool, params)).toMatchObject({
         next: expect.stringMatching(/End your turn now.*comes back to this chat.*never poll/u),
+      });
+    }),
+  );
+
+  it.effect("keeps a provider's key and sign-in on the card", () =>
+    Effect.gen(function* () {
+      expect(yield* call("nabla_build_provider", { provider: "DeepSeek" })).toMatchObject({
+        next: expect.stringMatching(/End your turn now.*signs in or gives Nabla its key, so ask/u),
       });
     }),
   );

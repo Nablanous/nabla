@@ -26,6 +26,7 @@ import { defaultNablaMemoryLifecycle } from "../../../nabla/NablaMemoryLifecycle
 import * as NablaOrgDirectory from "../../../nabla/NablaOrgDirectory.ts";
 import * as NablaToolFiles from "../../../nabla/NablaToolFiles.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -259,6 +260,7 @@ const makeNabla = Effect.fn("makeNabla")(function* (
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
         }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(NablaToolFiles.NablaToolFiles)({
           read: (threadId, file) =>
             file.startsWith("..")

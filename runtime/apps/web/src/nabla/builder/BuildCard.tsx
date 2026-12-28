@@ -10,6 +10,7 @@ import { AgentCard } from "./AgentCard";
 import { AskCard } from "./AskCard";
 import { buildCallOf } from "./buildCard.logic";
 import { EvalsCard } from "./EvalsCard";
+import { ProviderCard } from "./ProviderCard";
 import { SwarmCard } from "./SwarmCard";
 import { StructureCard, SummaryCard } from "./TeamCard";
 import { TestCard } from "./TestCard";
@@ -74,5 +75,7 @@ export default function BuildCard({ row }: { readonly row: OrchestrationV2Projec
       return <SwarmCard input={call.input} {...shared} at={at} />;
     case "nabla_build_test":
       return <TestCard input={call.input} {...shared} at={at} />;
+    case "nabla_build_provider":
+      return <ProviderCard input={call.input} card={card} />;
   }
 }

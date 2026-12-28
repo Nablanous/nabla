@@ -93,7 +93,7 @@ async def test_two_computers_talk_through_the_relay(tmp_path, monkeypatch):
     with Relay(tmp_path) as relay:
         async with tunnel(relay, tmp_path / "host", monkeypatch, owner, echo) as host:
             device = host.store.get_or_create_device_key()[2]
-            assert host.invite_reach() == {"state": "ready", "relay_url": relay.url, "device_id": device, "name": "Test Person"}
+            assert host.invite_reach() == {"state": "ready", "relay_url": relay.url, "device_id": device, "name": "Test Person", "email": "owner@example.test"}
             guest = manager(tmp_path / "guest", monkeypatch)
             relay.sign_in(guest, ana)
 

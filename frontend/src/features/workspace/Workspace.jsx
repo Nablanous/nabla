@@ -292,7 +292,7 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   // 방이 하나도 없을 때의 빈 화면 - 넓은 창은 캔버스, 좁은 창은 목록에 선다
   const adds = jobs.some((job) => job.state === 'running' || job.state === 'cancelling')
   const blank = loading || rooms.length > 0 ? null
-    : place.gate ? PlaceGate && <PlaceGate key={place.id} model={model} />
+    : place.gate ? PlaceGate && <PlaceGate key={place.id} model={model} onOpenSettings={onOpenSettings} />
     : registry ? !adds && (
       <EmptyState className="m-auto" icon={IconFolder} title={place.workspace ? `No projects in ${place.workspace} yet` : 'No projects yet'} testId="workspace-empty"
         action={can.addProject ? <CreateProjectButton busy={creating} onCreate={create} onAddFrom={setAdding} testId="workspace-empty-create" menuTestId="workspace-empty-add-more" /> : undefined} />

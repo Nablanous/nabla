@@ -300,9 +300,13 @@ class ExternalCLIAdapter(Adapter):
             # 격리 홈(D721)은 원래 환경 위에 얹는다 - 실제 프로필(`cli.env` 의 HERMES_HOME · argv 의 `--profile`)에서 자격 · 모델 키만 잇는다.
             # 과금 판정(`run_env`)은 격리 전 환경을 읽는다 - 격리 홈이 그 프로필의 자격을 그대로 쓰므로 판정이 같다
             from backend.executor.adapters.isolation import isolation_env
+            from backend.opencode_cli import BrokenSettings
 
-            env = await asyncio.to_thread(isolation_env, str(self.cli["family"]), env=env, argv=args[1:],
-                                          instance=node_spec.get("id"))
+            try:
+                env = await asyncio.to_thread(isolation_env, str(self.cli["family"]), env=env, argv=args[1:],
+                                              instance=node_spec.get("id"))
+            except BrokenSettings as e:
+                return AdapterResult(text="", duration=0.0, ok=False, error=str(e))
             env.update(own_definition(self.cli))
         from backend import default_model, model_catalog
 

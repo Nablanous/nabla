@@ -70,11 +70,12 @@ import SignInCard from './SignInCard.jsx'
 import InstallCard from './InstallCard.jsx'
 import { useCatalog } from './useCatalog.js'
 import LocalModelsConnect, { LocalModelsFirstRun } from './LocalModelsConnect.jsx'
+import { stepName } from './connectCard.js'
 import { canBeAgent, isModelOf, localAgents, serverNames } from './localModels.js'
 import { useLocalModels } from './useLocalModels.js'
 import EngineSetupDialog from '../EngineSetupDialog.jsx'
 import { AddItem, BoardRow, EquipmentGroup, EquipmentTile, TILE } from '../Equipment.jsx'
-import { chatEngineOf, chatSetupProblem, engineLogoRef, engineOnlyAgents, engineSettling, enginesOf, teamsOnlyLine, switchState } from '../chatEngines.js'
+import { chatEngineOf, chatSetupProblem, engineLogoRef, engineOnlyAgents, engineSettling, enginesOf, startProblem, teamsOnlyLine, switchState } from '../chatEngines.js'
 import { isConfigured } from '../../engine-chat/engineChat.js'
 import { refreshChatEngines, setChatEngines, useChatEngines, useEngineSettling, useEngineStatus } from '../../engine-chat/engineStatus.js'
 import { PersonalFace } from '../PersonalLogo.jsx'
@@ -248,24 +249,29 @@ const ALL_PARTS = ['subscriptions', 'local', 'others', 'keys', 'bots', 'remote']
  * `parts` - 그릴 묶음 · `onImportHermes()` - Hermes 가져오기(Agent Hub) ·
  * `onOpenAgent(id)` · `onOpenEngine(instanceId)` · `onOpenPersonal(key)` - 그 에이전트 · 엔진 전용 에이전트 · 이 PC 를 쓰는 원격 봇의 상세를 Agent Hub 캔버스에 연다
  * (없으면 그 동작이 서지 않는다) · `onMakeAgent(모델)` - 이 PC 의 그 모델을 고른 New agent 창을 연다 · `onOpenLabs(자리)` - Labs 화면(없는 판이면 null) · `initialPane` - 처음 고를 줄의 id(`local`) · `onSummary({settled, checking, found, ready})` - 첫 실행 창이 읽는 찾기의 결과 ·
- * `advanced` - 두 칸 화면의 Advanced 에 설 내용
+ * `advanced` - 두 칸 화면의 Advanced 에 설 내용 ·
+ * `only` - 공급자 하나를 잇는 창(ConnectProviderWindow.jsx, D880) `{id: 하네스, step, command}`: 그 줄 하나만 세우고, 사람이 Chat 의 카드에서 이미 누른 걸음(`step` - 설치는 카드가 보인 `command` 그대로일 때)을
+ * 곧바로 시작한다. `onReady(참 | 거짓)` - 이 창에서 할 일이 남지 않았는가(이어졌는지는 부르는 쪽이 서버에 묻는다) · `onInstalling(참 | 거짓)` - 지금 닫으면 도는 설치가 끊기는가
  */
 export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, providerKeysOnly = false, title = 'Connections', description = 'Sign in to your plans, add API keys and link your personal agents.',
   testId = 'settings-connect', onImportHermes = null, onCatalogChanged = null, onOpenAgent = null, onOpenEngine = null, onOpenPersonal = null, providerLogin = null,
-  onMakeAgent = null, onOpenLabs = null, initialPane = null, catalogRead = null, onStatusPresent = null, onAccountStatuses = null, detectedOnly = false, onSummary = null, advanced = null }) {
+  onMakeAgent = null, onOpenLabs = null, initialPane = null, catalogRead = null, onStatusPresent = null, onAccountStatuses = null, detectedOnly = false, onSummary = null, advanced = null, only = null, onReady = null, onInstalling = null }) {
   const has = (part) => parts.includes(part)
   const visible = useContext(PaneShown)
   // 두 칸 화면(D760) - 구독을 다 싣는 자리는 Providers 하나다. `pane.id` 가 null 이면 목록의 첫 줄이고, `view` 는 좁은 창에서 보일 칸이다
-  const panes = has('subscriptions') && !detectedOnly
+  const panes = has('subscriptions') && !detectedOnly && !only
   const [pane, setPane] = useState({ id: initialPane, view: initialPane && 'detail' })
   const show = (id) => setPane({ id, view: 'detail' })
   useEffect(() => { if (initialPane) show(initialPane) }, [initialPane])      // 이미 열린 화면에 다른 화면이 고를 줄을 보냈다
   const ownCatalog = useCatalog(!catalogRead && has('subscriptions'), visible)
-  const { catalog, kept: keptCatalog, phase: catalogPhase, error: catalogError, load: loadCatalog, beginWrite, lastRefresh, refreshStarted } = catalogRead || ownCatalog
+  const { catalog, kept, phase, error: catalogError, load: loadCatalog, beginWrite, lastRefresh, refreshStarted } = catalogRead || ownCatalog
+  // 카드가 방금 읽은 표로 열린 창(`only`)은 그 표를 믿는다 - 다시 훑는 동안 누른 걸음이 기다리지 않는다
+  const keptCatalog = kept && !only
+  const catalogPhase = kept && only ? 'ready' : phase
   const catalogErr = catalogError ? errorText(catalogError, { doing: 'check the installed tools' }) : null
   const local = useLocalModels(has('local'))
   const [depDialog, setDepDialog] = useState(null)
-  const orphans = useAccountOrphans(has('subscriptions') && !detectedOnly)
+  const orphans = useAccountOrphans(panes)
   // 다시 연 화면은 마지막 답으로 곧바로 서고 새 답이 오면 갈아 끼운다(useLastAnswer.js) - 열쇠 값은 어느 답에도 없다
   const { value: keys, show: showKeys, drop: dropKeys } = useLastAnswer('api-keys')              // {keys, secure_storage}
   const [keysErr, setKeysErr] = useState(null)
@@ -416,8 +422,9 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   useEffect(() => {
     if (roster && added.some((m) => roster.some((a) => a?.id === m.id))) setAdded((cur) => cur.filter((m) => !roster.some((a) => a?.id === m.id)))
   }, [roster])  // eslint-disable-line react-hooks/exhaustive-deps
-  const subs = useMemo(() => subscriptionRows(catalog, rosterShown).filter((r) => r.supported), [catalog, rosterShown])
-  const more = useMemo(() => (has('subscriptions') && catalog !== null ? moreAgentRows(catalog, rosterShown) : []), [catalog, rosterShown])  // eslint-disable-line react-hooks/exhaustive-deps
+  const inScope = useCallback((harness) => !only || harness === only.id, [only?.id])  // eslint-disable-line react-hooks/exhaustive-deps
+  const subs = useMemo(() => subscriptionRows(catalog, rosterShown).filter((r) => r.supported && inScope(r.harness)), [catalog, rosterShown, inScope])
+  const more = useMemo(() => (has('subscriptions') && catalog !== null ? moreAgentRows(catalog, rosterShown, { off: Boolean(only) }).filter((r) => inScope(r.harness)) : []), [catalog, rosterShown, inScope])  // eslint-disable-line react-hooks/exhaustive-deps
   // 구독 줄을 읽기 전에는 구독 줄이 데려갈 수 있는 등록(계정 포함)만 늦춘다 - 대표 에이전트가 두 묶음에 한 번씩 서지 않고, 선 줄이 Coding agents 로 옮겨 가며 쥔 초점을
   // 잃지 않게. 엔진 전용 줄과 다른 기반 등록은 설치 표를 기다리지 않는다. 설치 표를 못 읽어 구독 줄이 서지 않으면 로스터의 기반 에이전트를 모두 싣는다 - 기본 공급자는
   // Agents 묶음에 서지 않으므로 그 상세로 가는 줄이 이 묶음뿐이다(D705)
@@ -431,8 +438,8 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   [subs, catalog, catalogPhase, panes, hermesStatus])  // eslint-disable-line react-hooks/exhaustive-deps
   const othersWait = has('subscriptions') && catalog === null && catalogPhase === 'checking'
   const others = useMemo(() => (showOthers ? otherProviderRows(roster || [], othersWait ? null : subsHere, enginesData) : [])
-    .filter((row) => (row.kind === 'engine' ? row.id !== LOCAL_ENGINE : !madeLocally.some((agent) => agent.id === row.id))),
-    [showOthers, othersWait, roster, subsHere, enginesData, madeLocally])
+    .filter((row) => (row.kind === 'engine' ? row.id !== LOCAL_ENGINE && !only : inScope(row.agent.harness_id) && !madeLocally.some((agent) => agent.id === row.id))),
+    [showOthers, othersWait, roster, subsHere, enginesData, madeLocally, inScope])  // eslint-disable-line react-hooks/exhaustive-deps
   const agentIds = useMemo(() => [...new Set([...subs.flatMap((r) => [r.agentId, ...r.accounts.map((a) => a.id)]),
     ...others.filter((r) => r.kind === 'agent').map((r) => r.id)].filter(Boolean))], [subs, others])
   // 처음 화면을 읽을 때만 기존 로그인 상태 조회를 쓴다. 재검색에서 새로 찾은 등록은 여기에 추가하지 않는다. 마지막 설치 표로 다시 선 화면(`keptCatalog`)은 그 표의 등록을
@@ -746,7 +753,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   )
 
   const installCard = (row, name, next = null) => (
-    <InstallCard key={`install:${row.id}`} harnessId={row.harness} name={name} typed={panel.typed} website={panel.website} next={next}
+    <InstallCard key={`install:${row.id}`} harnessId={row.harness} name={name} typed={panel.typed} website={panel.website} next={next} begin={only?.command} onRunning={onInstalling}
       onStarted={() => noteRun(row, false)} onDone={() => { noteRun(row, true); return catalogChanged({ installation: true }) }} onClose={closePanel} />
   )
 
@@ -911,11 +918,19 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
 
   // 그 줄에 남은 일 하나. Hermes 는 두 칸 화면에서 한 항목이라, 이어진 뒤에도(또는 상태를 못 읽었을 때도) 같은 자리의 단추가 연결 카드를 연다
   const subscriptionStep = (row, view) => {
+    // 하나만 잇는 창에는 스위치가 없다 - 꺼 둔 등록과 Chat 에서 꺼 둔 공급자를 켜는 일이 단추로 선다
+    if (only && !view.action && (view.on === false || (view.state === 'connected' && chatOf(row.agentId)?.engine?.useInChat === false))) return { kind: 'turn-on', label: 'Turn on' }
     if (view.action || !panes || row.harness !== 'hermes') return view.action
     if (hermesStatus?.connected) return { kind: 'hermes-connect', label: 'Manage' }
     return view.state === 'unknown' && !keptCatalog && !hermesKept ? { kind: 'hermes-connect', label: 'Connect' } : null
   }
-  const subscriptionAction = (row, view) => {
+  const turnOn = async (row) => {
+    if (row.removed && !(await setProviderOn(row, true))) return
+    const engine = chatOf(row.agentId)?.engine
+    if (engine?.useInChat === false) await flip(row.id, row.id, `turn on ${row.name} in Chat`, async () => setChatEngines(await api.engine.setEngine(engine.instanceId, true)))
+  }
+  // 그 일을 하는 길까지 - Chat 이 제 로그인을 따로 받는 공급자는 그 로그인이 남은 일이다(`chat`)
+  const subscriptionNext = (row, view) => {
     const chatEngine = chatOf(row.agentId)?.engine
     const chatInst = chatEngine?.instance
     const chatConnectNeeded = Boolean(
@@ -923,20 +938,18 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
         && !(chatChecking && engineSettling(chatEngine))
     )
     if (chatConnectNeeded) {
-      return (
-        <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => setChatSettings({ agentId: row.agentId, title: row.name })}
-          data-testid={`connect-sub-${row.id}-chat-action`}>
-          {chatInst.installed ? 'Sign in to Chat' : 'Connect in Chat'}
-        </Button>
-      )
+      return { kind: 'signin', chat: true, label: chatInst.installed ? 'Sign in to Chat' : 'Connect in Chat', run: () => setChatSettings({ agentId: row.agentId, title: row.name }) }
     }
     const step = subscriptionStep(row, view)
     if (!step || (step.kind === 'import' && !onImportHermes)) return null
-    return stepButton(row, `connect-sub-${row.id}`, step, step.kind === 'install' ? () => openPanel({ kind: 'install', id: row.id })
+    return { ...step, run: step.kind === 'install' || step.kind === 'hermes-connect' ? () => openPanel({ kind: step.kind, id: row.id })
       : step.kind === 'key' ? () => openKeyPanel(row.key, 'edit')
-      : step.kind === 'hermes-connect' ? () => openPanel({ kind: 'hermes-connect', id: row.id })
-        : step.kind === 'import' ? () => onImportHermes?.() : () => signIn(row))
+        : step.kind === 'import' ? () => onImportHermes?.()
+          : step.kind === 'turn-on' && row.agentId ? () => turnOn(row) : () => signIn(row) }
   }
+  const subscriptionAction = (row, step) => step && (step.chat ? (
+    <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={step.run} data-testid={`connect-sub-${row.id}-chat-action`}>{step.label}</Button>
+  ) : stepButton(row, `connect-sub-${row.id}`, step, step.run))
   const stepButton = (row, testId, step, onClick) => {
     const busy = adding === row.id
     const openHere = panel?.id === row.id || Boolean(row.key && panel?.kind === 'key' && panel.id === row.key)
@@ -996,6 +1009,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   // 키를 저장한 뒤의 두 걸음(D880) - 공급자에게 그 키가 맞는지 묻고(`check` - 모델 목록만 읽어 값이 들지 않는다), 틀리지 않았으면(`saved`) 남은 일로 곧바로 잇는다: 안 깔렸으면 설치
   // 카드, 깔렸으면 켜기다. 그사이 사람이 다른 칸을 열거나 닫았으면 거기서 멈춘다. 설치 표를 아직 읽는 중이면 다 읽고 나서 잇는다
   const keyStep = panel?.kind === 'key' && ['check', 'saved'].includes(panel.mode) ? panel : null
+  const begun = useRef(new Set())            // 하나만 잇는 창(`only`)이 스스로 시작한 걸음 - 실패한 일을 되풀이하지 않게 저마다 한 번이다
   useEffect(() => {
     const key = keyStep?.mode === 'check' ? keyRows.find((row) => row.env === keyStep.id) : null
     if (!key) return undefined
@@ -1010,6 +1024,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     if (keyStep?.mode !== 'saved' || (catalog === null && catalogPhase === 'checking')) return
     const row = subs.find((entry) => entry.key === keyStep.id)
     if (row && !row.agentId) {
+      begun.current.add('turn-on')
       if (row.installed === true) signIn(row)
       else openPanel({ kind: 'install', id: row.id })
       return
@@ -1208,15 +1223,17 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const review = needsReview(row.agentId)
     const id = `sub-${row.id}`
     const testId = `connect-${id}`
-    // 키로 도는 줄 - 키의 자리와 메뉴, 그 키로 도는 에이전트가 이 상세에 든다. 깔렸고 키도 있는데 시작할 수 없으면(맞는 Node 가 없다 …) 그 까닭이 선다
+    // 키로 도는 줄 - 키의 자리와 메뉴, 그 키로 도는 에이전트가 이 상세에 든다. 깔렸고 키도 있는데 시작할 수 없으면(맞는 Node 가 없다, 엔진이 해 보니 시작하지 못했다 …) 그 까닭이 선다.
+    // 하나만 잇는 창에서는 창이 말한다
     const key = keyOfRow(row)
-    const stuck = row.key && row.agentId && view.on !== false ? chatOf(row.agentId)?.agent?.refusal : null
-    const problem = ['cannot_start', 'engine_outdated'].includes(stuck?.code) ? stuck.message : ''
+    const stuck = (row.key && row.agentId && view.on !== false && !only && chatOf(row.agentId)) || null
+    const problem = ['cannot_start', 'engine_outdated'].includes(stuck?.agent.refusal?.code) ? stuck.agent.refusal.message : startProblem(stuck || {})
     const keySource = key?.configured ? keySourceText(key, storage?.backend, { short: true }) : ''
     // 줄 꼴(첫 실행)에는 갈아타기의 상세가 없어 그 한 줄이 둘째 글이고, 단추는 다른 할 일이 없을 때 그 줄의 것이다
     const moved = !panes && row.successor ? switchLine(row) : null
     // 들인 등록의 로그인을 아직 읽는 동안에도 누른 단추는 도는 채로 서 있다 - 로그인 카드가 그 뒤를 잇는다
-    const step = subscriptionAction(row, view) || (moved?.step === 'switch' && stepButton(row, `${testId}-switch-to`, moved, () => takeSwitchStep(row, 'switch')))
+    const left = subscriptionNext(row, view)
+    const step = subscriptionAction(row, left) || (moved?.step === 'switch' && stepButton(row, `${testId}-switch-to`, moved, () => takeSwitchStep(row, 'switch')))
       || (!panes && adding === row.id && stepButton(row, testId, { kind: 'signin', label: 'Sign in' })) || null
     const next = inCard(row, view.state !== 'not-installed', step)
     return {
@@ -1233,11 +1250,13 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       ) : next ? null : step,
       menu: key && panes ? [...(subscriptionMenu(row, view) || []), ...(keyMenu(key) || [])] : subscriptionMenu(row, view),
       links: settingsLinks(row.agentId, row.name, testId),
+      left, reading: view.state === 'checking' || Boolean(row.key && keys === null),
       start: view.action?.kind === 'install' ? () => openPanel({ kind: 'install', id: row.id }) : null,
       body: (
         <>
           {errLine(row.id)}
-          {problem && <Notice tone="warn" surface="plain" title={problem} testId={`${testId}-problem`} />}
+          {problem && <Notice tone="warn" surface="plain" title={problem} testId={`${testId}-problem`}
+            action={{ label: 'Check again', testId: `${testId}-check`, onClick: () => api.agentStatus(row.agentId, true).catch(() => {}).then(refreshChatEngines) }} />}
           {panes && switchRow(row, view)}
           {keyPanel(key, row)}
           {panel?.kind !== 'account' && !(panes && panel?.kind === 'switch') && (!panel?.agentId || panel.agentId === row.agentId) && subscriptionPanel(row, next)}
@@ -1314,7 +1333,8 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const testId = `connect-${row.id}`
     const where = worksInText(row.worksIn)
     const install = () => openPanel({ kind: 'install', id: row.id })
-    const step = row.installed ? stepButton(row, testId, { kind: 'add', label: 'Add' }, () => addMore(row)) : stepButton(row, testId, { kind: 'install', label: 'Install' }, install)
+    const left = row.installed ? { kind: 'add', label: 'Add', run: () => addMore(row) } : { kind: 'install', label: 'Install', run: install }
+    const step = stepButton(row, testId, left, left.run)
     const next = inCard(row, row.installed, step)
     return {
       id: row.id, group: row.installed ? 'others' : 'more', testId, listed: row.installed, name: row.name, where, meta: where,
@@ -1323,6 +1343,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       state: { tone: null, lines: [row.installed ? 'Installed' : 'Not installed', where] },
       action: next ? null : step,
       menu: null,
+      left,
       start: row.installed ? null : install,
       body: <>{errLine(row.id)}{installing(row) && installCard(row, row.name, next)}</>,
     }
@@ -1445,6 +1466,20 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     }
   }
 
+  // 하나만 잇는 창(`only`)의 줄 - 구독 표에 없는 것은 들인 뒤 Other providers 의 줄이 잇는다. 카드에서 누른 걸음은 창이 곧바로 시작하고, 그 뒤로는 키 칸 · 켜기 · 들이기까지만 스스로 잇는다 -
+  // 설치와 로그인은 늘 사람이 누른 것만 한다(D699 1). 다 읽고도 세울 줄이 없으면 여기서 할 일도 없다 - 빈 창으로 두지 않고 서버에 묻게 한다
+  const solo = !only ? null : subViews.length ? subscriptionEntry(subViews[0]) : more.length ? moreEntry(more[0]) : others.length ? otherEntry(others[0]) : null
+  const soloWaits = (solo ? solo.reading : catalog === null) || roster === null || adding !== null || switching.size > 0 || (panel !== null && !(panel.kind === 'install' && panel.done))
+  const soloLeft = soloWaits ? null : solo?.left
+  const soloReady = !soloWaits && !soloLeft
+  useEffect(() => { onReady?.(soloReady) }, [soloReady])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const kind = soloLeft && stepName(soloLeft.kind)
+    if (!kind || !(kind === only.step || ['key', 'turn-on', 'add'].includes(kind)) || begun.current.has(kind)) return
+    begun.current.add(kind)
+    soloLeft.run()
+  }, [solo?.id, soloLeft?.kind])  // eslint-disable-line react-hooks/exhaustive-deps
+
   const keyEntries = has('keys') ? keyRows.filter((row) => !coveredBy(row.env)).map(keyEntry) : []
   // 왼쪽 목록의 묶음 - [읽었는가, 항목들]. 아직 읽지 못한 묶음의 앞까지만 세워, 읽는 동안 줄이 늘 아래로만 는다. 못 읽은 묶음은 위의 오류가 말하고 목록은 이어진다.
   // 이미 들인 구독은 설치 표를 기다리지 않는다(잠든 WSL 배포판까지 훑는 표는 몇 초가 걸린다) - 그 등록의 상태가 깔렸는지를 말한다. 표를 읽으면 깔려만 있는 것이 그 아래에 선다
@@ -1495,7 +1530,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     connsErr && { id: 'bots', line: connsErr, detail: '', retry: loadConns },
   ].filter(Boolean)
   return (
-    <section className={detectedOnly ? 'flex flex-col gap-2' : panes ? 'flex min-h-0 flex-1 flex-col' : 'flex flex-col gap-7'} data-testid={testId} aria-label={title || undefined}>
+    <section className={detectedOnly || only ? 'flex flex-col gap-2' : panes ? 'flex min-h-0 flex-1 flex-col' : 'flex flex-col gap-7'} data-testid={testId} aria-label={title || undefined}>
       {title && (
         <div className="space-y-0.5">
           <h2 className="section-title">{title}</h2>
@@ -1523,6 +1558,15 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
           <ProviderPanes entries={entries} advanced={advanced} ready={ready} current={current} keep={[ownerOf(panel)]} onPick={pick}
             view={pane.view || (entries.some((entry) => entry.listed) || !ready ? 'list' : 'detail')} onBack={() => setPane({ id: current, view: 'list' })} />
         </>
+      )}
+
+      {only && (
+        <Section testId="connect-only">
+          {catalogFailed}
+          {solo ? entryRows({ ...solo, menu: null, flip: null, after: null }) : catalogPhase === 'checking' && (
+            <div className="px-4 py-3"><ActivityIndicator label="Checking this computer" live className="text-sm text-dim" /></div>
+          )}
+        </Section>
       )}
 
       {detectedOnly && (

@@ -2549,6 +2549,7 @@ export const CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = 
   "mcp__nabla-engine__nabla_build_summary",
   "mcp__nabla-engine__nabla_build_swarm",
   "mcp__nabla-engine__nabla_build_test",
+  "mcp__nabla-engine__nabla_build_provider",
   "mcp__nabla-engine__nabla_org_sessions",
   "mcp__nabla-engine__nabla_org_claims",
   "mcp__nabla-engine__nabla_network_team",

@@ -1874,6 +1874,69 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("keeps what starts a harness on this computer and out of what clients see (D880)", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const deepseek = ProviderInstanceId.make("hub-deepseek");
+      const kimi = ProviderInstanceId.make("kimi_acp");
+      const command = {
+        commandPath: "C:\\Users\\ada\\nabla\\python.exe",
+        commandArgs: ["C:\\Users\\ada\\nabla\\harness_launch.py", "dsh"],
+      };
+      const shown = { source: "local", harness: "dsh" };
+      const driver = ProviderDriverKind.make("acpRegistry");
+      const own = { source: "local", commandPath: "/home/ada/bin/kimi", commandArgs: ["acp"] };
+      const saved = yield* service.updateSettings({
+        providerInstances: {
+          [deepseek]: { driver, enabled: true, config: { ...shown, ...command } },
+          [kimi]: { driver, enabled: true, config: own },
+        },
+      });
+      assert.deepEqual(saved.providerInstances[deepseek]?.config, { ...shown, ...command });
+      const client = ServerSettingsModule.redactServerSettingsForClient(saved, {
+        secretReferences: true,
+      });
+      assert.deepEqual(client.providerInstances[deepseek], {
+        driver,
+        enabled: true,
+        config: shown,
+      });
+      // An agent the person added in the engine shows the command they typed.
+      assert.deepEqual(client.providerInstances[kimi]?.config, own);
+
+      // A client writes back what it was shown: the command stays, whichever way it writes.
+      const whole = yield* service.updateSettings({ providerInstances: client.providerInstances });
+      assert.deepEqual(whole.providerInstances[deepseek]?.config, { ...shown, ...command });
+      const one = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: deepseek,
+        instance: { ...client.providerInstances[deepseek]!, enabled: false },
+      });
+      assert.deepEqual(one.providerInstances[deepseek], {
+        driver,
+        enabled: false,
+        config: { ...shown, ...command },
+      });
+      // Another harness under the same id does not inherit it, and a new command replaces it.
+      const other = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: deepseek,
+        instance: { driver, enabled: true, config: { source: "local", harness: "another" } },
+      });
+      assert.deepEqual(other.providerInstances[deepseek]?.config, {
+        source: "local",
+        harness: "another",
+      });
+      const moved = { ...shown, commandPath: "D:\\nabla\\python.exe", commandArgs: [] };
+      const next = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: deepseek,
+        instance: { driver, enabled: true, config: moved },
+      });
+      assert.deepEqual(next.providerInstances[deepseek]?.config, moved);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect(
     "keeps source control host secrets in the secret store and tells clients only that one is set",
     () =>

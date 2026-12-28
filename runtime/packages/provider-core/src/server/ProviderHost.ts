@@ -11,6 +11,7 @@ import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
 import type { ProviderCredentialError } from "./errors.ts";
+import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 
 export interface ProviderHostPaths {
   readonly cwd: string;
@@ -28,6 +29,30 @@ export interface ProviderCredentials {
   readonly set: (credentials: Uint8Array) => Effect.Effect<void, ProviderCredentialError>;
   readonly remove: Effect.Effect<void, ProviderCredentialError>;
 }
+
+/** Nabla: the tools of connected servers, for an agent that asks Chat before every one of them. */
+export interface ProviderHostConnectedTools {
+  /** Whether Nabla's own tool of this full name (`mcp__<server>__<tool>`) runs without a question. */
+  readonly runsUnasked: (tool: string, runtimePolicy: ProviderAdapterV2RuntimePolicy) => boolean;
+  /** Nabla's own tools, by name alone, that act for the person on GitHub or change the chat's servers. */
+  readonly actions: ReadonlyArray<string>;
+  /** What a call asks a person: the app and what it does there. */
+  readonly describe: (
+    server: string,
+    tool: string,
+    input: unknown,
+  ) => { readonly appName: string; readonly prompt: string };
+}
+
+/** For a host that knows none of the connected tools. */
+export const UNKNOWN_CONNECTED_TOOLS: ProviderHostConnectedTools = {
+  runsUnasked: () => false,
+  actions: [],
+  describe: (server, tool, input) => ({
+    appName: server,
+    prompt: input === undefined ? tool : `${tool} ${JSON.stringify(input)}`,
+  }),
+};
 
 export class ProviderHost extends Context.Service<
   ProviderHost,
@@ -49,6 +74,8 @@ export class ProviderHost extends Context.Service<
     /** Absolute attachment path, or null if the ID does not resolve inside attachmentsDir. */
     readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
+    /** Nabla: without it every tool of a connected server asks. */
+    readonly connectedTools?: ProviderHostConnectedTools;
     readonly credentials: (
       namespace: string,
       bindingId: string,

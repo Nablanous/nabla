@@ -50,6 +50,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
@@ -6913,7 +6914,7 @@ describe("AcpAdapterV2", () => {
           ? [event.turnItem.prompt]
           : [],
       );
-      assert.deepEqual(asked, ["Ran command"]);
+      assert.deepEqual(asked, ["Run tests"]);
       const responseFiber = yield* runtime
         .respondToRuntimeRequest({
           requestId: pending.runtimeRequest.id,
@@ -7071,7 +7072,7 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("asks about an edit whose announced call names a file that starts programs", () =>
+  it.effect("asks about an announced edit that starts programs and an outside read", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
@@ -7141,7 +7142,10 @@ describe("AcpAdapterV2", () => {
       );
       const sessionId = "mock-session-1";
       const ask = requestPermission;
-      const askTo = (name: string, toolCall: { readonly toolCallId: string }) =>
+      const askTo = (
+        name: string,
+        toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"],
+      ) =>
         ask(
           {
             sessionId,
@@ -7185,6 +7189,48 @@ describe("AcpAdapterV2", () => {
       const { status, providerTurnId } = first.runtimeRequest;
       assert.equal(status, "pending");
       assert.isNotNull(providerTurnId);
+
+      // Kimi names the file in the text of the call it announces, and asks with the tool's name.
+      const outside = NodePath.resolve(process.cwd(), "..", "outside", "token.txt");
+      const announced = (name: string, path: string) => ({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call" as const,
+          toolCallId: name,
+          title: "Read",
+          kind: "read" as const,
+          status: "pending" as const,
+          content: [
+            {
+              type: "content" as const,
+              content: { type: "text" as const, text: JSON.stringify({ path }) },
+            },
+          ],
+        },
+      });
+      yield* sessionUpdate(announced("inside-read", "src/index.ts"));
+      yield* sessionUpdate(announced("outside-read", outside));
+      const inside = yield* askTo("inside-read", { toolCallId: "inside-read", title: "Read" });
+      assert.deepEqual(inside.outcome, { outcome: "selected", optionId: "allow-once" });
+      const card = yield* Effect.raceFirst(
+        runtime.events.pipe(
+          Stream.filterMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "approval_request" &&
+            event.turnItem.nativeItemRef?.nativeId === "outside-read"
+              ? Result.succeed(event.turnItem)
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        ),
+        askTo("outside-read", { toolCallId: "outside-read", title: "Read" }),
+      );
+      if (!("requestKind" in card)) {
+        return yield* Effect.die("The read was answered without asking the person");
+      }
+      assert.equal(card.requestKind, "file-read");
+      assert.equal(card.prompt, `Read\n${outside}`);
       yield* runtime.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
       yield* Fiber.join(turnFiber);
     }).pipe(Effect.provide(layerTest)),

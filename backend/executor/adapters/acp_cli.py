@@ -71,7 +71,7 @@ import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from backend import harness_acp, safepath
+from backend import harness_acp, opencode_cli, safepath
 from backend.adapter_trace import InvocationTrace, error_kind
 from backend.executor import acp, step_clock
 from backend.executor.adapters import acp_wire, grok_settings, progress
@@ -843,7 +843,7 @@ class AcpCLIAdapter(Adapter):
             grok = self.spec.get("family") == "grok"
             try:
                 env = await asyncio.to_thread(self._env, node_spec)
-            except grok_settings.Unreadable as exc:                           # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 돌지 않는다(D862)
+            except (grok_settings.Unreadable, opencode_cli.BrokenSettings) as exc:      # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 돌지 않는다(D862 · D721)
                 return fail(str(exc))
             if grok:
                 from backend.executor.adapters import grok_cli

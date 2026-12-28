@@ -640,6 +640,10 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
   nabla_build_summary: tool(["Show", "Showing", "Showed", "a Nabla team"], "nabla-build"),
   nabla_build_swarm: tool(["Plan", "Planning", "Planned", "a Nabla swarm"], "nabla-build"),
   nabla_build_test: tool(["Plan", "Planning", "Planned", "a Nabla test"], "nabla-build"),
+  nabla_build_provider: tool(
+    ["Offer", "Offering", "Offered", "to connect a provider"],
+    "nabla-build",
+  ),
   nabla_org_sessions: tool(
     ["List", "Listing", "Listed", "organization sessions"],
     "nabla-org-sessions",

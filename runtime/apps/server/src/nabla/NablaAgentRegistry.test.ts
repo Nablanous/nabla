@@ -262,7 +262,8 @@ describe("NablaAgentRegistry", () => {
             },
           ],
         };
-        state.answer = listed;
+        // What can be connected goes to no client: it would send every one a list at each change.
+        state.answer = { ...listed, connectable: [] };
         yield* (yield* NablaAgentRegistry.make).sync;
 
         expect(yield* (yield* NablaAgentDirectory.NablaAgentDirectory).snapshot).toEqual(listed);

@@ -28,8 +28,9 @@ def _write_through_ws(session, messages, monkeypatch):
 
     def write(text):
         writes.append((text, session.held))
-        real_write(text)
-        session._emit("ack")
+        written = real_write(text)
+        written.add_done_callback(lambda _done: session._emit("ack"))   # 답은 프로그램이 입력을 받은 뒤에 온다
+        return written
 
     monkeypatch.setattr(session, "write", write)
 
@@ -80,7 +81,7 @@ def test_http_human_input_holds_a_run_terminal_before_writing(tmp_path, terminal
 
     def write(text):
         writes.append((text, session.held))
-        real_write(text)
+        return real_write(text)
 
     monkeypatch.setattr(session, "write", write)
     with TestClient(create_app()) as client:

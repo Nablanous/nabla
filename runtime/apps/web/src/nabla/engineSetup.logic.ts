@@ -25,6 +25,12 @@ export type EngineSetupView =
 
 const CURSOR_NOT_IN_BUILD = "Cursor is not available in this build.";
 
+/** Whether a person added this agent themselves. It keeps its own rules about when it asks. */
+export const isPersonAddedAgent = (
+  provider: Pick<ServerProvider, "driver" | "instanceId"> | undefined,
+): boolean =>
+  provider?.driver === NABLA_HARNESS_DRIVER && !isNablaHubInstanceId(provider.instanceId);
+
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -53,9 +59,7 @@ export function engineSetupView(input: {
   if (
     provider !== undefined &&
     (provider.setup?.canAuthenticate === true ||
-      (provider.driver === "acpRegistry" &&
-        provider.installed &&
-        !isNablaHubInstanceId(provider.instanceId)))
+      (provider.installed && isPersonAddedAgent(provider)))
   ) {
     return { kind: "sign-in" };
   }

@@ -1,10 +1,12 @@
 import type {
+  OrchestrationV2ProviderFailure,
   ProviderApprovalOption,
   ProviderOptionDescriptor,
   ProviderRequestKind,
   RuntimeMode,
 } from "@nabla-engine/contracts";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
+import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type {
   AcpAdapterV2Flavor,
   AcpApprovalDescription,
@@ -12,7 +14,13 @@ import type {
 import type * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 import { findModelConfigOption } from "@nabla-engine/provider-acp/server/runtimeModel";
 import { flattenSelectChoices } from "@nabla-engine/provider-acp/server/sessionConfig";
+import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure";
 import type { ProviderAdapterV2RuntimePolicy } from "@nabla-engine/provider-core/server/ProviderAdapter";
+import {
+  type ProviderHostConnectedTools,
+  UNKNOWN_CONNECTED_TOOLS,
+} from "@nabla-engine/provider-core/server/ProviderHost";
+import { workspaceRelativeFilePath } from "@nabla-engine/shared/path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -33,16 +41,6 @@ export const isDeepSeekHarness = (
 /** What dsh 0.3's own sandbox lets a session do, from the narrowest. `DSH_PERMISSION_MODE` sets it. */
 const SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"] as const;
 export type DeepSeekSandboxMode = (typeof SANDBOX_MODES)[number];
-
-/**
- * The access levels a chat offers for it. `auto` is left out: dsh has nothing between editing the
- * project and full access.
- */
-export const DEEPSEEK_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
-  "approval-required",
-  "auto-accept-edits",
-  "full-access",
-];
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -220,29 +218,149 @@ export function normalizeDeepSeekSessionUpdate(
   };
 }
 
-const WIDER_ACCESS: Readonly<Record<string, string>> = {
-  "workspace-write": "change files in this project",
-  "danger-full-access": "use this computer without limits",
+type ToolInput = Readonly<Record<string, unknown>>;
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/** The files a patch names, by the lines dsh reads them from. */
+const PATCHED_FILE = /^[\s\u0085]*\*\*\* (?:Add File|Update File|Delete File|Move to): ([\s\S]+)$/u;
+const patchedFiles = (patch: unknown): ReadonlyArray<string> =>
+  text(patch)
+    .split(/\r?\n/u)
+    .flatMap((line) => PATCHED_FILE.exec(line)?.[1]?.trim() ?? []);
+
+/** How a card asks about one of dsh's own tools. */
+interface ToolQuestion {
+  readonly requestKind: ProviderRequestKind;
+  readonly appName?: string;
+  /** What the call acts on. */
+  readonly target: (input: ToolInput) => ReadonlyArray<string>;
+  /** Its arguments that are in `target`, or that a person need not judge. The rest is shown as it is. */
+  readonly known: ReadonlyArray<string>;
+}
+/** More than its sandbox gives, which dsh asks with a reason. A card says both in words. */
+const ESCALATION = ["sandbox_permissions", "justification"];
+
+const SHELL: ToolQuestion = {
+  requestKind: "command",
+  target: ({ command }) => [text(command)],
+  known: ["command", "description", "timeoutMs", "workdir", "run_in_background", ...ESCALATION],
+};
+const READER: ToolQuestion = {
+  requestKind: "file-read",
+  target: ({ file_path, path, pattern }) => [
+    text(file_path) || text(path),
+    text(pattern) && `Search for: ${text(pattern)}`,
+  ],
+  known: ["file_path", "path", "pattern", "offset", "limit"],
+};
+const EDITOR: ToolQuestion = {
+  requestKind: "file-change",
+  target: ({ file_path, input }) => [...new Set([text(file_path), ...patchedFiles(input)])],
+  known: [
+    "file_path",
+    "input",
+    "content",
+    "old_string",
+    "new_string",
+    "replace_all",
+    ...ESCALATION,
+  ],
+};
+const TOOL_QUESTIONS: Readonly<Record<string, ToolQuestion>> = {
+  bash: SHELL,
+  pwsh: SHELL,
+  // The card asks "Open this page?" about a command that is one web address.
+  web_fetch: { requestKind: "command", target: ({ url }) => [text(url)], known: ["url"] },
+  web_search: {
+    requestKind: "command",
+    appName: "web search",
+    target: ({ queries }) => (Array.isArray(queries) ? queries.map(text) : []),
+    known: ["queries"],
+  },
+  workflow: {
+    requestKind: "command",
+    target: ({ script }) => [text(script)],
+    known: ["script", "meta"],
+  },
+  read: READER,
+  read_image: READER,
+  glob: READER,
+  grep: READER,
+  write: EDITOR,
+  edit: EDITOR,
+  apply_patch: EDITOR,
 };
 
-/** What a request asks for. dsh asks only to leave its sandbox, and says how far and why. */
+/** Why a call needs the person, where the call alone does not show it. */
+function askedBecause(kind: ProviderRequestKind, input: ToolInput): string {
+  if (kind === "file-read") return "DeepSeek wants to read files outside this project.";
+  const wider = text(input.sandbox_permissions);
+  switch (wider) {
+    case "":
+      // Nabla's plugin asks about an edit inside the project only for these files.
+      return kind === "file-change" ? "This change can start programs." : "";
+    case "workspace-write":
+      return "DeepSeek wants to change files in this project.";
+    case "danger-full-access":
+      return kind === "file-change"
+        ? "DeepSeek wants to change files outside this project."
+        : "DeepSeek wants to use this computer without limits.";
+    default:
+      return `DeepSeek wants more access: ${wider}.`;
+  }
+}
+
+/** How dsh names a tool of a connected server. */
+const CONNECTED_TOOL = /^mcp__(.+?)__(.+)$/u;
+/** dsh's own tools for what such a server keeps, which name the server in their arguments. */
+const RESOURCE_TOOLS: ReadonlySet<string> = new Set([
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
+
+/**
+ * What a request asks for: a call that Nabla's plugin makes dsh ask about, or a way out of dsh's
+ * sandbox. dsh sends no words of its own with either, so they come from the call itself.
+ */
 export function describeDeepSeekApproval(
   request: EffectAcpSchema.RequestPermissionRequest,
-): AcpApprovalDescription | undefined {
-  const input = record(request.toolCall.rawInput);
-  const wider = input?.sandbox_permissions;
-  if (input === undefined || typeof wider !== "string") return undefined;
-  const target = [input.command, input.file_path].find(
-    (value): value is string => typeof value === "string" && value.trim() !== "",
-  );
-  const access = Object.hasOwn(WIDER_ACCESS, wider) ? WIDER_ACCESS[wider] : wider;
-  const why = typeof input.justification === "string" ? input.justification.trim() : "";
-  const requestKind: ProviderRequestKind =
-    typeof input.command === "string" ? "command" : "file-change";
+  workspace: string | null,
+  describeTool: ProviderHostConnectedTools["describe"],
+): AcpApprovalDescription {
+  const { rawInput } = request.toolCall;
+  const name = text(request.toolCall.title);
+  const input: ToolInput = record(rawInput) ?? {};
+  const [, server, tool] = CONNECTED_TOOL.exec(name) ?? [];
+  if (server !== undefined && tool !== undefined) {
+    return { requestKind: "permission", ...describeTool(server, tool, rawInput) };
+  }
+  if (RESOURCE_TOOLS.has(name) && text(input.server) !== "") {
+    const { server: keeper, ...rest } = input;
+    return { requestKind: "permission", ...describeTool(text(keeper), name, rest) };
+  }
+  const question = Object.hasOwn(TOOL_QUESTIONS, name) ? TOOL_QUESTIONS[name] : undefined;
+  const target = question?.target(input).filter((line) => line !== "") ?? [];
+  if (question === undefined || target.length === 0) {
+    const call = rawInput === undefined ? name : `${name} ${JSON.stringify(rawInput)}`;
+    return { requestKind: "command", prompt: call || "DeepSeek did not say what it would do." };
+  }
+  const { requestKind, appName, known } = question;
+  const others = Object.entries(input).filter(([key]) => !known.includes(key));
+  const folder = text(input.workdir);
   return {
     requestKind,
-    prompt: [target?.trim(), `DeepSeek wants to ${access}.`, why]
-      .filter((line): line is string => line !== undefined && line !== "")
+    ...(appName === undefined ? {} : { appName }),
+    ...(folder === "" ? {} : { cwd: folder }),
+    prompt: [
+      ...(requestKind === "file-change"
+        ? target.map((file) => workspaceRelativeFilePath(file, workspace) ?? file)
+        : target),
+      others.length === 0 ? "" : JSON.stringify(Object.fromEntries(others)),
+      askedBecause(requestKind, input),
+      text(input.justification),
+    ]
+      .filter((line) => line !== "")
       .join("\n"),
   };
 }
@@ -253,17 +371,85 @@ const APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "decline", label: "Decline" },
 ];
 
+const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+/** How dsh 0.3.0-rc.5 passes on what ended a turn, DeepSeek's own answer included. */
+const TURN_FAILED = /^Internal error: turn failed: ([\s\S]+)$/u;
+
+/** What ends a turn on DeepSeek's side, and what the person can do about it. */
+const TURN_REASONS: ReadonlyArray<{
+  readonly said: RegExp;
+  readonly reason: string;
+  /** Whether it is about the key, which dsh reads only when it starts. */
+  readonly key?: true;
+}> = [
+  {
+    said: /^llm-deepseek: no API key\b/iu,
+    reason: "Add your DeepSeek API key in Agent Hub › Providers.",
+    key: true,
+  },
+  {
+    said: /^Authentication Fails\b/iu,
+    reason: "DeepSeek did not accept your API key. Save a new one in Agent Hub › Providers.",
+    key: true,
+  },
+  {
+    said: /^Insufficient Balance\b/iu,
+    reason: "Your DeepSeek balance is used up. Top up at platform.deepseek.com, then try again.",
+  },
+  {
+    said: /^Rate limit reached\b/iu,
+    reason: "DeepSeek is getting too many requests from your account. Try again in a minute.",
+  },
+  { said: /\boverloaded\b|\bis too busy\b/iu, reason: "DeepSeek is busy. Try again in a minute." },
+  {
+    said: /^DeepSeek Messages (?:transport failed|stream (?:idle timeout|ended before))\b/iu,
+    reason: "Nabla could not reach DeepSeek. Check your internet connection and try again.",
+  },
+];
+
+const turnReason = (failure: unknown) => {
+  const said = isAcpRequestError(failure)
+    ? TURN_FAILED.exec(failure.errorMessage)?.[1]?.trim()
+    : undefined;
+  return said === undefined ? undefined : TURN_REASONS.find((row) => row.said.test(said));
+};
+
+/** Why a turn ended without an answer. What is not in the list keeps the general sentence. */
+export function deepSeekPromptFailure(failure: unknown): OrchestrationV2ProviderFailure {
+  const known = turnReason(failure);
+  return makeProviderFailure({
+    cause: failure,
+    class: "provider_error",
+    ...(known !== undefined
+      ? { message: known.reason, fromNabla: true }
+      : isAcpRequestError(failure)
+        ? { message: failure.errorMessage, code: String(failure.code) }
+        : {}),
+  });
+}
+
 /** The parts of a dsh session that differ from any other ACP agent's. */
-export const deepSeekFlavor = {
-  // The sandbox belongs to the process, so another access level starts a new one.
-  runtimeKeyForPolicy: deepSeekSandboxMode,
-  // dsh asks only to leave its sandbox: a person answers, whatever the tool, or nobody does.
-  permissionDisposition: (policy) => (policy.approvalPolicy === "never" ? "deny" : "ask"),
-  describeApproval: describeDeepSeekApproval,
-  approvalOptions: () => APPROVAL_OPTIONS,
-  normalizeSessionUpdate: normalizeDeepSeekSessionUpdate,
-  resolveModelId: ({ model }) => deepSeekModelValue(model),
-} satisfies Partial<AcpAdapterV2Flavor>;
+export const makeDeepSeekFlavor = ({
+  runsUnasked,
+  describe,
+}: ProviderHostConnectedTools = UNKNOWN_CONNECTED_TOOLS) =>
+  ({
+    promptFailure: deepSeekPromptFailure,
+    // The key belongs to the process: the next message starts one with the key that is saved then.
+    restartRuntimeAfterPromptError: (error) => turnReason(error)?.key === true,
+    // The sandbox belongs to the process, so another access level starts a new one.
+    runtimeKeyForPolicy: deepSeekSandboxMode,
+    // Nabla's own tools run as they do for Claude. About all else a person answers, or nobody does.
+    permissionDisposition: (policy, request) => {
+      if (runsUnasked(request.toolCall.title ?? "", policy)) return "allow";
+      return policy.approvalPolicy === "never" ? "deny" : "ask";
+    },
+    describeApproval: (request, workspace) =>
+      describeDeepSeekApproval(request, workspace, describe),
+    approvalOptions: () => APPROVAL_OPTIONS,
+    normalizeSessionUpdate: normalizeDeepSeekSessionUpdate,
+    resolveModelId: ({ model }) => deepSeekModelValue(model),
+  }) satisfies Partial<AcpAdapterV2Flavor>;
 
 const encodePatch = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 

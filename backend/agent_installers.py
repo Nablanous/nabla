@@ -10,8 +10,9 @@ autohand)과 oh-my-hermes, 빈 운영체제 쪽(devin · hermes · prime-agent �
 
 # npm 12 는 전역 설치에서 패키지의 설치 스크립트를 돌리지 않는다. 아래의 npm 행 가운데 그 스크립트가 있는 것은 다섯(opencode · amp · cline · crush · kilo)이고, OpenCode 는 공식 문장
 # 그대로 치면 깔린 듯 끝나고 켜지지 않는다. 그래서 그 패키지 하나만 허락하는 `--allow-scripts=<패키지>` 를 붙인다(2026-12-27, npm 10.9.11 · 11.0.0 · 11.20.0 · 12.2.3 에서 확인).
-def _row(id, name, bins, source, windows=None, unix=None, note=None):
-    return {"id": id, "name": name, "bins": bins, "source": source,
+# `also` 는 사람이 그 CLI 를 부르는 다른 이름이다(D880) - "ChatGPT 연결해줘" 를 Codex 로 읽는다. 여러 제품이 나눠 쓰는 회사 이름(OpenAI, Google)은 적지 않는다.
+def _row(id, name, bins, source, windows=None, unix=None, note=None, also=()):
+    return {"id": id, "name": name, "also": list(also), "bins": bins, "source": source,
             "website": source, "windows": windows, "unix": unix, "note": note}
 
 
@@ -22,12 +23,12 @@ CATALOG = (
     # 끝에 묻는 "Start Codex now?" 를 건너뛴다 - 답하지 않으면 설치 카드가 끝나지 않는다
     _row("codex", "Codex", ["codex"], "https://github.com/openai/codex",
          "$env:CODEX_NON_INTERACTIVE='1'; powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
-         "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"),
+         "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh", also=["ChatGPT"]),
     # Cursor 는 Grok Build 가 됐다(D862) - 이미 깔린 것은 계속 돌리고 갱신 · 갈아타기를 주지만, 새로 까는 문장은 싣지 않는다
     _row("cursor", "Cursor", ["cursor-agent"], "https://docs.grok.com/build/whats-new", note="Cursor is now Grok Build."),
     _row("kimi", "Kimi", ["kimi"], "https://github.com/MoonshotAI/kimi-code",
          "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
-         "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"),
+         "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", also=["Kimi Code"]),
     _row("antigravity", "Antigravity", ["agy"], "https://www.antigravity.google/docs/cli/install/",
          "irm https://antigravity.google/cli/install.ps1 | iex",
          "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -37,14 +38,14 @@ CATALOG = (
     # DeepSeek 의 공식 하네스(MIT, D880). README 의 길은 `npx @deepseek-ai/dsh web` 이다 - Nabla 는 웹 서버가 아니라 같은 npm 패키지의 ACP 프로필을 띄우므로
     # 그 패키지를 깔아 둔다. 2026-12-27 확인: npm 의 `latest` 는 0.3.0-rc.5, 게시자는 deepseek-ai 다. npm 12 가 막는 스크립트는 딸린 꾸러미 넷의 것이고, 없이도 돈다(Windows, 12.2.3)
     _row("dsh", "DeepSeek", ["dsh"], "https://github.com/deepseek-ai/deepseek-harness",
-         "npm install -g @deepseek-ai/dsh", "npm install -g @deepseek-ai/dsh"),
+         "npm install -g @deepseek-ai/dsh", "npm install -g @deepseek-ai/dsh", also=["DeepSeek Harness"]),
     _row("claude-agent-teams", "Claude Agent Teams", [], "https://code.claude.com/docs/en/agent-teams",
          note="A Claude Code feature; follow the official setup guide."),
     _row("openclaude", "OpenClaude", ["openclaude"], "https://github.com/Twigpine/openclaude",
          "npm install -g @twigpine/openclaude@latest", "npm install -g @twigpine/openclaude@latest"),
     _row("copilot", "GitHub Copilot CLI", ["copilot"],
          "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
-         "npm install -g @github/copilot", "npm install -g @github/copilot"),
+         "npm install -g @github/copilot", "npm install -g @github/copilot", also=["GitHub Copilot"]),
     _row("opencode", "OpenCode", ["opencode"], "https://opencode.ai/docs/",
          "npm install -g --allow-scripts=@opencode/cli @opencode/cli", "npm install -g --allow-scripts=@opencode/cli @opencode/cli"),
     _row("aider", "Aider", ["aider"], "https://aider.chat/docs/install.html",
@@ -61,7 +62,7 @@ CATALOG = (
     _row("continue", "Continue", ["cn"], "https://github.com/continuedev/continue/blob/main/extensions/cli/README.md",
          "npm i -g @continuedev/cli", "npm i -g @continuedev/cli"),
     _row("qwen-code", "Qwen Code", ["qwen"], "https://qwenlm.github.io/qwen-code-docs/en/developers/development/deployment/",
-         "npm install -g @qwen-code/qwen-code", "npm install -g @qwen-code/qwen-code"),
+         "npm install -g @qwen-code/qwen-code", "npm install -g @qwen-code/qwen-code", also=["Qwen"]),
     _row("rovo", "Rovo Dev", ["acli"], "https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/",
          note="Install ACLI, then configure Rovo Dev from the official guide."),
     _row("devin", "Devin", ["devin"], "https://docs.devin.ai/cli", "irm https://static.devin.ai/cli/setup.ps1 | iex",
@@ -69,9 +70,9 @@ CATALOG = (
     _row("gemini", "Gemini CLI", ["gemini"], "https://github.com/google-gemini/gemini-cli",
          "npm install -g @google/gemini-cli", "npm install -g @google/gemini-cli"),
     _row("mistral-vibe", "Mistral Vibe", ["vibe"], "https://docs.mistral.ai/vibe/code/cli/install-setup",
-         unix="curl -LsSf https://mistral.ai/vibe/install.sh | bash"),
+         unix="curl -LsSf https://mistral.ai/vibe/install.sh | bash", also=["Mistral", "Vibe"]),
     _row("droid", "Droid (Factory)", ["droid"], "https://docs.factory.com/cli/getting-started/quickstart",
-         "irm https://app.factory.ai/cli/windows | iex", "curl -fsSL https://app.factory.ai/cli | sh"),
+         "irm https://app.factory.ai/cli/windows | iex", "curl -fsSL https://app.factory.ai/cli | sh", also=["Factory", "Factory Droid"]),
     _row("codebuff", "Codebuff", ["codebuff"], "https://www.codebuff.com/docs/help/quick-start",
          "npm install -g codebuff", "npm install -g codebuff"),
     _row("hermes", "Hermes", ["hermes"], "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
@@ -97,7 +98,8 @@ CATALOG = (
          note="Runs on macOS and Linux; on Windows its guide suggests WSL."),
     # README 의 안정판 길(@latest). 문서 사이트의 개요는 `@prerelease`(1.x)를 적는다 — 프리릴리스를 기본으로 깔지 않는다
     _row("aug", "Auggie", ["auggie"], "https://github.com/augmentcode/auggie",
-         "npm install -g @augmentcode/auggie@latest", "npm install -g @augmentcode/auggie@latest", note="Needs Node.js 22 or later."),
+         "npm install -g @augmentcode/auggie@latest", "npm install -g @augmentcode/auggie@latest", note="Needs Node.js 22 or later.",
+         also=["Augment", "Augment Code"]),
     _row("command-code", "Command Code", ["command-code"], "https://commandcode.ai/docs/quickstart",
          "npm i -g command-code@latest", "npm i -g command-code@latest", note="Needs Node.js 22 or later."),
     # 설치 스크립트가 없다 — README 의 패키지 관리자 길 가운데 두 운영체제에 같은 npm
@@ -107,7 +109,7 @@ CATALOG = (
          "npm install -g --allow-scripts=@kilocode/cli @kilocode/cli", "npm install -g --allow-scripts=@kilocode/cli @kilocode/cli"),
     # Windows 문장의 `-ep Bypass` 는 공식 문장 그대로다(aider 행과 같다) — Nabla 가 붙인 플래그가 아니다
     _row("mimo-code", "MiMo Code", ["mimo"], "https://mimo.xiaomi.com/mimocode/install",
-         'powershell -ep Bypass -c "irm https://mimo.xiaomi.com/install.ps1 | iex"', "curl -fsSL https://mimo.xiaomi.com/install | bash"),
+         'powershell -ep Bypass -c "irm https://mimo.xiaomi.com/install.ps1 | iex"', "curl -fsSL https://mimo.xiaomi.com/install | bash", also=["MiMo"]),
     _row("openclaw", "OpenClaw", ["openclaw"], "https://docs.openclaw.ai/install",
          "iwr -useb https://openclaw.ai/install.ps1 | iex", "curl -fsSL https://openclaw.ai/install.sh | bash",
          note="A personal assistant for chat apps rather than a coding CLI; its setup can install a background service."),

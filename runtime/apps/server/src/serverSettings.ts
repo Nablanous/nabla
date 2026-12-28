@@ -58,7 +58,12 @@ import {
 } from "@nabla-engine/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
-import { keepStoredPinnedSettings, pinServerSettings } from "./nabla/pinnedServerSettings.ts";
+import {
+  keepStoredHarnessCommands,
+  keepStoredPinnedSettings,
+  pinServerSettings,
+  withoutHarnessCommands,
+} from "./nabla/pinnedServerSettings.ts";
 import { isKnownProviderDriver } from "./policy/managedProviders.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import {
@@ -147,7 +152,7 @@ export function redactServerSettingsForClient(
   settings: ServerSettings,
   client: { readonly secretReferences: boolean },
 ): ServerSettings {
-  const redacted = mapSettingsSecrets(settings, (secret) =>
+  const redacted = mapSettingsSecrets(withoutHarnessCommands(settings), (secret) =>
     secret.sensitive
       ? { value: "", redacted: secret.redacted || secret.value.length > 0 }
       : { value: secret.value, redacted: false },
@@ -1560,7 +1565,7 @@ const make = Effect.gen(function* () {
     // a removed provider's reference is cleared below rather than restored by persistence.
     const updated = withEchoedSecretReferences(
       current,
-      keepStoredPinnedSettings(current, updatedCandidate),
+      keepStoredHarnessCommands(current, keepStoredPinnedSettings(current, updatedCandidate)),
     );
     // Vet before secrets: a variable the policy hides from clients is not one they removed.
     const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);

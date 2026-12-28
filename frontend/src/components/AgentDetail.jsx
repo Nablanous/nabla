@@ -108,6 +108,9 @@ export const BlockRow = ({ k, desc = null, testId = undefined, children }) => (
   </div>
 )
 
+/** 내려가 있던 상세를 맨 위로 되돌린다 - 이름 바로 밑에 새로 선 것이 보이게 */
+const toTop = (titleRef) => titleRef.current?.closest('.detail')?.scrollTo({ top: 0 })
+
 /**
  * `agent` - 로스터 편 · `roster` · `statuses` - 옮길 수 있는 다른 공급자를 읽는 곳 · `status` - 상태 한 줄 · `probe` - Test connection 의 `{busy, res, left}` · `onProbe` · `onCloseProbe` - 그 답을 치운다 · `usage` · `models` - 카탈로그 행들 · `onChanged()` · `onStatusChanged()` ·
  * `onChat` - 엔진에서 연다 · `onSignIn` - 줄 안의 로그인 카드를 연다(Agents 가 쥔다) · `signInCard` - 그 카드(이 에이전트의 것일 때) ·
@@ -443,6 +446,11 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
     wasFixing.current = fixing
     if (document.activeElement === document.body) titleRef.current?.focus({ preventScroll: true })
   }, [fixing])
+  // 위의 띠(`…` · Chat 의 단추)는 내려가 있어도 남는다. 거기서 부른 것의 답(고치는 칸 · 도는 시험 · 실패)은 이름 바로 밑에 서므로 그리로 올라간다
+  const testing = Boolean(probe?.busy && !probe.left)
+  useEffect(() => { if (fixing) toTop(titleRef) }, [fixing])
+  useEffect(() => { if (testing) toTop(titleRef) }, [testing])
+  useEffect(() => { if (chatMsg) toTop(titleRef) }, [chatMsg])
   const closeSetup = () => { setFix(null); setFixForChat(false); onStatusChanged && onStatusChanged() }
   const closeTest = () => { onCloseProbe?.(); setTestDismissed(true); titleRef.current?.focus() }
   const testAgain = onProbe && { label: 'Test again', onClick: () => { titleRef.current?.focus(); onProbe() } }
@@ -518,7 +526,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
         {reviewEntry && (
           <Notice tone="warn" testId="agent-model-off" title="Turned off" action={{ label: 'Review and enable', onClick: () => setReviewModel(reviewEntry) }} />
         )}
-        {probe?.busy && !probe.left && <Notice icon={false} title={<ActivityIndicator label="Testing…" />} testId="agent-test-busy" />}
+        {testing && <Notice icon={false} title={<ActivityIndicator label="Testing…" />} testId="agent-test-busy" />}
         {probe?.res && <ProbeResult res={probe.res} onClose={closeTest} again={testAgain} />}
         {testFailed && (
           <Notice tone="err" testId="agent-test-failed" title={['Last test failed', relTime(status.readiness.at)].filter(Boolean).join(' · ')} onClose={closeTest}

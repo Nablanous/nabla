@@ -17,6 +17,7 @@ import type * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSe
 import {
   acpRegistryProbeFailure,
   acpRegistryProbeResult,
+  harnessExitCause,
   listAcpRegistrySessions,
   logoutAcpRegistry,
   normalizeAcpRegistryAuthMethods,
@@ -553,5 +554,20 @@ describe("ACP Registry probe", () => {
         }),
       ).reason,
     ).toBe("probe_failed");
+  });
+
+  it("says why Nabla did not start an agent, whatever the reason sounds like", () => {
+    const reason =
+      "Nabla could not read your DeepSeek API key from secure storage. Try again, then sign in.";
+    const stderr = `nabla: ${reason}`;
+    const exited = new EffectAcpErrors.AcpProcessExitedError({
+      code: 3,
+      stderr,
+      cause: harnessExitCause({ code: 3, stderr }),
+    });
+    expect(acpRegistryProbeFailure(exited)).toMatchObject({
+      reason: "probe_failed",
+      message: reason,
+    });
   });
 });

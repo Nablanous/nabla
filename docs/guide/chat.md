@@ -36,6 +36,8 @@ Select the permission in the message box.
 | **Auto** | Agents that support it approve routine actions themselves. Others still ask. |
 | **Full access** | It runs commands and changes files without asking. |
 
+An agent you added yourself decides when to ask, so in the first two it may still read files or go online without a question.
+
 New threads start with **Full access**. To change that, open **Settings › New threads**. An agent you made can have a lower limit of its own, and Chat never goes above it.
 
 When an agent needs your permission, the thread says **Needs you** in the list. Open it and select **Allow once**, **Always allow** or **Deny**. For a web page the middle choice is **Always allow web pages**, and for a web search it is **Always allow web searches**. It covers every page, or every search, for as long as the agent keeps working in that thread. For a command of an agent on Codex or Antigravity it is **Allow all commands in this chat**, and the agent asks again when you change the chat's access. The same request waits in the [Inbox](inbox.md).

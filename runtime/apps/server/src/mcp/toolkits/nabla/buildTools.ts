@@ -11,6 +11,7 @@ import {
   type NablaBuildAskInput,
   NablaBuildCardResult,
   type NablaBuildEvalsInput,
+  type NablaBuildProviderInput,
   type NablaBuildTeamInput,
   type NablaBuildToolsInput,
   type NablaBuildStep,
@@ -19,6 +20,7 @@ import {
   type NablaBuildTask,
   type NablaBuildTestInput,
   type NablaBuildWorkflowInput,
+  type NablaConnectable,
   type NablaEngineAgent,
   type NablaInstalledAgent,
   NABLA_KIT_STEP_MAX_LENGTH,
@@ -33,7 +35,9 @@ import { McpSchema, Tool } from "effect/ai";
 
 import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
 import * as NablaTaskThreads from "../../../nabla/NablaTaskThreads.ts";
+import { checkedStatus } from "../../../nabla/providerCheck.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 
@@ -47,6 +51,7 @@ const ANSWER_NEXT =
   "End your turn now with one short sentence at most: no table, notes or `send_to_user`, because the person reads the card. Their answer arrives as the next message.";
 const SAVE_NEXT = `${ANSWER_NEXT} In it ✓ marks what was created and connected, and ✕ what was left out or went wrong. Answer it with the skill's next step, not a report.`;
 const START_NEXT = `${ANSWER_NEXT} Once the person starts it, it works by itself and its result comes back to this chat, so never poll it.`;
+const CONNECT_NEXT = `${ANSWER_NEXT} ✓ means that it is connected and works. On the card the person installs it and signs in or gives Nabla its key, so ask for none of that here.`;
 const SUMMARY_NEXT =
   "The card is your report on this work. End your turn now with one short sentence, and repeat nothing the card shows.";
 
@@ -69,6 +74,7 @@ const buildTool = <Name extends keyof typeof buildInputs>(
       McpInvocationContext.McpInvocationContext,
       ThreadManagementService.ThreadManagementService,
       NablaControlPlane.NablaControlPlane,
+      ProviderRegistry.ProviderRegistry,
     ],
   })
     .annotate(Tool.Title, title)
@@ -125,6 +131,11 @@ export const BUILD_TOOLS = [
     "nabla_build_test",
     "Test a Nabla agent",
     "Ask the person whether to test an agent: it and other models or harnesses answer the same tasks, and the answers are graded. First read `build_tests` with `nabla_skills_read`. Only the person's Start click runs it.",
+  ),
+  buildTool(
+    "nabla_build_provider",
+    "Connect a provider",
+    "Connect a provider or coding agent to Nabla, such as DeepSeek, Grok Build or Qwen Code, with a card: the person's press installs it, and they sign in or give Nabla its key there. Never install one or ask for its key yourself.",
   ),
 ] as const;
 
@@ -749,8 +760,56 @@ const testProblem = Effect.fn("NablaToolkit.testProblem")(function* (input: Nabl
   );
 });
 
+/** People and models write one name in many ways: `Qwen Code`, `qwen-code`. */
+const nameKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/gu, "");
+
+/** Routines are left out: which of them can run it, only its own agent row says. */
+const WORKS_IN: Record<NonNullable<NablaConnectable["worksIn"]>, string> = {
+  chat: "Chat and teams",
+  chat_only: "Chat",
+  teams: "teams",
+  terminal: "teams, in a terminal",
+};
+
+/** Why there is nothing to press: Nabla can't connect it, or it works already. */
+const providerProblem = Effect.fn("NablaToolkit.providerProblem")(function* ({
+  provider,
+}: NablaBuildProviderInput) {
+  const controlPlane = yield* NablaControlPlane.NablaControlPlane;
+  const { connectable, installed } = yield* controlPlane
+    .listAgents()
+    // The card looks for itself, so a list that can't be read keeps no card away.
+    .pipe(Effect.orElseSucceed(() => ({ connectable: undefined, installed: undefined })));
+  if (connectable === undefined) return undefined;
+  const wanted = nameKey(provider);
+  // Nothing is left of a name in another script, such as `딥시크`.
+  const found =
+    wanted === ""
+      ? undefined
+      : connectable.find(({ id, name, also, agentId }) =>
+          [id, name, ...also, agentId ?? id].some((known) => nameKey(known) === wanted),
+        );
+  if (found === undefined) {
+    return `Nabla can't connect \`${provider}\`. It can connect ${connectable.map(({ name }) => name).join(", ")}. The person adds a model API's key in Agent Hub › Providers.`;
+  }
+  if (!found.connected) return undefined;
+  if (found.worksIn === "chat" || found.worksIn === "chat_only") {
+    const instanceId = installed?.find((agent) => agent.agentId === found.agentId)?.instanceId;
+    const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+    const inChat = providers.find((candidate) => candidate.instanceId === instanceId);
+    // All of it is set up, but it did not start here: the card says why.
+    if (checkedStatus(inChat) !== "ready") return undefined;
+  }
+  const where = found.worksIn === null ? "" : ` and works in ${WORKS_IN[found.worksIn]}`;
+  return `${found.name} is connected already${where}. The person changes its account or key in Agent Hub › Providers.`;
+});
+
 const showCard = Effect.fn("NablaToolkit.showBuildCard")(function* (
-  findProblem: Effect.Effect<string | undefined, never, NablaControlPlane.NablaControlPlane>,
+  findProblem: Effect.Effect<
+    string | undefined,
+    never,
+    NablaControlPlane.NablaControlPlane | ProviderRegistry.ProviderRegistry
+  >,
   next: string = SAVE_NEXT,
 ) {
   const scope = yield* McpInvocationContext.requireMcpCapability("nabla");
@@ -815,5 +874,8 @@ export const buildHandlers = {
   ),
   nabla_build_test: McpToolAccess.actsAsCaller((input: NablaBuildTestInput) =>
     showCard(testProblem(input), START_NEXT),
+  ),
+  nabla_build_provider: McpToolAccess.actsAsCaller((input: NablaBuildProviderInput) =>
+    showCard(providerProblem(input), CONNECT_NEXT),
   ),
 };

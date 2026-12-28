@@ -6,6 +6,9 @@ Linux 의 임시 포트 범위(보통 32768 ~ 60999)에는 봉인(`_no_network`)
 
 그보다 오래된 커널은 이 선택지를 모른다 - 그때는 전과 같다. Windows 와 macOS 의 범위(49152 ~ 65535)에는 막힌 포트가 없어 아무것도 감싸지 않는다. 시험이 띄우는
 자식 프로세스가 스스로 고르는 포트에는 닿지 않는다.
+
+`keep` 과 `kept` 는 번호를 먼저 알아야 하는 시험 서버를 위한 것이다. 받은 번호를 놓았다가 서버가 다시 묶으면, 그 사이에 같은 기계의 다른 시험이 나가는
+연결에 그 번호를 쓸 수 있고 서버는 "address already in use" 로 뜨지 못한다(CI 52126139032).
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ from pathlib import Path
 
 IP_LOCAL_PORT_RANGE = 51              # linux/in.h - 윗 16비트가 끝, 아랫 16비트가 처음이다(양 끝 포함)
 RANGE_FILE = Path("/proc/sys/net/ipv4/ip_local_port_range")
+_KEPT: dict[int, socket.socket] = {}
 _MARK = "_free_ports"                 # 감싼 함수에 달아 두 번 감싸지 않는다
 
 
@@ -50,3 +54,23 @@ def install(blocked: Iterable[int]) -> bool:
     low, high = map(int, RANGE_FILE.read_text(encoding="ascii").split())
     socket.socket.bind = within(socket.socket.bind, widest_gap(low, high, blocked))
     return True
+
+
+def keep(refused: Iterable[int] = ()) -> int:
+    """127.0.0.1 의 빈 포트. 서버가 `kept` 로 가져갈 때까지 이 프로세스가 묶어 둔다."""
+    refused = set(refused)
+    for _ in range(64):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+        if port not in refused:
+            _KEPT[port] = sock
+            return port
+        sock.close()
+    raise RuntimeError("no free port outside the refused ones")
+
+
+def kept(port: int) -> list[socket.socket] | None:
+    """`uvicorn.Server.run(sockets=…)` 에 넘길 것. `keep` 이 준 번호가 아니거나 이미 가져갔으면 None 이고, 서버가 번호를 스스로 묶는다."""
+    sock = _KEPT.pop(port, None)
+    return [sock] if sock else None

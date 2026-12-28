@@ -777,7 +777,7 @@ async def probe_agent_async(agent_id: str) -> dict[str, Any]:
     with isolation.scratch_workspace("probe") as workspace:            # 불변식 7
         try:
             rn = await asyncio.to_thread(_Runner, command, kind, workspace, doc)
-        except isolation.grok_settings.Unreadable as error:            # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 부르지 않는다(D862)
+        except (isolation.grok_settings.Unreadable, opencode_cli.BrokenSettings) as error:      # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 부르지 않는다(D862 · D721)
             raise ProbeError(str(error)) from error
         passed: Optional[tuple[list[str], list[str]]] = None
         answer = ""
@@ -841,7 +841,7 @@ async def _probe_acp(doc: dict[str, Any], entry: dict[str, Any]) -> dict[str, An
     isolated = isolation.harness_mode_of(node) == isolation.ISOLATED
     try:
         env = await asyncio.to_thread(acp_env, entry, isolated=isolated)
-    except isolation.grok_settings.Unreadable as error:
+    except (isolation.grok_settings.Unreadable, opencode_cli.BrokenSettings) as error:
         raise ProbeError(str(error)) from error
     with isolation.scratch_workspace("probe") as workspace:            # 불변식 7
         res = await build_adapter(entry).call(PROBE_TASK, node, Path(workspace), timeout=CALL_TIMEOUT,

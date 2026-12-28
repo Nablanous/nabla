@@ -303,18 +303,39 @@ export const NablaInstalledAgent = Schema.Struct({
 });
 export type NablaInstalledAgent = typeof NablaInstalledAgent.Type;
 
+/**
+ * A provider or coding agent that Nabla can connect, connected or not: what `nabla_build_provider`
+ * takes. It holds names only, never a path, an account or a key.
+ */
+export const NablaConnectable = Schema.Struct({
+  /** Nabla's id of the CLI, such as `dsh`. */
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  /** Other names people call it by, such as "ChatGPT" for Codex. */
+  also: Schema.Array(Schema.String),
+  /** Where it works once connected; null for a place this engine doesn't know. */
+  worksIn: ForwardCompatibleNullable(Schema.Literals(["chat", "chat_only", "teams", "terminal"])),
+  /** Its agent in Nabla, once it has one. */
+  agentId: Schema.NullOr(TrimmedNonEmptyString),
+  /** Whether nothing is left to set up. In Chat the engine's own check says if it starts. */
+  connected: Schema.Boolean,
+});
+export type NablaConnectable = typeof NablaConnectable.Type;
+
 export const NablaAgentsResponse = Schema.Struct({
-  /** Changes whenever any listed agent or installed agent changes. */
+  /** Changes whenever anything below changes. */
   revision: TrimmedNonEmptyString,
   agents: Schema.Array(NablaEngineAgent),
   /** A Nabla from before the installed agents sends none. */
   installed: Schema.Array(NablaInstalledAgent).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  /** An older Nabla sends none. */
+  connectable: Schema.optionalKey(Schema.Array(NablaConnectable)),
 });
 export type NablaAgentsResponse = typeof NablaAgentsResponse.Type;
 
-/** What `nabla.subscribeAgents` streams: the agent list as last read from Nabla. */
+/** What `nabla.subscribeAgents` streams: the list as last read from Nabla, without `connectable`. */
 export const NablaAgentsSnapshot = NablaAgentsResponse;
 export type NablaAgentsSnapshot = typeof NablaAgentsSnapshot.Type;
 

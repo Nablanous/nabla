@@ -104,7 +104,7 @@ export default function ApiKeyConnect({ row, storage, mode = 'edit', onClose, on
       <input ref={input} type="password" autoComplete="off" spellCheck={false} value={value} disabled={busy || !ready}
         onChange={(e) => { setValue(e.target.value); setErr(null) }}
         onKeyDown={(e) => { if (e.key === 'Enter' && value.trim()) save(); if (e.key === 'Escape' && !value) onClose() }}
-        placeholder={ready ? `Paste your ${row.mcpOnly ? `${row.label} token` : row.label}` : 'Secure storage is not available'}
+        placeholder={ready ? `Paste your ${row.label} ${row.mcpOnly ? 'token' : 'API key'}` : 'Secure storage is not available'}
         aria-label={row.mcpOnly ? `${row.label} token` : `${row.label} API key`}
         className="input w-full font-mono" data-testid="key-input" />
       <div className="flex items-center gap-2 flex-wrap">

@@ -158,14 +158,14 @@ export function NablaInlineCard({
   );
 }
 
-function Answers({
+export function Answers({
   state,
   buttons,
   dismiss,
-  quiet,
+  quiet = false,
 }: CardAnswers & {
   /** An agent of a card that decides for all of them shows no word while the person hasn't. */
-  readonly quiet: boolean;
+  readonly quiet?: boolean;
 }) {
   const [main, ...rest] = buttons;
   const spoken = state?.spoken === true || (quiet && state?.is === "waiting");

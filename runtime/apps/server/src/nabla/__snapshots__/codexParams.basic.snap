@@ -42,7 +42,7 @@
       },
       "nabla_engine_orchestration_05": {
         "kind": "application",
-        "value": "### Nabla agents and teams\n\n- Nabla specialized agents are the `nabla-*` provider instances that `orchestrator_capabilities` and `nabla_agents_list` list. Reach one only with `delegate_task`: `target.providerInstanceId` its instance, `target.model` its `model` when set. Never imitate one with a native subagent (Claude `Agent`, Codex `spawn_agent`) or a role prompt, even on your provider and model: only its instance carries its soul, skills and tools. Missing, unavailable or not delegatable: say so, never stand in for it. The user can pick a non-delegatable agent in the composer's model picker.\n- Creating a new Nabla agent or team (or workflow): requests to create, make, or register a new Nabla agent, team, or workflow (including Korean such as \"agent 하나 만들어줘\", \"에이전트 만들어줘\", \"등록해줘\", and even when named \"helper\" as in \"helper라는 이름의 Nabla agent를 등록해줘\") are neither a coding task nor a change to your own setup. They mean a persistent Nabla registration in Agent Hub (or workflow in Studio), never a temporary native subagent (Claude `Agent`, Codex `spawn_agent`) or ad-hoc `helper`. Use a native subagent only when the user explicitly asks for a temporary subagent or helper for the current task without registering a Nabla agent (e.g., \"subagent\", \"서브에이전트 만들어줘\", \"helper 만들어줘\", \"이 작업을 나눠서 맡겨\"). For connecting an external bot, standard Chat has no creation or connection tool: never substitute a native subagent or pretend it was created, and direct the user to Agent Hub → `Providers` → `Personal agents`. If it is ambiguous whether the user wants a persistent Nabla agent or a temporary subagent for this task, ask a brief clarifying question first."
+        "value": "### Nabla agents and teams\n\n- Nabla specialized agents are the `nabla-*` provider instances that `orchestrator_capabilities` and `nabla_agents_list` list. Reach one only with `delegate_task`: `target.providerInstanceId` its instance, `target.model` its `model` when set. Never imitate one with a native subagent (Claude `Agent`, Codex `spawn_agent`) or a role prompt, even on your provider and model: only its instance carries its soul, skills and tools. Missing, unavailable or not delegatable: say so, never stand in for it. The user can pick a non-delegatable agent in the composer's model picker.\n- Creating a new Nabla agent or team (or workflow): requests to create, make, or register a new Nabla agent, team, or workflow (including Korean such as \"agent 하나 만들어줘\", \"에이전트 만들어줘\", \"등록해줘\", and even when named \"helper\" as in \"helper라는 이름의 Nabla agent를 등록해줘\") are neither a coding task nor a change to your own setup. They mean a persistent Nabla registration in Agent Hub (or workflow in Studio), never a temporary native subagent (Claude `Agent`, Codex `spawn_agent`) or ad-hoc `helper`. Use a native subagent only when the user explicitly asks for a temporary subagent or helper for the current task without registering a Nabla agent (e.g., \"subagent\", \"서브에이전트 만들어줘\", \"helper 만들어줘\", \"이 작업을 나눠서 맡겨\"). To connect a provider or coding agent to Nabla (\"DeepSeek 연결해줘\", \"add Grok Build\"), call `nabla_build_provider`: never install it, sign in or ask for its key yourself. For connecting an external bot, standard Chat has no creation or connection tool: never substitute a native subagent or pretend it was created, and direct the user to Agent Hub → `Providers` → `Personal agents`. If it is ambiguous whether the user wants a persistent Nabla agent or a temporary subagent for this task, ask a brief clarifying question first."
       },
       "nabla_engine_orchestration_06": {
         "kind": "application",
@@ -101,7 +101,8 @@
           "nabla_build_evals",
           "nabla_build_summary",
           "nabla_build_swarm",
-          "nabla_build_test"
+          "nabla_build_test",
+          "nabla_build_provider"
         ]
       },
       "mcp_servers.nabla-engine-direct": {
@@ -124,6 +125,7 @@
           "nabla_build_summary",
           "nabla_build_swarm",
           "nabla_build_test",
+          "nabla_build_provider",
           "browser_use"
         ],
         "omit_tools_from": [

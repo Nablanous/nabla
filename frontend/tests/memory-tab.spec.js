@@ -228,9 +228,9 @@ test('Settings › Memory lists, filters by personal/task scope, keyword-searche
   await expect(task.getByTestId('memory-saved-by')).toHaveAttribute('title', 'Event · Unconfirmed')
   await expect(personal).not.toContainText('Confirmed')
   await expect(personal.getByTestId('memory-status')).toHaveCount(0)
-  await expect(task.getByTestId('memory-status')).toHaveText('· Unconfirmed')
-  await expect(personal).toContainText('Personal ·')
-  await expect(task).toContainText('Task ·')
+  await expect(task.getByTestId('memory-status')).toHaveText('Unconfirmed')
+  await expect(personal.getByTestId('memory-place')).toHaveText('Personal')
+  await expect(task.getByTestId('memory-place')).toHaveText('Task')
   // 줄의 동작(같은 일 보기 · 지우기)은 ⋯ 메뉴다(D701) - 메뉴는 body 포털이라 페이지에서 찾는다
   await task.getByRole('button', { name: 'Memory actions' }).click()
   await expect(page.getByRole('menuitem', { name: 'Same task' })).toBeVisible()
@@ -242,7 +242,7 @@ test('Settings › Memory lists, filters by personal/task scope, keyword-searche
   await tab.getByTestId('memory-scope-filter').getByRole('radio', { name: 'Personal' }).click()
   await expect(tab.getByTestId('memory-card')).toHaveCount(1)
   await expect(tab.getByTestId('memory-card').first()).toContainText('concise diffs')
-  await expect(tab.getByTestId('memory-card').first()).not.toContainText('Personal ·')
+  await expect(tab.getByTestId('memory-card').first().getByTestId('memory-place')).toHaveCount(0)
 
   // Task 범위 필터
   await tab.getByTestId('memory-scope-filter').getByRole('radio', { name: 'Task' }).click()
@@ -290,9 +290,9 @@ test('each memory names its project, team or agent, and the filters gather them'
   await setupStubs(page, { memories: PLACED() })
   const browser = await openMemory(page)
   await expect(browser.getByTestId('memory-card')).toHaveCount(5)
-  await expect(cardOf(browser, 'mem_site').getByTestId('memory-place')).toHaveText('Site ·')
+  await expect(cardOf(browser, 'mem_site').getByTestId('memory-place')).toHaveText('Site')
   await expect(cardOf(browser, 'mem_site').getByTestId('memory-saved-by')).toHaveText('Saved by Claude')
-  await expect(cardOf(browser, 'mem_team').getByTestId('memory-place')).toHaveText('Release team ·')
+  await expect(cardOf(browser, 'mem_team').getByTestId('memory-place')).toHaveText('Release team')
   // 에이전트 자신의 기억은 자리의 이름이 곧 쓴 쪽이다 - 같은 이름을 두 번 쓰지 않는다
   await expect(cardOf(browser, 'mem_own').getByTestId('memory-place')).toHaveText('Grok Bot')
   await expect(cardOf(browser, 'mem_own').getByTestId('memory-saved-by')).toHaveCount(0)
@@ -301,12 +301,12 @@ test('each memory names its project, team or agent, and the filters gather them'
 
   await pick(browser, 'Projects')
   await expect(browser.getByTestId('memory-card')).toHaveCount(2)
-  await expect(cardOf(browser, 'mem_docs').getByTestId('memory-place')).toHaveText('Docs ·')
+  await expect(cardOf(browser, 'mem_docs').getByTestId('memory-place')).toHaveText('Docs')
   await pick(browser, 'Agents')
   await expect(browser.getByTestId('memory-card')).toHaveCount(1)
   await pick(browser, 'Tasks')
   await expect(browser.getByTestId('memory-card')).toHaveCount(1)
-  await expect(browser.getByTestId('memory-card')).toContainText('Release team ·')
+  await expect(browser.getByTestId('memory-place')).toHaveText('Release team')
 
   // 한 프로젝트만 보기 - 칩은 프로젝트의 이름이다
   await pick(browser, 'All')
@@ -321,10 +321,10 @@ test('a person confirms an unconfirmed memory and edits one in its row', async (
   const { written } = await setupStubs(page, { memories: PLACED() })
   const browser = await openMemory(page)
   const site = cardOf(browser, 'mem_site')
-  await expect(site.getByTestId('memory-status')).toHaveText('· Unconfirmed')
+  await expect(site.getByTestId('memory-status')).toHaveText('Unconfirmed')
   await rowAction(page, site, 'Confirm')
   await expect(site.getByTestId('memory-status')).toHaveCount(0)
-  await expect(site.getByTestId('memory-place')).toHaveText('Site ·')
+  await expect(site.getByTestId('memory-place')).toHaveText('Site')
   await site.getByRole('button', { name: 'Memory actions' }).click()
   await expect(page.getByRole('menuitem', { name: 'Confirm', exact: true })).toHaveCount(0)
   await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()

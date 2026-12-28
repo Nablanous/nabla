@@ -116,6 +116,13 @@ describe("buildCallOf", () => {
     });
   });
 
+  it("reads the provider an agent asks to connect", () => {
+    expect(buildCallOf(item("nabla_build_provider", { provider: "DeepSeek" }))).toEqual({
+      tool: "nabla_build_provider",
+      input: { provider: "DeepSeek" },
+    });
+  });
+
   it("decodes both legacy and detailed nabla_build_ask inputs, including null optional fields", () => {
     const legacy = buildCallOf(
       item("nabla_build_ask", {

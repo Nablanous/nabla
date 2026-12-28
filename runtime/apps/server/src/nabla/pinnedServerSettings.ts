@@ -2,6 +2,8 @@ import {
   globalIdleCompaction,
   type IdleCompactionMode,
   type ProjectSettingsOverrides,
+  type ProviderInstanceConfig,
+  type ProviderInstanceId,
   type ServerSettings,
   withIdleCompaction,
 } from "@nabla-engine/contracts";
@@ -151,3 +153,53 @@ export function keepStoredPinnedSettings(
     ? kept
     : { ...kept, projectSettingsOverrides: overrides };
 }
+
+type HarnessConfig = Readonly<Record<string, unknown>> & { readonly harness: string };
+
+/** The config of an agent that Nabla starts (D880): its harness and the command Nabla wrote. */
+const harnessConfig = (instance: ProviderInstanceConfig | undefined): HarnessConfig | undefined => {
+  const config = instance?.driver === "acpRegistry" ? instance.config : undefined;
+  return typeof config === "object" &&
+    config !== null &&
+    "harness" in config &&
+    typeof config.harness === "string" &&
+    config.harness.trim() !== ""
+    ? (config as HarnessConfig)
+    : undefined;
+};
+
+const mapHarnessConfigs = (
+  settings: ServerSettings,
+  map: (config: HarnessConfig, instanceId: ProviderInstanceId) => HarnessConfig,
+): ServerSettings => {
+  let changed = false;
+  const providerInstances = Object.fromEntries(
+    Object.entries(settings.providerInstances).map(([id, instance]) => {
+      const config = harnessConfig(instance);
+      const next = config === undefined ? undefined : map(config, id as ProviderInstanceId);
+      if (next === undefined || next === config) return [id, instance];
+      changed = true;
+      return [id, { ...instance, config: next }];
+    }),
+  ) as ServerSettings["providerInstances"];
+  return changed ? { ...settings, providerInstances } : settings;
+};
+
+/** The command names folders of this computer, and no screen needs it. */
+export const withoutHarnessCommands = (settings: ServerSettings): ServerSettings =>
+  mapHarnessConfigs(settings, (config) => {
+    const { commandPath: _path, commandArgs: _args, ...shown } = config;
+    return shown as HarnessConfig;
+  });
+
+/** A client sends an agent back as it was shown, without its command; the stored one stays. */
+export const keepStoredHarnessCommands = (
+  stored: ServerSettings,
+  next: ServerSettings,
+): ServerSettings =>
+  mapHarnessConfigs(next, (config, instanceId) => {
+    const before = harnessConfig(stored.providerInstances[instanceId]);
+    return config.commandPath === undefined && before?.harness === config.harness
+      ? { ...config, commandPath: before.commandPath, commandArgs: before.commandArgs }
+      : config;
+  });

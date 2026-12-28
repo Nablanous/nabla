@@ -2,7 +2,7 @@
 // Settings › Memory 에서는 저장 건수 요약과 `Search memories` · `Knowledge graph` 단추만 한 줄로 두고, 누르면 전용 창(Modal)이 검색 · 지식 그래프 · 목록을 연다.
 // 이렇게 해서 아래의 자동 기억 · 임베딩 · core 블록 설정으로 바로 내려갈 수 있고, 캔버스 휠 줌과 설정 스크롤이 부딪히지 않는다.
 // Agent Hub 의 에이전트별 기억 창(`agent` 지정)은 이미 모달 안이므로 곧장 목록 본문을 그린다.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { useAsk } from '../components/AskBox.jsx'
 import ActivityIndicator from '../components/ActivityIndicator.jsx'
@@ -365,6 +365,13 @@ function MemoryBrowser({
       { id: 'delete', label: 'Delete memory', icon: IconTrash, danger: true, testId: 'memory-delete', onSelect: () => askDelete(m) },
     ]
     const meta = [m.kind ? memoryKindLabel(m.kind) : '', m.status ? memoryStatusLabel(m.status) : ''].filter(Boolean).join(' · ')
+    // 꼬리의 말들 - 사이의 점은 따로 서서 양쪽이 같은 틈이고, 맨 앞에는 서지 않는다
+    const tail = [
+      showWhere && <span key="place" className="truncate" data-testid="memory-place" title={showBy ? undefined : meta || undefined}>{where}</span>,
+      showBy && <span key="by" className="truncate" data-testid="memory-saved-by" title={meta || undefined}>{by}</span>,
+      m.status && m.status !== 'confirmed' && <span key="status" data-testid="memory-status">{memoryStatusLabel(m.status)}</span>,
+      m.locked && <span key="locked" data-testid="memory-locked" title={`Agents see only “${m.locked.name}” and ask before reading the text`}>Locked</span>,
+    ].filter(Boolean)
     return (
       <div
         key={m.id}
@@ -395,10 +402,7 @@ function MemoryBrowser({
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-dim">
-          {showWhere && <span className="truncate" data-testid="memory-place" title={showBy ? undefined : meta || undefined}>{where}{showBy ? ' ·' : ''}</span>}
-          {showBy && <span className="truncate" data-testid="memory-saved-by" title={meta || undefined}>{by}</span>}
-          {m.status && m.status !== 'confirmed' && <span data-testid="memory-status">· {memoryStatusLabel(m.status)}</span>}
-          {m.locked && <span data-testid="memory-locked" title={`Agents see only “${m.locked.name}” and ask before reading the text`}>· Locked</span>}
+          {tail.map((part, i) => <Fragment key={part.key}>{i > 0 && <span aria-hidden="true">·</span>}{part}</Fragment>)}
           {!inside && Array.isArray(m.tags) && m.tags.map((tag) => (
             <button
               key={tag}

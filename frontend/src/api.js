@@ -424,7 +424,8 @@ export const api = {
   createOrganization: (name) => SEND('POST', '/api/organizations', { name }),
   renameOrganization: (id, name) => SEND('PATCH', `/api/organizations/${seg(id)}`, { name }),
   deleteOrganization: (id) => apiFetch(`/api/organizations/${seg(id)}`, { method: 'DELETE' }).then(JE),
-  // `{ email, access_role, workspace }` → `{ member, outcome, invite, url }` - 공유 모드의 `url`(이메일에 묶인 일회용 링크)은 이 응답에만 한 번 있다
+  // `{ email, access_role, workspace }` → `{ member, outcome, invite, url, email_delivery }` - `url`(이메일에 묶인 일회용 링크)은 이 응답에만 한 번 있다.
+  // `again: true` 는 이미 부른 사람에게 다시 보낸다(D878) - 화면이 아직 원문을 쥐고 있으면 `url` 로 함께 보내 그 링크를 그대로 쓴다
   addOrganizationMember: (id, body) => SEND('POST', `/api/organizations/${seg(id)}/members`, body),
   removeOrganizationMember: (id, memberId) => apiFetch(`/api/organizations/${seg(id)}/members/${seg(memberId)}`, { method: 'DELETE' }).then(JE),
   setOrganizationWorkspaceMember: (id, memberId, present) =>

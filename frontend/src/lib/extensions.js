@@ -49,7 +49,7 @@ const SLOTS = Object.freeze({
     useWorkspaceModel: null,
     // Workspace 의 조직 화면 조각(D674 · D766) - 모두 `{ model }` 을 받는다. 없으면(공개판) 자리도 조직도 없는 방 목록이다.
     // `PlaceSwitcher`(방 목록의 제목 자리의 전환기) · `PlaceNav`(방 위의 Now · Activity · Members · Settings 줄, `onView(id)` 도 받는다) · `PlaceFoot`(목록 바닥의 만들기 · 합류) ·
-    // `PlaceView`(그 보기의 화면, `view` · `enter` 도 받는다) · `PlaceGate`(들어간 남의 팀을 지금 열 수 없을 때의 빈 화면 - `place.gate`, D780) ·
+    // `PlaceView`(그 보기의 화면, `view` · `enter` 도 받는다) · `PlaceGate`(들어간 남의 팀을 지금 열 수 없을 때의 빈 화면 - `place.gate`, `onOpenSettings` 도 받는다, D780) ·
     // `TeamDialogs`(Create · Join · Invite · Leave 창, `onOpenSettings` 도 받는다)
     PlaceSwitcher: null, PlaceNav: null, PlaceFoot: null, PlaceView: null, PlaceGate: null, TeamDialogs: null,
     // 방의 조각(D766 · D780) - `MemberRoom`(멤버의 방, Workspace.jsx - `{ project, joined, active, enter, news, onBack, backLabel }`) · `RoomPeople`(함께 보는 사람의 칸, Room.jsx -

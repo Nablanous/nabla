@@ -55,6 +55,7 @@ import {
   makeTurnInput,
 } from "./AcpAdapterV2.testkit.ts";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver } from "@nabla-engine/provider-acp-registry/server";
 import {
   ACP_REGISTRY_PROVIDER,
@@ -495,6 +496,7 @@ describe("AcpRegistryAdapterV2", () => {
       readonly storedOptions?: ReadonlyArray<{ readonly id: string; readonly value: string }>;
       readonly failsConfiguration?: boolean;
       readonly liveConfiguration?: AcpRegistryLiveConfiguration;
+      readonly runtimeMode?: "full-access";
     }) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       // Scope release gives the replay agent at most a second to exit, so the status
@@ -574,7 +576,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       const threadId = ThreadId.make("thread-acp-registry-stored-picks");
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "approval-required",
+        runtimeMode: input.runtimeMode ?? "approval-required",
         interactionMode: "default",
         cwd: replayDir,
       });
@@ -670,6 +672,47 @@ describe("AcpRegistryAdapterV2", () => {
           answer("session/set_mode", {}),
         ],
         storedModePick: "autoEdit",
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("asks in Supervised though the agent's own settings start it in yolo", () =>
+      Effect.gen(function* () {
+        const ids = ["default", "yolo"];
+        const modes = {
+          currentModeId: "yolo",
+          availableModes: ids.map((id) => ({ id, name: id })),
+        };
+        yield* openWithStoredPicks({
+          setup: { modes },
+          pickFrames: [
+            outbound("session/set_mode", { sessionId: "agent-session", modeId: "default" }),
+            answer("session/set_mode", {}),
+          ],
+        });
+        // Kimi keeps the same modes in an option too.
+        const mode = (currentValue: string) => ({
+          ...permissionModeOption(currentValue),
+          id: "mode",
+          options: ids.map((value) => ({ value, name: value })),
+        });
+        yield* openWithStoredPicks({
+          setup: { modes, configOptions: [mode("yolo")] },
+          pickFrames: [
+            outbound("session/set_config_option", {
+              sessionId: "agent-session",
+              configId: "mode",
+              value: "default",
+            }),
+            answer("session/set_config_option", { configOptions: [mode("default")] }),
+          ],
+        });
+        // Full access and a mode picked in the chat leave it alone.
+        yield* openWithStoredPicks({
+          setup: { modes },
+          pickFrames: [],
+          runtimeMode: "full-access",
+        });
+        yield* openWithStoredPicks({ setup: { modes }, pickFrames: [], storedModePick: "yolo" });
       }).pipe(Effect.provide(layerTest)),
     );
 
@@ -1239,12 +1282,14 @@ describe("AcpRegistryAdapterV2", () => {
 
   it.effect("starts DeepSeek Harness in the sandbox of the chat's access", () =>
     Effect.gen(function* () {
+      // Files attached to a message are outside the project, so DeepSeek is told where they are.
+      const attachments = (yield* ProviderHost.ProviderHost).paths.attachmentsDir;
       const selfInvocation = yield* resolveSelfInvocation();
       const mockAgentPath = yield* (yield* Path.Path).fromFileUrl(
         new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
       );
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const sandboxOf = Effect.fn("sandboxOf")(function* (
+      const startedWith = Effect.fn("startedWith")(function* (
         config: Record<string, unknown>,
         access: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>,
       ) {
@@ -1297,30 +1342,107 @@ describe("AcpRegistryAdapterV2", () => {
           }),
         );
         yield* capturing(runtime.ensureThread({ threadId, modelSelection, runtimePolicy }));
-        return environments.find(
-          (environment) => environment?.NABLAENGINE_ACP_SESSION_LIFECYCLE === "1",
-        )?.DSH_PERMISSION_MODE;
+        const environment = environments.find(
+          (candidate) => candidate?.NABLAENGINE_ACP_SESSION_LIFECYCLE === "1",
+        );
+        return {
+          sandbox: environment?.DSH_PERMISSION_MODE,
+          attachments: environment?.DSH_NABLA_ATTACHMENTS,
+        };
       }, Effect.scoped);
 
       const deepseek = { source: "local", harness: "dsh", commandPath: process.execPath };
-      assert.equal(yield* sandboxOf(deepseek, {}), "read-only");
-      assert.equal(
-        yield* sandboxOf(deepseek, { runtimeMode: "auto-accept-edits" }),
-        "workspace-write",
-      );
-      assert.equal(
-        yield* sandboxOf(deepseek, { runtimeMode: "full-access" }),
-        "danger-full-access",
-      );
-      assert.equal(
-        yield* sandboxOf(deepseek, { runtimeMode: "full-access", interactionMode: "plan" }),
-        "read-only",
+      assert.deepEqual(yield* startedWith(deepseek, {}), { sandbox: "read-only", attachments });
+      assert.deepEqual(yield* startedWith(deepseek, { runtimeMode: "auto-accept-edits" }), {
+        sandbox: "workspace-write",
+        attachments,
+      });
+      assert.deepEqual(yield* startedWith(deepseek, { runtimeMode: "full-access" }), {
+        sandbox: "danger-full-access",
+        attachments,
+      });
+      assert.deepEqual(
+        yield* startedWith(deepseek, { runtimeMode: "full-access", interactionMode: "plan" }),
+        { sandbox: "read-only", attachments },
       );
       // Any other local agent is left alone.
-      assert.equal(
-        yield* sandboxOf({ source: "local", commandPath: process.execPath }, {}),
-        "danger-full-access",
-      );
+      assert.deepEqual(yield* startedWith({ source: "local", commandPath: process.execPath }, {}), {
+        sandbox: "danger-full-access",
+        attachments: undefined,
+      });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("says why Nabla did not start an agent, and starts again only what may work", () =>
+    Effect.gen(function* () {
+      const selfInvocation = yield* resolveSelfInvocation();
+      const instanceId = ProviderInstanceId.make("hub-deepseek");
+      const threadId = ThreadId.make("thread-deepseek-refused");
+      const refused = "nabla: DeepSeek needs Node.js 26.13.1 or later. Get it from nodejs.org.";
+      const openFailure = Effect.fn("openFailure")(function* (
+        config: Record<string, unknown>,
+        script: string,
+      ) {
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation,
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings({
+            source: "local",
+            commandPath: process.execPath,
+            ...config,
+          }),
+          environment: {},
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+              resolve: () =>
+                Effect.succeed({
+                  distribution: "local" as const,
+                  spawn: { command: process.execPath, args: ["-e", script], env: {} },
+                }),
+            }),
+          ),
+        );
+        const error = yield* adapter
+          .openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-deepseek-refused"),
+            modelSelection: { instanceId, model: "default" },
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: process.cwd(),
+            }),
+          })
+          .pipe(Effect.flip, Effect.scoped);
+        assert.equal(error._tag, "ProviderAdapterOpenSessionError");
+        const failure = makeProviderFailure({ cause: error });
+        return {
+          waits: error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn === true,
+          reason: failure.fromNabla === true ? failure.message : undefined,
+        };
+      });
+      const exits = (code: number) =>
+        `process.stderr.write(${JSON.stringify(`${refused}\n`)}); process.exitCode = ${code};`;
+      const reason = refused.slice("nabla: ".length);
+
+      assert.deepEqual(yield* openFailure({ harness: "dsh" }, exits(2)), { waits: true, reason });
+      assert.deepEqual(yield* openFailure({ harness: "dsh" }, exits(3)), { waits: false, reason });
+      // Only Nabla's launcher speaks for Nabla: not a command a person added, nor an agent that answered.
+      const unsaid = { waits: false, reason: undefined };
+      assert.deepEqual(yield* openFailure({}, exits(2)), unsaid);
+      const answersFirst = `
+        const lines = require("node:readline").createInterface({ input: process.stdin });
+        lines.on("line", (line) => {
+          const { id, method } = JSON.parse(line);
+          if (method !== "initialize") {
+            process.stderr.write(${JSON.stringify(`${refused}\n`)}, () => process.exit(2));
+            return;
+          }
+          const result = { protocolVersion: 1, agentCapabilities: {}, authMethods: [] };
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+        });`;
+      assert.deepEqual(yield* openFailure({ harness: "dsh" }, answersFirst), unsaid);
     }).pipe(Effect.provide(layerTest)),
   );
 

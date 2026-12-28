@@ -28,6 +28,7 @@ import {
   NablaEvalsSearchResponse,
   type NablaInboxSubmitRequest,
   NablaInboxSubmitResponse,
+  NablaConnectable,
   NablaInstalledAgent,
   NablaInstanceId,
   isNablaHubInstanceId,
@@ -477,6 +478,7 @@ const decodeAgentRows = Schema.decodeUnknownEffect(
       installed: Schema.Array(Schema.Unknown).pipe(
         Schema.withDecodingDefaultKey(Effect.succeed([])),
       ),
+      connectable: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     }),
   ),
 );
@@ -485,16 +487,17 @@ const decodeInstanceIds = Schema.decodeUnknownEffect(
 );
 const decodeAgent = Schema.decodeUnknownOption(NablaEngineAgent);
 const decodeInstalledAgent = Schema.decodeUnknownOption(NablaInstalledAgent);
+const decodeConnectable = Schema.decodeUnknownOption(NablaConnectable);
 
 /**
  * Interface 4.1: one row whose `instanceId` is not a Nabla one rejects the list, since it could
  * land on the user's own instance. Any other row the engine cannot read is left out, so it is not
- * registered and cannot freeze every other agent at its last listed flags. An installed agent's
- * row the engine cannot read is left out too; those rows are only shown.
+ * registered and cannot freeze every other agent at its last listed flags. The rows of `installed`
+ * and `connectable` that the engine cannot read are left out too; they are only shown.
  */
 const decodeAgents = (body: string) =>
   decodeAgentRows(body).pipe(
-    Effect.flatMap(({ revision, agents, installed }) =>
+    Effect.flatMap(({ revision, agents, installed, connectable }) =>
       decodeInstanceIds(agents).pipe(
         Effect.map((ids) => {
           const rows = ids.map(({ instanceId }, index) => ({
@@ -520,6 +523,9 @@ const decodeAgents = (body: string) =>
             revision,
             agents: [...safe],
             installed: installed.flatMap((row) => Option.toArray(decodeInstalledAgent(row))),
+            ...(connectable && {
+              connectable: connectable.flatMap((row) => Option.toArray(decodeConnectable(row))),
+            }),
             unreadable: rows.flatMap(({ instanceId, agent }) =>
               Option.isNone(agent) || !safe.has(agent.value) ? [instanceId] : [],
             ),

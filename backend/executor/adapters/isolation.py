@@ -1131,8 +1131,8 @@ def isolated_opencode_home(env: dict[str, str], *, instance: str | None = None) 
     """OpenCode 격리 뿌리 - 어댑터가 그 아래 XDG 세 폴더를 준다(`_opencode_xdg`). HOME 은 사람의 것 그대로다(캐시 · 실행 파일 위치).
 
     1.x 의 로그인(`auth.json`)은 실제 데이터 폴더의 파일을 가리키는 링크이고(2.x 는 `_opencode_sign_in`), 설정은 모델 · 제공자 키만 옮긴다. 파일마다 제 이름으로
-    옮기므로 합치는 일은 OpenCode 가 제 규칙대로 한다. 읽지 못하는 설정은 옮기지 않는다(그때 OpenCode 는 제 기본 모델로 돈다). 2026-12-02 실측(1.19.6): 개인 MCP 4 ·
-    플러그인 1 · 스킬 33 → 0 · 0 · 1(내장), `opencode models` 는 그대로 목록을 낸다."""
+    옮기므로 합치는 일은 OpenCode 가 제 규칙대로 한다. 읽지 못하는 설정이 있으면 `opencode_cli.BrokenSettings` 다 - 빼고 돌면 이 PC 의 모델만 쓰게 해 둔 사람의 글이
+    바깥 모델로 간다. 2026-12-02 실측(1.19.6): 개인 MCP 4 · 플러그인 1 · 스킬 33 → 0 · 0 · 1(내장), `opencode models` 는 그대로 목록을 낸다."""
     from backend import opencode_cli
 
     config_src = _xdg_dir(env, "XDG_CONFIG_HOME", ".config") / "opencode"
@@ -1146,11 +1146,8 @@ def isolated_opencode_home(env: dict[str, str], *, instance: str | None = None) 
         _share_file(data_src / "auth.json", data_dst / "auth.json")
     for name in opencode_cli.SETTINGS_FILES:
         target = config_dst / name
-        try:
-            data = opencode_cli.parse_settings((config_src / name).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            data = None
-        clean = json.dumps(_opencode_files(_opencode_config(data), config_src), ensure_ascii=False, indent=2) + "\n" if isinstance(data, dict) else None
+        data = opencode_cli.read_settings(config_src / name)
+        clean = None if data is None else json.dumps(_opencode_files(_opencode_config(data), config_src), ensure_ascii=False, indent=2) + "\n"
         if target.is_symlink() or clean is None:
             target.unlink(missing_ok=True)
         if clean is not None and not (target.is_file() and target.read_text(encoding="utf-8") == clean):

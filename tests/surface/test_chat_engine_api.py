@@ -151,7 +151,7 @@ def test_the_engine_reads_the_specialized_agents_with_its_key(client):
     body = got.json()
     # 설치된 설계 어시스턴트의 기본 탑재 줄(D650, `builtIn`)은 Del 이 있는 판에만 선다 - 그 줄은 Del 의 시험이 잰다
     specialized = [row for row in body["agents"] if not row["builtIn"]]
-    assert set(body) == {"revision", "agents", "installed"} and [row["agentId"] for row in specialized] == ["reviewer"]
+    assert set(body) == {"revision", "agents", "installed", "connectable"} and [row["agentId"] for row in specialized] == ["reviewer"]
     assert specialized[0]["instanceId"] == "nabla-reviewer" and specialized[0]["refusal"] is None
     assert specialized[0]["modelLabel"] is None
     # Agent Hub 의 설치된 에이전트도 같은 답에 선다(D691) - 엔진은 그 줄을 등록하지 않고 Agents 탭에 그린다

@@ -132,18 +132,50 @@ def detections(refresh=False):
         return copy.deepcopy(value)
 
 
+def _harness_of(agent):
+    """이 등록이 띄우는 CLI 의 하네스 id(모르면 None). Builder Studio 가 지은 에이전트(D195)는 그 하네스의 등록이 아니다 — 켜기 · 끄기 · 계정 복사 대상에서 뺀다."""
+    if roster.is_custom_spec(agent):
+        return None
+    command = (agent.get("engine") or {}).get("command") or (roster.declared_entry(agent) or {}).get("command")      # 가용성은 묻지 않는다 - CLI 마다 몇 초다
+    row = harness_catalog.row_for(agent.get("id"), command)
+    return row["id"] if row else None
+
+
 def _agents_for(found):
-    hits = []
+    return [agent for agent in roster.list_agents()
+            if (agent.get("engine") or {}).get("wsl_distro") == found["distro"] and _harness_of(agent) == found["id"]]
+
+
+def connectable(chat_rows):
+    """대화의 에이전트가 이어 달라고 카드를 낼 수 있는 제공자(D880) - 설치 표의 차례로 `{id, name, also, worksIn, agentId, connected}`. `chat_rows` 는
+    `chat_engines.chat_installed()` 다. 띄울 길이 없는 행과, 등록이 없는데 다른 CLI 로 이어진 행(Cursor)은 없다. 이름과 이어졌는지만 말한다 - 경로 · 계정 · 키는 싣지 않는다.
+
+    이어졌다는 것은 약속한 곳에서 돈다는 말이다: Chat 에서 도는 하네스는 Chat 의 거절이 없어야 한다. 팀이나 터미널에서만 도는 하네스는 Chat 이 제 자리가 아니라는 말(`unsupported_base`)만
+    하므로 켜져 있는지와 깔리고 로그인됐는지를 여기서 본다."""
+    from backend import chat_engines
+
+    refusals = {row["agentId"]: (row["refusal"] or {}).get("code") for row in chat_rows}
+    registered = {}
     for agent in roster.list_agents():
-        engine = agent.get("engine") or {}
-        # Builder Studio 가 지은 에이전트(D195)는 그 하네스의 등록이 아니다 — 켜기 · 끄기 · 계정 복사 대상에서 뺀다
-        if engine.get("wsl_distro") != found["distro"] or roster.is_custom_spec(agent):
+        if agent["id"] in refusals and (hid := _harness_of(agent)):
+            registered.setdefault(hid, []).append(agent)
+
+    def works(agent, in_chat):
+        code = refusals[agent["id"]]
+        return code is None or (not in_chat and code == "unsupported_base" and agent.get("enabled") is not False
+                                and chat_engines.setup_refusal(agent) is None)
+
+    reach = harness_catalog.works_in_table()
+    out = []
+    for row in CATALOG:
+        works_in, mine = reach.get(row["id"]), registered.get(row["id"], [])
+        if works_in is None or (not mine and grok_build.successor(row["id"])):
             continue
-        command = engine.get("command") or (roster.declared_entry(agent) or {}).get("command")      # 가용성은 묻지 않는다 - CLI 마다 몇 초다
-        row = harness_catalog.row_for(agent.get("id"), command)
-        if row and row["id"] == found["id"]:
-            hits.append(agent)
-    return hits
+        in_chat = works_in in (harness_catalog.CHAT, harness_catalog.CHAT_ONLY)
+        ready = next((agent for agent in mine if works(agent, in_chat)), None)
+        out.append({"id": row["id"], "name": row["name"], "also": row["also"], "worksIn": works_in,
+                    "agentId": (ready or next(iter(mine), {})).get("id"), "connected": ready is not None})
+    return out
 
 
 def _entry(mid):
@@ -179,8 +211,8 @@ def snapshot(refresh=False):
         selected = _stand_in(agents, found["id"], default)
         # 계정 화면은 화면이 아는 벤더에만 내건다(`accounts.ADVERTISED`, D721)
         shown = found["id"] in accounts.ADVERTISED and found["distro"] is None
-        found.update(agent_id=selected["id"] if selected else None,
-                     website=next(r["website"] for r in CATALOG if r["id"] == found["id"]),
+        about = next(r for r in CATALOG if r["id"] == found["id"])
+        found.update(agent_id=selected["id"] if selected else None, also=about["also"], website=about["website"],
                      enabled=any(a.get("enabled") is not False for a in agents),
                      default=bool(selected and selected.get("enabled") is not False and selected["id"] == default),
                      works_in=reach.get(found["id"]),
@@ -196,7 +228,7 @@ def snapshot(refresh=False):
     grok_build.annotate(data)
     installed_ids = {r["id"] for r in data["installed"]}
     # 다른 CLI 로 이어진 것(Cursor → Grok Build)은 새로 깔라고 내놓지 않는다(D862)
-    data["available"] = [{"id": r["id"], "name": r["name"], "website": r["website"],
+    data["available"] = [{"id": r["id"], "name": r["name"], "also": r["also"], "website": r["website"],
                           "source": r["source"], "note": r["note"], "works_in": reach.get(r["id"]),
                           "install": r["windows"] if IS_WINDOWS else r["unix"],
                           "wsl_install": r["unix"] if IS_WINDOWS and not r["windows"] else None}

@@ -35,6 +35,7 @@ import websockets
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
+import _free_ports
 from backend import connect_protocol as cp
 from backend.connect_client import (
     FORBIDDEN_PORTS,
@@ -54,13 +55,8 @@ pytestmark = pytest.mark.no_api_auth
 
 
 def _free_port() -> int:
-    for _ in range(64):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
-            port = int(s.getsockname()[1])
-        if port not in FORBIDDEN_PORTS:
-            return port
-    raise RuntimeError("no free port")
+    """The port stays taken until the test's server listens on it."""
+    return _free_ports.keep(FORBIDDEN_PORTS)
 
 
 class _LiveServer:
@@ -70,7 +66,7 @@ class _LiveServer:
             uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
         )
         self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread = threading.Thread(target=self._server.run, args=(_free_ports.kept(port),), daemon=True)
 
     @property
     def http_url(self) -> str:
@@ -1114,7 +1110,7 @@ async def test_v4_p1_direct_https_wss_single_resolution_ip_pinning_and_fail_clos
         )
     )
     tls_srv.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-    srv_thread = threading.Thread(target=tls_srv.run, daemon=True)
+    srv_thread = threading.Thread(target=tls_srv.run, args=(_free_ports.kept(sni_port),), daemon=True)
     srv_thread.start()
     deadline = time.monotonic() + 5.0
     while not tls_srv.started and time.monotonic() < deadline:

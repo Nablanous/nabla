@@ -2,7 +2,7 @@
 // 한 줄을 말한다 - 바뀐 것을 확인했을 때만 됐다고 한다. 창이 아니라 에이전트 상세의 띠 아래 · Providers 의 줄 안이다(InstallCard). 고정 표 밖의 dsh 는 셸에 쳐 두고 Enter 는 사람이다.
 // 모든 API 를 스텁한다 — 실제 설치 · CLI · 모델을 건드리지 않는다(`agentsTab.js` 의 공용 스텁 위에 설치 · 판 · 터미널 스트림만 이 스펙이 덮는다).
 import { test, expect } from './nablaTest.js'
-import { stubAgentsTab, openAgents } from './agentsTab.js'
+import { openAdvanced, stubAgentsTab, openAgents } from './agentsTab.js'
 import { stubSetup } from './setup-terminal.js'
 
 const OFFER = { harness_id: 'codex', name: 'Codex', install: 'npm install -g @openai/codex', update: 'codex update', guide: 'https://example.invalid/codex' }
@@ -57,6 +57,18 @@ test('Install update on an agent page keeps the official command one click away,
   await expect(card.getByTestId('install-check')).toHaveCount(0)           // 확인했으니 다시 볼 것이 없다
   await card.getByTestId('install-done').click()
   await expect(card).toHaveCount(0)
+})
+
+test('Install update chosen from the top bar of a scrolled page comes into view', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 })
+  await stubAgentsTab(page, { roster: [CODEX], statuses: { codex: { installed: true, logged_in: true, login_available: true, setup: OFFER } } })
+  await stubSetup(page, { offers: { codex: OFFER }, versions: { codex: '0.165.0' } })
+  await openCodexPage(page)
+  await openAdvanced(page)
+  await expect.poll(() => page.getByTestId('agent-detail').evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop })).toBeGreaterThan(300)
+  await page.getByTestId('agent-detail-more').click()
+  await page.getByTestId('agent-detail-update').dispatchEvent('click')           // click() 은 누르기 전에 화면을 스스로 끌어올려 이 결함을 가린다
+  await expect(page.getByTestId('agent-fix').getByTestId('install-card')).toBeInViewport({ ratio: 1 })
 })
 
 test('an update that ends without a new version says so and offers Check again instead of claiming success', async ({ page }) => {

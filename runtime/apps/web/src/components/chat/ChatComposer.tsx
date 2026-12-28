@@ -266,6 +266,7 @@ import {
 } from "../../nabla/agentPicker.logic";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { useCaretAfterDictation } from "../../nabla/dictation";
+import { isPersonAddedAgent } from "../../nabla/engineSetup.logic";
 import { resolveNablaComposerPlaceholder } from "../../nabla/nablaComposer.logic";
 import { registerNablaQueueDockSlot } from "../../nabla/nablaComposerQueueDock";
 import { useDelAvailable, useSelectedNablaAgent } from "../../nabla/nablaAgents";
@@ -1012,6 +1013,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const compatibleRuntimeModeOptions = resolveRuntimeModeOptions(
     compatibleRuntimeModes,
     managedPolicy,
+    isPersonAddedAgent(selectedProviderEntry?.snapshot),
   );
   // A thread or draft already above the ceiling would be refused; offer the broadest mode left.
   const runtimeModeCeilingDenial = managedRuntimeModeDenial(managedPolicy, compatibleRuntimeMode);

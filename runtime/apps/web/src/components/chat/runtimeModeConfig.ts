@@ -52,12 +52,26 @@ export function resolveCompatibleRuntimeMode(
   return { modes, mode: modes.includes(runtimeMode) ? runtimeMode : (modes[0] ?? runtimeMode) };
 }
 
+/** Nabla: what these levels are for an agent a person added. Nabla answers only what it asks. */
+const addedAgentDescriptions: Partial<Record<RuntimeMode, string>> = {
+  "approval-required":
+    "This agent decides when to ask, and may read files or go online without asking.",
+  "auto-accept-edits":
+    "Auto-approve edits; this agent may also read files or go online without asking.",
+};
+
 export function resolveRuntimeModeOptions(
   modes: ReadonlyArray<RuntimeMode>,
   managedPolicy: ManagedPolicySummary | undefined,
+  personAddedAgent = false,
 ) {
   return modes.map((mode) => {
-    const option = { mode, ...runtimeModeConfig[mode] };
+    const { description, ...shown } = runtimeModeConfig[mode];
+    const option = {
+      mode,
+      ...shown,
+      description: (personAddedAgent && addedAgentDescriptions[mode]) || description,
+    };
     const disabledReason = managedRuntimeModeDenial(managedPolicy, mode);
     return disabledReason === undefined ? option : { ...option, disabledReason };
   });

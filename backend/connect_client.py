@@ -7221,7 +7221,8 @@ class ConnectManager:
     def invite_reach(self) -> dict[str, Any]:
         """초대받은 사람이 지금 이 PC 에 닿을 수 있는가(D780) - 초대 링크를 만들기 전에 화면이 묻는다."""
         reach, auth = self._reach(self.host_runner.guests_open)
-        return {**reach, "name": account_profile(auth).get("name", "") if auth else ""}
+        profile = account_profile(auth) if auth else {}
+        return {**reach, "name": profile.get("name", ""), "email": profile.get("email", "")}
 
     def hook_reach(self) -> dict[str, Any]:
         """바깥 서비스의 요청이 지금 이 PC 에 닿을 수 있는가(D824) - webhook 의 주소와 함께 화면이 묻는다."""

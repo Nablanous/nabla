@@ -21,6 +21,7 @@ import {
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
+  NablaHarnessStartError,
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
@@ -179,6 +180,33 @@ it("names how the provider process exited and the stage it failed in, without it
     makeProviderFailure({ cause: { _tag: "AcpProcessExitedError", code: 1 } }).message,
     "The provider process exited with code 1. Check the server logs for the provider's output, then retry the turn.",
   );
+});
+
+it("says why Nabla did not start an agent, and that Nabla says it", () => {
+  const reason = "DeepSeek isn't installed on this computer. Install it in Agent Hub › Providers.";
+  const exited = (cause: unknown) => ({
+    _tag: "ProviderSessionOpenError",
+    cause: new ProviderAdapter.ProviderAdapterOpenSessionError({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      providerSessionId: ProviderSessionId.make("provider-session:private-id"),
+      cause: { _tag: "AcpProcessExitedError", code: 2, stderr: "nabla: private", cause },
+    }),
+  });
+  const said = new NablaHarnessStartError({ reason, retryable: false });
+
+  assert.equal(knownProviderFailureMessage(exited(said)), reason);
+  assert.deepInclude(makeProviderFailure({ cause: Cause.fail(exited(said)) }), {
+    message: reason,
+    fromNabla: true,
+  });
+  // Another cause of the same exit, or a message its caller chose, is not Nabla's reason.
+  for (const other of [
+    makeProviderFailure({ cause: exited(new Error(reason)) }),
+    makeProviderFailure({ cause: exited(said), message: "The turn could not start." }),
+  ]) {
+    assert.notEqual(other.message, reason);
+    assert.isUndefined(other.fromNabla);
+  }
 });
 
 it("tells the user to sign in only when an ACP agent answers auth_required", () => {

@@ -22,6 +22,7 @@ import {
   OpenCode2OrchestratorReplayHarness,
 } from "./Adapters/OpenCode2AdapterV2.testkit.ts";
 import { OPENCODE_PROVIDER } from "@nabla-engine/provider-opencode/testing";
+import { connectedTools } from "../provider/ProviderHostLive.ts";
 import { provideDeterministicTestRuntime } from "./testkit/DeterministicRuntime.ts";
 import type { OrchestratorV2ScenarioStep } from "./testkit/OrchestratorScenario.ts";
 import { runOrchestratorV2ProviderReplayScenario } from "./testkit/ProviderReplayHarness.ts";
@@ -111,12 +112,20 @@ const agentList = (directory: string) => ({
 });
 
 const autoEditRules = (name: string) => [
+  { action: "webfetch", resource: "*", effect: "ask" },
+  { action: "websearch", resource: "*", effect: "ask" },
+  { action: "*_*", resource: "*", effect: "ask" },
   { action: "shell", resource: "*", effect: "ask" },
   { action: "edit", resource: "*", effect: "allow" },
   ...GUARDED_FILE_WILDCARDS.map((resource) => ({ action: "edit", resource, effect: "ask" })),
   { action: "external_directory", resource: "*", effect: "ask" },
   ...BUILD_PATHS,
   ...mcpRules(name),
+  ...connectedTools.actions.map((tool) => ({
+    action: `nabla-engine-thread_${name}_${tool}`,
+    resource: "*",
+    effect: "ask",
+  })),
 ];
 
 const planRules = (name: string) => [

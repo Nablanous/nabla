@@ -143,6 +143,11 @@ export interface AcpSessionRuntimeOptions {
   ) => EffectAcpSchema.SessionNotification;
   /** Redact secrets before logging. Failure closes the runtime. */
   readonly onStderr?: (text: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+  /** Nabla: reads why an agent that Nabla starts ended before it answered. Its exit keeps that as the cause. */
+  readonly exitCause?: (exit: {
+    readonly code: number | undefined;
+    readonly stderr: string;
+  }) => unknown;
   /** Disable only for non-interactive discovery that must surface auth-required immediately. */
   readonly authenticateOnAuthRequired?: boolean;
   readonly onInitialized?: (
@@ -1328,18 +1333,22 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       : Deferred.await(stderrDrained).pipe(
           Effect.timeout("250 millis"),
           Effect.ignore,
-          Effect.andThen(Ref.get(stderrTailRef)),
-          Effect.map((tail) => {
+          Effect.andThen(Effect.all([Ref.get(stderrTailRef), Ref.get(initializeStateRef)])),
+          Effect.map(([tail, initialized]) => {
             const stderr = sanitizeAcpStderrExcerpt(tail, homeDirectory);
-            return stderr.length === 0
-              ? error
-              : new EffectAcpErrors.AcpProcessExitedError({
-                  ...(error.code !== undefined ? { code: error.code } : {}),
-                  ...(error.signal !== undefined ? { signal: error.signal } : {}),
-                  ...(error.pid !== undefined ? { pid: error.pid } : {}),
-                  stderr,
-                  ...(error.cause !== undefined ? { cause: error.cause } : {}),
-                });
+            if (stderr.length === 0) return error;
+            const cause =
+              error.cause ??
+              (initialized._tag === "Started"
+                ? undefined
+                : options.exitCause?.({ code: error.code, stderr }));
+            return new EffectAcpErrors.AcpProcessExitedError({
+              ...(error.code !== undefined ? { code: error.code } : {}),
+              ...(error.signal !== undefined ? { signal: error.signal } : {}),
+              ...(error.pid !== undefined ? { pid: error.pid } : {}),
+              stderr,
+              ...(cause !== undefined ? { cause } : {}),
+            });
           }),
         );
 

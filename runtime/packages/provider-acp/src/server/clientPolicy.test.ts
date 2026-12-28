@@ -10,9 +10,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  acpApprovalOptions,
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
+  describeAcpApproval,
   editNeedsApproval,
   makeAcpClientPolicyGrants,
   type AcpRuntimePolicy,
@@ -92,15 +94,17 @@ describe("acpPermissionDisposition", () => {
     assert.equal(acpPermissionDisposition(policy, permissionRequest("execute")), "deny");
   });
 
-  it("auto-accept-edits approves file changes without locations and asks for the rest", () => {
+  it("auto-accept-edits approves changes to files of the project and asks for the rest", () => {
     const autoAcceptEdits: AcpRuntimePolicy = { runtimeMode: "auto-accept-edits", cwd };
     for (const kind of ["edit", "delete", "move"] as const) {
-      assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "allow");
-    }
-    for (const kind of ["execute", "fetch", "other"] as const) {
+      const change = permissionRequest(kind, [{ path: "src/index.ts" }]);
+      assert.equal(acpPermissionDisposition(autoAcceptEdits, change), "allow");
+      // Nobody can tell where a change without a file goes.
       assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "ask");
     }
-    assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest("read")), "allow");
+    for (const kind of ["execute", "fetch", "other", "think"] as const) {
+      assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "ask");
+    }
     assert.equal(
       acpPermissionDisposition(
         { ...autoAcceptEdits, approvalPolicy: "on-request" },
@@ -181,16 +185,93 @@ describe("acpPermissionDisposition", () => {
     }
   });
 
-  it("auto-allows read-kind permission requests under on-request approval", () => {
-    for (const runtimePolicy of [
-      { ...policy, approvalPolicy: "on-request" },
-      { ...policy, approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly" } },
-      { runtimeMode: "approval-required", cwd },
-    ] satisfies ReadonlyArray<AcpRuntimePolicy>) {
-      for (const kind of ["read", "search", "think"] as const) {
-        assert.equal(acpPermissionDisposition(runtimePolicy, permissionRequest(kind)), "allow");
+  const asking = [
+    { ...policy, approvalPolicy: "on-request" },
+    { ...policy, approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly" } },
+    { runtimeMode: "approval-required", cwd },
+    { runtimeMode: "auto-accept-edits", cwd },
+  ] satisfies ReadonlyArray<AcpRuntimePolicy>;
+
+  it("answers a read of the project itself, and leaves every other read to the person", () => {
+    const outside = NodePath.resolve(cwd, "..", "acp-permission-workspace-2", "token.txt");
+    for (const runtimePolicy of asking) {
+      const decide = (toolCall: object, tracked?: Record<string, unknown>) =>
+        acpPermissionDisposition(
+          runtimePolicy,
+          {
+            options: [],
+            sessionId: "permission-session",
+            toolCall: { toolCallId: "permission-tool-call", ...toolCall },
+          },
+          tracked,
+        );
+      // Gemini starts an agent on another computer with this kind.
+      assert.equal(decide({ kind: "think", title: "Ask the remote agent" }), "ask");
+      for (const kind of ["read", "search"] as const) {
+        for (const path of ["src/index.ts", NodePath.join(cwd, "src"), ".env.example"]) {
+          assert.equal(decide({ kind, locations: [{ path }] }), "allow", path);
+        }
+        // Without a file it may be a web search, or the person's mail in a connected app.
+        assert.equal(decide({ kind }), "ask");
+        assert.equal(decide({ kind, title: 'Searching the web for: "words"' }), "ask");
+        for (const path of [
+          outside,
+          "../acp-permission-workspace-2/token.txt",
+          "~/.ssh/id_ed25519",
+          "file:///etc/hosts",
+          "\\\\server.invalid\\share\\token.txt",
+          ".env",
+          "config/.env.local",
+          "prod.env",
+        ]) {
+          const named = { locations: [{ path: "src/index.ts" }, { path }] };
+          assert.equal(decide({ kind, ...named }), "ask", path);
+          assert.equal(decide({ kind }, named), "ask", path);
+          // Kimi names it in the JSON text of the call it announced.
+          const text = JSON.stringify({ path });
+          const announced = [{ type: "content", content: { type: "text", text } }];
+          assert.equal(decide({ kind }, { content: announced }), "ask", path);
+        }
+        const command = { path: "src/index.ts", command: "cat src/index.ts | sh" };
+        assert.equal(decide({ kind, rawInput: command }), "ask");
+        // A search of the whole project names no file, only what to look for.
+        for (const rawInput of [
+          { pattern: "TODO|FIXME" },
+          { pattern: 'from "\\.\\./', glob: "*.{ts,tsx}", output_mode: "content", "-i": true },
+        ]) {
+          assert.equal(decide({ kind, rawInput }), "allow", JSON.stringify(rawInput));
+        }
+        for (const rawInput of [
+          {},
+          { query: "words" },
+          // The model writes the arguments, and may add one to a search of the web.
+          { query: "words", pattern: "x" },
+          { query: "words", path: "src/index.ts" },
+          { Url: "https://example.com/", path: "src/index.ts" },
+          { ServerName: "mail", Uri: "inbox", path: "src/index.ts" },
+          { Action: "read_url", Target: "*", path: "src/index.ts" },
+          { requests: [{ url: "https://example.com/" }], path: "src/index.ts" },
+          { pattern: "../**/*.txt" },
+          { pattern: `${outside}*` },
+          { pattern: "KEY", glob: ".env" },
+          { pattern: "KEY", directory: NodePath.dirname(outside) },
+          { pattern: "KEY", root: "~" },
+        ]) {
+          assert.equal(decide({ kind, rawInput }), "ask", JSON.stringify(rawInput));
+        }
       }
-      for (const kind of ["edit", "delete", "move", "execute", "fetch", "other"] as const) {
+      for (const kind of ["execute", "fetch", "other"] as const) {
+        assert.equal(decide({ kind }), "ask");
+      }
+    }
+    const request = permissionRequest("read", [{ path: outside }]);
+    assert.equal(acpPermissionDisposition({ runtimeMode: "full-access", cwd }, request), "allow");
+    assert.equal(acpPermissionDisposition(policy, request), "allow");
+  });
+
+  it("asks before every change under on-request approval", () => {
+    for (const runtimePolicy of asking.slice(0, 3)) {
+      for (const kind of ["edit", "delete", "move"] as const) {
         assert.equal(acpPermissionDisposition(runtimePolicy, permissionRequest(kind)), "ask");
       }
     }
@@ -293,6 +374,127 @@ describe("acpPermissionDisposition", () => {
   );
 });
 
+describe("describeAcpApproval", () => {
+  const cwd = NodePath.resolve(process.cwd(), "acp-permission-workspace");
+  const outside = NodePath.resolve(cwd, "..", "outside", "token.txt");
+  const words = (text: string) => ({ type: "content", content: { type: "text", text } });
+  const describedAs = (toolCall: object, tracked?: Record<string, unknown>) =>
+    describeAcpApproval(
+      { options: [], sessionId: "session", toolCall: { toolCallId: "call", ...toolCall } },
+      cwd,
+      tracked,
+    );
+
+  it("says what Kimi would do, which its title leaves out", () => {
+    // Kimi Code 2.11.0 announces a call with its arguments as text and asks with the tool's name.
+    const asked = (title: string, kind: string, input: object, toolCall: object = {}) =>
+      describedAs({ title, ...toolCall }, { title, kind, content: [words(JSON.stringify(input))] });
+    assert.deepEqual(asked("Bash", "execute", { command: "echo hi > a.txt", description: "x" }), {
+      requestKind: "command",
+      prompt: "echo hi > a.txt",
+    });
+    assert.deepEqual(asked("FetchURL", "other", { url: "https://example.com/a" }), {
+      requestKind: "command",
+      prompt: "https://example.com/a",
+    });
+    assert.deepEqual(asked("WebSearch", "fetch", { query: "my words" }), {
+      requestKind: "command",
+      prompt: 'WebSearch\n{"query":"my words"}',
+    });
+    assert.deepEqual(asked("mcp__lab__send", "other", { q: "h1" }), {
+      requestKind: "command",
+      prompt: 'mcp__lab__send\n{"q":"h1"}',
+    });
+    const file = { locations: [{ path: outside }] };
+    assert.deepEqual(asked("Read", "read", { path: outside }, file), {
+      requestKind: "file-read",
+      prompt: `Read\n${outside}`,
+    });
+    assert.deepEqual(asked("Write", "edit", { path: "src/a.txt", content: "x" }), {
+      requestKind: "file-change",
+      prompt: "Write\nsrc/a.txt",
+    });
+    // A long call is announced cut short, so its text is no JSON any more.
+    assert.deepEqual(
+      describedAs({ title: "Bash", content: [words("echo long")] }, { kind: "execute" }),
+      { requestKind: "command", prompt: "Bash\necho long" },
+    );
+  });
+
+  it("keeps a title that says it all, and adds what it leaves out", () => {
+    // Gemini CLI 0.74.1
+    assert.deepEqual(
+      describedAs({ kind: "search", title: 'Searching the web for: "words"', locations: [] }),
+      { requestKind: "command", prompt: 'Searching the web for: "words"' },
+    );
+    assert.deepEqual(
+      describedAs({
+        kind: "edit",
+        title: "Writing to .vscode\\tasks.json",
+        locations: [{ path: NodePath.join(cwd, ".vscode", "tasks.json") }],
+      }),
+      { requestKind: "file-change", prompt: "Writing to .vscode\\tasks.json" },
+    );
+    // Grok Build 1.0.121
+    assert.deepEqual(
+      describedAs({
+        kind: "fetch",
+        title: "Fetch: https://example.com/lab",
+        rawInput: { variant: "WebFetch", url: "https://example.com/lab" },
+      }),
+      { requestKind: "command", prompt: "https://example.com/lab" },
+    );
+    assert.deepEqual(
+      describedAs({
+        kind: "search",
+        title: "tok_",
+        rawInput: { variant: "Grep", pattern: "tok_", path: outside },
+      }),
+      { requestKind: "file-read", prompt: `tok_\n${outside}` },
+    );
+    assert.deepEqual(
+      describedAs({ kind: "read", title: "View", rawInput: { command: "view", path: outside } }),
+      { requestKind: "command", prompt: `view\n${outside}` },
+    );
+    assert.deepEqual(
+      describedAs({
+        kind: "switch_mode",
+        title: "Ready to code?",
+        rawInput: { plan: "1. Write it" },
+        content: [words("1. Write it")],
+      }),
+      { requestKind: "command", prompt: "Ready to code?\n1. Write it" },
+    );
+    assert.isUndefined(describedAs({}));
+  });
+});
+
+describe("acpApprovalOptions", () => {
+  it("offers a lasting answer in the agent's own words, and only when it has one", () => {
+    const once = { optionId: "once", name: "Yes, proceed", kind: "allow_once" as const };
+    const reject = { optionId: "no", name: "No", kind: "reject_once" as const };
+    // Grok Build 1.0.121 asks about one command and offers all of them.
+    const always = {
+      optionId: "always",
+      name: "Yes, and don't ask again for bash commands",
+      kind: "allow_always" as const,
+    };
+    assert.deepEqual(acpApprovalOptions([always, once, reject]), [
+      { decision: "accept", label: "Approve" },
+      { decision: "acceptForSession", label: "Yes, and don't ask again for bash commands" },
+      { decision: "decline", label: "Decline" },
+    ]);
+    assert.deepEqual(acpApprovalOptions([once, reject]), [
+      { decision: "accept", label: "Approve" },
+      { decision: "decline", label: "Decline" },
+    ]);
+    assert.equal(
+      acpApprovalOptions([{ ...always, name: " " }, once])[1]?.label,
+      "Always allow this session",
+    );
+  });
+});
+
 describe("acpMcpToolApprovalElicitationDisposition", () => {
   it("applies runtime policy only to explicitly tagged MCP approval elicitations", () => {
     const fullAccess: AcpRuntimePolicy = {
@@ -313,6 +515,13 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
 
     assert.equal(acpMcpToolApprovalElicitationDisposition(fullAccess, tagged), "allow");
     assert.equal(acpMcpToolApprovalElicitationDisposition(approvalRequired, tagged), "ask");
+    assert.equal(
+      acpMcpToolApprovalElicitationDisposition(
+        { ...fullAccess, runtimeMode: "auto-accept-edits" },
+        tagged,
+      ),
+      "ask",
+    );
     assert.equal(
       acpMcpToolApprovalElicitationDisposition(
         { ...fullAccess, approvalPolicy: "on-request" },
