@@ -82,11 +82,15 @@ DeepSeek runs through **DeepSeek Harness**, DeepSeek's own coding agent. Its pag
 2. Select **Add key** and paste your key from DeepSeek. If you already saved one under **API keys**, Nabla uses it and skips this step.
 3. Start a chat and pick **DeepSeek**. Next to the model you choose how long it thinks.
 
-DeepSeek bills each answer to your key, so only you can start it: teams, routines, scheduled prompts and other agents can't use it yet.
+DeepSeek bills each answer to your key. So in Chat only you can give it work: scheduled prompts and other agents can't.
+
+**In teams, swarms and routines.** [Measure the model](usage-and-cost.md#use-an-agent-on-an-api-key) once. After that you approve the cost of each run before it starts. DeepSeek uses the key you saved in Nabla there, and none of your own DeepSeek Harness settings. It never searches the web there. Below full access it opens web pages only where you allow it, never those of your own network, and none at all on a computer that uses a proxy. MCP servers you choose for it start only at full access, and the step names the ones it left out.
 
 In **Supervised** and **Auto-accept edits** it asks before it runs a command, opens a web page, searches the web, uses a connected app or reads a file outside the project. When you stop it, its subagents stop too.
 
 MCP servers from your own DeepSeek Harness settings start in an empty folder here. If one needs a folder, set its `cwd`.
+
+**Your own agent on DeepSeek.** Ask for it in Chat: *Make me an agent on DeepSeek that checks my English*. Or select **New agent** in Agent Hub and choose **DeepSeek** as the provider. If DeepSeek isn't connected yet, the card connects it first. An agent whose highest permission is **Plan** or **Read-only** can't edit files or run commands, even with your approval.
 
 If DeepSeek can't answer, the chat says why and what to do, for example when your key was refused or your balance is used up. After you save a new key, send your message again in the same chat.
 
@@ -104,7 +108,9 @@ Switching changes the program, not the plan you pay for. You can go back later, 
 
 ### Use a second account
 
-Claude, ChatGPT and Kimi Code can have more than one account. Open the provider and select **Add another … account**. Each account keeps its sign-in in a folder of its own, and you can pick each one separately in Chat.
+Claude, ChatGPT and Kimi Code can have more than one account. Open the provider and select **Add account** at the end of **Accounts**. Each account keeps its sign-in in a folder of its own, and you can pick each one separately in Chat.
+
+Every account has the same line, the first one too. Its **⋯** has **Sign in again**, **Rename…**, **Sign out** and **Remove account**. A new name changes only what you see: chats, teams and agents on that account keep running.
 
 To change an account's directory, use **Change folder**. You find it beside an account that Nabla cannot read, under **Providers › Advanced** and on the [Usage page](usage-and-cost.md). Nabla saves only the path of the new folder. It never reads, copies or moves a sign-in.
 
@@ -114,6 +120,7 @@ To change an account's directory, use **Change folder**. You find it beside an a
 | --- | --- | --- | --- |
 | Claude Code, Codex | Yes | Yes | Yes |
 | Antigravity, OpenCode | Yes | Yes | No |
+| DeepSeek | Yes | Yes, after you [measure the model](usage-and-cost.md#use-an-agent-on-an-api-key) | Yes, after you measure the model |
 | Grok Build | No | Yes | Yes |
 | Kimi Code | No | Yes | No |
 | Copilot, Devin, Hermes, Cursor and the other coding agents | No | As a member in a terminal, not as the lead | No |
@@ -122,7 +129,7 @@ To change an account's directory, use **Change folder**. You find it beside an a
 
 A routine works while nobody watches, so it needs an agent that Nabla can hold to reading only. Kimi Code allows its plan [for interactive use only](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines.html). So Nabla runs no routine on it, and a swarm uses it only when you pick it.
 
-An agent you made works in Chat when it runs on Claude Code, Codex, Antigravity or a model on this computer. On Antigravity it can't be kept from editing altogether, so **Supervised**, which asks you before every edit and command, is the strictest permission. It can't use apps there either.
+An agent you made works in Chat when it runs on Claude Code, Codex, Antigravity, DeepSeek or a model on this computer. On Antigravity it can't be kept from editing altogether, so **Supervised**, which asks you before every edit and command, is the strictest permission. It can't use apps there either.
 
 ## Good to know
 

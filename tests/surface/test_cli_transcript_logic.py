@@ -787,7 +787,7 @@ def test_every_activity_source_is_cleaned_in_one_place_before_it_is_clipped_or_s
     pty = [START, {"event": "node_output", "node": "agent", "iteration": 1, "kind": "pty", "text": f"Building {rlo}3 of 9\u200b\r\n\u2067\u200c\r\n"}]
     human = [START, out("think", 1, text="한글 계획 · 中文 · 👨\u200d👩\u200d👧 ✅")]
     got = _js(tmp_path, *[(T, "activityOf", [ev, "claude"]) for ev in (tool, result, status, invisible_status, invisible_tail, pty, human)])
-    bad = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+    bad = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
     for g in got:
         assert g and not bad.search(g["line"]) and not bad.search(g["head"])
     assert got[0]["line"] == "● Bash(echo hi)"

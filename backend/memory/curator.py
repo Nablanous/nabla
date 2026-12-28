@@ -86,7 +86,6 @@ AGENT_MISSING, BUSY, NO_RUNNER, START_FAILED, TIMEOUT = "agent_missing", "busy",
 UNPARSABLE, NOTHING_NEW, ERROR, LEASE_LOST = "unparsable", "nothing_new", "error", "lease_lost"
 
 _CAPTURE_ID = re.compile(r"cap_[0-9a-f]{32}")
-_FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.S | re.I)
 
 PROMPT = """너는 Nabla 의 기억 정제기다. 아래 <episode> 는 끝난 run 하나를 기계가 요약한 기록이다. 다음 run 이 알아야 할 오래 가는 사실과 결정만 골라 JSON 하나로 답하라.
 
@@ -321,9 +320,9 @@ def retry(store: Any, capture_id: Any) -> dict[str, Any]:
 def parse(text: Any) -> list[Item]:
     """Curator 의 답 → 항목들. 정해진 꼴(`{"memories": [{"kind", "body"}]}`)이 아니면 `Unparsable`. 모르는 칸 · 종류는 그 줄을 버린다."""
     raw = str(text or "").strip()
-    fenced = _FENCE.match(raw)
-    if fenced:
-        raw = fenced.group(1).strip()
+    head, _, body = raw.partition("\n")
+    if head.strip().lower() in ("```", "```json") and body.endswith("```"):
+        raw = body[:-3].strip()
     doc: Any = None
     try:
         doc = json.loads(raw)

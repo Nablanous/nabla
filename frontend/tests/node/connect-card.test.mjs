@@ -5,7 +5,7 @@ import { providerNamed, providerRow, stepLeft } from '../../src/features/agent-h
 
 const CONNECTABLE = [
   { id: 'claude', name: 'Claude Code', also: ['Claude', 'Anthropic'], worksIn: 'chat', agentId: 'claude', connected: true },
-  { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat_only', agentId: null, connected: false },
+  { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat', personOnly: true, agentId: null, connected: false },
   { id: 'grok', name: 'Grok Build', worksIn: 'teams', agentId: 'hub-grok', connected: true },
 ]
 const found = (id, rest = {}) => ({ id, name: id, location: 'Windows', path: `C:/tools/${id}.exe`, distro: null, agent_id: null, enabled: false, works_in: 'chat', agents: [], ...rest })
@@ -23,12 +23,15 @@ test('a provider answers to its names, however an agent writes them', () => {
 
 test('the card shows the first step that is left', () => {
   const step = (id, catalog, roster, facts) => stepLeft(providerRow(id, catalog, roster), facts)
-  const missing = catalogOf([], [offered('dsh', { works_in: 'chat_only' }), offered('goose')])
+  const missing = catalogOf([], [offered('dsh', { works_in: 'chat' }), offered('goose')])
   const here = catalogOf([found('dsh'), found('claude'), found('kimi'), found('goose')])
   assert.equal(step('dsh', missing, []), 'install')
   assert.equal(step('dsh', missing, [], { keySaved: true }), 'install')                  // 키만 있고 프로그램이 없다
   assert.equal(step('dsh', here, []), 'key')
   assert.equal(step('dsh', here, [], { keySaved: true }), 'turn-on')
+  const connected = [{ ...registered('dsh'), id: 'deepseek' }]
+  const gone = { keySaved: true, status: { installed: false, logged_in: true }, refusal: { code: 'not_installed' } }
+  assert.equal(step('dsh', missing, connected, gone), 'install')                         // 이었던 것의 프로그램이 사라졌다
   assert.equal(step('kimi', here, []), 'signin')
   assert.equal(step('goose', missing, []), 'install')
   assert.equal(step('goose', here, []), 'add')                                          // 로그인은 그 CLI 가 제 화면에서 한다

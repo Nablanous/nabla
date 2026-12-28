@@ -128,7 +128,7 @@ def laid_over(own: EngineAgent, setting: dict[str, Any], row: Any, rows: dict[st
     if not _holds(row, own.doc, setting.get("base_agent")):
         return own
     item = chat_engine._build(placed(own.doc, row), {**setting, "base_agent": row.get("base_agent")}, rows)
-    if item.structural is not None or item.summary["baseDriver"] not in app_delivery.CHAT and chat_engine_apps.live_apps(own.agent_id, chat_engine_apps.access_of(own.ceiling)):
+    if item.structural is not None or app_delivery.chat_key(item.summary) not in app_delivery.CHAT and chat_engine_apps.live_apps(own.agent_id, chat_engine_apps.access_of(own.ceiling)):
         return own
     item.own, item.own_until = own, row["until"]
     return item

@@ -199,7 +199,7 @@ _SAY = {
     "host_outdated": (409, "Ask them to update Nabla on their computer"),
     "not_open": (409, "Ask them to update Nabla on their computer"),
     "host_not_found": (404, "That computer is not signed in to Nabla"),
-    "own_computer": (409, "This is your own invite"),
+    "own_computer": (409, "You own this organization, so open it from the Workspace menu"),
     "engine_account_unverified": (403, "Sign in to Nabla with Google first"),
 }
 

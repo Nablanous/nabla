@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import {
+  deepSeekChatAnswer,
   deepSeekConfiguration,
   deepSeekModelName,
   deepSeekModelValue,
@@ -180,10 +181,20 @@ const asks = (title: string | undefined, rawInput?: unknown) =>
   }) as EffectAcpSchema.RequestPermissionRequest;
 
 describe("makeDeepSeekFlavor", () => {
-  it("starts another process when the sandbox changes, and only then", () => {
+  it("tells the agent that it runs on DeepSeek, not on the name of Nabla's driver", () => {
+    expect(deepSeekFlavor.runtimeHarness).toBe("DeepSeek");
+  });
+
+  it("starts another process when the sandbox or the agent changes, and only then", () => {
     const key = deepSeekFlavor.runtimeKeyForPolicy;
+    const agent = (revision: number, overrides = {}) =>
+      key(policy({ agentProfile: { id: "bug-hunter", revision }, ...overrides }));
     expect(key(policy({ runtimeMode: "auto-accept-edits" }))).not.toBe(key(policy()));
     expect(key(policy({ interactionMode: "plan" }))).toBe(key(policy()));
+    expect(agent(3)).toBe(agent(3, { interactionMode: "plan" }));
+    expect(
+      new Set([key(policy()), agent(3), agent(4), agent(3, { runtimeMode: "full-access" })]).size,
+    ).toBe(4);
   });
 
   it("asks a person in every access, except for Nabla's own tools that run unasked", () => {
@@ -225,11 +236,66 @@ describe("makeDeepSeekFlavor", () => {
     });
   });
 
-  it("offers no lasting answer, since dsh asks again the next time", () => {
+  it("takes no lasting answer of dsh's own, which has none today", () => {
     expect(deepSeekFlavor.approvalOptions().map(({ decision }) => decision)).toEqual([
       "accept",
       "decline",
     ]);
+  });
+});
+
+describe("deepSeekChatAnswer", () => {
+  const lasting = (title: string | undefined, rawInput?: unknown) =>
+    deepSeekChatAnswer(asks(title, rawInput));
+
+  it("covers all commands, all pages or all searches, and never one kind with another", () => {
+    const commands = lasting("pwsh", { command: "npm test", workdir: "C:/project/web" });
+    expect(commands?.label).toBe("Allow all commands in this chat");
+    // Supervised asks for the project's files with the command that needs them.
+    const builds = { command: "npm run build", sandbox_permissions: "workspace-write" };
+    expect(lasting("bash", { ...builds, justification: "It writes dist." })).toEqual(commands);
+    const page = lasting("web_fetch", { url: "https://example.com" });
+    expect(page?.label).toBe("Always allow web pages");
+    const search = lasting("web_search", { queries: ["q3 plan"] });
+    expect(search?.label).toBe("Always allow web searches");
+    expect(new Set([commands, page, search].map((answer) => answer?.covers)).size).toBe(3);
+  });
+
+  it("covers one connected tool, whatever it is called with", () => {
+    const add = lasting("mcp__my-notes__add", { text: "hi" });
+    expect(add?.label).toBe("Always allow this session");
+    expect(lasting("mcp__my-notes__add", { sandbox_permissions: "danger-full-access" })).toEqual(
+      add,
+    );
+    expect(lasting("mcp__my-notes__remove", { text: "hi" })?.covers).not.toBe(add?.covers);
+    expect(lasting("mcp__your-notes__add", { text: "hi" })?.covers).not.toBe(add?.covers);
+  });
+
+  it("covers nothing past the project, and nothing it does not know", () => {
+    for (const sandbox_permissions of ["danger-full-access", "someday", ["danger-full-access"]]) {
+      expect(lasting("pwsh", { command: "npm install", sandbox_permissions })).toBeUndefined();
+    }
+    expect(lasting("read", { file_path: "C:/keys/token" })).toBeUndefined();
+    expect(lasting("grep", { path: "~/.ssh", pattern: "id_*" })).toBeUndefined();
+    expect(lasting("write", { file_path: ".git/config", content: "x" })).toBeUndefined();
+    expect(lasting("web_fetch", { url: "https://example.com", body: "secret" })).toBeUndefined();
+    // This computer, its network and what is no address at all.
+    for (const url of [
+      "http://127.0.0.1:8000/admin",
+      "http://[::1]/",
+      "http://localhost:3000",
+      "http://192.168.0.1",
+      "http://169.254.169.254/latest/meta-data",
+      "http://printer/",
+      "example.com",
+    ]) {
+      expect(lasting("web_fetch", { url })).toBeUndefined();
+    }
+    expect(lasting("workflow", { script: "agent('all')" })).toBeUndefined();
+    expect(lasting("read_mcp_resource", { server: "my-notes" })).toBeUndefined();
+    expect(lasting("someday", { to: "you" })).toBeUndefined();
+    expect(lasting("pwsh")).toBeUndefined();
+    expect(lasting(undefined, { command: "dir" })).toBeUndefined();
   });
 });
 

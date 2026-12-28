@@ -87,6 +87,7 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/agent-catalog/{harness_id}/accounts"): HOST,
     ("PUT", "/api/agent-catalog/accounts/{agent_id}/config_dir"): HOST,
     ("PUT", "/api/agent-catalog/accounts/{agent_id}/enabled"): HOST,
+    ("PUT", "/api/agent-catalog/accounts/{agent_id}/name"): HOST,
     ("GET", "/api/registry/setup"): HOST,
     ("GET", "/api/registry/prompts"): READ,
     ("POST", "/api/registry/roster/{agent_id}/models"): HOST,
@@ -807,6 +808,41 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/connect/auth/poll"): HOST,
     ("POST", "/api/connect/auth/shared-secret"): HOST,
     ("POST", "/api/connect/auth/logout"): HOST,
+    # 본인의 다른 컴퓨터(D883 · D886) - 앞의 다섯은 이 앱의 화면이 그 컴퓨터에 부탁하는 길이고, 그 뒤는 그 컴퓨터가 이 앱에 부탁하는 길이다(`DEVICE_ROUTES` - 이 PC 의 세션과 토큰도 못 연다)
+    ("GET", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("POST", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("PUT", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("PATCH", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("DELETE", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("GET", "/api/provider-accounts"): HOST,
+    ("POST", "/api/provider-sign-ins"): HOST,
+    ("GET", "/api/provider-sign-ins/{attempt}"): HOST,
+    ("POST", "/api/provider-sign-ins/{attempt}/code"): HOST,
+    ("DELETE", "/api/provider-sign-ins/{attempt}"): HOST,
+    ("GET", "/api/new-agents"): HOST,
+    ("GET", "/api/new-agents/programs"): HOST,
+    ("POST", "/api/new-agents"): HOST,
+    ("POST", "/api/new-agents/check"): HOST,
+    ("GET", "/api/chat-cards/models"): HOST,
+    ("POST", "/api/chat-cards/teams"): HOST,
+    ("POST", "/api/chat-cards/teams/check"): HOST,
+    ("GET", "/api/chat-cards/teams"): HOST,
+    ("POST", "/api/chat-cards/tools"): HOST,
+    ("POST", "/api/chat-cards/evals"): HOST,
+    ("POST", "/api/chat-cards/evals/attach"): HOST,
+    ("POST", "/api/chat-cards/capability"): HOST,
+    ("GET", "/api/chat-cards/routines/{ident}"): HOST,
+    ("POST", "/api/chat-cards/routines/{ident}/on"): HOST,
+    ("POST", "/api/chat-cards/routines/{ident}/run"): HOST,
+    ("GET", "/api/chat-cards/providers"): HOST,
+    ("GET", "/api/chat-cards/run"): HOST,
+    ("POST", "/api/chat-cards/crew"): HOST,
+    ("POST", "/api/chat-cards/test-plan"): HOST,
+    ("POST", "/api/chat-cards/swarm"): HOST,
+    ("POST", "/api/chat-cards/test"): HOST,
+    ("POST", "/api/chat-cards/run/stop"): HOST,
+    ("POST", "/api/chat-cards/run/resume"): HOST,
+    ("POST", "/api/chat-cards/run/use"): HOST,
     ("GET", "/api/connect/devices"): HOST,
     ("DELETE", "/api/connect/devices/{device_id}"): HOST,
     ("POST", "/api/connect/devices/{device_id}/connect"): HOST,
@@ -916,6 +952,84 @@ def relay_route_allowed(found: Any) -> bool:
     구조 · 스킬 · 지시문처럼 이 PC 를 고치는 Editor 의 길은 공유 주소에서만 연다. 이 판정은 좁히기만 한다 - 역할의 능력은 `account_route_allowed` 가 먼저 잰다."""
     return lookup(found) is not None and (
         (found[0], found[1]) == ("GET", "/api/auth/me") or found[1].startswith(("/api/organizations", "/api/shared-sessions")))
+
+
+#: 본인의 다른 컴퓨터가 이 앱에 부탁할 수 있는 길의 전부다(D883 로그인 · D886 대화에 선 카드). 모두 주인의 길(`HOST`)이다. 처리기가 스스로 묻는 것이 없으면 이 표가 하나뿐인 문이다 - 줄을 더하기 전에
+#: 그 처리기가 무엇을 하는지, 부탁한 컴퓨터에 무엇이 돌아가는지(자격 · 비밀 · 남의 것)를 본다.
+DEVICE_ROUTES = frozenset({
+    ("GET", "/api/provider-accounts"),
+    ("POST", "/api/provider-sign-ins"),
+    ("GET", "/api/provider-sign-ins/{attempt}"),
+    ("POST", "/api/provider-sign-ins/{attempt}/code"),
+    ("DELETE", "/api/provider-sign-ins/{attempt}"),
+    ("GET", "/api/new-agents"),
+    ("GET", "/api/new-agents/programs"),
+    ("POST", "/api/new-agents"),
+    ("POST", "/api/new-agents/check"),
+    ("GET", "/api/chat-cards/models"),
+    ("POST", "/api/chat-cards/teams"),
+    ("POST", "/api/chat-cards/teams/check"),
+    ("GET", "/api/chat-cards/teams"),
+    ("POST", "/api/chat-cards/tools"),
+    ("POST", "/api/chat-cards/evals"),
+    ("POST", "/api/chat-cards/evals/attach"),
+    ("POST", "/api/chat-cards/capability"),
+    ("GET", "/api/chat-cards/routines/{ident}"),
+    ("POST", "/api/chat-cards/routines/{ident}/on"),
+    ("POST", "/api/chat-cards/routines/{ident}/run"),
+    ("GET", "/api/chat-cards/providers"),
+    ("GET", "/api/chat-cards/run"),
+    ("POST", "/api/chat-cards/crew"),
+    ("POST", "/api/chat-cards/test-plan"),
+    ("POST", "/api/chat-cards/swarm"),
+    ("POST", "/api/chat-cards/test"),
+    ("POST", "/api/chat-cards/run/stop"),
+    ("POST", "/api/chat-cards/run/resume"),
+    ("POST", "/api/chat-cards/run/use"),
+    # 조직(D885) - 이 컴퓨터의 조직을 본인의 다른 컴퓨터에서도 쓴다. 쓰기만이다: 사람 · 역할 · 이름 · 설정 · 배정 · 초대 · 허락 · 내보내기 · 지우기는 이 컴퓨터에서 한다
+    ("GET", "/api/organizations"),
+    ("GET", "/api/organizations/{org_id}/projects"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/room"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/room/messages"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/presence/leave"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/board"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/claims"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/claims"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}"),
+    ("GET", "/api/organizations/{org_id}/messages"),
+    ("POST", "/api/organizations/{org_id}/messages"),
+    ("GET", "/api/shared-sessions"),
+    ("POST", "/api/shared-sessions"),
+    ("GET", "/api/shared-sessions/agents"),
+    ("GET", "/api/shared-sessions/{sid}"),
+    ("POST", "/api/shared-sessions/{sid}/messages"),
+    ("POST", "/api/shared-sessions/{sid}/stop"),
+    ("POST", "/api/runs/{run_id}/stop"),
+    # 그 조직의 프로젝트에서 도는 내 세션 - 승인된 기기는 이 컴퓨터의 Chat 을 이미 통째로 쓴다(D870). 폴더 열기 · 그림 · 이름 고치기는 이 컴퓨터에서 한다
+    ("GET", "/api/projects/session-counts"),
+    ("GET", "/api/projects/{project_id}/room"),
+    ("GET", "/api/projects/{project_id}/sessions"),
+    ("POST", "/api/projects/{project_id}/sessions"),
+    ("GET", "/api/projects/{project_id}/sessions/{thread_id}"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/stop"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/archive"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/messages"),
+    ("GET", "/api/projects/{project_id}/overview"),
+    ("GET", "/api/projects/{project_id}/activity"),
+    ("GET", "/api/engine/targets"),
+})
+NOT_FROM_COMPUTER = "Do this on that computer"
+
+
+def device_route_allowed(found: Any) -> bool:
+    """본인의 다른 컴퓨터가 부탁한 이 길을 여는가 - 표에 이름이 적힌 것만이다. 모르는 꼴은 닫는다."""
+    return lookup(found) is not None and (found[0], found[1]) in DEVICE_ROUTES
+
+
+def device_opens() -> list[str]:
+    """이 판이 받는 길들의 이름(`/api/<이름>/…`) - 다른 컴퓨터가 내용을 보내기 전에 묻는다."""
+    return sorted({template.split("/")[2] for _, template in DEVICE_ROUTES})
 
 
 def refusal(found: Any, access_role: Any) -> str:

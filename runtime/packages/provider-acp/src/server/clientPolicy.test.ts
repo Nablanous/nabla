@@ -169,9 +169,16 @@ describe("acpPermissionDisposition", () => {
         NodeFS.symlinkSync(NodePath.join(root, target), NodePath.join(workspace, name), "junction");
       link("workspace/.git", "docs");
       link("elsewhere", "out");
+      // A repository without a work folder may have any name: `HEAD` tells what its `config` is.
+      NodeFS.mkdirSync(NodePath.join(workspace, "fixtures", "repo"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(workspace, "fixtures", "repo", "HEAD"), "ref: main");
       const onWindows = NodePath.sep === "\\";
-      assert.isFalse(editNeedsApproval(workspace, "readme.md"));
+      for (const path of ["readme.md", "fixtures/config", "fixtures/repo/config.toml"]) {
+        assert.isFalse(editNeedsApproval(workspace, path), path);
+      }
       for (const path of [
+        "fixtures/repo/config",
+        NodePath.join(workspace, "fixtures", "repo", "config.worktree"),
         "docs/config",
         "docs/new-file",
         NodePath.join(workspace, "docs", "config"),
@@ -240,6 +247,17 @@ describe("acpPermissionDisposition", () => {
           { pattern: 'from "\\.\\./', glob: "*.{ts,tsx}", output_mode: "content", "-i": true },
         ]) {
           assert.equal(decide({ kind, rawInput }), "allow", JSON.stringify(rawInput));
+        }
+        // One narrowed to files with keys reads them, whatever place the agent names for it.
+        const here = { kind, locations: [{ path: "src" }] };
+        assert.equal(decide({ ...here, rawInput: { pattern: "KEY", glob: "*.ts" } }), "allow");
+        for (const rawInput of [
+          { pattern: "KEY", glob: "**/*" },
+          { pattern: "KEY", include: ".e*" },
+        ]) {
+          assert.equal(decide({ kind, rawInput }), "ask", JSON.stringify(rawInput));
+          assert.equal(decide({ ...here, rawInput }), "ask", JSON.stringify(rawInput));
+          assert.equal(decide(here, { rawInput }), "ask", JSON.stringify(rawInput));
         }
         for (const rawInput of [
           {},

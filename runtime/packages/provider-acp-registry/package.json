@@ -38,7 +38,8 @@
     "@nabla-engine/provider-core": "workspace:*",
     "@nabla-engine/shared": "workspace:*",
     "@noble/hashes": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

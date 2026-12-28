@@ -65,6 +65,10 @@ class MemoryRequestError(Exception):
     status = 400
     code = "invalid"
 
+    @property
+    def detail(self) -> str:
+        return str(self)
+
 
 class MemoryInvalid(MemoryRequestError):
     status, code = 400, "invalid"
@@ -304,17 +308,19 @@ def body_hash(text: str) -> str:
 
 _ECHO_WS = re.compile(r"\s+")
 _ECHO_BULLET = re.compile(r"^(?:[-*•‣▪–—]\s+|\d+[.)]\s+)+")
-# 세션 시작 꾸러미의 머리말(`- [inferred · personal · you] …`, `[confirmed] (task, by …) …`, `Memory: …`)을 벗긴다
+# 세션 시작 꾸러미의 머리말(`- [inferred · personal · you] …`, `[confirmed] (task, by …) …`, `Memory: …`)을 벗긴다. 대괄호 속은 한 덩어리로만 읽는다 -
+# 구분 글자마다 나누면 닫는 괄호가 없는 문장(`[Confirmed: 2026-12-28 deploy, status - ok …`)에서 나누는 경우의 수가 폭발해 앱이 멈춘다
 _ECHO_PREFIX = re.compile(
-    r"^(?:\[(?:inferred|confirmed|retired)(?:\s*[·,|/:-]\s*[^\]\n]{1,120})*\]\s*(?:\([^)\n]{1,80}\)\s*)?(?:[-:·]\s*)?"
+    r"^(?:\[(?:inferred|confirmed|retired)(?:\s*[·,|/:-][^\]\n]{1,400})?\]\s*(?:\([^)\n]{1,80}\)\s*)?(?:[-:·]\s*)?"
     r"|memory\s*:\s*)+",
     re.IGNORECASE,
 )
-_ECHO_TRAIL_PUNCT = re.compile(r"[.!;,:\s]+$")
+_ECHO_TRAIL_PUNCT = ".!;,: "                      # 공백은 앞에서 빈칸 하나로 접었다
 _LEADING_PROSE_WORD = re.compile(r"^[A-Z][a-z]+(?=\s+[a-z])")
 _WORD_RE = re.compile(r"[0-9a-zA-Z\u00c0-\u024f\uac00-\ud7a3_]+")
-_DIGIT_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]*\d+(?:[.:/_-][a-zA-Z0-9_]+)*")
-_TECH_TOKEN_RE = re.compile(r"\S*(?:[/.:@_-]|[a-z][A-Z]|[A-Z]{2,}|\d)\S*")
+# 낱말의 첫 글자에서만 시작한다 - 맞지 않는 긴 낱말을 글자마다 다시 읽지 않는다
+_DIGIT_TOKEN_RE = re.compile(r"(?:(?<![a-zA-Z_])[a-zA-Z0-9_]*)?\d+(?:[.:/_-][a-zA-Z0-9_]+)*")
+_TECH_TOKEN_RE = re.compile(r"(?<!\S)\S*(?:[/.:@_-]|[a-z][A-Z]|[A-Z]{2,}|\d)\S*")
 _NEGATION_WORDS = frozenset({
     "no", "not", "never", "none", "neither", "nor", "without", "cannot", "cant", "dont", "doesnt", "didnt",
     "wont", "wouldnt", "shouldnt", "mustnt", "isnt", "arent", "wasnt", "werent", "hasnt", "havent", "hadnt",
@@ -344,7 +350,7 @@ def echo_normalize(text: str) -> str:
     s = _ECHO_PREFIX.sub("", s).strip()
     while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'", "`"):
         s = s[1:-1].strip()
-    s = _ECHO_TRAIL_PUNCT.sub("", s).strip()
+    s = s.rstrip(_ECHO_TRAIL_PUNCT)
     if _LEADING_PROSE_WORD.match(s):
         s = s[0].lower() + s[1:]
     return s

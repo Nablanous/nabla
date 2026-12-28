@@ -1,74 +1,30 @@
 """엔진에 드라이버가 없어 Nabla 가 띄우는 명령까지 주는 하네스(DeepSeek, D880)가 Chat 에 서는 길 - 엔진의 목록(계약 4.8), Agent Hub 의 줄, 거절의 말, 비용 기록.
 
-세계는 채팅 엔진 시험의 세계에 저장소의 진짜 `dsh` 행 둘을 더한 것이다. 설치본은 임시 폴더의 가짜 npm 패키지이고 키는 지어낸 글이다. 엔진 · dsh · Node 는 뜨지
-않는다.
+세계는 `_chat_engine_world.deepseek_pc` 다. 엔진 · dsh · Node 는 뜨지 않는다.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
 from _agent_specs import base_doc
-from _chat_engine_world import engine_connection, world
+from _chat_engine_world import (DEEPSEEK_KEY as KEY, deepseek_engine as engine, deepseek_pc, engine_connection, engine_down as _down, repo_row as _repo_row,
+                                save_deepseek_key as save_key)
 from _engine_fake import write_record
 from _fake_harness import install, on_path
-from _paths import REPO_ROOT
-from backend import (agent_readiness, agent_status, audit, availability, chat_engine, chat_engines, engine_threads, harness_acp, harness_catalog, roster,
-                     spend_chat_engine, storage)
-from backend.chat_engine import EngineError
+from _spend_helpers import evidence_row
+from backend import (agent_catalog, agent_readiness, agent_status, audit, availability, chat_engine, chat_engines, engine_threads, harness_acp, harness_catalog, roster,
+                     spend_api, spend_chat_engine, spend_gate)
 from backend.executor.adapters.acp_cli import AcpCLIAdapter
 
-REAL_AUTH, REAL_INSTALLATION = agent_status.auth_status, agent_status.installation      # 세계가 봉인하기 전의 제품 함수
-KEY = "sk-test-NOT-A-REAL-KEY-" + "71aa"
 IID = "hub-deepseek"
-TEAMS = "DeepSeek works in Chat. Teams and routines can't use it yet."
-
-
-def _repo_row(file: str, key: str | None, hid: str) -> dict:
-    doc = json.loads((REPO_ROOT / "registry" / file).read_text(encoding="utf-8"))
-    return next(row for row in (doc[key] if key else doc) if row["id"] == hid)
 
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
-    """DeepSeek 이 깔리고 키가 있고 켜진 PC. 시험은 여기서 하나씩 뺀다."""
-    root = world(tmp_path, monkeypatch)
-    monkeypatch.setattr(engine_threads, "_call", _down)
-    models = storage.registry_dir() / "models.json"
-    models.write_text(json.dumps([*json.loads(models.read_text(encoding="utf-8")), _repo_row("models.json", None, "dsh-acp")]), encoding="utf-8")
-    table = storage.registry_dir() / harness_catalog.CATALOG_FILE
-    rows = json.loads(table.read_text(encoding="utf-8"))["harnesses"]
-    table.write_text(json.dumps({"harnesses": [*rows, _repo_row("harnesses.json", "harnesses", "dsh")]}), encoding="utf-8")
-    command = install(tmp_path / "npm")
-    on_path(monkeypatch, dsh=command, node=str(tmp_path / "node"))
-    monkeypatch.setattr(harness_acp, "engine_node", lambda: None)
-    monkeypatch.setattr(harness_acp, "_node_version", lambda node, environ=None: (26, 13, 1))
-    monkeypatch.setattr(agent_status, "installation", lambda doc, **kwargs: REAL_INSTALLATION(doc, **kwargs) if doc["id"] == "deepseek" else (True, None))
-    monkeypatch.setattr(agent_status, "auth_status", lambda doc, *args, **kwargs: REAL_AUTH(doc, *args, **kwargs) if doc["id"] == "deepseek"
-                        else agent_status.AuthEvidence(agent_status.AuthStatus("unknown", "none")))
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    save_key(root)
-    roster.save_agent(base_doc("deepseek", "dsh-acp", name="DeepSeek"))
-    return root
-
-
-def _down(method, path, **kwargs):
-    raise EngineError(503, "engine_unreachable", engine_threads.ENGINE_DOWN)
-
-
-def save_key(root, value=KEY):
-    (root / ".env").write_text(f"DEEPSEEK_API_KEY={value}\n" if value else "", encoding="utf-8")
-
-
-def engine(monkeypatch, *, harnesses: bool, instances=()):
-    """그 엔진이 답하는 목록(계약 6c) - `harnesses` 가 거짓이면 D880 앞의 엔진이다."""
-    doc = {"drivers": [{"driver": d, "displayName": d, "defaultInstanceId": None if d == "acpRegistry" else d, "secondAccounts": False,
-                        **({"harnesses": True} if harnesses and d == "acpRegistry" else {})} for d in (*chat_engines.DEFAULT_DRIVERS, "acpRegistry")],
-           "instances": list(instances), "keepAwake": True, "runningKnown": True, "appliedRevision": "r1"}
-    monkeypatch.setattr(engine_threads, "_call", lambda method, path, **kwargs: doc)
-    chat_engines.read_engine()
-    return doc
+    return deepseek_pc(tmp_path, monkeypatch)
 
 
 def row():
@@ -142,7 +98,7 @@ def connectable():
 def test_an_agent_can_ask_to_connect_it_until_it_works(pc, monkeypatch):
     engine(monkeypatch, harnesses=True)
     ready = connectable()
-    assert ready == {"id": "dsh", "name": "DeepSeek", "also": ["DeepSeek Harness"], "worksIn": "chat_only", "agentId": "deepseek", "connected": True}
+    assert ready == {"id": "dsh", "name": "DeepSeek", "also": ["DeepSeek Harness"], "worksIn": "chat", "personOnly": True, "agentId": "deepseek", "connected": True}
     save_key(pc, None)
     assert connectable() == {**ready, "connected": False}
     save_key(pc)
@@ -157,7 +113,8 @@ def test_an_agent_can_ask_to_connect_it_until_it_works(pc, monkeypatch):
 def test_what_can_be_connected_names_no_path_or_key_and_goes_to_no_other_engine(pc, monkeypatch):
     engine(monkeypatch, harnesses=True)
     rows = chat_engine.listing()["connectable"]
-    assert all(set(r) == {"id", "name", "also", "worksIn", "agentId", "connected"} for r in rows)
+    assert all(set(r) == {"id", "name", "also", "worksIn", "personOnly", "agentId", "connected"} for r in rows)
+    assert [r["id"] for r in rows if r["personOnly"]] == ["dsh"]
     text = json.dumps(rows)
     assert KEY not in text and str(pc) not in text
     assert chat_engine.listing(conn_id=chat_engine.CONNECTION_ID)["connectable"] == rows
@@ -205,10 +162,49 @@ def test_the_saved_key_is_shown_as_saved_and_not_as_verified(pc):
     doc = roster.get_agent("deepseek")
     status = {"installed": True, "logged_in": True, "snapshot": {"auth": {"status": "authenticated", "source": "harness_key"}}}
     said = agent_readiness.readiness(doc, status)
-    assert said["reason"] == "Its API key is saved, not verified yet. It turns green after its first successful chat turn."
+    assert (said["state"], said["reason"]) == ("offline", "Its API key is saved. It turns green once it has started in Chat.")
     status = {"installed": True, "logged_in": False, "snapshot": {"auth": {"status": "unauthenticated", "source": "harness_key"}}}
     said = agent_readiness.readiness(doc, status)
     assert (said["reason"], said["source"]) == ("API key missing. Add it in Agent Hub › Providers.", "key")
+
+
+def test_ready_means_the_engine_opened_it_with_the_key_for_it_and_for_the_agents_built_on_it(pc, monkeypatch):
+    """하네스는 로그인 상태를 알리지 않고(`unknown`) 엔진은 지은 에이전트의 instance 를 이 목록에 싣지 않는다 - 그래도 도는 것을 `Not checked yet` 라고 말하지 않는다."""
+    at = "2026-12-28T04:00:00Z"
+    seen = {"instanceId": IID, "driver": "acpRegistry", "kind": "harness", "enabled": True, "listed": True, "installed": True, "status": "ready", "auth": "unknown", "checkedAt": at}
+    keyed = {"installed": True, "logged_in": True, "snapshot": {"auth": {"status": "authenticated", "source": "harness_key"}}}
+    engine(monkeypatch, harnesses=True)
+    chat_engine.create_agent({"name": "Bug hunter", "baseAgent": "deepseek", "instructions": "You find bugs."})
+    chat_engine.create_agent({"name": "Reviewer", "baseAgent": "claude", "instructions": "You review."})
+
+    def said(aid, **change):
+        engine(monkeypatch, harnesses=True, instances=[{**seen, **change}])
+        got = agent_readiness.readiness(roster.get_agent(aid), keyed, runs=[])
+        return got["state"], got["source"]
+
+    for aid in ("deepseek", "bug_hunter"):
+        assert said(aid) == ("ready", "engine")
+        assert said(aid, status="error") == ("failing", "engine")
+        for change in ({"status": "warning"}, {"installed": False}, {"enabled": False}, {"checkedAt": None}):
+            assert said(aid, **change) == ("offline", "none")
+    assert agent_readiness.readiness(roster.get_agent("deepseek"), {**keyed, "logged_in": False}, runs=[])["source"] == "key"      # 키를 지우면 옛 관측이 이기지 않는다
+    assert said("reviewer") == ("offline", "none")                                                                               # 다른 CLI 위의 편은 이 관측과 상관없다
+    assert said("deepseek", kind="second") == ("offline", "none")                                                                # 로그인으로 도는 instance 의 모름은 모름이다
+
+
+def test_an_agent_built_on_it_never_stands_for_it_in_the_install_table(pc, monkeypatch):
+    """파일 이름 차례로 `bug_hunter.json` 이 `deepseek.json` 앞에 온다. 그 편이 대표가 되면 공급자 화면에 DeepSeek 이 둘로 서고, 끄고 켜는 스위치가 사람이 꺼 둔 편까지 켠다."""
+    engine(monkeypatch, harnesses=True)
+    chat_engine.create_agent({"name": "Bug hunter", "baseAgent": "deepseek", "instructions": "You find bugs."})
+    monkeypatch.setattr(agent_catalog, "detections", lambda refresh=False: {
+        "installed": [{"id": "dsh", "name": "DeepSeek", "location": "Windows", "distro": None, "binary": "dsh", "path": "dsh"}], "distros": [], "errors": []})
+    row = lambda: next(r for r in agent_catalog.snapshot()["installed"] if r["id"] == "dsh")      # noqa: E731
+    assert (row()["agent_id"], [a["id"] for a in row()["agents"]], row()["enabled"]) == ("deepseek", ["deepseek"], True)
+    roster.save_agent({**roster.get_agent("bug_hunter"), "enabled": False})
+    agent_catalog.set_enabled("dsh", None, False)
+    assert (row()["enabled"], roster.get_agent("deepseek")["enabled"]) == (False, False)
+    agent_catalog.set_enabled("dsh", None, True)
+    assert (roster.get_agent("deepseek")["enabled"], roster.get_agent("bug_hunter")["enabled"]) == (True, False)
 
 
 # ── 아직 닫혀 있는 길 ───────────────────────────────────────────────────────
@@ -219,15 +215,65 @@ def test_nabla_never_starts_a_thread_with_it_because_the_engine_could_pick_anoth
     assert engine_threads.target_for("deepseek") == (None, got["refusal"])
 
 
-async def test_teams_are_stopped_in_the_check_and_again_in_the_adapter(pc, tmp_path):
-    """팀의 권한 다이얼을 이 하네스로 재기 전에는 돌리지 않는다 - 목록의 판정을 비켜 가도 어댑터가 프로세스를 띄우기 전에 멈춘다."""
+async def test_a_row_that_starts_it_another_way_is_stopped_in_the_check_and_again_in_the_adapter(pc, tmp_path):
+    """그렇게 뜬 것에는 권한 · 격리 · 비용이 걸리지 않는다 - 목록의 판정을 비켜 가도 어댑터가 프로세스를 띄우기 전에 멈춘다."""
     entry = _repo_row("models.json", None, "dsh-acp")
-    assert availability._cli_declaration_block(entry) == TEAMS
-    assert harness_catalog.works_in_table()["dsh"] == harness_catalog.CHAT_ONLY
-    for command in ("dsh", r"C:\tools\dsh.cmd"):
-        edited = {**entry, "command": command, "acp": {**entry["acp"], "permission_levels": {"full": "enforced", "edits": "enforced", "plan": "enforced"}}}
+    why = harness_acp.TEAMS_OWN_ROW.format(name="DeepSeek")
+    for command, args in (("npx", ["-y", "@deepseek-ai/dsh", "--profile", "acp"]), (r"C:\tools\node.exe", [r"C:\npm\node_modules\@deepseek-ai\dsh\lib\bin.js"])):
+        edited = {**entry, "command": command, "acp": {"args": args, "permission_levels": {"full": "enforced", "edits": "enforced", "plan": "enforced"}}}
+        assert availability._cli_declaration_block(edited) == why
         result = await AcpCLIAdapter(edited).call("QUESTION", {"id": "n"}, tmp_path, timeout=5.0)
-        assert not result.ok and result.error == TEAMS
+        assert not result.ok and result.error == why
+
+
+# ── 팀과 루틴 ───────────────────────────────────────────────────────────────
+def test_teams_need_a_key_saved_in_nabla_and_not_only_the_harness_own_sign_in(pc, monkeypatch):
+    """팀의 요청은 하네스가 아니라 Nabla 가 그 키로 보낸다 - 제 로그인만 있으면 Chat 은 되어도 팀은 시작한 뒤에 실패한다. 고르는 화면과 시작 전의 검사가 먼저 말한다."""
+    engine(monkeypatch, harnesses=True)
+
+    def usable():
+        return availability._check_cli.real(roster.model_row("dsh-acp"))      # 시험이 실제 CLI 를 막은 문(conftest) 밑의 제품 함수다
+
+    missing = (False, "No API key (add DEEPSEEK_API_KEY in Agent Hub › Providers)")
+    assert usable() == (True, "CLI available") and harness_catalog.works_in_table()["dsh"] == harness_catalog.CHAT
+    save_key(pc, None)
+    assert usable() == missing
+    monkeypatch.setattr(harness_acp, "own_credentials", lambda harness: True)
+    assert refusal() is None and usable() == missing
+    save_key(pc)
+    assert usable() == (True, "CLI available")
+
+
+def test_each_model_to_measure_stands_once_whatever_is_built_on_it(pc, monkeypatch):
+    """상한의 증거는 에이전트가 아니라 모델의 것이다. 그 위에 지은 에이전트마다 같은 줄이 또 서면 사람이 돈을 들여 같은 것을 두 번 잰다."""
+    engine(monkeypatch, harnesses=True)
+    chat_engine.create_agent({"name": "Bug hunter", "baseAgent": "deepseek", "instructions": "You find bugs."})
+    entry, pro = roster.model_row("dsh-acp"), "deepseek-official/deepseek-v4-pro"
+
+    def listed():
+        rows = {row["agent_id"]: row for row in asyncio.run(spend_api.list_agents())["agents"]}
+        assert rows["deepseek" if "deepseek" in rows else "bug_hunter"]["billing"] == {"class": "metered", "basis": "catalog"}
+        return {aid: [(m["model"], m["name"], m["measured"]) for m in row["measure"]] for aid, row in rows.items()}
+
+    flash = ("deepseek-official/deepseek-flash", "DeepSeek V4.1 Flash", False)
+    first = listed()
+    assert (first["deepseek"], first["bug_hunter"], first["claude"]) == ([flash, (pro, "DeepSeek V4 Pro", False)], [], [])
+    assert spend_gate.save_bound(evidence_row(entry, model=pro)) is False
+    assert listed()["deepseek"] == [flash, (pro, "DeepSeek V4 Pro", True)]
+    roster.delete_agent("deepseek")
+    assert listed()["bug_hunter"] == [flash, (pro, "DeepSeek V4 Pro", True)]                       # 기본 에이전트를 지운 PC 에도 재는 길이 남는다
+
+
+def test_a_step_without_a_named_kind_is_estimated_as_agent_work(pc):
+    """한 번 묻고 답하는 일로 견적을 내면 카드가 권하는 최대 지출이 걸음 하나의 요청 몇 번에 닿는다."""
+    entry = roster.model_row("dsh-acp")
+
+    def planned(**node):
+        got = spend_gate.plan_items([{"id": "n", "kind": "agent", "agent_ref": "deepseek", "model": {"id": "dsh-acp"}, **node}], [entry])[0]
+        return got["task_kind"], got["estimate"]["tokens"]
+
+    assert planned() == ("agentic", {"input": 1_000_000, "output": 100_000, "cached": 0})
+    assert planned(task_kind="verification") == ("verification", {"input": 400_000, "output": 40_000, "cached": 0})
 
 
 # ── 비용 기록 ───────────────────────────────────────────────────────────────

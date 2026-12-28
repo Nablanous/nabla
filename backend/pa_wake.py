@@ -77,6 +77,9 @@ _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})
 _warned = False
 
 
+STATE_UNREADABLE = "config/pa-wake/state.json could not be read — fix or remove it"
+
+
 class StateError(RuntimeError):
     """`config/pa-wake/state.json` 을 읽을 수 없다 — 쓰기는 거절하고(덮어써서 사람이 지은 등록을 잃지 않게) 보내기는 빈 상태로 본다."""
 
@@ -87,10 +90,11 @@ class Refused(Exception):
 
     def __init__(self, status: int, code: str, message: str, *, reason: Optional[str] = None):
         super().__init__(message)
+        self.detail = message
         self.status, self.code, self.reason = status, code, reason
 
     def body(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"detail": str(self), "code": self.code}
+        out: dict[str, Any] = {"detail": self.detail, "code": self.code}
         if self.reason:
             out["reason"] = self.reason
         return out
@@ -289,9 +293,9 @@ def _read_state_raw() -> tuple[dict[str, Any], bool, Optional[dict[str, Any]]]:
     except FileNotFoundError:
         return _empty(), True, None
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
-        raise StateError("config/pa-wake/state.json could not be read — fix or remove it") from None
+        raise StateError(STATE_UNREADABLE) from None
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
-        raise StateError("config/pa-wake/state.json could not be read — fix or remove it")
+        raise StateError(STATE_UNREADABLE)
     doc = _empty()
     complete = set(raw.keys()) == {"schema", *_SECTIONS}
     for name in _SECTIONS:
@@ -1646,8 +1650,8 @@ def view(*, now: Optional[datetime] = None) -> dict[str, Any]:
     warning = None
     try:
         doc, complete = _read_state()
-    except StateError as exc:
-        doc, complete, warning = _empty(), False, str(exc)
+    except StateError:
+        doc, complete, warning = _empty(), False, STATE_UNREADABLE
     if warning is None and complete and _orphan_wake_secret_names(doc):
         try:
             cleanup_orphan_secrets()

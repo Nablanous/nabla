@@ -1,4 +1,4 @@
-"""handoff 카드의 옛 대화 옆 칸 판정과 등록 점검의 순수 판정(`frontend/src/features/agent-handoff/handoffModel.js` · `frontend/src/lib/agentHealth.js`) — node 로 불러 잰다.
+"""handoff 카드의 옛 대화 옆 칸 판정(`frontend/src/features/agent-handoff/handoffModel.js`) — node 로 불러 잰다.
 
 handoff 카드의 자리는 Inbox 하나다(D654). 옛 대화 칸(side chat, D604)을 열고 글을 보내던 규칙(`lib/sideChat.js`)은 Nabla 의 Chat 화면과 함께, 서버의 칸 · 중계
 (`backend/agent_relay.py`)는 D651 3단계에 걷었다 - 카드는 그 칸을 청한 옛 기록을 승인하지 않고, 이미 열렸던 칸은 끝난 것으로 읽는다. node 만 쓰므로
@@ -16,15 +16,12 @@ import pytest
 from _paths import REPO_ROOT
 
 MODEL = (REPO_ROOT / "frontend" / "src" / "features" / "agent-handoff" / "handoffModel.js").as_uri()
-HEALTH = (REPO_ROOT / "frontend" / "src" / "lib" / "agentHealth.js").as_uri()
 RUNNER = """
 import { readFileSync } from 'node:fs'
-const [model, health, data] = process.argv.slice(2)
+const [model, data] = process.argv.slice(2)
 const a = await import(model)
-const b = await import(health)
 const calls = JSON.parse(readFileSync(data, 'utf-8'))
-const out = calls.map(([fn, args]) => (fn === 'healthOf' ? b.healthOf(...args) : a[fn](...args)))
-process.stdout.write(JSON.stringify(out))
+process.stdout.write(JSON.stringify(calls.map(([fn, args]) => a[fn](...args))))
 """
 
 
@@ -38,7 +35,7 @@ def js(tmp_path, *calls):
     runner.write_text(RUNNER, encoding="utf-8")
     data = tmp_path / "calls.json"
     data.write_text(json.dumps([list(c) for c in calls], ensure_ascii=False), encoding="utf-8")
-    proc = subprocess.run([node, str(runner), MODEL, HEALTH, str(data)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    proc = subprocess.run([node, str(runner), MODEL, str(data)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout)
 
@@ -71,30 +68,3 @@ def test_the_inbox_counts_every_waiting_request_whatever_asked_for_it(tmp_path):
     count, ordered = js(tmp_path, ("waitingHandoffs", [raw]), ("inboxRows", [js(tmp_path, ("handoffRows", [raw]))[0]]))
     assert count == 2
     assert [r["id"] for r in ordered] == ["gone", "done", "chat-old", "run-new"]
-
-
-@pytest.mark.parametrize("status,state,title,action", [
-    (None, "unknown", "Couldn't check this agent", "check"),
-    ({"installed": True, "readiness": {"state": "offline", "reason_code": "model_disabled"}}, "blocked", "Model disabled", "open"),
-    ({"installed": False, "setup": None, "model_missing": True}, "blocked", "Its setup is missing", "open"),        # 실행 선언이 없으면 명령을 몰라 `installed` 도 거짓이다
-    ({"installed": False, "setup": {"harness_id": "kimi", "install": "npm i -g kimi"}}, "blocked", "Not installed on this computer", "install"),
-    ({"installed": False, "setup": None}, "blocked", "Not installed on this computer", "open"),                      # 설치 문장이 없는 도구다
-    ({"installed": True, "logged_in": False, "login_available": True}, "blocked", "Not signed in", "login"),
-    ({"installed": True, "logged_in": False, "login_available": False}, "blocked", "Not signed in", "open"),
-    ({"installed": True, "logged_in": False, "snapshot": {"auth": {"source": "endpoint_key"}}}, "blocked", "API key missing", "open"),   # 끝점의 키 변수가 비었다 - 로그인으로 풀리지 않는다
-    ({"installed": True, "logged_in": True, "key": "missing"}, "blocked", "API key missing", "key"),
-    ({"installed": True, "logged_in": True, "readiness": {"state": "failing", "source": "turn"}}, "blocked", "Its last chat failed", "open"),
-    ({"installed": True, "logged_in": True, "readiness": {"state": "failing", "source": "probe"}}, "blocked", "Its last test failed", "open"),
-    ({"installed": True, "logged_in": True, "readiness": {"state": "failing", "source": "usage"}}, "blocked", "Usage limit reached", "open"),
-    ({"installed": True, "logged_in": True, "readiness": {"state": "ready"}}, "ready", "Ready", "check"),
-    ({"installed": True, "logged_in": None, "login_available": True, "readiness": {"state": "offline"}}, "unknown", "Sign-in not confirmed", "login"),
-])
-def test_the_health_line_names_the_first_thing_in_the_way_and_what_fixes_it(tmp_path, status, state, title, action):
-    got = js(tmp_path, ("healthOf", [status]))[0]
-    assert (got["state"], got["title"], got["action"]) == (state, title, action)
-
-
-def test_the_health_check_keeps_the_reason_of_a_failure_for_the_details(tmp_path):
-    failed = {"installed": True, "readiness": {"state": "failing", "source": "turn", "reason": "Last chat turn failed: exit code 1 · 3m ago"}}
-    ready = {"installed": True, "readiness": {"state": "ready", "source": "check", "reason": "Signed in as ada@example.com"}}
-    assert [x["detail"] for x in js(tmp_path, ("healthOf", [failed]), ("healthOf", [ready]), ("healthOf", [None]))] == [failed["readiness"]["reason"], "", ""]

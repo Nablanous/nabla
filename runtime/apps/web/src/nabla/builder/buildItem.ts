@@ -12,6 +12,8 @@ import { nablaCommandAsTyped } from "../nablaSlashCommands";
 export const REPLY_PREFIX = "nabla-build:";
 /** Starts the id of a request a card's part sent, which leaves the card open (`useAskChat`). */
 export const ASK_PREFIX = "nabla-ask:";
+/** Starts the id of a message written where the chat's cards can't be pressed (`composerMessageId`). */
+export const AWAY_PREFIX = "nabla-away:";
 
 /**
  * A message as the person reads it. Only the agent reads what a card sent past its first line, and

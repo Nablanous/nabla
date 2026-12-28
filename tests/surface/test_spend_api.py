@@ -179,7 +179,9 @@ def test_the_agents_view_names_each_agents_class_and_declaration(client):
     listed = {a["agent_id"]: a for a in client.get("/api/spend/agents", headers=token()).json()["agents"]}
     assert listed["paid-agent"]["billing"] == {"class": "metered", "basis": "api_row"} and listed["paid-agent"]["declared"] is None
     assert listed["codex"]["billing"] == {"class": "metered", "basis": "unknown"} and listed["codex"]["harness"] == "codex"
-    assert all(set(a) == {"agent_id", "name", "billing", "declared", "harness", "ask"} for a in listed.values())
+    assert all(set(a) == {"agent_id", "name", "billing", "declared", "harness", "ask", "measure"} for a in listed.values())
+    # 잴 것은 Nabla 가 요청을 직접 보내는 종량 모델뿐이다
+    assert [m["name"] for m in listed["paid-agent"]["measure"]] == [None] and listed["codex"]["measure"] == []
     assert listed["codex"]["ask"] == "codex" and listed["paid-agent"]["ask"] is None      # 종량이라고 아는 것은 묻지 않는다
 
 

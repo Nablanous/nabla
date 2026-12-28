@@ -170,8 +170,10 @@ def _engine_evidence(doc: dict[str, Any], official: Optional[dict[str, Any]]) ->
         return {"ok": False, "at": at, "reason": "sign-in rejected or expired", "offline": True}
     if feedback["status"] == "error":
         return {"ok": False, "at": at, "reason": "error"}
-    if feedback["status"] == "ready" and feedback["installed"] and feedback["auth"] == "authenticated":
-        return {"ok": True, "at": at, "reason": None}
+    # 키로 도는 하네스(DeepSeek)는 로그인 상태를 알리지 않는다 - 엔진이 저장한 키로 띄워 열었다는 것이 근거다
+    keyed = feedback["kind"] == "harness" and feedback["auth"] == "unknown"
+    if feedback["status"] == "ready" and feedback["installed"] and (keyed or feedback["auth"] == "authenticated"):
+        return {"ok": True, "at": at, "reason": None, "keyed": keyed}
     return None
 
 
@@ -298,7 +300,8 @@ def readiness(doc: dict[str, Any], status: dict[str, Any], *, official: Optional
         item, kind = success
         ago = _ago(item["at"])
         if kind == "engine":
-            return out(READY, f"The chat engine reports this account is ready{' · ' + ago if ago else ''}", kind, item["at"])
+            said = "Ready: it starts in Chat with your API key" if item["keyed"] else "The chat engine reports this account is ready"
+            return out(READY, f"{said}{' · ' + ago if ago else ''}", kind, item["at"])
         return out(READY, f"Last {'chat turn' if kind == 'turn' else 'probe'} succeeded{' · ' + ago if ago else ''}",
                    kind, item.get("at"))
 
@@ -308,7 +311,7 @@ def readiness(doc: dict[str, Any], status: dict[str, Any], *, official: Optional
                             "first successful chat turn or a Probe", "none")
     if status.get("logged_in") is True:
         if ((status.get("snapshot") or {}).get("auth") or {}).get("source") == "harness_key":
-            return out(OFFLINE, "Its API key is saved, not verified yet. It turns green after its first successful chat turn.", "none")
+            return out(OFFLINE, "Its API key is saved. It turns green once it has started in Chat.", "none")
         return out(OFFLINE, "Signed in, not verified yet — it turns green after its first successful chat turn or a "
                             "Probe", "none")
     return out(OFFLINE, "Sign-in state unknown — it turns green after its first successful chat turn or a Probe", "none")

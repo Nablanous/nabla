@@ -45,9 +45,7 @@ IDS = [r["id"] for r in ROWS]
 
 def _choices(entry: dict) -> list[str]:
     """Chat 모델 칩의 고를 이름(`frontend/src/lib/nodeFamily.js` 의 `submodelChoices` · `rosterSubmodels` 와 같은 규칙)."""
-    subs = [s for s in (entry.get("submodels") or []) if isinstance(s, str) and s]
-    if subs == ["agent-default"]:
-        return []
+    subs = [s for s in (entry.get("submodels") or []) if isinstance(s, str) and s and s != "agent-default"]
     retiring = entry.get("retiring") if isinstance(entry.get("retiring"), dict) else {}
     return [s for s in dict.fromkeys(subs) if not (isinstance(retiring.get(s), (int, float)) and retiring[s] < 0)]
 

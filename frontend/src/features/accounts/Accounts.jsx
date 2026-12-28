@@ -1,6 +1,6 @@
 // 계정은 로스터 선택의 한 편이다. 자격 값을 받는 입력란은 없다.
 // Agent Hub › Providers › Advanced › Installed tools 의 계정 줄(D198 - 옛 Settings › Agents, D670) — 계정마다 로그인 상태(공식 `claude auth status` 의 메일 · 조직), 지금 쓸 수 있는 버킷의 사용량
-// 막대, 로그인 전이면 Login(앱 안 작은 터미널 창의 공식 로그인, D474)을 보인다. 등록 직후의 Login 도 여기서 이어진다 — 예전에는 Agents 탭으로 가야 했다.
+// 막대, 쓰는 폴더, 로그인 전이면 Login(앱 안 작은 터미널 창의 공식 로그인, D474)을 보인다. 계정을 더하는 곳은 그 공급자의 계정 목록 하나다(D884 - ConnectSettings.jsx).
 // 사용량이 막힌 계정은 이름(`Not connected` · `Login expired` · `Usage unavailable`)과 고치는 길을 같은 줄에 보인다(D483) - Sign in(만료면 Sign in again) ·
 // Change folder(쓰던 로그인이 다른 폴더에 있을 때, 인라인 폼) · Retry. 낱말과 규칙은 Usage 탭 카드와 같다(`usageBar.accountProblem` · `accountFix.fixActions`).
 import { useState } from 'react'
@@ -12,7 +12,6 @@ import StateWord from '../../components/StateWord.jsx'
 import MoreButton from '../../components/layout/MoreButton.jsx'
 import PrivateText, { PrivateInline } from '../../components/PrivateText.jsx'
 import AccountDependencyDialog from './AccountDependencyDialog.jsx'
-import AddAccountForm from './AddAccountForm.jsx'
 import AccountFixButtons from './AccountFixButtons.jsx'
 import ChangeFolderForm from './ChangeFolderForm.jsx'
 import { accountEnvName } from './accountDraft.js'
@@ -36,7 +35,7 @@ function AccountRow({ agent, envName, busy, change, status: st, usageRow, accoun
   const problem = accountProblem(account)
   const actions = fixActions({ problem, loggedIn: st?.logged_in ?? null, loginAvailable: !!st?.login_available,
     relinkable: agent.relinkable === true })
-  const rawLabel = agent.account?.label || agent.name || agent.id
+  const rawLabel = agent.title || agent.account?.label || agent.name || agent.id
   const safeName = agentOuterName(agent.name || agent.account?.label, agent.id)
   const items = [
     !agent.default && { id: 'set-default', label: 'Set default', disabled: busy || !agent.enabled, onSelect: () => change(() => api.setCatalogDefault(agent.id)) },
@@ -95,10 +94,6 @@ function AccountRow({ agent, envName, busy, change, status: st, usageRow, accoun
 }
 
 export default function Accounts({ row, busy, change, providerLogin = null, accountStatuses = null }) {
-  const [adding, setAdding] = useState(false)
-  // 보내지 않은 Add account 초안도 미저장 작업이다(D492) - Connect agents 의 구독 줄 계정 폼(ConnectSettings)과 같은 이름으로 등록부 · 떠남 확인에 오른다(D746)
-  const [addDraft, setAddDraft] = useState(false)
-  useDirtyGuard({ label: 'Agent Hub · Add account', dirty: adding && addDraft, discard: () => setAdding(false) })
   const [dupMsgs, setDupMsgs] = useState([])
   const [depDialog, setDepDialog] = useState(null)
   const envName = row.account_setup?.env || accountEnvName(row.id)
@@ -139,7 +134,7 @@ export default function Accounts({ row, busy, change, providerLogin = null, acco
   const usage = useLiveUsage({ full: false })
   const usageById = new Map((usage.data?.agents || []).map((r) => [r.id, r]))
   const accountById = new Map(accountsOf(usage.data).map((a) => [a.id, a]))
-  return <div className="account-lines" data-testid={`accounts-${row.id}`}>
+  return <div className={agents.length || notices.length ? 'account-lines' : undefined} data-testid={`accounts-${row.id}`}>
     {agents.map(agent => {
       const usageRow = usageById.get(agent.id)
       return <AccountRow key={agent.id} agent={agent} envName={envName} busy={busy} change={change}
@@ -158,26 +153,6 @@ export default function Accounts({ row, busy, change, providerLogin = null, acco
       {notices.map((n) => <Notice key={n.agentId} tone="warn" surface="plain" title={n.title}
         onClose={() => dismiss(n.agentId)}>{n.detail}</Notice>)}
     </div>}
-    <div className="account-form"><button className="btn-secondary btn-sm" disabled={busy} onClick={() => setAdding(!adding)}>{adding ? 'Cancel' : 'Add account'}</button></div>
-    {adding && (
-      <div className="account-form"><AddAccountForm
-        vendor={row.id}
-        vendorName={row.name}
-        setup={row.account_setup || null}
-        busy={busy}
-        onDirtyChange={setAddDraft}
-        onSubmit={async (body) => {
-          // 거절은 던져서 폼 안에 보인다(폴더 바꾸기와 같다) - 폼이 그 까닭으로 Advanced 를 펴고 폴더 · 아이디 칸을 보인다. 맨 위 배너로 삼키면 폼은 실패를 모른다(D640)
-          const saved = await change(() => api.registerAccount(row.id, body), { throwError: true })
-          if (saved) {
-            setAdding(false)
-            // 새 폴더의 계정은 곧바로 로그인 카드다(D640) - 이미 로그인된 폴더를 고른 등록 · 실패한 등록은 열지 않는다
-            if (row.account_setup?.login && body.existing !== true) login.login(body.id, agentOuterName(`${row.name} · ${body.label}`, row.name || body.id))
-          }
-          return saved
-        }}
-      /></div>
-    )}
     {login.pane}
     {depDialog && (
       <AccountDependencyDialog

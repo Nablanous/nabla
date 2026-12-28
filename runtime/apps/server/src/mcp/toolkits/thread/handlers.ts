@@ -237,14 +237,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
     writesThread((input) =>
       Effect.gen(function* () {
-        const modelSelection = yield* required(input.modelSelection, "modelSelection");
+        const requested = yield* required(input.modelSelection, "modelSelection");
         // Nabla: an agent moves a thread onto an agent only when that one takes delegated work
         // and allows the thread's mode.
-        yield* NablaDelegation.threadMoveTarget(modelSelection.instanceId, input.threadId);
+        yield* NablaDelegation.threadMoveTarget(requested.instanceId, input.threadId);
         const {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const modelSelection = yield* NablaDelegation.selectionForAgents(
+          requested,
+          thread.modelSelection,
+        );
         const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })

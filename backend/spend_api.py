@@ -215,7 +215,8 @@ def _default_model(doc: dict[str, Any], entry: Optional[dict[str, Any]]) -> str:
 @router.get("/spend/agents")
 async def list_agents(agent: Optional[str] = None):
     """에이전트마다 지금의 과금 분류와 사람의 선언 - 공식 로그인 상태는 캐시만 본다(새 명령을 띄우지 않는다). 모르면 종량으로 다루고(`unknown`) 물을 등록을 `ask` 에 싣는다.
-    분류는 그 에이전트가 모델을 고르지 않고 돌 때의 모델로 잰다(`_default_model`). `agent` 를 주면 그 하나를 시작 문과 같이 잰다 - 벤더에게 물어서라도 답한다(D863)."""
+    분류는 그 에이전트가 모델을 고르지 않고 돌 때의 모델로 잰다(`_default_model`). `measure` 는 이 에이전트로 출력 상한을 잴 모델들이다(`spend_diagnostic.measures`).
+    `agent` 를 주면 그 하나를 시작 문과 같이 잰다 - 벤더에게 물어서라도 답한다(D863)."""
     @read_scope.scoped
     def build() -> list[dict[str, Any]]:
         from backend import agent_bindings
@@ -231,7 +232,7 @@ async def list_agents(agent: Optional[str] = None):
             cls = spend_gate.classify_pair(pair, entry, cached_only=agent is None)
             declared = spend_gate.declared_of(agent_bindings.get(aid), store.declaration(aid))
             out.append({"agent_id": aid, "name": doc.get("name") or aid, "billing": cls, "declared": declared, "harness": pair["harness"],
-                        "ask": spend_gate.account_of(aid, doc) if cls["basis"] == "unknown" else None})
+                        "ask": spend_gate.account_of(aid, doc) if cls["basis"] == "unknown" else None, "measure": spend_diagnostic.measures(doc, entry, pair, cls)})
         return out
 
     return {"agents": await asyncio.to_thread(build)}

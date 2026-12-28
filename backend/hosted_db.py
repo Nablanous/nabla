@@ -71,7 +71,7 @@ def connect_args(url: str) -> dict[str, Any]:
     if "sslmode" not in u.query:
         args["sslmode"] = "require"
     host = host_of(url) or ""
-    if host.endswith("pooler.supabase.com") and u.port == TRANSACTION_POOLER_PORT:
+    if (host == "pooler.supabase.com" or host.endswith(".pooler.supabase.com")) and u.port == TRANSACTION_POOLER_PORT:
         args["prepare_threshold"] = None
     return args
 

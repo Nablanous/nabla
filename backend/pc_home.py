@@ -1774,8 +1774,8 @@ def looks_sensitive(text: str) -> bool:
         return False
     if any(rx.search(text) for rx in (
         redact._RE_BEARER, redact._RE_KV_SECRET, redact._RE_CLI_SECRET, redact._RE_NCK, redact._RE_NIV,
-        redact._RE_NOSTR, redact._RE_TOKEN_PREFIX, redact._RE_EXTRA_TOKENS, redact._RE_PEM, redact._RE_URL_CRED,
-    )) or redact.carries_local_path(text):
+        redact._RE_NOSTR, redact._RE_TOKEN_PREFIX, redact._RE_EXTRA_TOKENS, redact._RE_PEM,
+    )) or redact.carries_url_cred(text) or redact.carries_local_path(text):
         return True
     without_plain_urls = _RE_PLAIN_HTTP_URL.sub(" ", text)
     without_plain_urls = _RE_PLAIN_SCHEMELESS_URL.sub(" ", without_plain_urls)

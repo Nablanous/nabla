@@ -20,8 +20,8 @@ import type { NablaHostSource } from "../native/host";
 
 /**
  * What the chat's builder cards read from Nabla and save through it (interface 6, "Builder cards").
- * A save runs only from the person's click, in their own session. It is one request. It rejects with
- * a message that says what failed, and Nabla's full reason as the cause if Nabla refused it.
+ * A save is one request, only from the person's click. It rejects with what failed, and Nabla's
+ * reason as the cause if Nabla refused it; `unreached` when the chat's computer never heard of it.
  */
 export interface NablaBuilder {
   /** The installed agents a new agent can run on. */
@@ -113,6 +113,8 @@ interface BuilderSource<T> extends NablaHostSource<{
   readonly phase: "idle" | "loading" | "ready" | "failed";
   /** Null until Nabla has read it, and after a read that failed. */
   readonly data: T | null;
+  /** Why the read failed. Its cause is a line for the person, where Nabla has one. */
+  readonly error?: unknown;
 }> {
   readonly retry: () => void;
 }
@@ -144,6 +146,10 @@ export interface BuilderBase {
   readonly discontinued?: ReadonlyArray<string>;
   /** Runtime modes this base driver supports when known ahead of provider status. */
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+  /** In Chat only the person gives its agents work: no other agent can, and no team's lead. */
+  readonly personOnly?: boolean;
+  /** What `NablaBuilder.connect` calls it, where the person can set it up from the card. */
+  readonly connect?: string;
   /** Its default model first. */
   readonly models: ReadonlyArray<{
     readonly id: string;
@@ -466,10 +472,12 @@ export interface NablaProviderHost {
   /** A provider by the name the agent used, and what is left to do before it works. */
   readonly look: (name: string) => BuilderSource<ProviderLook>;
   /**
-   * Opens Nabla's window, which does the step the card showed at once and then what is left. Gives
-   * the id of the agent that works now; null when the person closed the window before that.
+   * Opens Nabla's window for what is left to do. An install starts at once only when the card
+   * showed its `command`; else the window shows the command and waits for the person. Gives the id
+   * of the agent that works now; null when the person closed the window before that. Missing for
+   * another computer: only a `signin` step can be taken from here, in its own window.
    */
-  readonly run: (name: string) => Promise<string | null>;
+  readonly run?: (name: string, command?: string | null) => Promise<string | null>;
 }
 
 export interface ProviderLook {

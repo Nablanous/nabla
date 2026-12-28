@@ -894,7 +894,8 @@ describe("NablaControlPlane", () => {
         id: "dsh",
         name: "DeepSeek",
         also: ["DeepSeek Harness"],
-        worksIn: "chat_only",
+        worksIn: "chat",
+        personOnly: true,
         agentId: "deepseek",
         connected: false,
       };

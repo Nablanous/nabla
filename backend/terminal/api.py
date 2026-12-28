@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 import anyio
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 
-from backend import api_errors
+from backend import api_errors, safepath
 from backend.http_guard import ALLOWED_ORIGINS
 from backend.terminal.session import is_login
 
@@ -32,6 +32,22 @@ def hook_base() -> Optional[str]:
     from backend import self_address
 
     return self_address.own_base()
+
+
+def agent_argv(doc: dict[str, Any], row: dict[str, Any], prompt: Optional[str], *, yolo: bool, sid: str) -> list[str]:
+    """에이전트 터미널을 띄우는 인자. 띄우는 문(`launch_terminal`)과 그 길이를 미리 재는 handoff(`agent_handoffs.prompt_problem`)가 함께 쓴다 - 따로 만들면
+    한쪽에만 더한 인자만큼 판정이 어긋난다(#386). 띄울 수 없으면 `ValueError` 다. 프로그램을 부를 수 있어(WSL 의 경로, OpenCode 의 판) 이벤트 루프 밖에서 부른다.
+
+    턴 훅(D568)은 러너의 PTY 처럼 **띄우기 전에** 정한 id(`sid`)로 심는다(claude 의 Stop · codex 의 notify, `hooks.turn_args`). 에이전트의 턴이 끝났다는 신호가
+    와야 보는 사람 없는 터미널을 일이 끝난 뒤에 닫는다(`close_if_finished`, 감사 S-13). WSL 의 CLI 에는 Windows 훅 경로를 넘기지 않는다."""
+    from backend import opencode_cli
+    from backend.agent_catalog import wsl_argv
+    from backend.terminal import hooks, inject
+
+    wsl = bool((doc.get("engine") or {}).get("wsl_distro"))
+    turn = [] if wsl else hooks.turn_args(row, sid, api_base=hook_base())
+    argv = wsl_argv(doc, inject.launch_argv(row, prompt, yolo=yolo, extra=turn))
+    return argv if wsl else opencode_cli.launch(argv)[0]
 
 
 def finished_grace() -> float:
@@ -231,6 +247,14 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
     if acting is not None:
         return await _open_for_connection(acting, body)
 
+    cwd = (body or {}).get("cwd")
+    if cwd:
+        from backend.accounts import store as account_store
+
+        if (not isinstance(cwd, str) or "\0" in cwd or safepath.network_path(cwd)
+                or await asyncio.to_thread(account_store.leads_to_network, cwd)):
+            raise HTTPException(400, "Choose a folder on this computer")
+
     # 셸 모드(S12) — **명시 플래그**. 카탈로그 행을 찾지 않고 사용자의 셸(`shell_argv`, 절대 빈 argv 아님)을 띄워 `type` 을
     # **타이핑만** 한다(Enter 는 사용자, `submit=False`). env 는 `person_env()` — `os.environ` 그대로면 `create_app()` 의 `load_env()` 가
     # 심은 `.env` 의 API 키가 셸 pane(그리고 `GET /terminals/{sid}?screen=true`)에 샌다(설계 회차 1 critical). npm·PATH·HOME 은 남는다.
@@ -258,10 +282,9 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
         # 저장된 PATH 를 env 를 만들기 **전에** 다시 읽는다(S19, 셸 스위치가 있을 때만) — Setup 띠의 `Install` 이 방금 깐 node 의 npm 을
         # 찾게. 이미 열린 터미널 · PTY 노드는 열 때의 사본이라 그대로다. 레지스트리를 읽으므로 스레드에서.
         await asyncio.to_thread(hostpath.refresh_path)
-        shell_cwd = (body or {}).get("cwd")
         try:
             s = term.open_session(
-                shell_argv, cwd=Path(shell_cwd) if shell_cwd else None, env=person_env(),
+                shell_argv, cwd=Path(cwd) if cwd else None, env=person_env(),
                 label=str((body or {}).get("label") or "shell"),
                 cols=int((body or {}).get("cols") or term.DEFAULT_COLS),
                 rows=int((body or {}).get("rows") or term.DEFAULT_ROWS), keep_background=True,
@@ -334,21 +357,11 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
         raise HTTPException(404, f"'{hid}' is not in the harness catalog")
 
     prompt = (body or {}).get("prompt") or None
-    # 턴 훅(D568) — 러너의 PTY 처럼 id 를 **띄우기 전에** 정하고 그 id 로 훅 argv 를 심는다(claude 의 Stop · codex 의 notify, `hooks.turn_args`).
-    # 에이전트의 턴이 끝났다는 신호가 와야 보는 사람 없는 터미널을 일이 끝난 뒤에 닫는다(`close_if_finished`, 감사 S-13). WSL 의 CLI 에는 Windows 훅 경로를 넘기지 않는다
-    from backend.terminal import hooks
-
+    if prompt is not None and (not isinstance(prompt, str) or "\0" in prompt):
+        raise HTTPException(400, "Terminal prompt must be text without NUL characters")
     sid = uuid.uuid4().hex[:12]
-    wsl = bool(agent_id and (doc.get("engine") or {}).get("wsl_distro"))
-    turn = [] if wsl else hooks.turn_args(row, sid, api_base=hook_base())
     try:
-        argv = inject.launch_argv(row, prompt, yolo=bool((body or {}).get("yolo", True)), extra=turn)
-        if agent_id:
-            from backend.agent_catalog import wsl_argv
-            argv = await asyncio.to_thread(wsl_argv, doc, argv)
-        if not wsl:
-            from backend import opencode_cli
-            argv, _ = await opencode_cli.launch_async(argv, {})
+        argv = await asyncio.to_thread(agent_argv, doc if agent_id else {}, row, prompt, yolo=bool((body or {}).get("yolo", True)), sid=sid)
     except ValueError as e:
         raise HTTPException(
             400,
@@ -358,7 +371,6 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
             ),
         )
 
-    cwd = (body or {}).get("cwd")
     env = None
     if row.get("env"):
         from backend.executor.adapters.cli_common import clean_env

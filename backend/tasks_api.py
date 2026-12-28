@@ -223,7 +223,7 @@ def stale_response(exc: StaleRevision) -> Any:
 def stale_manager_response(exc: tasks.StaleManagerRevision) -> Any:
     from fastapi.responses import JSONResponse
 
-    return JSONResponse({"detail": str(exc), "manager_revision": exc.current}, status_code=409)
+    return JSONResponse({"detail": tasks.MANAGER_STALE, "manager_revision": exc.current}, status_code=409)
 
 
 def gated(out: Any) -> Any:

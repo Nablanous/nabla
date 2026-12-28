@@ -26,7 +26,7 @@ from fastapi import Depends, APIRouter, HTTPException, Request, Response, WebSoc
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 from starlette.concurrency import run_in_threadpool
 
-from backend.api_auth import require_human
+from backend.api_auth import own_device, require_human
 
 from backend import gates as gate_files
 from backend import audit, design_assistant, http_guard, roster, safepath, sessions, storage, usage, usage_api_cost
@@ -206,10 +206,10 @@ class Launchers:
     못한다. 노드 하나 run(D651 3단계)의 `session_id` · `question` · `run_branch` 도 같다(봇 대화 · 공유 세션이 준다). 실패는 라우트와 같은 HTTPException 이다.
     Nabla 의 채팅 턴 문은 D651 3단계에 걷었다 — 에이전트 하나를 맡기는 길은 `team_run` 의 `RunRequest.agent` 다.
     """
-    # start_run(req: RunRequest, *, origin=None, max_permission=None, session_id=None, question=None, run_branch=True, about=None) — `req.agent` 면 노드 하나 run(D651 3단계)
+    # start_run(req: RunRequest, *, origin=None, max_permission=None, session_id=None, question=None, run_branch=True, about=None, recheck=None) — `req.agent` 면 노드 하나 run(D651 3단계)
     team_run: Callable[..., Awaitable[dict[str, Any]]]
     stop: Callable[[str], dict[str, Any]]                    # stop_run_by_id(run_id) — 루프 스레드에서 부른다
-    # resume_existing(run_id, *, origin=None) — 위임 Task 의 재시도(TB5, D627). 기본값이 있는 것은 이것을 모르는 시험의 가짜 배관이 깨지지 않게
+    # resume_existing(run_id, *, origin=None, recheck=None) — 위임 Task 의 재시도(TB5, D627). 기본값이 있는 것은 이것을 모르는 시험의 가짜 배관이 깨지지 않게
     resume: Optional[Callable[..., Awaitable[dict[str, Any]]]] = None
 
 
@@ -253,8 +253,12 @@ def _resolve_attachments(paths: list[str]) -> list[Path]:
     updir = storage.uploads_dir().resolve()
     out: list[Path] = []
     for rel in paths or []:
-        p = (storage.runs_dir() / rel).resolve()
-        if not str(p).startswith(str(updir) + os.sep):
+        if safepath.network_path(rel):          # 풀기 전에 - 풀기만 해도 Windows 가 그 서버에 로그인을 보낸다(D438)
+            raise HTTPException(400, "An attachment must be a file uploaded to this computer")
+        # 업로드 API 가 내준 uploads/<파일명> 만 연다. 링크나 다른 폴더는 따라가지 않는다.
+        parts = Path(rel).parts
+        p = safepath.child_entry(updir, parts[1]) if len(parts) == 2 and parts[0] == "uploads" else None
+        if p is None or p.is_symlink() or not safepath.inside(updir, p):
             raise HTTPException(400, f"Invalid attachment path: {rel}")
         if not p.is_file():
             raise HTTPException(400, f"Attachment not found: {rel}")
@@ -543,9 +547,10 @@ def make_router(manager: RunManager) -> APIRouter:
     async def _launch(struct: dict[str, Any], query: str, mode: str, *, workspace_arg: Optional[str],
                       branch: bool = True, resume: bool = False, run_id: Optional[str] = None,
                       ws_error: str = "", models: Optional[list[dict[str, Any]]] = None,
-                      resume_claim: Optional[Any] = None, **start_kw: Any) -> tuple[str, Optional[dict[str, Any]]]:
+                      resume_claim: Optional[Any] = None, recheck: Optional[Callable[[], None]] = None, **start_kw: Any) -> tuple[str, Optional[dict[str, Any]]]:
         """작업 공간 확인 → 슬롯·작업 공간 **예약** → git 브랜치 → 시작(S-7). 예약 뒤 실패하면 자리를 돌려준다.
-        `models` 는 같은 요청이 이미 읽은 모델 목록(없으면 여기서 읽는다). Del 의 월간 한도(D581)를 쓰던 턴은 Nabla 의 채팅 턴과 함께 걷었다(D651 3단계)."""
+        `models` 는 같은 요청이 이미 읽은 모델 목록(없으면 여기서 읽는다). Del 의 월간 한도(D581)를 쓰던 턴은 Nabla 의 채팅 턴과 함께 걷었다(D651 3단계).
+        `recheck` 는 정말 시작하기 바로 앞에 부르고, 예외를 내면 시작하지 않는다 - 준비하는 몇 초 사이에 시작을 부탁한 컴퓨터의 승인이 거두어졌을 수 있다(D886)."""
         from backend.workspace import WorkspaceError, check_run_workspace, open_run_workspace, reservation_key
 
         run_id = run_id or uuid.uuid4().hex[:12]    # 브랜치 이름(nabla/run_<id>)에 필요해 여기서 확정
@@ -576,6 +581,8 @@ def make_router(manager: RunManager) -> APIRouter:
             ws_meta = await asyncio.to_thread(open_run_workspace, struct, ws_path, run_id, branch=branch, resume=resume)
             if models is None:
                 models = await asyncio.to_thread(storage.list_models)
+            if recheck is not None:
+                recheck()
             manager.start(struct, query, mode, workspace=ws_path, workspace_meta=ws_meta, run_id=run_id,
                           reservation=reservation, models=models, admitted=admitted, **start_kw)
         except WorkspaceError as e:
@@ -675,22 +682,22 @@ def make_router(manager: RunManager) -> APIRouter:
                         max_permission: Optional[str] = None, expected_version: Optional[str] = None,
                         sealed: Optional[Callable[[dict[str, Any]], bool]] = None,
                         session_id: Optional[str] = None, question: Optional[str] = None,
-                        run_branch: bool = True, about: Optional[str] = None) -> dict[str, Any]:
+                        run_branch: bool = True, about: Optional[str] = None, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
         """`POST /api/runs` 의 몸 — 위임 Task 가 팀을 맡길 때도 이것을 부른다(`Launchers.team_run`).
         `origin` 은 요청 본문이 아니라 Task 경로만 준다(주면 run.json 의 `origin`). `max_permission`(그 Task 를 허락한 연결의 권한 상한)도
         같다 — 사람이 `POST /api/runs` 로 돌리는 팀은 상한이 없다. `expected_version`(사람이 승인한 팀의 판, 실행 요청만 - D472)도 키워드 전용이라 요청 본문으로는
         못 들어온다 - run 이 쓸 팀 문서를 **읽은 바로 그 객체**의 판을 재서 다르면 409 로 run 을 만들지 않는다. 준비(평탄화 · 재검증)가 그 객체를 쓰므로
         이 비교와 run 의 스냅숏 사이에 팀 파일을 다시 읽는 자리가 없다 - 승인과 시작 사이에 저장이 끼어들어도 도는 것은 승인한 판뿐이다. 평탄화는 중첩 팀의 파일을 읽으므로
         시작 승인(D551)은 `sealed` 를 더 준다 - 준비를 마친 평탄한 그래프가 사람이 승인한 그대로인지 재는 함수다. 이 뒤로 팀 파일을 읽는 자리가 없다. `about` 은 대화의 스웜(D808)이
-        준다 - 폴더 안내를 붙이기 전의 목표라, 모델과 전문 도구가 카드에 보인 대로 정해진다.
+        준다 - 폴더 안내를 붙이기 전의 목표라, 모델과 전문 도구가 카드에 보인 대로 정해진다. `recheck` 는 본인의 다른 컴퓨터가 누른 시작(D886)이 준다(`_launch`).
 
         `req.agent` 면 노드 하나 run(D651 3단계)이다(`_start_agent_run`). 그 run 만 받는 키워드가 셋 더 있고 역시 요청 본문으로는 못 들어온다 — `session_id`(대화 id:
         run 의 `chat_session_id` - 기억의 암묵 과제 · 대화 예산 · 승인 감사의 열쇠), `question`(앞 대화를 실은 질문에서 사람이 친 글 - `replay_chars`), `run_branch`
         (거짓이면 사용자 저장소에 run 브랜치를 만들지 않는다). 팀 문서를 지키는 `expected_version` · `sealed` 는 노드 하나 run 에 없고, 그 셋은 팀 run 에
         없다 - 조용히 버리지 않고 시작 전에 ValueError 다(프로세스 안 부르는 쪽의 잘못이다)."""
         if req.agent is not None:
-            if expected_version is not None or sealed is not None:
-                raise ValueError("expected_version and sealed guard a team document; an agent run has none")
+            if expected_version is not None or sealed is not None or recheck is not None:
+                raise ValueError("expected_version, sealed and recheck guard a team run; an agent run has none")
             return await _start_agent_run(req, origin=origin, max_permission=max_permission, session_id=session_id,
                                           question=question, run_branch=run_branch)
         if session_id is not None or question is not None or not run_branch:
@@ -733,7 +740,7 @@ def make_router(manager: RunManager) -> APIRouter:
         # 공유 워크스페이스(D16): policy 확인 → 검증 → 예약 → git 스냅샷/자동 브랜치
         run_id, ws_meta = await _launch(struct, req.query, req.mode, workspace_arg=req.workspace,
                                         branch=req.workspace_branch, attachments=atts, source=req.source,
-                                        permission=_req_permission(req, struct), network=req.network,
+                                        permission=_req_permission(req, struct), network=req.network, recheck=recheck,
                                         **({"origin": origin} if origin else {}))
         from backend import repository_runtime
 
@@ -1107,10 +1114,15 @@ def make_router(manager: RunManager) -> APIRouter:
             from backend.account_run_scope import require_shared_run
 
             await asyncio.to_thread(require_shared_run, manager, run_id, auth, request.app.state.api_auth)
+        away = own_device(request) is not None
+        if away:
+            from backend.account_run_scope import require_shared_turn
+
+            await asyncio.to_thread(require_shared_turn, manager, run_id)
         result = stop_run_by_id(run_id)
-        if auth.get("kind") == "account" and not result.get("already_done"):
+        if (auth.get("kind") == "account" or away) and not result.get("already_done"):
             audit.record("run_stop_requested", "Run stop requested", run_id=run_id,
-                         actor=audit.member_actor(auth["user_id"]))
+                         actor=None if away else audit.member_actor(auth["user_id"]))
         return result
 
     @router.post("/runs/{run_id}/rating")
@@ -1174,7 +1186,7 @@ def make_router(manager: RunManager) -> APIRouter:
         return await resume_existing(run_id, request_id=req_id)
 
     async def _execute_resume(run_id: str, *, claim: Any, effective_request_id: str,
-                              origin: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                              origin: Optional[dict[str, Any]] = None, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
         prev = await asyncio.to_thread(storage.get_run, run_id)
         if prev is None:
             # 강제로 끝난 프로세스가 run.json 없이 남긴 run(2차 감사 V2-S-3) — 소유자가 죽은 게 확인되면 `stopped` 로
@@ -1227,7 +1239,7 @@ def make_router(manager: RunManager) -> APIRouter:
         origin = origin or chat
         new_id, _ = await _launch(struct, prev.get("query", ""), prev.get("mode", "manual"),
                                   workspace_arg=ws_str, resume=True, ws_error="Cannot reuse workspace: ", models=models,
-                                  resume_claim=claim, resume_from=prev, permission=permissions.of_run(prev),
+                                  resume_claim=claim, recheck=recheck, resume_from=prev, permission=permissions.of_run(prev),
                                   network=permissions.run_network_of(prev),      # 안 이으면 --network 로 시작한 run 의 선택이 재개에서 사라진다
                                   source=prev.get("source"),          # 채팅 계약 승계(적대리뷰 [9])
                                   platform_agent=prev.get("platform_agent"),   # 하네스 사용량 귀속 승계
@@ -1242,10 +1254,10 @@ def make_router(manager: RunManager) -> APIRouter:
         return {"run_id": new_id, "resumed_from": run_id, "request_id": effective_request_id}
 
     async def resume_existing(run_id: str, *, origin: Optional[dict[str, Any]] = None,
-                              request_id: Optional[str] = None) -> dict[str, Any]:
+                              request_id: Optional[str] = None, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
         """`POST /api/runs/{run_id}/resume` 의 몸 — 위임 Task 의 재시도(TB5, D627)도 이것을 부른다(`Launchers.resume`).
         `origin` 은 요청 본문이 아니라 Task 경로만 준다 — 주면 새 run 의 `origin` 이 되어 그 run 이 같은 Task 의 기록에 남고 비용 문이 그 Task 의 범위로 잰다.
-        라우트의 재개는 예전처럼 `origin` 을 잇지 않는다(`chat_permissions.carried`).
+        라우트의 재개는 예전처럼 `origin` 을 잇지 않는다(`chat_permissions.carried`). `recheck` 는 본인의 다른 컴퓨터가 누른 이어 하기(D886)가 준다(`_launch`).
 
         `request_id`(또는 `Idempotency-Key`, UI-2)가 같으면 응답 대기 중인 요청과 이미 시작한 재전송을 모두 한 실행으로
         합쳐 같은 `run_id` 를 돌려준다. 서로 다른 재개 의도는 각자 고유한 `request_id` 로 구분·추적되고, 같은 체크포인트의
@@ -1268,7 +1280,7 @@ def make_router(manager: RunManager) -> APIRouter:
         async def _run_resume() -> dict[str, Any]:
             handed_off = False
             try:
-                result = await _execute_resume(run_id, claim=claim, effective_request_id=effective_request_id, origin=origin)
+                result = await _execute_resume(run_id, claim=claim, effective_request_id=effective_request_id, origin=origin, recheck=recheck)
                 handed_off = True
                 manager.remember_resume_result(run_id, effective_request_id, result)
                 return result

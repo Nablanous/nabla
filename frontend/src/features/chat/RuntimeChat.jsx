@@ -32,7 +32,7 @@ import { addSources, clonePath } from '../../lib/projects.js'
 import { useBotChats } from '../bot-chats/useBotChats.js'
 import { openProvider } from '../connect-apps/openStep.js'
 import { CONNECT_AUTH_CHANGED } from '../../lib/connectAccount.js'
-import { syncConnectedHostsToRuntime } from '../../lib/connectHosts.js'
+import { syncConnectedHostsToRuntime, useConnectHosts } from '../../lib/connectHosts.js'
 import { setEngineBooting, setRuntimeReady } from '../engine-chat/chatViews.js'
 import { MANAGED_START_MS, RECHECK_MS, bootingView, chatProjects, isConfigured, managedPanel, managedStartView, openRequestAction, plainStep, projectCreatedPayload,
   quietRecheck, runtimeView, setupProblems, startupView, withoutCommands } from '../engine-chat/engineChat.js'
@@ -40,17 +40,19 @@ import { readEngineStatus, useEngineStatus } from '../engine-chat/engineStatus.j
 import { cancelActiveBuildRequest, cancelOpenRequest, openRequestSignal, settleOpenRequest, takeOpenRequest, useOpenRequest } from '../engine-chat/openRequest.js'
 import { chatShownNow, hasPlaceOpener, subscribeChatShown } from '../engine-chat/placeOpener.js'
 import { RUNTIME_VIEWS } from './ChatViews.jsx'
+import { awayBuilder } from './awayBuilder.js'
+import { awayRoutines } from './awayRoutines.js'
 import { chatBuilder } from './chatBuilder.js'
 import { chatStoodHere, rememberChatStood } from './chatMemory.js'
 import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeOrgMessages,
-  setRuntimeOrgs, setRuntimePlaceHandler, setRuntimeProjectSources, setRuntimeProjects, setRuntimeTitlebar } from './runtimeHost.js'
+  setRuntimeComputers, setRuntimeOrgs, setRuntimePlaceHandler, setRuntimeProjectSources, setRuntimeProjects, setRuntimeTitlebar } from './runtimeHost.js'
 import { routineCards } from './routineCards.js'
 import { teamRuns } from './teamRuns.js'
 
 provideRuntimeViews(RUNTIME_VIEWS)
-provideRuntimeBuilder(chatBuilder)
+provideRuntimeBuilder(chatBuilder, awayBuilder)
 provideRuntimeTeamRuns(teamRuns)
-provideRuntimeRoutines(routineCards)
+provideRuntimeRoutines(routineCards, awayRoutines)
 
 // 런타임이 청할 때만 뜨는 창이라 그때 읽는다
 const AddProjectDialog = lazyComponent(() => import('../workspace/AddProjectDialog.jsx'))
@@ -222,11 +224,14 @@ export default function RuntimeChat({ quick = false }) {
       return
     }
     readyRuntime().then((handle) => {
-      if (action?.kind === 'agent') handle.openAgent(action.agentId)
+      if (action?.kind === 'agent') handle.openAgent(action.agentId, action.environmentId ? { environmentId: action.environmentId } : undefined)
       else if (action?.kind === 'thread') handle.openThread(action.threadId)
       else if (action?.kind === 'bot-chat') handle.openBotChat?.(action.sessionId)
       else if (action?.kind === 'view') handle.openView(action.view)
-      else if (action?.kind === 'environment') handle.openEnvironment(action.environmentId, action.label ? { label: action.label } : undefined)
+      else if (action?.kind === 'environment') {
+        const { environmentId, label, threadId } = action
+        handle.openEnvironment(environmentId, { ...(label ? { label } : {}), ...(threadId ? { threadId } : {}) })
+      }
     }, () => {})
   }, [ready, openRequest])
 
@@ -269,6 +274,11 @@ export default function RuntimeChat({ quick = false }) {
     window.addEventListener(CONNECT_AUTH_CHANGED, onAuth)
     return () => window.removeEventListener(CONNECT_AUTH_CHANGED, onAuth)
   }, [lists])
+  // 다른 컴퓨터에서 도는 대화는 그 컴퓨터의 로그인을 청하고(D883) 카드를 그 컴퓨터에 저장한다(D886) - 이 앱이 닿을 수 있는 컴퓨터가 어느 것인지 런타임에 알린다
+  const { hosts } = useConnectHosts(lists)
+  useEffect(() => {
+    setRuntimeComputers(hosts.filter((host) => !host.isSelf && host.environmentId).map((host) => ({ environmentId: host.environmentId, deviceId: host.deviceId, name: host.label, connected: host.connected })))
+  }, [hosts])
 
   // 개인 비서 봇 대화(`chat_start` 세션)를 Chat 사이드바 독립 스레드 목록으로 동기화한다
   const botChats = useBotChats(lists)

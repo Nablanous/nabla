@@ -86,6 +86,7 @@ export default function WebToolbar({ webTab, paneId, canSplit = false }) {
   useEffect(() => onAddressFocus(webTab.id, focus), [webTab.id]) // eslint-disable-line
   const act = async (method, ...args) => {
     const result = await browserCall(method, webTab.id, ...args)
+    if (result?.error === 'app') { showNabla(); return }         // 앱 자기 주소는 이미 열려 있는 이 창이다
     // 프로필 실패는 칸의 알림 줄이 단추와 함께 말한다
     if (result?.error && result.error !== 'profile') setError(browserError(result.error))
   }

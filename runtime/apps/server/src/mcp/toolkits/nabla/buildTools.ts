@@ -1,5 +1,6 @@
 import {
   isNablaTeam,
+  NABLA_HARNESS_DRIVER,
   McpCapabilityUnavailableError,
   buildItemsFor,
   proposalBinding,
@@ -286,22 +287,54 @@ const membersProblem = (
   return undefined;
 };
 
-/** Checks `wanted` only when the plan is fine by itself, and the rest only when all of it exists. */
+interface NamedAgent {
+  readonly agent: string;
+}
+
+const missingProblem = (
+  known: ReadonlyMap<string, KnownAgent> | undefined,
+  wanted: ReadonlyArray<NamedAgent>,
+) => {
+  const missing = known && wanted.find(({ agent }) => !known.has(agent));
+  if (!missing) return undefined;
+  // An agent in Chat knows itself by the name of its instance, such as `claudeAgent`.
+  const meant = known.values().find(({ instanceId }) => instanceId === missing.agent);
+  if (meant) return `The id of \`${missing.agent}\` in Nabla is \`${meant.agentId}\`. Use that.`;
+  return `Nabla has no agent \`${missing.agent}\`. Use an id from \`nabla_agents_list\`, or build the agent first.`;
+};
+
+/**
+ * Whether in Chat only a person gives it work: DeepSeek, which Nabla starts itself, or an agent on
+ * it. A workflow, a swarm and a test run on Nabla's own server, so they can use it.
+ */
+const onlyPersonStarts = (agent: KnownAgent | undefined) =>
+  agent !== undefined &&
+  ("driver" in agent ? agent.driver === NABLA_HARNESS_DRIVER : agent.harness != null);
+
+/** Checks `workers` only when the plan is fine by itself, and the rest only when all of them exist. */
 const planProblem = Effect.fn("NablaToolkit.planProblem")(function* (
   problem: string | undefined,
-  wanted: ReadonlyArray<{ readonly agent: string }>,
+  workers: ReadonlyArray<NamedAgent>,
   team?: NablaBuildTeamInput,
 ) {
   if (problem !== undefined) return problem;
   const known = yield* knownAgents();
-  const missing = known && wanted.find(({ agent }) => !known.has(agent));
-  if (missing) {
-    // An agent in Chat knows itself by the name of its instance, such as `claudeAgent`.
-    const meant = known.values().find(({ instanceId }) => instanceId === missing.agent);
-    if (meant) return `The id of \`${missing.agent}\` in Nabla is \`${meant.agentId}\`. Use that.`;
-    return `Nabla has no agent \`${missing.agent}\`. Use an id from \`nabla_agents_list\`, or build the agent first.`;
-  }
-  return team && (sharesProblem(team) ?? (known && membersProblem(team, known)));
+  const closed = team && workers.find(({ agent }) => onlyPersonStarts(known?.get(agent)));
+  return (
+    missingProblem(known, workers) ??
+    (closed &&
+      `In Chat only the person gives \`${closed.agent}\` work for now, so no team can use it there. Make a workflow with \`nabla_build_workflow\`, whose steps can use it, or choose another agent.`) ??
+    (team && (sharesProblem(team) ?? (known && membersProblem(team, known))))
+  );
+});
+
+/** Whether the agent that something is made for exists. It does no work here, so any agent will do. */
+const targetProblem = Effect.fn("NablaToolkit.targetProblem")(function* (
+  targetId: string | undefined,
+) {
+  return targetId === undefined
+    ? undefined
+    : missingProblem(yield* knownAgents(), [{ agent: targetId }]);
 });
 
 /** Nabla keeps an app that can change things away from an agent that only reads. */
@@ -422,10 +455,7 @@ const toolsProblem = Effect.fn("NablaToolkit.toolsProblem")(function* ({
   if (target !== undefined && (!("delegatable" in target) || target.builtIn)) {
     return `\`${targetId}\` is no specialized agent, so tools can't be attached to it. Leave out \`targetId\`: every agent in Chat can call a saved tool.`;
   }
-  const unknown = yield* planProblem(
-    undefined,
-    targetId === undefined ? [] : [{ agent: targetId }],
-  );
+  const unknown = yield* targetProblem(targetId);
   if (unknown !== undefined) return unknown;
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
   const found = yield* Effect.forEach(
@@ -857,12 +887,13 @@ export const buildHandlers = {
     ({ evals, target, targetId }: NablaBuildEvalsInput) => {
       const ids = evals.map((item) => item.id);
       const names = evals.map((item) => item.name);
+      const repeated =
+        repeatedProblem("evals share the id", ids) ??
+        repeatedProblem("evals share the name", names);
       return showCard(
-        planProblem(
-          repeatedProblem("evals share the id", ids) ??
-            repeatedProblem("evals share the name", names),
-          target === "agent" ? [{ agent: targetId }] : [],
-        ),
+        repeated === undefined
+          ? targetProblem(target === "agent" ? targetId : undefined)
+          : Effect.succeed(repeated),
       );
     },
   ),

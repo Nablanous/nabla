@@ -58,7 +58,7 @@ export function ProviderRow({ logo = null, name, title = name, meta, flip = null
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {logo}
           <div className="settings-row-text">
-            <div className="settings-row-title truncate">{title}</div>
+            <div className="settings-row-title truncate">{hasEmail(title) ? <PrivateInline text={title} /> : title}</div>
             {/* 연결된 줄의 둘째 글은 `Signed in as a@b.com` 이다 - 메일은 가린 글이고 툴팁에 싣지 않는다(D703) */}
             {meta && (hasEmail(meta)
               ? <div className="settings-row-desc" data-testid={testId ? `${testId}-meta` : undefined}><PrivateInline text={meta} className="private-line" /></div>
@@ -95,7 +95,7 @@ export function ConnectModal({ logo, title, subtitle, onClose, children, footer 
   )
 }
 
-/** 고정 글 한 칸 + Copy — 명령 · 주소. 복사는 클립보드에만 쓴다(값을 저장하지 않는다). */
+/** 고정 글 한 칸 + Copy — 명령 · 주소. 복사는 클립보드에만 쓴다(값을 저장하지 않는다). 폴더 이름 같은 곳에 든 메일은 가린 글이고, Copy 는 온전한 글을 담는다(D703). */
 export function CopyField({ text, label, testId }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef(null)
@@ -111,7 +111,7 @@ export function CopyField({ text, label, testId }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line bg-field pl-3 pr-1.5 py-1.5 min-w-0" data-testid={testId}>
       {/* 주소 · 명령은 끝까지 보여야 한다 — 자르지 않고 줄을 바꾼다 */}
-      <code className="font-mono text-sm text-ink break-all select-all min-w-0 flex-1">{text}</code>
+      <code className="font-mono text-sm text-ink break-all select-all min-w-0 flex-1"><PrivateInline text={text} /></code>
       <button type="button" className="btn-secondary btn-sm shrink-0" onClick={copy} aria-label={`Copy ${label}`}>
         {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}{copied ? 'Copied' : 'Copy'}
       </button>

@@ -4,9 +4,9 @@ import type { EnvironmentId, ThreadId } from "@nabla-engine/contracts";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readPrimaryEnvironmentId } from "../../state/environments";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { liveShellEnvironmentIdsAtom } from "../../state/shell";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { readChatNabla, useChatNabla } from "./chatNabla";
 
 interface ThreadKind {
   readonly archivedAt: unknown;
@@ -25,15 +25,15 @@ const takesActions = (thread: ThreadKind | null | undefined) =>
   thread.lineage.relationshipToParent !== "subagent" &&
   thread.interactionMode !== "plan";
 
-const onThisComputer = (environmentId: string) => {
-  const primary = readPrimaryEnvironmentId();
-  return primary === environmentId && appAtomRegistry.get(liveShellEnvironmentIdsAtom).has(primary);
-};
+const isLive = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(liveShellEnvironmentIdsAtom).has(environmentId);
 
 /** Whether a thread's action cards may run now: a plain chat on this computer's live engine. */
 export function capabilityThreadOpen(environmentId: string, threadId: string): boolean {
+  const primary = readPrimaryEnvironmentId();
   return (
-    onThisComputer(environmentId) &&
+    primary === environmentId &&
+    isLive(primary) &&
     takesActions(
       appAtomRegistry
         .get(environmentThreadShells.quietThreadShellsAtom)
@@ -46,20 +46,24 @@ export function capabilityThreadOpen(environmentId: string, threadId: string): b
 const openChatAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
   environmentThreadDetails.threadAtom(scopeThreadRef(environmentId, threadId));
 
-/** `capabilityThreadOpen` for a chat the person has open, as its view loaded the thread. */
+/**
+ * `capabilityThreadOpen` for a chat the person has open, as its view loaded the thread. It may run on
+ * another of their computers whose Nabla this one can ask (Nabla D886).
+ */
 export function openChatTakesActions(environmentId: EnvironmentId, threadId: ThreadId): boolean {
   return (
-    onThisComputer(environmentId) &&
+    readChatNabla(environmentId).builder !== null &&
+    isLive(environmentId) &&
     takesActions(appAtomRegistry.get(openChatAtom(environmentId, threadId))?.projection.thread)
   );
 }
 
 /** `openChatTakesActions` as a chat row renders it, which follows the thread as it changes. */
 export function useCapabilityThreadOpen(environmentId: EnvironmentId, threadId: ThreadId) {
-  const primary = useAtomValue(primaryEnvironmentIdAtom);
+  const { builder } = useChatNabla(environmentId);
   const live = useAtomValue(liveShellEnvironmentIdsAtom, (ids) => ids.has(environmentId));
   const open = useAtomValue(openChatAtom(environmentId, threadId), (value) =>
     takesActions(value?.projection.thread),
   );
-  return environmentId === primary && live && open;
+  return builder !== null && live && open;
 }

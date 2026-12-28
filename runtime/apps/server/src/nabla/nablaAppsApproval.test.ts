@@ -14,6 +14,11 @@ describe("Nabla Apps relay approvals", () => {
     expect(nablaAppName("filesystem")).toBe("Filesystem");
     expect(nablaAppName("google-drive")).toBe("Google Drive");
     expect(nablaAppName("github")).toBe("GitHub");
+    // Only Nabla's own tools show as Nabla's.
+    for (const server of ["nabla", "Nabla", "-nabla-", "nabla\u00a0"]) {
+      expect(nablaAppName(server)).toBe(`a server named "${server}"`);
+    }
+    expect(nablaAppName("nabla-notes")).toBe("Nabla Notes");
   });
 
   it("reads Claude's ask for a relay tool as the app and the plain tool with its main argument", () => {
@@ -37,8 +42,8 @@ describe("Nabla Apps relay approvals", () => {
     expect(claudeNablaAppToolRequest(tool, "other", {})).toBeNull();
     expect(claudeNablaAppToolRequest("mcp__nabla-apps__no_app_here", "nabla-apps", {})).toBe(null);
     expect(claudeNablaAppToolRequest("Bash", undefined, { command: "ls" })).toBeNull();
-    const long = "x".repeat(600);
-    expect(claudeNablaAppToolRequest(tool, "nabla-apps", { path: long })?.prompt).toHaveLength(400);
+    const long = { path: "x".repeat(5_000) };
+    expect(claudeNablaAppToolRequest(tool, "nabla-apps", long)?.prompt).toHaveLength(4_000);
   });
 
   it("reads Claude's ask for a tool of any other server the same way", () => {
@@ -72,6 +77,9 @@ describe("Nabla Apps relay approvals", () => {
     });
     expect(ask("nabla_memory_write", { body: "x".repeat(3_000) })?.prompt).toMatch(/x{3000}$/);
     expect(ask("nabla_memory_write", { body: "x".repeat(9_000) })?.prompt).toHaveLength(4_000);
+    expect(ask("nabla_memory_write", { body: "x".repeat(9_000), tags: ["a"] })?.prompt).toMatch(
+      /x\.\.\.\ntags: a$/,
+    );
   });
 
   it("shows every argument a relay tool call carries, so the ask never hides its target", () => {
@@ -93,10 +101,24 @@ describe("Nabla Apps relay approvals", () => {
     );
     // A non-object input still shows.
     expect(ask("playwright__browser_type", ["#q", "hello"])).toBe('browser_type: ["#q","hello"]');
-    // A long argument list is cut at the card's limit.
-    const long = ask("slack__slack_post_message", { channel_id: "C1", text: "y".repeat(600) });
-    expect(long).toHaveLength(400);
-    expect(long?.endsWith("...")).toBe(true);
+    // A long argument is cut at the card's limit, and hides none of the others.
+    const mail = (body: string) => ask("mail__send", { to: "kim", body, bcc: "everyone" });
+    const hello = "Hello. ".repeat(100);
+    expect(mail(hello)).toBe(`send: {"to":"kim","body":"${hello}","bcc":"everyone"}`);
+    const cut = mail("y".repeat(9_000));
+    expect(cut).toHaveLength(4_000);
+    expect(cut).toMatch(/^send: \{"to":"kim","body":"y+\.\.\.,"bcc":"everyone"\}$/);
+    const both = ask("filesystem__write_file", {
+      path: "z".repeat(9_000),
+      content: "y".repeat(9_000),
+      mode: "append",
+    });
+    expect(both).toMatch(
+      /^write_file: z{1900,}\.\.\. \{"content":"y{1900,}\.\.\.,"mode":"append"\}$/,
+    );
+    expect(both?.length).toBeLessThanOrEqual(4_000);
+    const many = Object.fromEntries(Array.from({ length: 3_000 }, (_, index) => [index, "a"]));
+    expect(ask("mail__send", many)?.length).toBeLessThanOrEqual(4_000);
   });
 
   it("drops Claude's reason only when it repeats the raw tool name", () => {

@@ -19,9 +19,9 @@ import { addFromItems } from './CreateProjectButton.jsx'
 import ProjectJobs from './ProjectJobs.jsx'
 import { roomEnd } from './roomModel.js'
 
-/** 방 한 줄 - 접근 이름은 프로젝트 이름 그대로이고 줄 끝의 표지와 안 본 일은 설명으로 읽힌다 */
-function RoomRow({ project, counts, current, unseen, onClick, testId }) {
-  const end = roomEnd(counts)
+/** 방 한 줄 - 접근 이름은 프로젝트 이름 그대로이고 줄 끝의 표지와 안 본 일은 설명으로 읽힌다. `still` 은 그 컴퓨터에 닿지 못해 마지막 모습인 줄이다 - 도는 표지를 세우지 않는다 */
+function RoomRow({ project, counts, current, unseen, still, onClick, testId }) {
+  const end = still ? null : roomEnd(counts)
   return (
     <button type="button" className="nav-row room-row" aria-current={current ? 'page' : undefined} data-unseen={unseen || undefined} data-testid={testId} data-project-id={project.project_id}
       title={[project.name, projectSourceHint(project)].filter(Boolean).join(' · ')} aria-description={[end?.label, unseen && 'New activity'].filter(Boolean).join(', ') || undefined} onClick={onClick}>
@@ -48,14 +48,15 @@ function HiddenProjects({ rows, showing, onShow }) {
   )
 }
 
-/** `rows` 는 지금 자리의 방(등록부의 줄 또는 멤버의 공유 줄), `current` 는 캔버스에 연 방의 id, `isNew(id, 마지막 활동)` 은 안 본 일의 판정이다. `problem` 은 만들기 · 되살리기의 실패 한 줄 */
-export default function RoomNav({ model, navRef, rows, member, loading, current, isNew, jobs, hidden, showing, creating, problem = null, blank = null, onOpen, onView, onCreate, onAddFrom, onShow, onRetry, onRetryHidden }) {
+/** `rows` 는 지금 자리의 방(등록부의 줄 또는 멤버의 공유 줄), `current` 는 캔버스에 연 방의 id, `isNew(id, 마지막 활동)` 은 안 본 일의 판정이다. `problem` 은 만들기 · 되살리기의 실패 한 줄,
+ *  `lost` 는 좁은 창에서 그 자리의 컴퓨터에 닿지 못한다는 한 줄이다(넓은 창에서는 곁의 방이 말한다) */
+export default function RoomNav({ model, navRef, rows, member, loading, current, isNew, jobs, hidden, showing, creating, problem = null, lost = '', blank = null, onOpen, onView, onCreate, onAddFrom, onShow, onRetry, onRetryHidden }) {
   const { PlaceSwitcher, PlaceNav, PlaceFoot } = extensionSlot('team')
   const { projects: live, places, place, switcher } = model
   const canAdd = model.can.addProject === true
   // 등록부 라우트가 없는 판(404 - 옛 서버)에는 조직도 세우지 않는다 - 프로젝트가 없는 Workspace 에 조직을 만들 까닭이 없다
   const team = live.available !== false || !!live.denied
-  const away = !!place.joined                         // 들어간 남의 팀(D780) - 이 PC 의 컴퓨터 고르기와 등록부의 실패는 그 자리의 일이 아니다
+  const away = !!(place.joined || place.own)          // 이 PC 에 없는 자리(D780 · D885) - 이 PC 의 컴퓨터 고르기와 등록부의 실패는 그 자리의 일이 아니다
   const [filter, setFilter] = useState('')
   const filterRef = useRef(null)
   const filtering = rows.length >= FILTER_FROM
@@ -73,6 +74,7 @@ export default function RoomNav({ model, navRef, rows, member, loading, current,
         {!away && <ProjectJobs jobs={jobs} />}
         {!away && live.available === true && live.error && <ErrorState className="room-note" title="Couldn't load projects" detail={live.error} onRetry={onRetry} testId="workspace-error" />}
         {member && switcher.shared?.error && <ErrorState className="room-note" title="Couldn't load shared projects" detail={switcher.shared.error} onRetry={switcher.shared.retry} testId="workspace-shared-error" />}
+        {lost && <p role="status" className="room-note text-xs text-mut" data-testid="workspace-lost">{lost}</p>}
         {loading && <SkeletonLines rows={5} label="Loading projects" className="room-note" testId="workspace-loading" />}
         {/* Esc 는 지울 글이 있을 때만 받고, 입력기의 조합 취소(한글 · 일본어)는 입력기의 몫이다 */}
         {filtering && (
@@ -81,7 +83,7 @@ export default function RoomNav({ model, navRef, rows, member, loading, current,
             aria-label="Filter projects" placeholder="Filter projects" data-testid="workspace-filter" />
         )}
         {shown.map((p) => (
-          <RoomRow key={p.project_id} project={p} counts={counts[p.project_id]} current={current === p.project_id} unseen={isNew(p.project_id, counts[p.project_id]?.lastActivityAt)}
+          <RoomRow key={p.project_id} project={p} counts={counts[p.project_id]} current={current === p.project_id} unseen={isNew(p.project_id, counts[p.project_id]?.lastActivityAt)} still={!!place.lost}
             onClick={() => onOpen(p)} testId={member ? 'workspace-nav-shared-row' : 'workspace-nav-row'} />
         ))}
         {rows.length > 0 && shown.length === 0 && (

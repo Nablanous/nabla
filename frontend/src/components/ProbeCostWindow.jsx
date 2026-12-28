@@ -1,7 +1,8 @@
 // 종량 API 모델의 연결 시험(Nebula N1b-1) - 누르기 전의 비용 창. Test connection 이 종량 API 를 만나면 서버는 호출하지 않고 이 창의 자료(`cost`)를 돌려준다:
 // 짝 · 고정 요청 · 견적 · **이 요청 하나의 최악 비용(예약액)** · 오늘 남은 몫. 사람이 이 창에서 `Run test` 를 누르는 것이 그 승인이다 - 누름은 오직 명시적인 단추 클릭에서만 나가고
 // (브라우저 세션만 - 토큰은 403), 보낸 금액은 창이 보인 예약액과 같아야 한다(다르면 서버가 `stale` 로 되돌린다).
-// 측정 모드(`cost.mode === "measure"`)는 출력 상한 증거가 없는 모델을 위한 것이다: 사람이 벤더 문서에서 옮겨 적은 문맥 창(값 · 출처 주소 · 읽은 날)이 있어야 최악 비용이 계산된다.
+// 측정 모드(`cost.mode === "measure"`)는 출력 상한 증거가 없는 모델을 위한 것이다: 벤더 문서에서 옮겨 적은 문맥 창(값 · 출처 주소 · 읽은 날)이 있어야 최악 비용이 계산된다. 카탈로그가
+// 아는 모델이면 서버가 그 값을 채워 보내고, 사람이 고쳐 적을 수 있다.
 // 계산(`Calculate cost`)은 돈이 나가지 않는다 - `confirm` 이 없는 호출은 서버가 창의 자료만 돌려준다. 상한이 증명된 측정은 사람이 `Save` 를 눌러야 증거 표에 든다(D835, `useSaveCap`).
 // 바깥 글은 사람 말이다(ui-overhaul S58) - 모델 · 강도 · 에이전트만 보이고, 날 값(비용 짝 · 상한 칸 이름 · 멈춘 단계 · 서버 원문 · 측정 증거 행)은 지우지 않고
 // 접힌 `Technical details` 한 곳에 둔다(P2). 증거 행은 무엇이 저장되는지 보는 글이라 JSON 그대로 거기서만 그린다.
@@ -179,7 +180,7 @@ export default function ProbeCostWindow({ entry, first, onClose }) {
           : 'This test sends one short request to a paid API. Nothing is sent until you press Run test.'}
       </p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-mut">Model</dt><dd className="text-ink break-all" data-testid="probe-cost-pair">{pair.model || '-'}</dd>
+        <dt className="text-mut">Model</dt><dd className="text-ink break-all" data-testid="probe-cost-pair">{entry?.submodel_labels?.[pair.model] || pair.model || '-'}</dd>
         {pair.effort ? <><dt className="text-mut">Effort</dt><dd className="text-ink break-all">{pair.effort}</dd></> : null}
         {pair.agent_id ? <><dt className="text-mut">Agent</dt><dd className="text-ink break-words">{agentDisplayName((roster || []).find((a) => a.id === pair.agent_id), pair.agent_id)}</dd></> : null}
         <dt className="text-mut">Request</dt><dd className="text-ink break-words" data-testid="probe-cost-request">"{cost?.request?.prompt}"</dd>
@@ -194,7 +195,7 @@ export default function ProbeCostWindow({ entry, first, onClose }) {
 
       {measure && <fieldset className="space-y-2" data-testid="probe-context-window">
         <legend className="text-sm font-medium text-ink">Context window</legend>
-        <p className="text-xs text-mut">Copy it from the vendor's documentation. <InfoTip label="Context window" text="The worst case counts the whole window as output, because hidden reasoning tokens count inside it." /></p>
+        <p className="text-xs text-mut">{first.cost?.context_window ? "From the vendor's documentation." : "Copy it from the vendor's documentation."} <InfoTip label="Context window" text="The worst case counts the whole window as output, because hidden reasoning tokens count inside it." /></p>
         <label className="block space-y-1"><span className="text-xs text-mut">Context window (tokens)</span>
           <input type="number" min="1" step="1" className="input w-full" value={fields.tokens} disabled={busy !== null} data-testid="probe-window-tokens"
             onChange={(e) => edit({ tokens: e.target.value })} /></label>

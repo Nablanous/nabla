@@ -171,6 +171,8 @@ function FileDocument(props: { readonly src: string; readonly title: string }) {
       className="min-h-0 flex-1 border-0"
       style={{ backgroundColor: "Canvas" }}
       sandbox="allow-scripts allow-forms allow-popups allow-downloads"
+      // Lets the page's own copy buttons work; the browser still asks for a click in the page.
+      allow="clipboard-write"
     />
   );
 }
@@ -324,8 +326,9 @@ export function HtmlRenderDocument(props: {
         title={props.title}
         // Never allow-same-origin: the opaque origin keeps the page out of the app's session.
         sandbox="allow-scripts allow-forms"
-        // Lets a page's video or image viewer take the screen.
-        allow="fullscreen"
+        // Lets a page's video or image viewer take the screen, and its own copy buttons work.
+        // The browser still asks for a click in the page, and reading stays refused.
+        allow="fullscreen; clipboard-write"
         loading="lazy"
         onLoad={() => {
           setLoaded(true);

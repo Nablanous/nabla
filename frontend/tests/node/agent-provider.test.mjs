@@ -6,11 +6,11 @@ import { providerChoices, standInLine } from '../../src/features/agent-hub/engin
 
 const base = (id, name, harness_id, extra = {}) => ({ id, name, harness_id, runtime: 'cli', agent_class: 'base', source: 'user', ...extra })
 const AGENT = { id: 'reviewer', name: 'Reviewer', harness_id: 'codex', runtime: 'cli', agent_class: 'custom', source: 'user' }
-const ROSTER = [base('claude', 'Claude Code', 'claude'), base('claude-2', 'me@example.test', 'claude'), base('agy', 'Antigravity', 'antigravity'),
+const ROSTER = [base('deepseek', 'DeepSeek', 'dsh'), base('claude', 'Claude Code', 'claude'), base('claude-2', 'me@example.test', 'claude'), base('agy', 'Antigravity', 'antigravity'),
   base('codex', 'Codex', 'codex'), base('grok', 'Grok', 'grok'), AGENT]
 const ROW = { agentId: 'reviewer', baseAgentId: 'codex', baseAgentName: 'Codex', baseDriver: 'codex', builtIn: false }
 const READY = { installed: true, logged_in: true, readiness: { state: 'ready' } }
-const STATUSES = { claude: READY, 'claude-2': READY, agy: { ...READY, logged_in: false }, codex: { ...READY, logged_in: false } }
+const STATUSES = { claude: READY, 'claude-2': READY, deepseek: READY, agy: { ...READY, logged_in: false }, codex: { ...READY, logged_in: false } }
 const choices = (agent = AGENT, row = ROW, roster = ROSTER) => providerChoices(agent, row, roster, [ROW], STATUSES)
 
 test('the provider menu starts with the one the agent runs on and names no mail address', () => {
@@ -19,6 +19,7 @@ test('the provider menu starts with the one the agent runs on and names no mail 
     { id: 'claude', ready: true, label: 'Claude Code' },
     { id: 'claude-2', ready: true, label: 'claude-2' },
     { id: 'agy', ready: false, label: 'Antigravity · Signed out' },
+    { id: 'deepseek', ready: true, label: 'DeepSeek' },
   ])
 })
 
@@ -33,7 +34,7 @@ test('agents that cannot move have no menu', () => {
   assert.deepEqual(choices({ ...AGENT, schema: 2 }), [])
   assert.deepEqual(choices({ ...AGENT, agent_class: 'base' }), [])
   assert.deepEqual(choices({ ...AGENT, source: 'builtin' }), [])
-  assert.deepEqual(choices(AGENT, ROW, [ROSTER[3], AGENT]), [])
+  assert.deepEqual(choices(AGENT, ROW, [ROSTER[4], AGENT]), [])
 })
 
 test('an agent whose plan is at its limit says where it runs and until when, without a mail address', () => {

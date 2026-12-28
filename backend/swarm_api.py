@@ -145,6 +145,26 @@ async def briefs(manager: Any, run_id: Any, *, shared: bool = True) -> list[dict
     return [swarm_view.brief(d, shared=shared) for d in await documents(manager, run_id)]
 
 
+def crew(manager: Any) -> dict[str, Any]:
+    """즉석 스웜을 시작할 때 고를 에이전트들 — 누가 지금 일할 수 있고, 어느 계정에 얼마나 남았고, 안 고르면 누가 불리는가."""
+    need()
+    return _launch.public(_launch.survey(check=manager._factory() is build_adapter))
+
+
+def suggest(manager: Any, body: SwarmSuggest) -> dict[str, Any]:
+    """이 일을 지금 시작하면 누가 나누고 누가 무엇으로 도는가(`swarm_launch.build` 의 고른 것). `can_start` 는 지금의 사정에서 몇이 함께 돌지의 어림이다(모르면 null).
+    시작하지도, 모델을 부르지도 않는다."""
+    need()
+    real = manager._factory() is build_adapter
+    seen = _launch.survey(check=real)
+    try:
+        picked = _launch.build(body.agents, coordinator=body.coordinator, settings={"items": body.items, "tools": body.tools}, check=real, task=body.task,
+                               models=body.models or _launch.FIT, chosen=[c.model_dump() for c in body.chosen], experts=[e.model_dump() for e in body.experts], seen=seen)[1]
+    except _launch.Refused as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {**picked, "can_start": _launch.room([r for r in seen["workers"] if r["id"] in picked["agents"] and r["usable"]]) if real else None}
+
+
 def make_router(manager: RunManager) -> APIRouter:
     router = APIRouter()
 
@@ -161,9 +181,8 @@ def make_router(manager: RunManager) -> APIRouter:
 
     @router.get("/swarm/workers")
     def swarm_workers():
-        """즉석 스웜을 시작할 때 고를 에이전트들 — 누가 지금 일할 수 있고, 어느 계정에 얼마나 남았고, 안 고르면 누가 불리는가."""
-        need()
-        return _launch.public(_launch.survey(check=manager._factory() is build_adapter))
+        """즉석 스웜을 시작할 때 고를 에이전트들(`crew`)."""
+        return crew(manager)
 
     @router.put("/swarm/accounts/{account_id}")
     async def set_swarm_account(account_id: str, body: SwarmAccount, request: Request):
@@ -192,17 +211,8 @@ def make_router(manager: RunManager) -> APIRouter:
 
     @router.post("/swarm/suggest")
     def suggest_swarm(body: SwarmSuggest):
-        """이 일을 지금 시작하면 누가 나누고 누가 무엇으로 도는가(`swarm_launch.build` 의 고른 것). `can_start` 는 지금의 사정에서 몇이 함께 돌지의 어림이다(모르면 null).
-        시작하지도, 모델을 부르지도 않는다."""
-        need()
-        real = manager._factory() is build_adapter
-        seen = _launch.survey(check=real)
-        try:
-            picked = _launch.build(body.agents, coordinator=body.coordinator, settings={"items": body.items, "tools": body.tools}, check=real, task=body.task,
-                                   models=body.models or _launch.FIT, chosen=[c.model_dump() for c in body.chosen], experts=[e.model_dump() for e in body.experts], seen=seen)[1]
-        except _launch.Refused as exc:
-            raise HTTPException(400, str(exc)) from None
-        return {**picked, "can_start": _launch.room([r for r in seen["workers"] if r["id"] in picked["agents"] and r["usable"]]) if real else None}
+        """이 일을 지금 시작하면 누가 무엇으로 도는가(`suggest`)."""
+        return suggest(manager, body)
 
     @router.get("/runs/{run_id}/swarm")
     async def run_swarms(run_id: str, node: Optional[str] = None, since: int = 0):

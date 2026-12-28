@@ -1383,6 +1383,17 @@ describe("extractMcpToolCallIdentity", () => {
         ],
       }),
     ).toEqual({ server: "nabla-engine", tool: "delegate_task", input: { task: "x" } });
+    const earlier = " acp-mcp-call other invalid".repeat(5000);
+    expect(
+      extractMcpToolCallIdentity(toolCall, {
+        embeddedTerminalCommands: [earlier + '\nacp-mcp-call delegate_task\n {"task":"last"}  '],
+      }),
+    ).toEqual({ server: "nabla-engine", tool: "delegate_task", input: { task: "last" } });
+    expect(
+      extractMcpToolCallIdentity(toolCall, {
+        embeddedTerminalCommands: ["acp-mcp-call orchestrator_capabilities  "],
+      }),
+    ).toEqual({ server: "nabla-engine", tool: "orchestrator_capabilities" });
     const input = { agents: [{ id: "editor", name: "Editor" }] };
     expect(
       extractMcpToolCallIdentity(toolCall, {

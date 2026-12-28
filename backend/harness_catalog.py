@@ -43,7 +43,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import atomic_io, grok_build, harness_acp, hostpath, read_scope, repository_edit, roster, safepath, storage
+from backend import api_errors, atomic_io, grok_build, harness_acp, hostpath, read_scope, repository_edit, roster, safepath, storage
 
 CATALOG_FILE = "harnesses.json"
 _LOAD_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
@@ -415,8 +415,8 @@ CHAT, CHAT_ONLY, TEAMS, TERMINAL = "chat", "chat_only", "teams", "terminal"
 def works_in_table() -> dict[str, str]:
     """하네스 id → 그 에이전트가 도는 곳(D862). 띄울 길이 없는 행은 없다. 화면은 이 값으로만 말한다.
 
-    `chat`      - 채팅 엔진에 그 CLI 의 드라이버가 있다. Chat 과 팀에서 돈다
-    `chat_only` - Nabla 가 띄워 채팅 엔진에 잇지만 팀은 아직 막혀 있다(`harness_acp.teams_refusal`)
+    `chat`      - 채팅 엔진에 그 CLI 의 드라이버가 있거나, Nabla 가 띄워 잇고 팀의 한 걸음도 걸 줄 안다(`harness_acp.AcpHarness.team`). Chat 과 팀에서 돈다
+    `chat_only` - Nabla 가 띄워 채팅 엔진에 잇지만 팀의 한 걸음을 걸 줄은 아직 모른다
     `teams`     - 터미널 없이 묻고 답을 받는다(내장 어댑터나 실측한 argv). 팀과 루틴에서 돈다
     `terminal`  - 터미널에 띄우는 선언뿐이다. 팀에서만 돈다 - 루틴은 볼 사람이 없어 받지 않는다(`automations.team_routines`)"""
     from backend import chat_engine, chat_engines
@@ -427,8 +427,8 @@ def works_in_table() -> dict[str, str]:
     for row in rows():
         if row.get("orca_hosted"):
             continue
-        if harness_acp.get(row["id"]) is not None:
-            out[row["id"]] = CHAT_ONLY
+        if (own := harness_acp.get(row["id"])) is not None:
+            out[row["id"]] = CHAT if own.team is not None else CHAT_ONLY
         elif row["id"] in drivers:
             out[row["id"]] = CHAT
         elif entry_for(row, models) is not None or (row.get("headless") and row.get("measured")):
@@ -535,7 +535,6 @@ def _catalog_manifest(row: dict[str, Any], live: dict[str, Any], aid: str, entry
     """실행 선언(`models.json` 행 — 있던 것이든 새로 만들 것이든)을 가리키는 로스터 manifest."""
     from datetime import datetime
 
-    adapter = entry.get("adapter") or entry.get("command") or ""
     hermes_prof = roster.hermes_profile_of_model(entry)
     doc: dict[str, Any] = {
         "id": aid,
@@ -551,8 +550,7 @@ def _catalog_manifest(row: dict[str, Any], live: dict[str, Any], aid: str, entry
             # 권한 다이얼을 벤더 플래그로 실제로 넘기는 어댑터만 enforced (D94).
             # `external` 은 다이얼을 통째로 무시하므로 그렇게 적는다 — 조용히 무시하는
             # 것과 무시한다고 적어 두는 것은 다르다.
-            "permission": ("enforced" if adapter in ("claude", "codex", "grok", "agy")
-                           else "unenforced"),
+            "permission": "enforced" if roster.enforces_permission(entry) else "unenforced",
         },
         "auth": {},
         "provenance": {
@@ -573,6 +571,14 @@ def _catalog_manifest(row: dict[str, Any], live: dict[str, Any], aid: str, entry
     return doc
 
 
+class NotAdded(ValueError):
+    """이 CLI 를 들일 수 없다. 까닭 한 줄(`detail`)은 화면에 그대로 낸다 - 화면은 그 문장으로 예상된 거절을 가린다(`agentsCopy.js` 의 `EXPECTED_ADOPT_ERROR`)."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.detail = message
+
+
 def _pty_manifest(row: dict[str, Any], live: dict[str, Any], aid: str) -> dict[str, Any]:
     """`launch` 만 있는 하네스 → `surface: "pty"` 에이전트 (D110).
 
@@ -583,7 +589,7 @@ def _pty_manifest(row: dict[str, Any], live: dict[str, Any], aid: str) -> dict[s
     from datetime import datetime
 
     if not row.get("launch"):
-        raise ValueError(
+        raise NotAdded(
             f"'{row.get('id')}' has neither a measured argv nor a launch command — "
             "Nabla cannot start it")
     return {
@@ -619,7 +625,7 @@ def _pty_manifest(row: dict[str, Any], live: dict[str, Any], aid: str) -> dict[s
     }
 
 
-class AlreadyAdded(ValueError):
+class AlreadyAdded(NotAdded):
     """이 CLI 를 가리키는 기본 등록이 이미 있다 — 사람의 Add 한 번이 두 번 닿았다(라우트가 409 로 낸다)."""
 
 
@@ -637,11 +643,11 @@ def _plan(harness_id: str, *, agent_id: Optional[str] = None, allow_pty: bool = 
     if row is None:
         raise KeyError(harness_id)
     if row.get("orca_hosted"):
-        raise ValueError(f"'{harness_id}' only runs inside Orca itself — Nabla cannot launch it")
+        raise NotAdded(f"'{harness_id}' only runs inside Orca itself — Nabla cannot launch it")
 
     live = next((r for r in scan(include_missing=True) if r["id"] == harness_id), None)
     if live is None or live["status"] == NOT_FOUND:
-        raise ValueError(f"'{harness_id}' is not installed on this machine")
+        raise NotAdded(f"'{harness_id}' is not installed on this machine")
     if once and live["status"] == IN_ROSTER and live["suggested_id"] is None:
         raise AlreadyAdded(f"{display_name(row)} is already in your agents")
 
@@ -656,13 +662,13 @@ def _plan(harness_id: str, *, agent_id: Optional[str] = None, allow_pty: bool = 
     if not row.get("headless"):
         if allow_pty:
             return {"agent": _pty_manifest(row, live, aid), "new_model": None}
-        raise ValueError(
+        raise NotAdded(
             f"'{harness_id}' has no run declaration yet — probe it first so the "
             "argv is measured rather than guessed")
     new_model = model_entry(row, agent_id=aid)
     errs = storage.validate_model_entry(new_model)
     if errs:
-        raise ValueError("model entry: " + "; ".join(errs))
+        raise NotAdded("model entry: " + "; ".join(errs))
     return {"agent": _catalog_manifest(row, live, aid, new_model), "new_model": new_model}
 
 
@@ -786,7 +792,8 @@ def adopt_all(*, allow_pty: bool = True, confirm: bool = False) -> dict[str, Any
                         continue
                     res = import_harness(vendor, allow_pty=allow_pty, confirm=confirm)
             except (KeyError, ValueError) as e:
-                errors.append({"id": live["id"], "error": str(e)})
+                reason = api_errors.own_detail(e, fallback="Check the installation and try adding this agent manually.", context="automatic registration")
+                errors.append({"id": live["id"], "error": reason})
                 continue
             except OSError:
                 errors.append({"id": live["id"], "error": "Could not check automatic registration."})

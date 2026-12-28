@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -29,22 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     base = RelayConfig.from_env()
-    config = RelayConfig(
+    # The arguments replace five settings; every other one stays as the environment gave it
+    config = dataclasses.replace(
+        base,
         public_url=args.public_url or base.public_url,
         auth_mode=args.auth_mode or base.auth_mode,
         data_dir=Path(args.data_dir) if args.data_dir else base.data_dir,
-        supabase_url=base.supabase_url,
-        supabase_publishable_key=base.supabase_publishable_key,
-        oidc_issuer=base.oidc_issuer,
-        oidc_client_id=base.oidc_client_id,
-        oidc_audience=base.oidc_audience,
-        oidc_authorize_url=base.oidc_authorize_url,
-        oidc_token_url=base.oidc_token_url,
-        oidc_jwks_url=base.oidc_jwks_url,
-        shared_secret=base.shared_secret,
-        require_entitlement=base.require_entitlement,
-        allowed_emails=base.allowed_emails,
-        selection=base.selection,
         bind_host=args.host or base.bind_host,
         bind_port=args.port if args.port is not None else base.bind_port,
     )

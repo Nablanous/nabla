@@ -62,27 +62,32 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import re
 import shlex
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from backend import harness_acp, opencode_cli, safepath
+from backend import harness_acp, harness_launch, opencode_cli, safepath, spend_gate, storage
 from backend.adapter_trace import InvocationTrace, error_kind
 from backend.executor import acp, step_clock
 from backend.executor.adapters import acp_wire, grok_settings, progress
+from backend.executor.adapters.anthropic_api import AnthropicAdapter, MessagesRelay
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, PERMISSION_ENFORCEMENT, Adapter, AdapterResult, network_of, placeholders_in,
+    COST_BOUND_UNAVAILABLE, DEFAULT_PERMISSION, PERMISSION_ENFORCEMENT, Adapter, AdapterResult, network_of, placeholders_in,
     substitute_placeholders)
 from backend.executor.adapters.cli_common import (
     clean_env, dig_path as _dig, grok_env, positive_int as _whole, preamble_prompt)
-from backend.executor.adapters.isolation import INHERIT, SOURCE_ENV_FAMILIES, grok_binary, harness_mode_of, isolation_env, person_grok_home
+from backend.executor.adapters.isolation import (
+    INHERIT, SOURCE_ENV_FAMILIES, grok_binary, harness_mode_of, home_name, isolation_env, kept_sessions, person_grok_home)
 from backend.executor.adapters.progress_redaction import ProgressRedactor
-from backend.single import native_fanout
+from backend.single import fanout_limits, native_fanout
+from backend.spend_guard import guard_of
 
 #: 단계별 상한(초) — 노드의 `timeout_seconds` 는 호출 전체의 상한이고 이것들은 그 안에서 더 짧게 건다
 HANDSHAKE_TIMEOUT = 60.0
@@ -124,6 +129,10 @@ class _Stalled(Exception):
 
 class _SignInFailed(Exception):
     """`auth_required` 뒤의 인증을 부를 수 없거나 실패했다."""
+
+
+class _NotStarted(Exception):
+    """에이전트를 띄우지 않은 까닭 - 그 글이 곧 오류다."""
 
 
 def _clip(text: str, cap: int) -> str:
@@ -296,6 +305,13 @@ def paths_of(call: dict[str, Any]) -> list[str]:
     return [in_title] if in_title else []
 
 
+def _about(call: dict[str, Any]) -> str:
+    """경로도 명령도 없는 호출이 무엇에 대한 것인가 - 주소, 찾는 글, 맡긴 일. 제목이 이미 말하면 비운다."""
+    given = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    found = next((given[key] for key in ("url", "pattern", "query", "description") if isinstance(given.get(key), str) and given[key].strip()), "")
+    return "" if found in str(call.get("title") or "") else found
+
+
 def _diff_changes(call: dict[str, Any]) -> Optional[tuple[int, int]]:
     """호출 내용의 diff 블록(`oldText` → `newText`, 새 파일은 `oldText` 가 없다)에서 센 (더한 줄, 지운 줄). diff 가 없거나 세지 못한 블록이 있으면 None."""
     diffs = [block for block in call.get("content") or []
@@ -400,8 +416,11 @@ class _Turn:
 
     def __init__(self, permission: str, roots: list[Path], node_id: Any,
                  on_progress: Optional[Callable[[dict], None]], approval_request=None,
-                 network: Optional[bool] = None, trace=None, redaction_values=()):
+                 network: Optional[bool] = None, trace=None, redaction_values=(), judge: Optional[Callable[..., tuple[bool, str]]] = None,
+                 tool_call: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None):
         self.permission = permission
+        self.judge = judge or decide
+        self.tool_call = tool_call or dict
         self.network = network
         self.roots = roots
         self.node_id = node_id
@@ -414,7 +433,7 @@ class _Turn:
         self.thought = _Lines("think", self._tell, redaction_values)
         self.progress_redactor = ProgressRedactor(redaction_values)
         self.tools: dict[str, dict[str, Any]] = {}
-        self._told: dict[str, tuple] = {}       # toolCallId → 진행 이벤트에 실어 보낸 값(대상, 종류, 인자, 줄 수, 단계, 제목, 명령)
+        self._told: dict[str, tuple] = {}       # toolCallId → 진행 이벤트에 실어 보낸 값(대상, 종류, 인자, 줄 수, 단계, 제목, 명령이나 주소)
         self._resulted: set[str] = set()        # 결과를 이미 낸 toolCallId
         self.asked = 0
         self.denials: list[dict[str, str]] = []
@@ -455,22 +474,22 @@ class _Turn:
 
         action = acp_action(call, paths)
         execute = call.get("kind") == "execute"
-        command = action.get("command") if execute else ""
-        command = audit_text(self.progress_redactor.snapshot(command, complete=True), data_root=Path("."),
-                             workspace=self.roots[0] if self.roots else None) if command else ""
+        about = action.get("command") if execute else "" if paths else _about(call)
+        about = audit_text(self.progress_redactor.snapshot(about, complete=True), data_root=Path("."),
+                           workspace=self.roots[0] if self.roots else None) if about else ""
         title = self.progress_redactor.snapshot(str(call.get("title") or call.get("kind") or "tool"), complete=True)
         phase = {"pending": "pending", "in_progress": "running"}.get(call.get("status"))
         if phase is None and told is not None:
             phase = told[4]  # 종료는 result 가 알린다. 끝났다는 이유만으로 호출을 한 번 더 그리지 않는다.
         now = (bool(paths), call.get("kind") in _EDIT_KINDS, json.dumps(call.get("rawInput"), sort_keys=True),
-               changes, phase, title, command)
+               changes, phase, title, about if execute else "", about)
         if now == told:
             return
         self._told[tool_id] = now
 
         event: dict[str, Any] = {"kind": "write" if now[1] else "tool",
                                  "tool": "shell" if execute else _clip(title, 80),
-                                 "target": _clip(command if execute else paths[0] if paths else "", 120), "call_id": tool_id}
+                                 "target": _clip(paths[0] if paths and not execute else about, 120), "call_id": tool_id}
         if execute:
             event["desc"] = audit_text(title, data_root=Path("."))[:120]
         if phase:
@@ -478,7 +497,7 @@ class _Turn:
         if now[1] and changes is not None:
             event["added"], event["removed"] = changes
         if told is not None and now[:3] == told[:3] and now[6] == told[6]:
-            # 늦게 안 것이 줄 수뿐이면 같은 호출을 다시 그리기만 한다 — 감사 칸을 다시 실으면 편집 하나가 감사 기록 둘이 된다
+            # 늦게 안 것이 줄 수나 제목뿐이면 같은 호출을 다시 그리기만 한다 — 감사 칸을 다시 실으면 편집 하나가 감사 기록 둘이 된다
             self._tell({**event, "_display_only": True})
             return
         self._tell({**event, "detail": call, "action": action})
@@ -511,6 +530,8 @@ class _Turn:
         update = params.get("update") if isinstance(params.get("update"), dict) else {}
         update = acp_wire.session_update(self.generation, update, self.tools)
         kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            update = self.tool_call(update)
         done = acp_wire.prompt_completion(update) if self.generation >= 2 else None
         if done is not None:
             if self.completion is not None and not self.completion.done():
@@ -570,7 +591,7 @@ class _Turn:
             call["content"] = known["content"]
         title = str(call.get("title") or "tool")
         self.asked += 1
-        allow, _why = decide(self.permission, call, self.roots, self.network)
+        allow, _why = self.judge(self.permission, call, self.roots, self.network)
         if allow and self.approval_request is not None:
             from backend.approval_actions import acp_action
 
@@ -766,6 +787,63 @@ class AcpCLIAdapter(Adapter):
         """자식 환경 — 몸통은 `acp_env` 다(과금 판정 `agent_billing` 이 같은 함수로 Hermes 홈을 푼다, D527)."""
         return acp_env(self.model_entry, isolated=harness_mode_of(node_spec) != INHERIT, node_spec=node_spec)
 
+    # ── 표의 하네스(`HarnessAcpAdapter`)가 덮어쓰는 자리 ─────────────────
+    #: 승인 요청에 답하는 법. None 이면 `decide`
+    judge: Optional[Callable[..., tuple[bool, str]]] = None
+    #: 에이전트가 알린 도구 호출을 읽는 자리(`AcpHarness.tool_call`). 비면 말한 그대로다
+    tool_call: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None
+
+    def _refusal(self, said: Optional[str] = None) -> Optional[str]:
+        """이 행을 돌리지 않는 까닭. 돌려도 되면 None. 띄우기 전에 한 번, 뜬 프로그램이 제 이름(`said`)을 말한 뒤에 한 번 묻는다."""
+        return harness_acp.teams_refusal(self.model_entry, said) if self.command else "acp: no command specified"
+
+    #: 사람이 고른 도구 서버를 전체 권한에서만 띄우는가
+    servers_need_full = False
+
+    def _startable(self, servers: list[dict[str, Any]], called: dict[str, str]) -> list[dict[str, Any]]:
+        """세션에 실을 도구 서버들. 띄울 수 없는 것이 있으면 까닭을 `ValueError` 로 낸다. `called` 는 서버를 사람에게 부르는 이름이다."""
+        return servers
+
+    def _unopened(self, exc: acp.AcpError, called: dict[str, str]) -> Optional[str]:
+        """세션을 열지 못한 까닭을 더 잘 아는가. 모르면 None - 에이전트의 말을 그대로 쓴다."""
+        return None
+
+    async def _program(self, node_spec: dict[str, Any], permission: str, *, model: Optional[str], effort: Optional[str],
+                       emptydir: Optional[Path]) -> tuple[list[str], dict[str, str], Optional[Path]]:
+        """띄울 것 - (명령과 인자, 환경, 뜰 폴더. None 이면 작업 폴더). 띄울 수 없으면 `_NotStarted`."""
+        argv = _argv(self.spec.get("args"), {"model": model, "effort": effort, "emptydir": str(emptydir) if emptydir else None})
+        if argv is None:
+            raise _NotStarted("acp: acp.args is missing or needs a value this node does not set")
+        command = self.command
+        try:
+            env = await asyncio.to_thread(self._env, node_spec)
+        except (grok_settings.Unreadable, opencode_cli.BrokenSettings) as exc:      # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 돌지 않는다(D862 · D721)
+            raise _NotStarted(str(exc)) from None
+        if self.spec.get("family") == "grok":
+            from backend.executor.adapters import grok_cli
+
+            # plan · edits 에서 자식의 일은 `decide` 가 어차피 거절하고, 그 거절이 턴을 끝냈다
+            alone = permission != "full" or native_fanout(self.model_entry, node_spec) == "off"
+            argv = [*_grok_limits(permission, alone=alone), *argv]
+            if harness_mode_of(node_spec) != INHERIT:
+                command = await asyncio.to_thread(grok_binary, command)   # 격리 홈이 판을 바꾸지 않게(D862)
+            if alone:
+                env.update(grok_cli.NO_FANOUT_ENV)
+            await asyncio.to_thread(grok_cli.fence_models, env, Path(env.get("GROK_HOME") or person_grok_home()), model)
+        return [command, *argv], env, None
+
+    def _option(self, category: str, value: str) -> str:
+        """세션 설정의 값 - 카탈로그의 이름과 다르게 부르는 에이전트의 어댑터가 덮어쓴다."""
+        return value
+
+    def _why(self, error: str) -> str:
+        """실패한 턴의 까닭 - 에이전트의 말보다 나은 것을 아는 어댑터가 덮어쓴다."""
+        return error
+
+    def _spent(self, tokens: dict[str, Any]) -> dict[str, Any]:
+        """이 턴의 토큰 - 스스로 센 어댑터가 덮어쓴다."""
+        return tokens
+
     async def call(
         self,
         prompt: str,
@@ -794,13 +872,14 @@ class AcpCLIAdapter(Adapter):
             value = (memory_spec.get("env") or {}).get(_MEMORY_KEY_ENV)
             progress_values = (value,) if isinstance(value, str) and value else ()
         turn = _Turn(permission, roots, node_spec.get("id"), on_progress, node_spec.get("_approval_request"),
-                     network_of(node_spec), trace=trace, redaction_values=progress_values)
+                     network_of(node_spec), trace=trace, redaction_values=progress_values, judge=self.judge, tool_call=self.tool_call)
         facts: dict[str, Any] = {}
         resume = resume_token if node_spec.get("memory") == "session" else None
 
         def fail(error: str, *, raw: str = "", tokens: Optional[dict[str, Any]] = None) -> AdapterResult:
+            error = self._why(error)
             trace.finish("timeout" if error == "timeout" else "failed", error_kind(error))
-            return AdapterResult(text="", duration=time.time() - started, tokens=tokens or {}, raw=raw[-4000:],
+            return AdapterResult(text="", duration=time.time() - started, tokens=self._spent(tokens or {}), raw=raw[-4000:],
                                  ok=False, error=error[:500], native=_native(facts, turn))
 
         def left(cap: Optional[float] = None) -> Optional[float]:
@@ -809,9 +888,7 @@ class AcpCLIAdapter(Adapter):
             remaining = max(0.0, deadline - time.time())
             return remaining if cap is None else min(cap, remaining)
 
-        if not self.command:
-            return fail("acp: no command specified")
-        if why := harness_acp.teams_refusal(self.model_entry):                # 권한을 아직 넘기지 못하는 하네스는 여기서 멈춘다(D880) - 행을 고쳐도 지난다고 하지 않는다
+        if why := self._refusal():                # 표의 하네스를 표와 다르게 띄우는 행은 여기서 멈춘다(D880) - 권한과 비용이 걸리지 않는다
             return fail(why)
         inherit = harness_mode_of(node_spec) == INHERIT
         ref = node_spec.get("model") if isinstance(node_spec.get("model"), dict) else {}
@@ -835,30 +912,14 @@ class AcpCLIAdapter(Adapter):
         cancel_attempted = False
         timed_out = False
         try:
-            argv = _argv(template, {"model": model, "effort": effort,
-                                    "emptydir": str(emptydir) if emptydir else None})
-            if argv is None:
-                return fail("acp: acp.args is missing or needs a value this node does not set")
-            command = self.command
             grok = self.spec.get("family") == "grok"
             try:
-                env = await asyncio.to_thread(self._env, node_spec)
-            except (grok_settings.Unreadable, opencode_cli.BrokenSettings) as exc:      # 사람이 건 제한을 다 옮기지 못했다 - 제한 없이 돌지 않는다(D862 · D721)
+                argv, env, folder = await self._program(node_spec, permission, model=model, effort=effort, emptydir=emptydir)
+            except _NotStarted as exc:
                 return fail(str(exc))
-            if grok:
-                from backend.executor.adapters import grok_cli
-
-                # plan · edits 에서 자식의 일은 `decide` 가 어차피 거절하고, 그 거절이 턴을 끝냈다
-                alone = permission != "full" or native_fanout(self.model_entry, node_spec) == "off"
-                argv = [*_grok_limits(permission, alone=alone), *argv]
-                if not inherit:
-                    command = await asyncio.to_thread(grok_binary, command)   # 격리 홈이 판을 바꾸지 않게(D862)
-                if alone:
-                    env.update(grok_cli.NO_FANOUT_ENV)
-                await asyncio.to_thread(grok_cli.fence_models, env, Path(env.get("GROK_HOME") or person_grok_home()), model)
             try:
                 conn = await acp.AcpConnection.open(
-                    [command, *argv], cwd=cwd, env=env, on_notification=turn.on_notification, on_request=turn.on_request)
+                    argv, cwd=folder or cwd, env=env, on_notification=turn.on_notification, on_request=turn.on_request)
             except acp.AcpStartError as exc:
                 return fail(f"acp: {exc}")
             link = conn
@@ -884,6 +945,8 @@ class AcpCLIAdapter(Adapter):
                 caps = init.get("agentCapabilities") if isinstance(init.get("agentCapabilities"), dict) else {}
                 info = init.get("agentInfo") if isinstance(init.get("agentInfo"), dict) else {}
                 facts["agent"] = {k: str(info[k]) for k in ("name", "version") if info.get(k)}
+                if why := self._refusal(facts["agent"].get("name")):
+                    return fail(why)
                 if "version" not in facts["agent"] and (init.get("_meta") or {}).get("agentVersion"):
                     facts["agent"]["version"] = str(init["_meta"]["agentVersion"])      # grok 은 판을 `_meta` 에 싣는다
                 if grok and permission != "full" and _older(facts["agent"].get("version"), _GROK_LIMITS_SINCE):
@@ -892,7 +955,7 @@ class AcpCLIAdapter(Adapter):
                 facts["reopen"] = _reopen_method(caps)
 
                 # MCP 처리 코드(backend/mcp)가 없는 설치(공개판, D663)는 세션에 MCP 서버를 싣지 않는다 - claude_cli 와 같은 길이다(MCP 0개로 돈다)
-                servers = []
+                servers, called = [], {}
                 from backend import optional_modules
 
                 if optional_modules.present("backend.mcp.registry"):
@@ -902,6 +965,12 @@ class AcpCLIAdapter(Adapter):
                     from backend.repository_runtime import selection_for
 
                     selection, bundle_servers = await asyncio.to_thread(selection_for, node_spec, permission=permission)
+                    called = await asyncio.to_thread(_server_names, mcp_registry, bundle_servers)
+                    if self.servers_need_full and permission != "full":
+                        if unused := [called[one] for one in selection if one in called]:     # 말없이 빠지면 모델이 도구를 두고 안 쓴 것으로 읽힌다
+                            facts["servers_not_started"] = unused
+                            turn._tell({"kind": "status", "text": f"MCP servers not started, because this step doesn't have full access: {', '.join(unused)}"[:400]})
+                        selection, bundle_servers = [], []
                     # 노드의 기억 다리(D175)는 stdio 라 모든 ACP 에이전트가 받는다 — 열쇠는 파이프로만 간다(파일 · 로그에 남기지 않는다)
                     memory_mcp = node_spec.get("_memory_mcp")
                     # 앱 다리(agent-apps-gallery PRD §5.2)와 로컬 모델 도구의 다리도 stdio 라 모든 ACP 에이전트가 받는다 - 선언에 비밀이 없다(토큰은 다리가
@@ -912,6 +981,7 @@ class AcpCLIAdapter(Adapter):
                     try:
                         servers, dropped = await asyncio.to_thread(mcp_registry.acp_servers, selection,
                                                                   http=bool(remote.get("http")), **mcp_options)
+                        servers = await asyncio.to_thread(self._startable, servers, called)
                     except ValueError as exc:
                         # 키링의 MCP 토큰은 ACP 로 넘기지 않는다(자리표시자를 풀 설정 파일이 없다 — `SecureTokenUnsupported`), 키링을 못 읽었다
                         # (`SecretUnavailable`) — 토큰 없이 띄우지 않고 까닭을 말한다(문장에 값이 없다)
@@ -919,7 +989,12 @@ class AcpCLIAdapter(Adapter):
                     if dropped:
                         return fail("acp: the agent cannot connect to MCP server(s) over HTTP: " + ", ".join(dropped))
                 servers = acp_wire.mcp_servers(turn.generation, servers)
-                opened = await self._open_session(ask, init, cwd, servers, permission, resume, turn.generation)
+                try:
+                    opened = await self._open_session(ask, init, cwd, servers, permission, resume, turn.generation)
+                except acp.AcpError as exc:
+                    if why := self._unopened(exc, called):
+                        return fail(why, raw=conn.stderr_tail)
+                    raise
                 if isinstance(opened, str):
                     return fail(opened, raw=conn.stderr_tail)
                 session_id, session = opened
@@ -930,7 +1005,7 @@ class AcpCLIAdapter(Adapter):
                         ("model", model, "model", _mentions(template, "model")),
                         ("thought_level", effort, "reasoning effort", _mentions(template, "effort"))):
                     if value and not in_argv:
-                        problem = await _set_option(ask, session, session_id, category, str(value), what,
+                        problem = await _set_option(ask, session, session_id, category, self._option(category, str(value)), what,
                                                     turn.generation)
                         if problem:
                             return fail(problem)
@@ -1070,6 +1145,7 @@ class AcpCLIAdapter(Adapter):
             if resume and tokens:
                 # 다시 연 세션의 사용량이 이번 턴 것인지 세션 누계인지는 에이전트마다 다르다 — 하한이라고만 말한다
                 tokens["incomplete"] = True
+            tokens = self._spent(tokens)
             if turn.gave_up:
                 return fail(f"acp: the agent kept asking for '{_clip(turn.gave_up, 120)}' after it was refused — the turn was "
                             f"stopped (permission '{permission}')", raw=conn.stderr_tail, tokens=tokens)
@@ -1148,6 +1224,161 @@ class AcpCLIAdapter(Adapter):
         if not isinstance(session_id, str) or not session_id:
             return "acp: the agent opened a session without an id"
         return session_id, opened
+
+
+@dataclass
+class _Step:
+    """팀의 한 걸음 동안만 있는 것 - 모델 요청을 대신 보내는 중계와, 걸음이 끝나면 지우는 폴더."""
+    harness: harness_acp.AcpHarness
+    relay: MessagesRelay
+    folder: Path
+    workspace: Path
+
+
+class HarnessAcpAdapter(AcpCLIAdapter):
+    """Nabla 가 스스로 띄우는 하네스(`harness_acp.HARNESSES`)의 팀 한 걸음(D880). 세션을 열고 답을 받는 길은 보통의 ACP 에이전트와 같고, 다른 것은 넷이다.
+
+    - **무엇을 어떻게 띄우는지는 표가 정한다.** 행의 `acp.args` · `acp.env` 는 읽지 않는다. 걸음마다 새 프로세스이고, 채팅과 같은 설정과 플러그인 위에 이 걸음의 것을 더 얹는다.
+    - **권한은 하네스 안에서 걸린다.** 플러그인이 도구를 이름으로 거르므로 물을 것이 남지 않는다. 그래도 물어 오면 거절한다 - `decide` 는 읽기를 모두 허락한다.
+    - **돈은 한 길로만 나간다.** 하네스가 받는 것은 중계의 주소와 한 번짜리 열쇠뿐이고, 진짜 키를 실은 요청은 이 프로세스가 비용 문을 지나 보낸다. 문이 없으면(`_spend_guard`) 띄우지 않는다.
+      출력 상한의 측정과 연결 시험은 요청 하나뿐이라 하네스를 띄우지 않고 같은 자리로 바로 보낸다.
+    - **사람의 하네스 폴더를 읽지 않는다**, 상속 모드에서도. 그 폴더의 설정은 요청의 주소를 바꾸고 플러그인을 더할 수 있다. 상속 모드에서 이어받는 것은 사람의 홈과 프로젝트의
+      지침 · 스킬이다. 하네스의 홈은 걸음마다 새로 만들고, 이어 갈 대화만 따로 남긴다."""
+    enforces_permission = "enforced"
+    fanout_controls = ("off", "max_concurrent", "max_depth")
+    _step: Optional[_Step] = None
+
+    def __init__(self, model_entry: dict[str, Any], transport: Any = None):
+        super().__init__(model_entry)
+        self._transport = transport                 # 시험이 벤더를 대신한다
+
+    @classmethod
+    def permission_enforcement_for(cls, model_entry: dict[str, Any], permission: str) -> str:
+        return "enforced"
+
+    @classmethod
+    def isolates_for(cls, model_entry: dict[str, Any]) -> bool:
+        return True
+
+    @classmethod
+    def network_enforcement(cls, model_entry: dict[str, Any], permission: str, network: bool) -> str:
+        """전체 권한의 명령은 네트워크에 닿는다. 그 아래에는 명령이 없어 차단이 온전하다. 허용은 웹 페이지 읽기뿐이다 - 웹 검색은 값을 미리 잡을 수 없어 늘 닫혀 있다."""
+        return "partial" if network or permission == "full" else "enforced"
+
+    def judge(self, *_asked: Any) -> tuple[bool, str]:
+        return False, "nobody is asked during a step of a team"
+
+    def tool_call(self, call: dict[str, Any]) -> dict[str, Any]:
+        return self._step.harness.tool_call(call) if self._step is not None else call
+
+    def _refusal(self, said: Optional[str] = None) -> Optional[str]:
+        return None if self._step is not None else COST_BOUND_UNAVAILABLE
+
+    #: 전체 권한이 아니면 그 도구는 어차피 거절된다(`dsh-access.mjs`). 띄우면 프로그램만 돌고 모델은 쓰지 못할 도구를 본다
+    servers_need_full = True
+
+    def _startable(self, servers: list[dict[str, Any]], called: dict[str, str]) -> list[dict[str, Any]]:
+        """하네스는 서버의 명령을 절대 경로로만 받고, 하나라도 못 뜨면 세션을 열지 않는다. 이 PC 에 없는 것은 열기 전에 이름을 댄다."""
+        out = []
+        for server in servers:
+            if "command" in server:
+                argv = harness_acp.startable(server["command"], server["args"])
+                if argv is None:
+                    raise ValueError(harness_acp.needs_program(called.get(server["name"], server["name"]), server["command"]))
+                server = {**server, "command": argv[0], "args": argv[1:]}
+            out.append(server)
+        return out
+
+    def _unopened(self, exc: acp.AcpError, called: dict[str, str]) -> Optional[str]:
+        server = self._step.harness.server_that_failed(exc.data) if self._step is not None else None
+        if server is None:
+            return None
+        if server.startswith("nabla-"):
+            return "acp: Nabla's own tools did not start. Run this again."
+        return f"acp: {called.get(server, server)} did not start. Check this tool or remove it from the agent."
+
+    def _why(self, error: str) -> str:
+        """중계가 아는 까닭이 먼저다 - 하네스는 비용 거절도 벤더의 오류도 제 말로 바꿔 말한다. 벤더가 오류에 키를 되풀이했을 수 있어 그 글은 가린다."""
+        relay = self._step.relay if self._step is not None else None
+        return error if relay is None or error == "timeout" else relay.denied or relay.failure or relay.unsaid(error)
+
+    def _spent(self, tokens: dict[str, Any]) -> dict[str, Any]:
+        return self._step.relay.tokens() if self._step is not None else tokens
+
+    def _option(self, category: str, value: str) -> str:
+        return self._step.harness.model_option(value) if category == "model" and self._step is not None else value
+
+    async def call(self, prompt: str, node_spec: dict[str, Any], workspace_dir: Path, **options: Any) -> AdapterResult:
+        started = time.time()
+
+        def refused(error: str) -> AdapterResult:
+            return AdapterResult(text="", duration=time.time() - started, ok=False, error=error)
+
+        harness, guard = harness_acp.of_entry(self.model_entry), guard_of(node_spec)
+        ref = node_spec.get("model") if isinstance(node_spec.get("model"), dict) else {}
+        model = str(ref.get("submodel") or self.cli_model or "")
+        if harness is None or guard is None or guard.pair.get("model") != model:
+            return refused(COST_BOUND_UNAVAILABLE)              # 승인한 짝과 부를 모델이 다르면 그 승인으로 보내지 않는다
+        try:
+            key = await asyncio.to_thread(harness_acp.read_key, harness, storage.root())
+        except harness_acp.LaunchProblem as exc:
+            return refused(str(exc))
+        if key is None:
+            return refused(f"Your {harness.key_name} is missing in Nabla. Add it in Agent Hub › Providers.")
+        wire = model.partition("/")[2]
+        if cap := getattr(guard, "output_cap", None):           # 측정과 연결 시험 - 사람이 창에서 본 그 요청 하나만 보낸다. 프로그램은 띄우지 않는다
+            plain = AnthropicAdapter({"api": {**harness.api, "max_tokens": cap}}, self._transport, key=key)
+            return await plain._once({"model": wire, "max_tokens": cap, "messages": [{"role": "user", "content": prompt}], **harness.thinks},
+                                     options.get("timeout"), started, guard)
+        relay = MessagesRelay(guard, model=wire, url=harness.api["base_url"], key=key,
+                              output_cap=spend_gate.output_cap_of(self.model_entry), transport=self._transport)
+        folder = await asyncio.to_thread(harness_launch.step_folder)
+        try:
+            async with relay:
+                run = copy.copy(self)
+                run._step = _Step(harness, relay, folder, Path(workspace_dir).resolve())
+                return await AcpCLIAdapter.call(run, prompt, {**node_spec, "model": {**ref, "submodel": model}}, workspace_dir, **options)
+        finally:
+            await asyncio.shield(asyncio.to_thread(harness_launch.drop_step, folder))
+
+    async def _program(self, node_spec: dict[str, Any], permission: str, *, model: Optional[str], effort: Optional[str],
+                       emptydir: Optional[Path]) -> tuple[list[str], dict[str, str], Optional[Path]]:
+        try:
+            return await asyncio.to_thread(self._launch, node_spec, permission, str(model))
+        except harness_acp.LaunchProblem as exc:
+            raise _NotStarted(str(exc)) from None
+
+    def _launch(self, node_spec: dict[str, Any], permission: str, model: str) -> tuple[list[str], dict[str, str], Path]:
+        harness, relay, folder = self._step.harness, self._step.relay, self._step.folder
+        isolated, network = harness_mode_of(node_spec) != INHERIT, network_of(node_spec)
+        home = folder / "home"
+        home.mkdir()
+        environ = isolation_env(harness.id, home=home) if isolated else {**clean_env(), harness.own_credentials[0]: str(home)}
+        keeps = node_spec.get("memory") == "session"
+        persons = harness_acp.own_home(harness)
+        step = harness_acp.TeamStep(
+            address=relay.address, model=model, output_cap=relay.output_cap,
+            web=network is not False if permission == "full" else network is True,
+            subagents=native_fanout(self.model_entry, node_spec) != "off", limits=fanout_limits(node_spec),
+            tools=_bridge_tools(node_spec), isolated=isolated, workspace=str(self._step.workspace), persons=str(persons) if persons else None,
+            kept=str(kept_sessions(harness.id, home_name(node_spec, None)) if keeps else folder))
+        argv = harness_launch.team_command(harness, step, folder, environ)
+        return argv, harness_launch.team_environment(harness, permission, relay.token, environ), harness_launch.start_folder(harness, storage.root())
+
+
+def _server_names(registry: Any, carried: list[dict[str, Any]]) -> dict[str, str]:
+    """켜 둔 도구 서버의 id → 사람에게 부르는 이름(등록할 때 적은 것). 묶음이 데려온 서버는 id 가 해시라 묶음 안의 이름으로 부른다."""
+    own = {str(row["id"]): str(row.get("name") or row["id"]) for row in registry.list_servers(include_state=False) if row.get("id") and row.get("enabled") is not False}
+    return {**{row["id"]: str(row["server_name"]) for row in carried}, **own}
+
+
+def _bridge_tools(node_spec: dict[str, Any]) -> tuple[str, ...]:
+    """전체 권한이 아닌 걸음도 쓰는 Nabla 자신의 다리 도구 - 기억은 이름으로, 앱과 로컬 모델은 서버로 허락한다. 읽기만 하는 걸음에는 다리가 읽는 도구만 낸다(경계는 다리다)."""
+    from backend.memory.keys import bridge_access, tools_for
+
+    memory = node_spec.get("_memory_mcp")
+    named = [f"mcp__{memory['name']}__{tool}" for tool in tools_for(bridge_access(memory))] if memory else []
+    return (*named, *(f"mcp__{spec['name']}__*" for spec in (node_spec.get("_app_mcp"), node_spec.get("_model_mcp")) if spec))
 
 
 def _reopen_method(caps: dict[str, Any]) -> Optional[str]:

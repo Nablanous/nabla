@@ -318,7 +318,7 @@ def test_a_leftover_that_cannot_be_removed_stops_the_node(home, ws, monkeypatch)
     there = isolated(run(monkeypatch, ws))
     (there / "AGENTS.md").write_text("x", encoding="utf-8")
     (there / "a-new-file.txt").write_text("x", encoding="utf-8")
-    monkeypatch.setattr(isolation, "_erase", lambda path: not os.path.lexists(path))
+    monkeypatch.setattr(isolation, "erase", lambda path: not os.path.lexists(path))
     cap = run(monkeypatch, ws)
     assert "args" not in cap and "AGENTS.md" in cap["result"].error
     (there / "AGENTS.md").unlink()

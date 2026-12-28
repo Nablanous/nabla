@@ -9,6 +9,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { Spinner } from "../../components/ui/spinner";
 import { CardFoot } from "../inlineCard/CardFoot";
 import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
+import type { NablaComputer } from "../nablaComputers";
 import { openInNabla } from "../nablaOpen";
 import { nablaViewPath } from "../nablaViews";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
@@ -16,7 +17,13 @@ import { outcomeMark } from "./buildCard.logic";
 import type { NablaSwarmHost, SwarmAccess, SwarmCardRef, SwarmLook, SwarmRun } from "./builderHost";
 import { BuildFrame, type BuildText, BuildTexts, Control, Note } from "./parts";
 import { standing } from "./swarmCard.logic";
-import type { BuildCardState } from "./useBuildCard";
+import {
+  type BuildCardState,
+  type BuildProblem,
+  isUnreached,
+  problemLine,
+  reasonOf,
+} from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 
 // What the cards share that start a run and then follow it: a swarm's and a test's.
@@ -29,6 +36,8 @@ export interface Looked {
   /** Whether the person started it, in this window or another one. */
   readonly started: boolean;
   readonly failed: boolean;
+  /** Why Nabla couldn't be asked, where it is known; otherwise empty. */
+  readonly why: string;
   readonly retry: (() => void) | undefined;
 }
 
@@ -52,6 +61,7 @@ export function useStartedRun(card: BuildCardState, at: SwarmCardRef): Looked {
     run,
     started: replied || run !== null,
     failed: look?.phase === "failed" || unseen,
+    why: reasonOf(look?.error),
     retry: source?.retry,
   };
 }
@@ -101,10 +111,29 @@ export function AccessControl(props: {
   );
 }
 
-/** Work that is paid per use waits for the person, who then presses the same button again. */
-export function ApproveCost() {
+/** What the person pressed didn't go through. */
+export function PressFailed(props: {
+  readonly problem: BuildProblem;
+  readonly onRetry?: (() => void) | undefined;
+}) {
+  const { problem } = props;
+  return (
+    <NablaErrorState
+      title={problemLine(problem)}
+      detail={problem.unreached ? "" : problem.detail}
+      onRetry={props.onRetry}
+    />
+  );
+}
+
+/**
+ * Work that is paid per use waits for the person, who then presses the same button again. They
+ * approve it in the Inbox of the computer it runs on.
+ */
+export function ApproveCost({ computer }: { readonly computer: NablaComputer | null }) {
   const { swarm } = useInlineCardCopy();
   const navigate = useNavigate();
+  if (computer !== null) return <Note title={swarm.approveOn(computer.name)} />;
   return (
     <Note title={swarm.approve}>
       <Button
@@ -149,11 +178,12 @@ export function StartedRun(props: {
   readonly children?: ReactNode;
 }) {
   const { title, card, at, words, texts = [], next } = props;
-  const { host, run, failed, retry } = props.looked;
+  const { host, run, failed, why, retry } = props.looked;
+  const { computer } = card;
   const copy = useInlineCardCopy();
   const { swarm } = copy;
   const [doing, setDoing] = useState(false);
-  const [trouble, setTrouble] = useState<"approve" | BuildText | null>(null);
+  const [trouble, setTrouble] = useState<"approve" | BuildProblem | null>(null);
   const act = async (failure: string, change: () => Promise<string | null | void>) => {
     if (doing) return;
     setDoing(true);
@@ -161,7 +191,9 @@ export function StartedRun(props: {
     try {
       if ((await change()) === null) setTrouble("approve");
     } catch (error) {
-      setTrouble({ title: failure, text: error instanceof Error ? error.message : "" });
+      const unreached = isUnreached(error);
+      const said = error instanceof Error ? error.message : "";
+      setTrouble({ title: failure, detail: unreached ? reasonOf(error) : said, unreached });
     }
     setDoing(false);
   };
@@ -197,6 +229,7 @@ export function StartedRun(props: {
   return (
     <BuildFrame
       tool={props.tool}
+      place={computer && copy.runsOn(computer.name)}
       foot={
         answers === null && texts.length === 0 ? undefined : (
           <CardFoot answers={answers}>
@@ -207,7 +240,8 @@ export function StartedRun(props: {
     >
       <div className="flex min-w-0 items-center gap-2">
         <p className="min-w-0 flex-1 truncate text-base font-medium text-foreground">{title}</p>
-        {run && host ? (
+        {/* Nabla opens only this computer's runs. */}
+        {run && host && computer === null ? (
           <Button
             variant="outline"
             size="sm"
@@ -219,19 +253,19 @@ export function StartedRun(props: {
         ) : null}
       </div>
       {run !== null ? (
-        <Standing run={run} words={words} />
+        <Standing run={run} words={words} slowed={computer ? swarm.slowedThere : swarm.slowed} />
       ) : host === undefined ? (
         <Note title={copy.notHere} />
       ) : failed ? (
-        <NablaErrorState title={words.lookFailed} onRetry={retry} />
+        <NablaErrorState title={why || words.lookFailed} onRetry={retry} />
       ) : (
         <Skeleton className="h-10" aria-label="Loading" />
       )}
       {props.children}
       {trouble === "approve" ? (
-        <ApproveCost />
+        <ApproveCost computer={computer} />
       ) : trouble !== null ? (
-        <NablaErrorState title={trouble.title} detail={trouble.text} />
+        <PressFailed problem={trouble} />
       ) : card.problem !== null && card.resend ? (
         <NablaErrorState title={card.problem.title} onRetry={card.resend} />
       ) : null}
@@ -247,13 +281,21 @@ const STATE_ICONS: Partial<Record<ReturnType<typeof standing>, ReactNode>> = {
 };
 
 /** How far a run is, and why it ended if that was early. */
-function Standing({ run, words }: { readonly run: SwarmRun; readonly words: RunWords }) {
+function Standing({
+  run,
+  words,
+  slowed,
+}: {
+  readonly run: SwarmRun;
+  readonly words: RunWords;
+  /** Why fewer agents work than could. */
+  readonly slowed: Readonly<Record<string, string>>;
+}) {
   const { swarm } = useInlineCardCopy();
   const state = standing(run);
   const phases: Readonly<Record<string, string>> = { ...swarm.phases, ...words.phases };
   const word =
     state === "running" ? (phases[run.phase ?? ""] ?? swarm.phases.starting) : swarm.states[state];
-  const slowed: Readonly<Record<string, string>> = swarm.slowed;
   const why =
     state === "running" ? slowed[run.phase === "waiting" ? "waiting" : (run.held ?? "")] : null;
   const reset = run.resetsAt === null ? null : new Date(run.resetsAt);

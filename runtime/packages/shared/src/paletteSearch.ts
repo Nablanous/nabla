@@ -132,7 +132,7 @@ function prepareSearchField(source: string): SearchField {
 }
 
 // Quotes around a pasted query: "fix sidebar".
-const WRAPPING_QUOTES = /^\s*["'`“”‘’]+|["'`“”‘’]+\s*$/g;
+const WRAPPING_QUOTES = /^\s*["'`“”‘’]+|(?<!["'`“”‘’])["'`“”‘’]+\s*$/g;
 
 /** Folded, whitespace-collapsed query; empty when there is nothing to match. */
 export function foldSearchQuery(query: string): string {

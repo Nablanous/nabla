@@ -7,7 +7,7 @@ export const FAKE_KEY = 'sk-TEST-only-not-a-real-key-88d0'
 export const INSTALL = 'npm install -g @deepseek-ai/dsh'
 const SITE = 'https://github.com/deepseek-ai/deepseek-harness'
 const DSH = { id: 'dsh', name: 'DeepSeek', location: 'Windows', distro: null, binary: 'dsh', path: 'C:/tools/dsh.cmd', agent_id: null, website: SITE,
-  enabled: false, default: false, works_in: 'chat_only', agents: [] }
+  enabled: false, default: false, works_in: 'chat', agents: [] }
 const AGENT = { id: 'deepseek', name: 'DeepSeek', harness_id: 'dsh', runtime: 'cli', enabled: true }
 const keysWith = (configured) => ({ ...KEYS, keys: KEYS.keys.map((row) => (row.env === 'DEEPSEEK_API_KEY'
   ? { ...row, configured, source: configured ? 'keyring' : null, masked: null, models: ['deepseek-api'] } : row)) })

@@ -259,6 +259,8 @@ CHOICES = {
     "remote": ({"transport": "http", "command": "", "url": "https://parts.example.test/mcp"}, "Remote server. Works in teams"),
     "turned-off": ({"enabled": False}, "Turned off"),
     "needs-a-secret": ({"secret_env": ["PARTS_KEY"]}, "Needs a secret. Works in teams"),
+    "id-of-the-engine": ({"id": "t3-notes"}, "Reserved ID. Works in teams"),
+    "id-of-nablas-own-tools": ({"id": "nabla-tools"}, "Reserved ID"),
 }
 
 
@@ -271,7 +273,6 @@ def test_a_server_that_cannot_be_attached_says_why(js, case):
 OFFERED = {name: change for name, (change, _) in CHOICES.items()} | {
     "local-with-an-ordinary-variable": {"env": {"LOG_LEVEL": "debug"}},
     "allowed-variable-with-a-wrong-value": {"env": {"PYTHONUTF8": "yes"}},
-    "id-the-engine-reserves": {"id": "t3-notes"},
 }
 
 

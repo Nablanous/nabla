@@ -42,7 +42,15 @@ _REJECTED_FALLBACK: dict[tuple[str, str], dict] = {}
 _DEFAULT_CONFIG_SENTINEL = "<default>"
 
 
-class DuplicateAccountError(ValueError):
+class AccountError(ValueError):
+    """쓸 수 없는 계정 등록. 까닭 한 줄(`detail`)은 화면에 그대로 낸다."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.detail = message
+
+
+class DuplicateAccountError(AccountError):
     """같은 제공자의 이미 연결된 계정(동일 이메일 · 신원)을 중복 추가하려 할 때 낸다."""
 
     def __init__(self, existing_id: str, existing_name: str, message: str = DUPLICATE_ACCOUNT_MSG):
@@ -51,7 +59,7 @@ class DuplicateAccountError(ValueError):
         self.existing_name = existing_name
 
 
-class AccountVerificationError(ValueError):
+class AccountVerificationError(AccountError):
     """대상 또는 활성 피어의 신원을 확인할 수 없거나 비교 가능한 공통 열쇠가 없어 고유성을 확정할 수 없을 때 낸다."""
 
     def __init__(self, message: str = UNVERIFIED_ACCOUNT_MSG):
@@ -194,39 +202,50 @@ def leads_to_network(path, _depth=0):
     return False
 
 
+def _config_folder(config: str) -> str:
+    """사용자가 고른 절대 폴더만 정규화한다. 별칭과 로컬 링크는 계정에 남기고, 링크를 따라가기 전에 원격 여부를 잰다."""
+    from backend import usage
+
+    if (not usage._clean_text(config, 1024) or not Path(config).is_absolute()
+            or usage._blocked_network_path(config) or ".." in config.replace("\\", "/").split("/")):
+        raise AccountError("Account config directory must be an absolute local directory")
+    path = os.path.normpath(config)
+    if not path.startswith(Path(config).anchor) or (os.name == "nt" and ":" in os.path.splitdrive(path)[1]):
+        raise AccountError("Account config directory must be an absolute local directory")
+    return path
+
+
 def validate(account):
     from backend import hostpath, usage
     if not isinstance(account, dict) or set(account) != {"vendor", "label", "config_dir", "credentials_ref"}:
-        raise ValueError("Account requires vendor, label, config_dir and credentials_ref")
+        raise AccountError("Account requires vendor, label, config_dir and credentials_ref")
     vendor = account.get("vendor")
     if not isinstance(vendor, str) or vendor not in ENV_NAMES:
-        raise ValueError(_SUPPORTED)
+        raise AccountError(_SUPPORTED)
     label, config = account.get("label"), account.get("config_dir")
     if not usage._clean_text(label, 80):
-        raise ValueError("Account label must be 1-80 characters")
-    if (not usage._clean_text(config, 1024) or not Path(config).is_absolute()
-            or usage._blocked_network_path(config) or ".." in config.replace("\\", "/").split("/")):
-        raise ValueError("Account config directory must be an absolute local directory")
-    if leads_to_network(config):                  # `resolve` 가 링크를 따라가기 전에 - 원격 서버에 인증이 나가지 않게
-        raise ValueError(NETWORK_PATH)
+        raise AccountError("Account label must be 1-80 characters")
+    folder = _config_folder(config)
+    if leads_to_network(folder):                  # `resolve` 가 링크를 따라가기 전에 - 원격 서버에 인증이 나가지 않게
+        raise AccountError(NETWORK_PATH)
     from backend.executor.adapters.isolation import cli_home_path
     isolated = cli_home_path()
     if leads_to_network(isolated):
-        raise ValueError(NETWORK_PATH)
+        raise AccountError(NETWORK_PATH)
     try:
         if hostpath._is_link(isolated):
             raise OSError("Private storage cannot be a link or junction")
     except FileNotFoundError:
         pass
     isolated = isolated.resolve()
-    resolved = Path(config).resolve()
+    resolved = Path(folder).resolve()
     if usage._blocked_network_path(str(resolved)) or _drive_is_remote(str(resolved)):
-        raise ValueError(NETWORK_PATH)            # 해석된 경로에도 같은 로컬 경계를 건다
+        raise AccountError(NETWORK_PATH)          # 해석된 경로에도 같은 로컬 경계를 건다
     if resolved.is_relative_to(isolated):
-        raise ValueError("Choose the native account directory, outside Nabla's isolated homes")
+        raise AccountError("Choose the native account directory, outside Nabla's isolated homes")
     expected = credential_ref(vendor, config)
     if account.get("credentials_ref") != expected:
-        raise ValueError("Credential reference must point to the account's native credential file")
+        raise AccountError("Credential reference must point to the account's native credential file")
     return dict(account)
 
 
@@ -235,7 +254,7 @@ def effective(doc, vendor=None):
     if doc.get("account") is not None:
         account = validate(doc["account"])
         if vendor and account["vendor"] != vendor:
-            raise ValueError("Account type does not match the selected agent")
+            raise AccountError("Account type does not match the selected agent")
         return account
     vendor = vendor or vendor_of(doc)
     if not isinstance(vendor, str) or vendor not in ENV_NAMES or (doc.get("engine") or {}).get("wsl_distro"):
@@ -418,9 +437,7 @@ def _register(hid, body, found=None, fresh=False):
     existing = body.get("existing", False)
     if not isinstance(existing, bool):
         raise ValueError("existing must be true or false")
-    config = body["config_dir"]
-    if not isinstance(config, str):
-        raise ValueError("Account config directory must be an absolute local directory")
+    config = _config_folder(body["config_dir"])
     account = validate({"vendor": hid, "label": body["label"], "config_dir": config,
                         "credentials_ref": credential_ref(hid, config)})
     if path(body["id"]) is None:
@@ -579,9 +596,7 @@ def relink(agent_id, body):
         raise ValueError("Provide config_dir and existing: true only")
     if body["existing"] is not True:
         raise ValueError("existing must be true: a re-link points the account at a folder that already exists")
-    config = body["config_dir"]
-    if not isinstance(config, str):
-        raise ValueError("Account config directory must be an absolute local directory")
+    config = _config_folder(body["config_dir"])
     with _LOCK:
         doc = get(agent_id)
         if doc is None:
@@ -726,7 +741,9 @@ def _pending_marker_target(agent_id: str, *, for_write: bool = False) -> Path | 
     if not _validate_managed_dir(pdir, "Pending-signin", root=base):
         if not for_write:
             return None
-    raw_p = pdir / f"{agent_id}.marker"
+    raw_p = safepath.child_entry(pdir, agent_id, ".marker")
+    if raw_p is None:
+        raise OSError("Invalid pending-signin marker")
     try:
         info = os.lstat(raw_p)
     except FileNotFoundError:
@@ -1261,9 +1278,11 @@ def _identity_state_path(agent_id: str, *, for_write: bool = False) -> Path | No
     if not isinstance(agent_id, str) or not roster._ID_RE.fullmatch(agent_id) or not safepath.plain_name(agent_id):
         raise OSError("Invalid account registration id")
     folder = directory() / ".identity"
-    name = f"{agent_id}.json"
-    found = validate_managed_file_for_delete(folder, name, root=storage.root(), label="Account identity")
-    return found if found is not None else (folder / name if for_write else None)
+    target = safepath.child_entry(folder, agent_id, ".json")
+    if target is None:
+        raise OSError("Invalid account identity filename")
+    found = validate_managed_file_for_delete(folder, target.name, root=storage.root(), label="Account identity")
+    return found if found is not None else (target if for_write else None)
 
 
 def _is_fingerprint(value) -> bool:
@@ -1545,8 +1564,8 @@ def retry_rejected_receipts(doc: dict) -> None:
                 except OSError:
                     pass
             _retry_rejected_receipts()
-    except (OSError, TimeoutError):
-        pass
+    except (OSError, TimeoutError, repository_edit.DocumentConflict):
+        pass                    # 덤으로 해 보는 복구다. 잠금을 쓸 수 없어도 상태는 답하고(#895), 저장하는 길은 같은 잠금에서 여전히 거절한다
 
 
 def recovered_duplicate_outcome(doc: dict) -> dict | None:
@@ -2583,7 +2602,9 @@ def validate_managed_file_for_delete(
         if missing_ok:
             return None
         raise OSError(f"{label} directory is missing")
-    raw_p = folder / filename
+    raw_p = safepath.child_entry(folder, filename)
+    if raw_p is None:
+        raise OSError(f"Invalid managed filename in {label}")
     try:
         info = os.lstat(raw_p)
     except FileNotFoundError:
@@ -2656,7 +2677,9 @@ def _billing_declaration_to_remove(agent_id: str) -> Path | None:
     base = directory()
     if not _validate_managed_dir(base, "Accounts", root=storage.root()):
         return None
-    raw_p = base / f"{agent_id}.json"
+    raw_p = safepath.child_entry(base, agent_id, ".json")
+    if raw_p is None:
+        raise OSError("Invalid billing declaration filename")
     try:
         info = os.lstat(raw_p)
     except FileNotFoundError:

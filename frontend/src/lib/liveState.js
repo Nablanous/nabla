@@ -91,7 +91,7 @@ const SNAPSHOT_RANK = { waiting: 6, running: 5, queued: 4, failed: 3, usage_limi
 
 export function snapshotRecordForNode(nodeStates, nodeId, liveSnapshot = false) {
   if (!nodeStates || typeof nodeStates !== 'object') return null
-  const direct = nodeStates[nodeId] && typeof nodeStates[nodeId] === 'object' ? nodeStates[nodeId] : null
+  const direct = Object.hasOwn(nodeStates, nodeId) && typeof nodeStates[nodeId] === 'object' ? nodeStates[nodeId] : null
   const prefix = `${nodeId}#`
   const instances = []
   for (const [nid, rec] of Object.entries(nodeStates)) {
@@ -128,9 +128,9 @@ export function resolveNodeSnapshot(nodeStates, evRecords, evMeta, nodeId, liveS
     }
   }
   for (const k of keys) {
-    const snapRec = nodeStates?.[k] && typeof nodeStates[k] === 'object' ? nodeStates[k] : null
-    const evRec = evRecords?.[k] && typeof evRecords[k] === 'object' ? evRecords[k] : null
-    const meta = evMeta?.[k] || null
+    const snapRec = nodeStates && Object.hasOwn(nodeStates, k) && typeof nodeStates[k] === 'object' ? nodeStates[k] : null
+    const evRec = evRecords && Object.hasOwn(evRecords, k) && typeof evRecords[k] === 'object' ? evRecords[k] : null
+    const meta = evMeta && Object.hasOwn(evMeta, k) ? evMeta[k] : null
     if (snapRec && (!liveSnapshot || !eventBeatsLiveSnapshot(meta, snapRec, snapshotNext))) {
       merged[k] = { ...snapRec, _fromSnapshot: true, _key: k }
     } else if (evRec) {

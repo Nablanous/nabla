@@ -116,7 +116,9 @@ function providerStartingLabel(
     projection.providerSessions.findLast(
       (session) => session.providerInstanceId === run.providerInstanceId,
     )?.driver;
-  const name = driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[driver];
+  // Nabla: this one driver starts DeepSeek and every agent a person adds, so its name is none of theirs.
+  const name =
+    driver === undefined || driver === "acpRegistry" ? undefined : PROVIDER_DISPLAY_NAMES[driver];
   return name === undefined ? "Starting" : `Starting ${name}`;
 }
 

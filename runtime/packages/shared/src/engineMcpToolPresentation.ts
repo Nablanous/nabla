@@ -664,8 +664,19 @@ export const NABLAENGINE_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(
   Object.keys(NABLAENGINE_MCP_TOOLS),
 );
 
+/** Only the first separator after a non-empty server belongs to the prefix. */
+export function parseQualifiedMcpToolName(label: string) {
+  if (!/^mcp__/i.test(label) || /[\r\n\u2028\u2029]/.test(label)) return null;
+  const separator = label.indexOf("__", 6);
+  if (separator < 0 || separator + 2 === label.length) return null;
+  return { server: label.slice(5, separator), tool: label.slice(separator + 2) };
+}
+
 function normalizeEngineMcpToolLabel(value: string): string {
-  return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
+  return value
+    .trimEnd()
+    .replace(/\scompleted?$/i, "")
+    .trim();
 }
 
 // Timelines resolve every work row's tool name on each update; names repeat across updates.
@@ -701,12 +712,10 @@ function canonicalizeEngineMcpToolName(tool: string): string {
 // ACP tool prefixes vary; match loosely but require a known display-name entry.
 function parseEngineMcpToolName(value: string): string | null {
   const label = normalizeEngineMcpToolLabel(value);
-  const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
-  if (mcpMatch?.groups) {
-    const { server, tool } = mcpMatch.groups;
-    return server !== undefined &&
-      tool !== undefined &&
-      ALL_ENGINE_MCP_SERVER_ALIASES.has(server.toLowerCase())
+  const mcpMatch = parseQualifiedMcpToolName(label);
+  if (mcpMatch) {
+    const { server, tool } = mcpMatch;
+    return ALL_ENGINE_MCP_SERVER_ALIASES.has(server.toLowerCase())
       ? canonicalizeEngineMcpToolName(tool)
       : null;
   }

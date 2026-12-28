@@ -17,7 +17,9 @@
   지나가 끈 것이 말없이 풀린다. 어느 쪽이든 아니면 시작하지 않는다.
 - **권한은 띄울 때마다 다시 건다**(`access_patch`). `dsh` 는 대화를 만든 때의 권한을 그 대화의 기록에 적고 환경 변수보다 앞세우며, 사람의 `dsh` 설정도 그것을 넓힐
   수 있다. 띄우개가 `backend/harness_patches/` 의 설정을 늘 맨 뒤에 붙여 지금의 권한으로 묶는다. 묶지 못하면 그 프로세스는 답하지 않는다.
-- **팀은 아직 막혀 있다**(`teams_refusal`). 팀의 권한 다이얼 · 격리 · 비용 문을 이 하네스로 재기 전에는 돌리지 않는다.
+- **에이전트의 지침도 그 플러그인이 싣는다**(`agent_env`). 띄우개는 지침 파일의 경로만 넘긴다. 에이전트로 떴는데 지침을 읽지 못하면 역시 답하지 않는다.
+- **팀에서는 이 표의 줄로만 돈다**(`teams_refusal`). 팀의 한 걸음은 묻는 사람이 없고, 키를 하네스에 주지 않으며(Nabla 의 중계가 대신 보낸다), 사람의 하네스 폴더를 읽지 않는다.
+  그것을 거는 것이 `TeamStep` 과 `team` 이고, 걸 자리의 이름(`team_rows`)이 바뀐 판은 팀에서 띄우지 않는다. 같은 하네스를 다르게 띄우는 행은 막는다.
 """
 from __future__ import annotations
 
@@ -28,9 +30,9 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from backend import env as _env
 from backend import _winexec, hostpath
@@ -42,6 +44,22 @@ DRIVER = "acpRegistry"
 
 #: `^A || >=B` 로 적는 Node 의 범위 - (가장 낮은 판, 그 큰 판 안에서만인가)
 NodeRange = tuple[tuple[tuple[int, int, int], bool], ...]
+
+
+@dataclass(frozen=True)
+class TeamStep:
+    """팀의 한 걸음이 하네스에 거는 것 모두(D880). 권한 단은 `AcpHarness.access_env` 로 따로 간다."""
+    address: str                         # 모델 요청이 갈 이 PC 안의 주소 - Nabla 의 중계다
+    model: str                           # 승인한 모델 하나 - 하네스가 부르는 이름(`<공급자>/<모델>`)
+    output_cap: int                      # 요청 하나의 출력 상한(토큰)
+    web: bool                            # 웹 페이지를 읽어도 되는가
+    subagents: bool                      # 하위 에이전트를 띄워도 되는가
+    limits: Mapping[str, int]            # 하위 에이전트의 상한(`max_concurrent` · `max_depth`) - 노드가 적은 것만
+    tools: tuple[str, ...]               # 전체 권한이 아니어도 쓰는 도구 - Nabla 자신의 MCP 서버 것뿐이다. 끝의 `*` 는 그 앞머리의 모두
+    isolated: bool                       # 프로젝트와 사람의 지침 · 스킬을 읽지 않는다
+    kept: str                            # 대화와 도구의 긴 답을 둘 폴더 - 이 걸음과 함께 사라지는 것이거나, 다음 걸음이 이어 갈 노드의 것이다
+    workspace: str = ""                  # 작업 폴더
+    persons: Optional[str] = None        # 사람의 하네스 폴더. 상속하는 걸음도 그 안의 것은 읽지 않는다
 
 
 @dataclass(frozen=True)
@@ -71,6 +89,104 @@ class AcpHarness:
     access_levels: tuple[str, ...] = ()
     #: 그 단을 이 프로세스의 모든 대화에 거는 설정 파일 - `--patch` 의 맨 뒤에 붙는다
     access_patch: Optional[Path] = None
+    #: 이 프로세스가 맡을 에이전트의 파일을 받는 환경 변수 - 그 파일의 지침과 읽기 전용을 거는 플러그인이 읽는다. 비면 이 하네스로는 에이전트를 짓지 못한다
+    agent_env: str = ""
+    #: 하네스가 제 설정으로 읽는 환경 변수의 앞머리 - 팀의 걸음은 서버의 환경에 있던 것을 물려받지 않는다. 뒤의 것은 그래도 남기는 이름이다(걸음의 홈, 사람이 끈 것)
+    own_env: str = ""
+    kept_env: frozenset[str] = frozenset()
+    #: `initialize` 에서 스스로 말하는 이름(`agentInfo.name`) - 다른 이름의 명령으로 떠도 이것으로 알아본다
+    acp_name: str = ""
+    #: 이 하네스가 부르는 모델 API 의 사실(모델 행의 `api` 와 같은 칸) - 팀에서는 Nabla 가 이 주소로 대신 보낸다. 표의 다른 칸처럼 손으로 고친 행을 믿지 않는다
+    api: Mapping[str, str] = field(default_factory=dict)
+    #: 그 API 에서 생각을 켜는 칸 - 출력 상한이 생각까지 세는지 재는 요청(`spend_diagnostic`)이 하네스의 요청과 같게 싣는다
+    thinks: Mapping[str, Any] = field(default_factory=dict)
+    #: 팀의 한 걸음을 거는 덧댐의 항목들. 비면 이 하네스는 팀에서 돌지 않는다
+    team: Optional[Callable[[TeamStep], list[dict[str, Any]]]] = None
+    #: 그 덧댐이 이름으로 고치는 항목 모두 - `upload_rows` 와 같은 모양이고 같은 까닭으로 모두 있어야 한다
+    team_rows: tuple[tuple[str, str, str], ...] = ()
+    #: 모델의 이름(`<공급자>/<모델>`) → 이 하네스의 세션 설정이 그 모델을 부르는 값
+    model_option: Callable[[str], str] = str
+    #: 세션을 열지 못한 오류의 `data` → 그 까닭이 된 도구 서버의 이름. 다른 까닭이면 None
+    server_that_failed: Callable[[Any], Optional[str]] = lambda data: None
+    #: 하네스가 알린 도구 호출(ACP 의 `tool_call`) → 무엇을 하는 도구이고 어느 파일을 어떻게 바꾸는지 붙인 것. 팀의 화면과 기록이 그것으로 그린다
+    tool_call: Callable[[dict[str, Any]], dict[str, Any]] = dict
+
+
+#: `dsh` 의 하위 에이전트 도구와, 사람과 프로젝트의 지침 · 스킬을 읽는 자리의 항목 이름
+_DSH_CHILDREN = ("tool-subagent", "tool-subagent-fork", "tool-subagent-control", "agent-team", "tool-agent-team", "workflow-ptc", "tool-workflow")
+_DSH_PERSONAL = ("agent-instructions", "skill-filesystem", "upstream-skills")
+#: DeepSeek 의 계정 로그인과, 모델 요청과 따로 값을 받는 웹 검색의 두 자리. 중계를 지나지 않으므로 팀에서는 늘 끈다
+_DSH_UNCOUNTED = ("llm-deepseek-account", "web-search-deepseek", "web-deepseek-api")
+
+
+def _is_persons(shown: Path, persons: str) -> bool:
+    """프로젝트의 `.dsh` 가 사람의 하네스 폴더(지금 쓰는 것과 기본 자리)이거나, 그 스킬 폴더가 링크로 사람의 것에 닿는가 - 사람의 스킬 폴더가 다른 데로 가는 링크여도 같다."""
+    def real(path: Any) -> Path:
+        return Path(os.path.realpath(path))
+
+    skills = real(shown / "skills")
+    return any(real(shown) == real(one) or skills.is_relative_to(real(one)) or skills.is_relative_to(real(one / "skills"))
+               for one in (Path(persons), Path(os.path.expanduser("~"), ".dsh")))
+
+
+def _dsh_skills(step: TeamStep) -> list[dict[str, Any]]:
+    """`dsh` 는 작업 폴더에서 위로 올라가며 `.git` 이 있는 첫 폴더를 프로젝트로 보고 그 `.dsh/skills` 도 읽는다. 홈이 git 저장소인 PC 에서는 그것이 사람의 하네스 폴더다 -
+    그때만 스킬을 찾을 자리를 손으로 적는다(프로젝트와 사람의 `.agents/skills`)."""
+    if step.isolated or not step.persons:
+        return []
+    work = Path(step.workspace)
+    project = next((folder for folder in (work, *work.parents) if os.path.exists(folder / ".git")), work)
+    if not _is_persons(project / ".dsh", step.persons):
+        return []
+    shared = os.environ.get("DSH_AGENTS_HOME") or os.path.join(os.path.expanduser("~"), ".agents")
+    projects, persons = project / ".agents" / "skills", Path(shared) / "skills"
+    folders = [str(folder) for folder in ((projects,) if projects == persons else (projects, persons))]
+    return [{"id": "skill-filesystem", "disabled": False, "config": {"includeDefaultRoots": False, "customSkillDirs": folders}}]
+
+
+def _dsh_team(step: TeamStep) -> list[dict[str, Any]]:
+    """`dsh` 의 한 걸음을 거는 덧댐. 항목의 `config` 는 통째로 바뀐다. 물어도 답할 사람이 없으므로 묻는 방식은 `never` 이고(샌드박스보다 넓은 일은 거절된다), 나머지는 권한을 거는
+    플러그인(`nabla-access`)이 그 설정으로 막는다. 실패한 요청은 예약한 값을 쓴 것으로 세므로 되풀이를 두 번으로 줄인다."""
+    provider, _, model = step.model.partition("/")
+    children = {"maxActiveSubagents": step.limits.get("max_concurrent"), "maxDepth": step.limits.get("max_depth") if step.subagents else 0}
+    off = [*_DSH_UNCOUNTED, *(_DSH_PERSONAL if step.isolated else ()), *(() if step.subagents else _DSH_CHILDREN)]
+    return [
+        {"id": "llm-deepseek", "disabled": False, "config": {"baseURL": step.address, "maxTokens": step.output_cap, "retryPolicy": {"mode": "normal", "maxRetries": 2}}},
+        *({"id": row, "disabled": False, "config": {"provider": provider, "model": model}} for row in ("agent-default-model", "acp")),
+        {"id": "approval", "disabled": False, "config": {"policy": "never"}},
+        {"id": "nabla-access", "config": {"step": {"web": step.web, "subagents": step.subagents, "tools": list(step.tools)}}},
+        {"id": "subagent", "disabled": False, "config": {name: value for name, value in children.items() if value is not None}},
+        # 긴 답을 두는 자리의 기본은 임시 폴더의 제 폴더이고 걸음이 끝나도 남는다. 대화의 폴더와 한 뿌리에 두지 않는다 - 하네스는 그 뿌리의 폴더를 모두 프로젝트로 읽는다
+        {"id": "session-persistence-jsonl", "disabled": False, "config": {"root": os.path.join(step.kept, "sessions")}},
+        {"id": "spill-local", "disabled": False, "config": {"root": os.path.join(step.kept, "spill")}},
+        *_dsh_skills(step),
+        *({"id": row, "disabled": True} for row in off),
+    ]
+
+
+#: `dsh` 는 제 도구를 모두 `other` 라 하고 이름만 제목에 싣는다(0.3.0-rc.5). 채팅의 표(`deepseekAcp.ts` 의 `TOOL_KINDS`)와 같다
+DSH_TOOLS = {"apply_patch": "edit", "edit": "edit", "write": "edit", "read": "read", "read_image": "read", "glob": "search", "grep": "search",
+             "bash": "execute", "pwsh": "execute", "web_fetch": "fetch", "web_search": "fetch"}
+_DSH_PATCHED = re.compile(r"^[^\S\n]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
+
+
+def _dsh_tool_call(call: dict[str, Any]) -> dict[str, Any]:
+    kind = DSH_TOOLS.get(str(call.get("title") or "").strip())
+    if kind is None or call.get("kind") not in (None, "other"):
+        return call
+    given = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    path, new = given.get("file_path"), given.get("new_string", given.get("content"))
+    files = [{"path": name.strip()} for name in _DSH_PATCHED.findall(str(given.get("input") or ""))]
+    if kind == "edit" and isinstance(path, str) and isinstance(new, str):
+        return {**call, "kind": kind, "content": [{"type": "diff", "path": path, "oldText": given.get("old_string"), "newText": new}]}
+    return {**call, "kind": kind, **({"locations": files} if kind == "edit" and files else {})}
+
+
+def _dsh_server_that_failed(data: Any) -> Optional[str]:
+    """`dsh` 는 도구 서버가 하나라도 못 뜨면 세션을 열지 않고 이렇게 말한다(0.3.0-rc.5). 엔진의 `nablaHarness.ts` 도 같은 글을 읽는다."""
+    details = data.get("details") if isinstance(data, dict) else None
+    found = re.match(r"mcp-client\(([^)]{1,128})\):", details) if isinstance(details, str) else None
+    return found[1].strip() if found else None
 
 
 HARNESSES: dict[str, AcpHarness] = {h.id: h for h in (
@@ -95,13 +211,23 @@ HARNESSES: dict[str, AcpHarness] = {h.id: h for h in (
                           for row in ("session-log-deepseek", "plugin-package-inventory-deepseek", "deepseek-llm-api-extensions")),
         patch_ids=frozenset({"session-persistence-jsonl", "session-projection-cache"}),
         access_env="DSH_PERMISSION_MODE", access_levels=("read-only", "workspace-write", "danger-full-access"), access_patch=_DSH_ACCESS,
+        agent_env="NABLA_DSH_AGENT", acp_name="deepseek-harness-acp",
+        own_env="DSH_", kept_env=frozenset({"DSH_HOME", "DSH_AGENTS_HOME", "DSH_TELEMETRY_DISABLED"}),
+        api={"format": "anthropic", "base_url": "https://api.deepseek.com/anthropic/v1"},
+        thinks={"thinking": {"type": "enabled"}, "output_config": {"effort": "high"}},
+        team=_dsh_team, model_option=lambda model: json.dumps(model.split("/", 1), separators=(",", ":")), tool_call=_dsh_tool_call,
+        server_that_failed=_dsh_server_that_failed,
+        team_rows=(("@deepseek-ai/dsh-acp-app", "cordis.patch.yml", "acp"),
+                   *(("@deepseek-ai/dsh-base", "cordis.patch.yml", row)
+                     for row in ("llm-deepseek", "agent-default-model", "approval", "subagent", "session-persistence-jsonl", "spill-local",
+                                 *_DSH_UNCOUNTED, *_DSH_PERSONAL, *_DSH_CHILDREN))),
     ),
 )}
 _BY_COMMAND = {h.command: h for h in HARNESSES.values()}
 
 _SCRIPTS = (".js", ".mjs", ".cjs")
 
-TEAMS_LATER = "{name} works in Chat. Teams and routines can't use it yet."
+TEAMS_OWN_ROW = "Teams and routines run {name} only as Nabla's own {name} model. Choose that one for this agent."
 
 
 class LaunchProblem(RuntimeError):
@@ -117,28 +243,76 @@ def get(harness_id: Any) -> Optional[AcpHarness]:
     return HARNESSES.get(harness_id) if isinstance(harness_id, str) else None
 
 
+def _program(command: str) -> str:
+    """실행 파일의 이름 - 경로와 Windows 의 확장자는 뗀다."""
+    return re.sub(r"\.(?:cmd|exe|bat|ps1)$", "", re.split(r"[\\/]", command.strip())[-1], flags=re.I).lower()
+
+
 def by_command(command: Any) -> Optional[AcpHarness]:
-    """실행 파일 이름 → 표의 줄. 경로와 Windows 의 확장자는 떼고 본다(`C:\\…\\dsh.cmd` 도 `dsh` 다)."""
-    if not isinstance(command, str) or not command.strip():
-        return None
-    name = re.split(r"[\\/]", command.strip())[-1]
-    return _BY_COMMAND.get(re.sub(r"\.(?:cmd|exe|bat|ps1)$", "", name, flags=re.I).lower())
+    """실행 파일 이름 → 표의 줄(`C:\\…\\dsh.cmd` 도 `dsh` 다)."""
+    return _BY_COMMAND.get(_program(command)) if isinstance(command, str) else None
 
 
-def teams_refusal(entry: Any) -> Optional[str]:
-    """모델 행이 팀 · 루틴에서 아직 돌릴 수 없는 하네스면 그 까닭. 행의 id 나 종류가 아니라 띄우는 명령과 인자로 가른다 - `npx <패키지>` · `node …/bin.js` ·
-    `cmd /c dsh` 로 고쳐 적은 행도 막힌다."""
-    if not isinstance(entry, dict):
+def of_entry(entry: Any) -> Optional[AcpHarness]:
+    """이 모델 행이 표의 하네스를 표대로 띄우는 행이면 그 줄. 행은 이름만 고르고, 무엇을 어떻게 띄우는지는 표가 정한다 - 행에 적힌 인자와 환경은 팀에서 읽지 않는다."""
+    if not isinstance(entry, dict) or entry.get("interface", "cli") != "cli" or entry.get("adapter") != "acp":
         return None
-    said = [entry.get("command"), entry.get("args")]
-    if isinstance(entry.get("acp"), dict):
-        said.append(entry["acp"].get("args"))
-    texts = [text for part in said for text in (part if isinstance(part, list) else [part]) if isinstance(text, str)]
-    for text in texts:
-        row = by_command(text) or next((found for word in text.split() if (found := by_command(word.strip("\"'"))) is not None), None)
-        row = row or next((h for h in HARNESSES.values() if h.package in text.replace("\\", "/")), None)
-        if row is not None:
-            return TEAMS_LATER.format(name=row.name)
+    harness = by_command(entry.get("command"))
+    return harness if harness is not None and harness.team is not None else None
+
+
+def api_of(entry: Any) -> Mapping[str, Any]:
+    """이 모델 행의 요청이 어떤 API 의 모양인가 - API 행은 행의 `api`, 표의 하네스는 표의 사실이다(그 요청은 Nabla 의 중계가 보낸다). 둘 다 아니면 비었다."""
+    if (harness := of_entry(entry)) is not None:
+        return harness.api
+    api = entry.get("api") if isinstance(entry, dict) else None
+    return api if isinstance(api, dict) else {}
+
+
+_SHELL_MARKS = re.compile(r"[\s\"'`(){}&;|<>,=]+")
+#: 뒤에 오는 말이 프로그램이 아니라 이름이나 폴더인 옵션 - `--agent dsh` 는 그런 이름의 에이전트이고 `--cwd …/dsh` 는 폴더다
+_LABEL = r"--?(?:agent|model|cwd|cd|dir|add-dir|directory|workspace|project|name|profile)"
+_LABELLED = re.compile(rf"(?<!\S){_LABEL}(?:=|\s+)(?:\"[^\"]*\"|'[^']*'|\S+)", re.I)
+
+
+def _names(harness: AcpHarness, texts: Iterable[str]) -> bool:
+    """이 글들에 그 하네스가 있는가 - 명령의 이름이나 npm 패키지로."""
+    return any(harness.package in text.replace("\\", "/") or harness.command in map(_program, (text, *_SHELL_MARKS.split(text))) for text in texts)
+
+
+def _given(entry: dict[str, Any]) -> list[str]:
+    """행이 명령에 주는 인자들 - 이름이나 폴더라고 적은 것은 뺀다."""
+    out: list[str] = []
+    for part in (entry, entry.get("acp"), entry.get("cli")):
+        for group in (part.get("args"), part.get("model_args")) if isinstance(part, dict) else ():
+            labelled = False
+            for text in group if isinstance(group, list) else ():
+                text = text if isinstance(text, str) else ""
+                if not labelled:
+                    out.append(_LABELLED.sub(" ", text))
+                labelled = not labelled and re.fullmatch(_LABEL, text, re.I) is not None
+    return out
+
+
+def _is_an_agent(command: str) -> bool:
+    """명령이 목록(`registry/harnesses.json`)에 있는 에이전트인가 - 그 인자에 있는 낱말은 그 에이전트가 읽는 말이지 띄우는 프로그램이 아니다."""
+    from backend import harness_catalog
+
+    return any(_program(command) == name for row in harness_catalog.rows() for name in (row.get("detect"), *(row.get("detect_aliases") or ())))
+
+
+def teams_refusal(entry: Any, said: Optional[str] = None) -> Optional[str]:
+    """모델 행이 표의 하네스를 표와 다르게 띄우면 팀 · 루틴에서 돌리지 않는 까닭 - 그렇게 뜬 것에는 권한 · 격리 · 비용이 걸리지 않는다. 행의 id 나 종류가 아니라 띄우는 명령과
+    인자로 가른다(`npx <패키지>` · `volta run dsh` · `cmd /c dsh`). 프로그램을 대신 띄우는 명령은 다 적을 수 없으므로 거꾸로 본다 - 목록에 있는 에이전트가 아니면 인자까지 본다.
+    제 스크립트처럼 글로 알 수 없는 것은 뜬 프로그램이 스스로 말한 이름(`said`)으로 첫 말 전에 막는다. 한 번 묻고 끝나는 행(`external`)은 이름을 말하지 않으므로 제 스크립트까지는
+    모른다."""
+    if not isinstance(entry, dict) or of_entry(entry) is not None:
+        return None
+    command = entry["command"] if isinstance(entry.get("command"), str) else ""
+    given = _given(entry)
+    for row in HARNESSES.values():
+        if said == row.acp_name or _names(row, [command]) or (_names(row, given) and not _is_an_agent(command)):
+            return TEAMS_OWN_ROW.format(name=row.name)
     return None
 
 
@@ -163,6 +337,24 @@ def which(command: str) -> Optional[str]:
     return found if found is not None and os.path.isabs(found) else None
 
 
+def startable(command: str, args: Iterable[str]) -> Optional[list[str]]:
+    """도구 서버를 띄울 명령을 절대 경로로 바꾼 argv - 하네스는 그것만 받는데 사람은 보통 `npx` 처럼 이름만 적는다. 이 PC 에 없거나 안전하게 띄울 수 없으면 None. 상대 경로는 작업 폴더의
+    파일일 수 있어 없는 것으로 친다."""
+    found = command if os.path.isabs(command) and os.path.isfile(command) else which(command)
+    if found is None:
+        return None
+    try:
+        return _winexec.resolve([found, *args])
+    except _winexec.UnsafeShimError:
+        return None
+
+
+def needs_program(tool: str, command: str) -> str:
+    """그 도구를 띄울 프로그램이 없다는 말."""
+    program = os.path.basename(command.replace("\\", "/")) or command
+    return f"{tool[:40]} needs {program[:40]}, which Nabla can't start here. Install it or remove the tool."
+
+
 def script_of(harness: AcpHarness, found: str, node: Optional[str] = None) -> Optional[Path]:
     """PATH 에서 찾은 명령이 이 하네스의 npm 패키지면 그 스크립트, 아니면 None. Windows 의 `.cmd` 는 펴서 본다 - shim 은 node 를 알아야 펴지므로, PATH 에
     node 가 없는 PC 에서는 받은 `node` 나 엔진의 Node 로 편다(없다고 "안 깔렸다" 고 말하지 않는다)."""
@@ -176,12 +368,19 @@ def script_of(harness: AcpHarness, found: str, node: Optional[str] = None) -> Op
     return script if script.suffix.lower() in _SCRIPTS and _package_name(script) == harness.package else None
 
 
-def version_refusal(harness: AcpHarness, script: Path) -> Optional[str]:
-    """깔린 판을 Nabla 가 다룰 줄 모르는 까닭 - 권한을 아는 길로 받지 않거나, 스스로 올리는 것을 끄는 항목이 아는 이름이 아니다. 다룰 줄 알면 None."""
+def version_refusal(harness: AcpHarness, script: Path, *, team: bool = False) -> Optional[str]:
+    """깔린 판을 Nabla 가 다룰 줄 모르는 까닭 - 권한을 아는 길로 받지 않거나, 스스로 올리는 것을 끄는 항목이 아는 이름이 아니다. `team` 은 팀의 한 걸음이라 거는 항목이 더 있다.
+    다룰 줄 알면 None."""
+    def names(rows: tuple[tuple[str, str, str], ...]) -> bool:
+        texts = {(package, name): _beside(script, package, name) for package, name, _row in rows}
+        return all(re.search(rf"^ *- id: {re.escape(row)}\s*$", texts[package, name], re.M) for package, name, row in rows)
+
     if not all(text in _beside(script, package, name) for package, name, text in harness.permission_proof):
         return f"Nabla can't confirm what this version of {harness.name} may change. Update both, then try again."
-    if not all(re.search(rf"^ *- id: {re.escape(row)}\s*$", _beside(script, package, name), re.M) for package, name, row in harness.upload_rows):
+    if not names(harness.upload_rows):
         return f"Nabla can't turn off chat uploads in this version of {harness.name}. Update both, then try again."
+    if team and not names(harness.team_rows):
+        return f"Nabla can't set a team's limits in this version of {harness.name}. Update both, then try again."
     return None
 
 
@@ -225,7 +424,7 @@ def _read(name: str, root: Path) -> Optional[str]:
 
 
 def read_key(harness: AcpHarness, root: Path) -> Optional[str]:
-    """띄우기 직전에 읽는 키의 값 - 띄우개만 부른다. 없으면 None. 키링이 바쁘거나 닫혀 있으면 `LaunchProblem` 이다(없다고 단정하지 않는다). 다만 하네스
+    """띄우기 직전에 읽는 키의 값 - 채팅의 띄우개와 팀의 어댑터만 부른다. 없으면 None. 키링이 바쁘거나 닫혀 있으면 `LaunchProblem` 이다(없다고 단정하지 않는다). 다만 하네스
     자신의 자격 파일이 있으면 그것이 어차피 먼저이므로 키 없이 띄운다 - 키링이 없는 PC 에서도 그 로그인으로 돈다."""
     from backend import provider_keys
 
@@ -250,7 +449,7 @@ def nabla_key(harness: AcpHarness) -> bool:
     return harness.key in provider_keys.supplied() or _read(harness.key, storage.root()) is not None
 
 
-def _own_home(harness: AcpHarness) -> Optional[Path]:
+def own_home(harness: AcpHarness) -> Optional[Path]:
     """하네스가 제 설정과 자격 파일을 두는 폴더 - 환경 변수가 정한 것, 없으면 홈 아래의 기본 자리다. 홈을 모르면 None."""
     if harness.own_credentials is None:
         return None
@@ -263,7 +462,7 @@ def _own_home(harness: AcpHarness) -> Optional[Path]:
 
 def own_credentials(harness: AcpHarness) -> bool:
     """하네스가 제 폴더에 자격 파일을 두었는가 - 파일이 있는지만 본다. 그 안에 무엇이 있는지는 모른다."""
-    home = _own_home(harness)
+    home = own_home(harness)
     try:
         return home is not None and (home / harness.own_credentials[2]).is_file()
     except (OSError, ValueError):

@@ -78,6 +78,19 @@ def test_create_without_git(client, tmp_path):
     assert r.status_code == 201 and r.json()["is_git"] is False
 
 
+def test_an_init_failure_keeps_the_new_folder_and_hides_process_diagnostics(tmp_path, monkeypatch, caplog):
+    def failing_git(*args, **kwargs):
+        raise OSError("private process diagnostic")
+
+    monkeypatch.setattr(folders, "find_git", lambda: "git")
+    monkeypatch.setattr(subprocess, "run", failing_git)
+    with caplog.at_level("WARNING", logger="nabla.folders"):
+        result = folders.create_dir(str(tmp_path), "my-app")
+    assert (tmp_path / "my-app").is_dir() and not result["is_git"]
+    assert "Git" in result["warning"] and "private" not in result["warning"]
+    assert "private process diagnostic" in caplog.text
+
+
 @pytest.mark.parametrize("bad", ["", " ", ".", "..", "a/b", "a\\b", "x:y", "name.", "n" * 101, "tab\tname"])
 def test_create_rejects_bad_names(client, tmp_path, bad):
     r = client.post("/api/folders", json={"parent": str(tmp_path), "name": bad})

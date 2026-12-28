@@ -18,6 +18,7 @@
 - **스위치의 자리.** `config/chat-engines.json`(이 PC 의 사실 - gitignore 된 `/config/`)에 instance id 마다 `enabled` 와, 데스크톱 셸의 Power 스위치를 비춘
   `keep_awake`(엔진의 `keepAwakeWhileAgentsWork` 로 간다)와, 엔진 목록에서 마지막으로 본 드라이버 · 추가 instance(`known` - 엔진이 닿지 않을 때의 대신)를 둔다.
   `known.names` 는 그 목록이 알린 instance 의 사람이 읽는 이름이다 - Usage 의 Agent 칸과 Workspace Sessions 의 Agent 칸이 `display_name` 으로 읽는다(플랫폼 N7).
+  `known.given` 은 사람이 첫 계정에 붙인 이름이다(D884) - 그 이름을 읽을 때마다 로스터를 다시 읽지 않게 적어 둔다.
 - **경로 · 문장은 감사에 싣지 않는다.** 엔진 목록의 `message` 는 폴더 이름을 품을 수 있는 화면 글이다(D649 5) - 주인 화면에만 그대로 싣는다. 주인 목록에는 계정
   폴더 경로가 없다(엔진이 읽는 `control_listing` 에만 `homePath` 가 선다).
 """
@@ -82,7 +83,7 @@ def _store_path() -> Path:
 
 
 def _empty() -> dict[str, Any]:
-    return {"schema": STORE_SCHEMA, "engines": {}, "keep_awake": None, "known": {"drivers": None, "added": [], "names": {}, "harnesses": None}}
+    return {"schema": STORE_SCHEMA, "engines": {}, "keep_awake": None, "known": {"drivers": None, "added": [], "names": {}, "given": {}, "harnesses": None}}
 
 
 #: 스위치 파일이 있는데 읽을 수 없을 때(깨짐 · 읽기 실패 · 모르는 판)의 거절 - 모든 엔진이 꺼짐이고 쓰기는 그 파일을 덮지 않는다(R1 P1 과 같은 규칙)
@@ -131,12 +132,13 @@ def store_state() -> tuple[dict[str, Any], Optional[str]]:
             continue
         seen.add(row["instanceId"])
         out["known"]["added"].append({"instanceId": row["instanceId"], "driver": row["driver"]})
-    names = known.get("names")
-    for iid, name in (names.items() if isinstance(names, dict) else ()):
-        # 이름은 화면 글 한 줄이다 - 꼴이 틀린 줄은 버린다(없던 칸이라 옛 파일에는 없다)
-        text = chat_engine._text(name, 120) if isinstance(name, str) else ""
-        if is_instance_id(iid) and text:
-            out["known"]["names"][iid] = text
+    for kept in ("names", "given"):
+        names = known.get(kept)
+        for iid, name in (names.items() if isinstance(names, dict) else ()):
+            # 이름은 화면 글 한 줄이다 - 꼴이 틀린 줄은 버린다(없던 칸이라 옛 파일에는 없다)
+            text = chat_engine._text(name, 120) if isinstance(name, str) else ""
+            if is_instance_id(iid) and text:
+                out["known"][kept][iid] = text
     return out, None
 
 
@@ -310,9 +312,10 @@ def harness_of(instance_id: str) -> Optional[harness_acp.AcpHarness]:
 
 
 def persons_only(instance_id: Any, driver: Any) -> Optional[str]:
-    """그 instance 의 대화를 사람만 시작하면(사람의 키로 도는 하네스, D880) 그것을 부르는 이름, 아니면 None(둘째 계정의 `hub-*` 도 None 이다). 로스터에서 지운 편은 어느
-    하네스였는지 몰라도 사람만의 것으로 본다. 막는 것은 비용 문이고(`spend_chat_engine.key_owners_turn`), 이것은 그 까닭을 먼저 말하는 곳의 것이다."""
-    if not isinstance(instance_id, str) or not instance_id.startswith(HUB_PREFIX):
+    """그 instance 의 대화를 사람만 시작하면(사람의 키로 도는 하네스, D880) 그것을 부르는 이름, 아니면 None(둘째 계정의 `hub-*` 도 None 이다). 로스터에서 지운 편과 그
+    하네스로 지은 특화 에이전트(`nabla-*`)는 어느 하네스인지 몰라도 사람만의 것으로 본다. 막는 것은 비용 문이고(`spend_chat_engine.key_owners_turn`), 이것은 그 까닭을
+    먼저 말하는 곳의 것이다."""
+    if not isinstance(instance_id, str) or not instance_id.startswith((HUB_PREFIX, chat_engine.NABLA_INSTANCE_PREFIX)):
         return None
     harness = harness_of(instance_id)
     if harness is not None:
@@ -427,6 +430,8 @@ def settled(answer: Callable[[], Any]) -> Any:
 def _accounts(*, assess_setup: bool = True) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """(드라이버 → 그 기본 instance 에 이어지는 로스터 에이전트들, `hub-*` instance 를 갖는 편들 - 둘째 계정과 Nabla 가 띄우는 하네스, 로스터 id → 그 에이전트의
     엔진 칸). 같은 계정 폴더의 둘째 계정이 둘이면 로스터의 앞 편 하나만 instance 이고 뒤 편은 그 instance 를 가리킨다(한 폴더에 instance 하나). 하네스도 같다."""
+    from backend.accounts import names
+
     def _build() -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
         defaults: dict[str, list[dict[str, Any]]] = {}
         seconds: list[dict[str, Any]] = []
@@ -439,10 +444,9 @@ def _accounts(*, assess_setup: bool = True) -> tuple[dict[str, list[dict[str, An
             live = doc.get("enabled") is not False and info["refusal"] is None
             setup = setup_refusal(doc) if live and assess_setup else None
             ended = setup is not None and setup["code"] == "signed_out" and ended_sign_ins.ended_at(doc) is not None
-            label = (doc.get("account") or {}).get("label") if isinstance(doc.get("account"), dict) else None
             row: dict[str, Any] = {"agentId": aid, "name": chat_engine._text(doc.get("name"), 120) or aid, "driver": info["driver"],
                                    "harness": info["harness"], "home": info["home"],
-                                   "label": chat_engine._text(label, 80) if isinstance(label, str) else None, "instanceId": None,
+                                   "label": chat_engine._text(names.given(doc), 80) or None, "instanceId": None,
                                    "account": None, "refusal": info["refusal"], "live": live, "setup": setup, "ended": ended}
             if info["driver"] is not None and info["home"] is None and info["harness"] is None:
                 row.update(instanceId=info["driver"], account="default")
@@ -468,12 +472,17 @@ _feedback: tuple[Optional[Path], float, dict[tuple[str, str], dict[str, Any]]] =
 
 
 def instance_feedback(doc: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """기본 에이전트에 연결된 엔진 instance 의 최근 관측. 자격·스위치 판정을 바꾸지 않는다."""
+    """그 에이전트가 도는 엔진 instance 의 최근 관측. 자격·스위치 판정을 바꾸지 않는다. Nabla 가 띄우는 하네스(DeepSeek) 위에 지은 에이전트는 그 하네스의 기본 에이전트가 받은
+    관측을 함께 쓴다 - 같은 프로그램이 같은 키로 돌고, 엔진은 특화 에이전트의 instance 를 이 목록에 싣지 않는다(계약 6c)."""
     root, observed, instances = _feedback
     if not instances or root != storage.root() or time.monotonic() - observed > _FEEDBACK_TTL:
         return None
-    if doc.get("enabled") is False or roster.agent_class(doc) != roster.BASE:
+    if doc.get("enabled") is False:
         return None
+    if roster.agent_class(doc) != roster.BASE:
+        harness = harness_acp.get(_catalog_id(doc))
+        rows = _accounts(assess_setup=False)[2].values() if harness is not None else ()
+        return next((instances.get((row["instanceId"], row["driver"])) for row in rows if row["harness"] == harness.id), None)
     info = engine_driver(doc)
     driver = info["driver"]
     if driver is None:
@@ -548,7 +557,7 @@ def read_engine(timeout: float = LISTING_TIMEOUT) -> tuple[Optional[dict[str, An
         _feedback = (root, time.monotonic(), {})
         return None, EngineError(502, "engine_bad_answer", "The chat engine answered in a shape Nabla does not read.")
     _feedback = (root, time.monotonic(), {
-        (row["instanceId"], row["driver"]): {key: row[key] for key in ("checkedAt", "status", "installed", "auth")}
+        (row["instanceId"], row["driver"]): {key: row[key] for key in ("checkedAt", "status", "installed", "auth", "kind")}
         for row in listing["instances"]
         if row["kind"] in ("default", "second", "harness") and row["enabled"] and row["listed"] and row["checkedAt"]
     })
@@ -557,17 +566,28 @@ def read_engine(timeout: float = LISTING_TIMEOUT) -> tuple[Optional[dict[str, An
     added = [{"instanceId": i["instanceId"], "driver": i["driver"]} for i in listing["instances"] if i["kind"] == "added"]
     known = {"drivers": drivers, "added": added, "names": listing_names(listing), "harnesses": takes_harnesses(listing)}
 
-    def remember(doc: dict[str, Any]) -> bool:
+    _remember(known)
+    return listing, None
+
+
+def _remember(seen: dict[str, Any]) -> None:
+    """본 것을 `known` 에 적는다 - 바뀌었을 때만 쓴다."""
+    def change(doc: dict[str, Any]) -> bool:
+        known = {**doc["known"], **seen}
         if doc["known"] == known:
             return False
         doc["known"] = known
         return True
 
-    try:
-        _write(remember)
-    except (OSError, EngineError):
-        pass                                   # 기억은 대신일 뿐이다 - 못 쓰거나 파일이 깨졌으면 덮지 않고 목록만 돌려준다
-    return listing, None
+    with contextlib.suppress(OSError, EngineError):      # 기억은 대신일 뿐이다 - 못 쓰거나 파일이 깨졌으면 덮지 않는다
+        _write(change)
+
+
+def _note_given(rows: list[dict[str, Any]], store: dict[str, Any]) -> None:
+    """첫 계정에 붙은 이름을 적어 둔다(D884) - `display_name` 이 Agent Hub 와 같은 이름을 말하게."""
+    given = {row["instanceId"]: row["displayName"] for row in rows if row["account"] == "default" and row["displayName"]}
+    if given != store["known"]["given"]:
+        _remember({"given": given})
 
 
 def takes_harnesses(listing: dict[str, Any]) -> bool:
@@ -605,9 +625,9 @@ def listing_names(listing: dict[str, Any]) -> dict[str, str]:
 
 def engine_name(instance_id: str, driver: str, account: str, names: dict[str, str], second_name: Optional[str] = None) -> str:
     """엔진 instance 의 사람이 읽는 이름 - 규칙은 이 하나다(Agent Hub 의 `owner_listing` · Usage 와 Sessions 의 `display_name`, 플랫폼 N7).
-    둘째 계정은 Nabla 의 계정 이름표(`_second_name`), 나머지는 엔진 목록에서 읽은 이름(`listing_names`), 그 드라이버의 이름, Nabla 의 드라이버 표, 그 id 차례다.
+    계정에 붙은 이름표(`_second_name`), 엔진 목록에서 읽은 이름(`listing_names`), 그 드라이버의 이름, Nabla 의 드라이버 표, 그 id 차례다.
     지운 특화 에이전트의 instance 는 id 를 낱말로 읽는다(`chat_engine.gone_agent_name`)."""
-    if account in ("second", "harness") and second_name:
+    if account in ("default", "second", "harness") and second_name:
         return second_name
     known = names.get(instance_id) or names.get(driver) or DRIVER_NAMES.get(driver)
     return known or (chat_engine.gone_agent_name(instance_id) if instance_id.startswith(chat_engine.NABLA_INSTANCE_PREFIX) else instance_id)
@@ -630,7 +650,7 @@ def _known() -> dict[str, Any]:
         if problem is not None:
             return {"names": {}, "added": {}}
         known = store["known"]
-        _KNOWN_SEEN = (mark, {"names": known["names"], "added": {a["instanceId"]: a["driver"] for a in known["added"]}})
+        _KNOWN_SEEN = (mark, {"names": {**known["names"], **known["given"]}, "added": {a["instanceId"]: a["driver"] for a in known["added"]}})
     return _KNOWN_SEEN[1]
 
 
@@ -731,7 +751,7 @@ def _rows(store: dict[str, Any], listing: Optional[dict[str, Any]], *, problem: 
             on = _switch(store, driver, False, problem=problem)
         else:
             on = any(a["live"] for a in members) and _switch(store, driver, True, problem=problem)
-        rows.append(_engine_row(driver, driver, "default", on, members))
+        rows.append(_engine_row(driver, driver, "default", on, members, name=_first_name(members)))
     for second in seconds:
         harness = harness_acp.get(second["harness"])
         if harness is not None and not harnesses:
@@ -806,10 +826,17 @@ def _hub_name(row: dict[str, Any]) -> str:
     return row["name"] if row["harness"] is not None else _second_name(row)
 
 
+def _first_name(members: list[dict[str, Any]]) -> Optional[str]:
+    """기본 instance 의 이름 - 사람이 그 계정에 이름표를 붙였을 때만 둘째 계정과 같은 꼴이다(D884). 없으면 엔진이 제 이름을 쓴다. 같은 계정의 등록이 여럿이면
+    이름표가 없는 편이 하나라도 있을 때 CLI 의 이름 그대로다."""
+    here = [a for a in members if a["live"]] or members
+    return _second_name(here[0]) if here and all(a["label"] for a in here) else None
+
+
 def _second_name(second: dict[str, Any]) -> str:
     """둘째 계정 instance 의 이름 - `Claude Code (work)` 꼴(계약 4.8 의 보기). 괄호 안은 계정 이름표, 없으면 로스터 이름에서 앞의 제품 이름을 뗀 것이다.
     괄호가 늘 닫히도록 안쪽을 먼저 자른다(120자)."""
-    product = PRODUCT_NAMES.get(second["driver"], second["driver"])
+    product = PRODUCT_NAMES.get(second["driver"]) or DRIVER_NAMES.get(second["driver"], second["driver"])
     inner = (second.get("label") or "").strip()
     if not inner:
         inner = second["name"]
@@ -831,6 +858,7 @@ def control_listing(listing: Any = None) -> dict[str, Any]:
     accounts = _accounts()
     _refresh_blocked_accounts(accounts)
     rows = _rows(store, listing, problem=problem, accounts=accounts)
+    _note_given(rows, store)
     body = {"engines": rows, "keepAwake": store["keep_awake"]}
     data = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return {"revision": hashlib.sha256(data.encode("utf-8")).hexdigest()[:16], **body}
@@ -850,6 +878,7 @@ def owner_listing() -> dict[str, Any]:
     _refresh_blocked_accounts(accounts)
     defaults, _, agents = accounts
     rows = _rows(store, listing, problem=store_problem, accounts=accounts)
+    _note_given(rows, store)
     by_instance = {i["instanceId"]: i for i in (listing or {}).get("instances", [])}
     # 이름표 - 지금 읽은 목록, 못 읽었으면 마지막으로 본 것(Usage · Sessions 의 `display_name` 과 같은 표 · 같은 `engine_name`)
     names = listing_names(listing) if listing is not None else store["known"]["names"]

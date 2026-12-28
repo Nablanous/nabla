@@ -19,8 +19,10 @@ export function uniqueTeamId(base, taken) {
 }
 
 export function blankTeam(name = UNTITLED_TEAM) {
+  // 32진수 네 자리에는 난수의 하위 20비트가 고르게 들어간다.
+  const suffix = crypto.getRandomValues(new Uint32Array(1))[0].toString(32).padStart(4, '0').slice(-4)
   return {
-    meta: { id: `draft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, version: 1, status: 'draft', task_tags: [], description: '' },
+    meta: { id: `draft_${Date.now().toString(36)}${suffix}`, name, version: 1, status: 'draft', task_tags: [], description: '' },
     graph: { nodes: [], edges: [], parallel_groups: [] },
     policy: { max_parallel: 2, on_node_failure: 'abort', retry_per_node: 0 },
     base_version: NEW_DOCUMENT_VERSION,

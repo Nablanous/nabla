@@ -1,3 +1,4 @@
+import { replaceDelimitedText } from "@nabla-engine/shared/String";
 import { SourceControlProviderKind } from "@nabla-engine/contracts";
 import { removeAgentCredits } from "@nabla-engine/source-control-core/server/mergeMessage";
 import * as Cache from "effect/Cache";
@@ -263,7 +264,7 @@ class SearchCoverage {
 }
 
 const rendersEmpty = (body: string): boolean =>
-  body.replace(/<!--[\s\S]*?-->/g, "").trim().length === 0;
+  replaceDelimitedText(body, "<!--", "-->").trim().length === 0;
 
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;

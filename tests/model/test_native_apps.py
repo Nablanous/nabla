@@ -731,7 +731,8 @@ def test_a_failed_command_is_one_safe_line(world):
     assert message == "Setup failed. Try again."
     assert "\n" not in message and "fake-secret-quux" not in message and "exited with code" not in message
     assert err.value.diagnostic.startswith("`claude mcp add` exited with code 1: ")
-    assert "\n" not in err.value.diagnostic and "fake-secret-quux" not in err.value.diagnostic and "https://mcp.notion.com" in err.value.diagnostic
+    assert "\n" not in err.value.diagnostic and "fake-secret-quux" not in err.value.diagnostic
+    assert err.value.diagnostic.partition("could not reach ")[2].partition(" ")[0] == "https://mcp.notion.com"
 
 
 def test_remove_succeeds_when_the_server_is_already_gone_after_a_failure(world):

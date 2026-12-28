@@ -117,8 +117,8 @@ export const NOT_IN_ROLE = 'not_in_role'
 const refusedResponse = (detail) => new Response(JSON.stringify({ detail, code: NOT_IN_ROLE }), { status: 403, headers: { 'Content-Type': 'application/json' } })
 const responseMeta = new WeakMap()
 
-// 내가 들어간 남의 팀의 답(D780) - 그 PC 의 말이지 이 앱의 로그인 · 등급 · 권한 판이 아니다
-const isAway = (url) => typeof url === 'string' && /^(?:https?:\/\/[^/]+)?\/api\/joined\//.test(url)
+// 내가 들어간 남의 팀(D780)과 본인의 다른 컴퓨터(D883)의 답 - 그 PC 의 말이지 이 앱의 로그인 · 등급 · 권한 판이 아니다
+const isAway = (url) => typeof url === 'string' && /^(?:https?:\/\/[^/]+)?\/api\/(?:joined|computers)\//.test(url)
 
 // 로그인보다 먼저 그린 화면(D795 - AccessGate)의 요청은 입구가 로그인을 마칠 때까지 떠나지 않는다 - 세션 없이 간 요청의 401 은 앱을 잠근다. 입구의 길(`/api/auth/`)만 지나간다
 let held = null
@@ -291,13 +291,38 @@ const teamCalls = (base) => {
     // 조직 프로젝트 과제 보드(D679 - 멀티플레이 M4)
     organizationProjectBoard: (id, projectId, { includeOlder = false } = {}) => apiFetch(`${project(id, projectId)}/board${query({ include_older: includeOlder ? 1 : null })}`).then(EJ),
     // 공유 세션(D582) - 한 프로젝트의 목록(`{ sessions, can_share }`) · 상세 · 만들기 · 요청 보내기(202 `{ queued, session }`). 팀 모듈의 라우트라 공개판 · 볼 수 없는
-    // 사람에게는 404 · 403 이고 화면은 물러난다. 보낼 수 있는지는 서버가 정하고 거절의 `detail` 이 화면에 그대로 선다
+    // 사람에게는 404 · 403 이고 화면은 물러난다. 보낼 수 있는지는 서버가 정하고 거절의 `detail` 이 화면에 그대로 선다. 만들기와 보내기는 누를 때마다 지은 `request_id` 를 싣는다 -
+    // 답을 잃고 같은 이름으로 다시 보낸 것은 앞의 것을 돌려받는다
     sharedSessions: (projectId) => apiFetch(`${base}/shared-sessions${query({ project_id: projectId })}`).then(J),
     createSharedSession: (body) => send(`${base}/shared-sessions`, body).then(J),
     sharedSessionAgents: () => apiFetch(`${base}/shared-sessions/agents`).then(J),
     sharedSession: (sid) => apiFetch(session(sid)).then(J),
-    sendSharedMessage: (sid, text) => send(`${session(sid)}/messages`, { text }).then(J),
+    sendSharedMessage: (sid, text, requestId) => send(`${session(sid)}/messages`, { text, request_id: requestId }).then(J),
     stopSharedSession: (sid, body = {}) => send(`${session(sid)}/stop`, body).then(J),
+  }
+}
+
+// 방 하나가 부르는 것 한 벌(D766 · D885) - 이 PC 의 프로젝트(`api`)와 본인의 다른 컴퓨터에 있는 프로젝트(`computerApi`)가 같은 함수를 쓴다.
+// 프로젝트 폴더의 엔진 세션(D669 - backend/project_sessions.py, 포크 계약 6a 의 폴더 읽기 · 보관). 읽기 `{state: ok | off | unreachable | error, message, rows, archived,
+// truncated}`, 쓰기는 누를 때마다 지은 `requestKey` 를 싣는다(답을 잃고 다시 보내면 엔진이 같은 명령으로 되풀이한다). 목록의 Sessions 칸은 `projectSessionCounts` 다
+const projectCalls = (base) => {
+  const project = (id) => `${base}/projects/${seg(id)}`
+  const session = (id, threadId) => `${project(id)}/sessions/${seg(threadId)}`
+  return {
+    // 방 하나를 한 번에 읽는다(D766 - backend/project_room.py) - `{cursor, engine, sessions, reports}`. `after` 가 지금과 같으면 바뀔 때까지 `waitMs` 를 기다렸다가 답하고,
+    // 그대로면 `{cursor, unchanged: true}` 다
+    projectRoom: (id, { after = '', waitMs = 0, signal } = {}) => apiFetch(`${project(id)}/room?${new URLSearchParams({ after, wait_ms: String(waitMs) })}`, { signal }).then(J),
+    projectSessions: (id) => apiFetch(`${project(id)}/sessions`).then(J),
+    projectSession: (id, threadId) => apiFetch(session(id, threadId)).then(J),
+    projectSessionCounts: () => apiFetch(`${base}/projects/session-counts`).then(J),
+    createProjectSession: (id, body) => apiFetch(`${project(id)}/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
+    stopProjectSession: (id, threadId, requestKey) => POST(`${session(id, threadId)}/stop`, { requestKey }),
+    archiveProjectSession: (id, threadId, archived, requestKey) => POST(`${session(id, threadId)}/archive`, { archived, requestKey }),
+    messageProjectSession: (id, threadId, text, requestKey) => POST(`${session(id, threadId)}/messages`, { text, requestKey }),
+    // Overview 의 수 · Activity 의 기록(D669)
+    projectOverview: (id) => apiFetch(`${project(id)}/overview`).then(J),
+    projectActivity: (id) => apiFetch(`${project(id)}/activity`).then(J),
   }
 }
 
@@ -306,6 +331,65 @@ const joinedCalls = new Map()
 export function joinedApi(placeId) {
   if (!joinedCalls.has(placeId)) joinedCalls.set(placeId, teamCalls(`/api/joined/${seg(placeId)}/api`))
   return joinedCalls.get(placeId)
+}
+
+const computers = new Map()
+/** 본인의 다른 컴퓨터(Connect 의 `device_id`)의 제공자와 로그인(D883), 그리고 그 컴퓨터의 조직과 그 프로젝트의 방(D885). 이 PC 의 백엔드가 이어 둔 길로 그 컴퓨터에 전하고, 무엇이
+ *  열리는지는 그 컴퓨터가 정한다. `at` 은 그 컴퓨터의 열쇠다 - 같은 프로젝트 id 가 두 컴퓨터에 있을 수 있어, 이 창의 기억은 그 앞에 이것을 단다(`hostKey`). 컴퓨터마다 늘 같은 객체다 */
+export function computerApi(deviceId) {
+  if (!computers.has(deviceId)) computers.set(deviceId, computerCalls(deviceId))
+  return computers.get(deviceId)
+}
+const computerCalls = (deviceId) => {
+  const base = `/api/computers/${seg(deviceId)}/api`
+  const signIn = (attempt) => `${base}/provider-sign-ins/${seg(attempt)}`
+  return {
+    at: `own:${deviceId}`,
+    ...teamCalls(base),
+    ...projectCalls(base),
+    engine: { targets: () => apiFetch(`${base}/engine/targets`).then(EJ) },
+    stopRun: (id) => POST(`${base}/runs/${seg(id)}/stop`, {}),
+    providerAccounts: ({ opened = false, signal } = {}) => apiFetch(`${base}/provider-accounts${opened ? '?opened=true' : ''}`, { signal }).then(J),
+    startSignIn: (agentId, attempt) => POST(`${base}/provider-sign-ins`, { agent_id: agentId, attempt }),
+    signIn: (attempt, signal) => apiFetch(signIn(attempt), { signal }).then(J),
+    sendSignInCode: (attempt, code) => POST(`${signIn(attempt)}/code`, { code }),
+    endSignIn: (attempt) => apiFetch(signIn(attempt), { method: 'DELETE', keepalive: true }).then(J),   // 페이지가 닫히는 중에도 보낸다
+    // 그 컴퓨터의 대화에 선 에이전트 카드(D886) - 고를 것 · 그 컴퓨터에 있는 도구 · 저장(`kind` 는 engine · api) · 이미 있는 것이 카드의 것인가
+    newAgents: () => apiFetch(`${base}/new-agents`).then(J),
+    programs: (ids) => apiFetch(`${base}/new-agents/programs?${new URLSearchParams(ids.map((id) => ['id', id]))}`).then(J),
+    createAgent: (kind, agent) => POST(`${base}/new-agents`, { kind, agent }),
+    checkAgent: (plan) => POST(`${base}/new-agents/check`, plan),
+    cards: cardCalls(`${base}/chat-cards`),
+  }
+}
+
+/** 그 컴퓨터의 대화에 선 나머지 카드(D886) - 팀 · 도구 · 평가 · 능력 · 루틴 · 공급자와, 카드 하나(`{ thread, item }`)가 시작한 스웜이나 시험. 이미 카드의 것이 있으면 저장은 그것으로 답한다 */
+function cardCalls(base) {
+  const read = (path) => apiFetch(`${base}/${path}`).then(J)
+  const send = (path, body) => POST(`${base}/${path}`, body)
+  const routine = (id) => `routines/${seg(id)}`
+  return {
+    models: () => read('models'),
+    teams: (ids) => read(`teams?${new URLSearchParams(ids.map((id) => ['id', id]))}`),
+    createTeam: (team, opens) => send('teams', { team, opens }),
+    checkTeam: (team) => send('teams/check', { team }),
+    saveTool: (tool) => send('tools', tool),
+    createEval: (definition) => send('evals', { definition }),
+    attachEval: (id, target, targetId) => send('evals/attach', { eval: id, target, targetId }),
+    decideCapability: (decision) => send('capability', decision),
+    routine: (id) => read(routine(id)),
+    turnRoutineOn: (id, seen) => send(`${routine(id)}/on`, { seen }),
+    runRoutine: (id, seen) => send(`${routine(id)}/run`, { seen }),
+    providers: () => read('providers'),
+    crew: (ask) => send('crew', ask),
+    testPlan: (ask) => send('test-plan', ask),
+    startSwarm: (order) => send('swarm', order),
+    startTest: (order) => send('test', order),
+    run: ({ thread, item }) => read(`run?${new URLSearchParams({ thread, item })}`),
+    stopRun: ({ thread, item }) => send('run/stop', { thread, item }),
+    resumeRun: ({ thread, item }) => send('run/resume', { thread, item }),
+    useTest: ({ thread, item }) => send('run/use', { thread, item }),
+  }
 }
 
 // ── 모든 API 호출은 이 파일 하나를 지난다. 밖의 fetch 는 번들 다운로드 한 곳뿐이다. ──
@@ -692,10 +776,6 @@ export const api = {
   // Studio 가 지은 편(schema 2)을 지우는 문(D195) — 정의 · 페르소나 · 바인딩을 같이 치운다. 판(`revision`)이 낡으면 409. 로스터 문은 이 편을 거절한다
   deleteAgentSpec: (id, baseRevision) => apiFetch('/api/registry/agent-specs/' + seg(id)
     + (Number.isInteger(baseRevision) ? `?base_revision=${baseRevision}` : ''), { method: 'DELETE' }).then(J),
-  // 하네스 카탈로그(D106) — 이 기계에서 무엇을 에이전트로 쓸 수 있나.
-  // 찾기만 한다 — 아무것도 등록하지 않는다(D97).
-  scanAgents: (includeMissing = false) =>
-    apiFetch('/api/registry/roster/scan' + (includeMissing ? '?include_missing=true' : '')).then(J),
   // Setup 띠(S12) — Node · git · dsh · 로그인 1 이상. 모델 호출 0. 응답 {node: {ok, version, path}, git: {ok, version, path}, dsh: {ok, path, install},
   // logins: {ok, count, agents}, checked_at} — `git` 은 S19 부터(옛 서버는 없다). 설치본은 서버가 먼저 저장된 PATH 를 다시 읽어(셸이 켜는
   // 스위치 NABLA_PATH_REFRESH) 앱을 켠 채 깐 node · git 도 본다 — 상주는 다시 읽지 않는다
@@ -869,6 +949,8 @@ export const api = {
   setAccountEnabled: (id, enabled) => PUT(`/api/agent-catalog/accounts/${seg(id)}/enabled`, { enabled }),
   // 등록된 계정을 **이미 있는 다른 폴더**에 다시 잇는다(자격은 읽지도 옮기지도 않는다). body: { config_dir, existing: true }
   relinkAccount: (id, body) => PUT(`/api/agent-catalog/accounts/${seg(id)}/config_dir`, body),
+  // 목록 · Chat · 사용량에 서는 이름만 바꾼다(D884). 답은 다른 계정 라우트처럼 설치 표다
+  renameAccount: (id, name) => PUT(`/api/agent-catalog/accounts/${seg(id)}/name`, { name }),
   // 계정 의존성 검사 · 고아 복구 · 명시적 재바인딩(prop-2026-12-08-3)
   accountDependencies: (id) => apiFetch(`/api/account-dependencies/${seg(id)}`).then(J),
   orphanedAccountDependencies: () => apiFetch('/api/account-dependencies/orphans').then(J),
@@ -1112,30 +1194,16 @@ export const api = {
   }).then(J),
   // 프로젝트의 worktree - Nabla 가 만든 것과 git 이 아는 바깥 것(`managed: false`). 등록된 클론 자신은 싣지 않는다
   projectWorktrees: (id) => apiFetch('/api/projects/' + seg(id) + '/worktrees').then(J).then((d) => (Array.isArray(d && d.worktrees) ? d.worktrees : [])),
-  // 프로젝트 폴더의 엔진 세션(D669 - backend/project_sessions.py, 포크 계약 6a 의 폴더 읽기 · 보관). 읽기 `{state: ok | off | unreachable | error, message, rows, archived,
-  // truncated}`, 쓰기는 누를 때마다 지은 `requestKey` 를 싣는다(답을 잃고 다시 보내면 엔진이 같은 명령으로 되풀이한다). 목록의 Sessions 칸은 `sessionCounts` 다
-  projectSessions: (id) => apiFetch('/api/projects/' + seg(id) + '/sessions').then(J),
-  // 방 하나를 한 번에 읽는다(D766 - backend/project_room.py) - `{cursor, engine, sessions, reports}`. `after` 가 지금과 같으면 바뀔 때까지 `waitMs` 를 기다렸다가 답하고,
-  // 그대로면 `{cursor, unchanged: true}` 다
-  projectRoom: (id, { after = '', waitMs = 0, signal } = {}) => apiFetch('/api/projects/' + seg(id) + '/room?' + new URLSearchParams({ after, wait_ms: String(waitMs) }), { signal }).then(J),
-  projectSession: (id, threadId) => apiFetch('/api/projects/' + seg(id) + '/sessions/' + seg(threadId)).then(J),
-  projectSessionCounts: () => apiFetch('/api/projects/session-counts').then(J),
+  // 방 하나와 그 세션들, Overview · Activity
+  ...projectCalls('/api'),
   // 프로젝트의 사진(D813) `{project_id: {image, chosen}}`. 저장은 `{image}` 나 null(거두기)이고 답의 `picture` 가 그 뒤에 보일 그림이다
   projectPictures: () => apiFetch('/api/projects/pictures').then(J),
   saveProjectPicture: (id, picture) => PUT('/api/projects/' + seg(id) + '/picture', { picture }),
-  createProjectSession: (id, body) => apiFetch('/api/projects/' + seg(id) + '/sessions', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
-  stopProjectSession: (id, threadId, requestKey) => POST('/api/projects/' + seg(id) + '/sessions/' + seg(threadId) + '/stop', { requestKey }),
-  archiveProjectSession: (id, threadId, archived, requestKey) => POST('/api/projects/' + seg(id) + '/sessions/' + seg(threadId) + '/archive', { archived, requestKey }),
-  messageProjectSession: (id, threadId, text, requestKey) => POST('/api/projects/' + seg(id) + '/sessions/' + seg(threadId) + '/messages', { text, requestKey }),
   // 프로젝트를 맡은 개인 에이전트(D813 - backend/project_managers_api.py) - `{manager}`(없으면 null)와 맡긴 프로젝트 전부 `{managers}`
   projectManager: (id) => apiFetch('/api/projects/' + seg(id) + '/manager').then(J),
   noteProjectManager: (id, text) => POST('/api/projects/' + seg(id) + '/manager/notes', { text }),
   removeProjectManager: (id) => apiFetch('/api/projects/' + seg(id) + '/manager', { method: 'DELETE' }).then(J),
   projectManagers: () => apiFetch('/api/project-managers').then(J),
-  // Overview 의 수 · Activity 의 기록(D669)
-  projectOverview: (id) => apiFetch('/api/projects/' + seg(id) + '/overview').then(J),
-  projectActivity: (id) => apiFetch('/api/projects/' + seg(id) + '/activity').then(J),
   // Overview 의 Open folder - 이 PC 의 파일 관리자로 첫 클론을 연다(이 PC 의 루프백에서만)
   openProjectFolder: (id) => POST('/api/projects/' + seg(id) + '/open-folder', {}),
   // Nabla 가 만든 worktree 와 그 로컬 브랜치를 지운다(WP21). 잃을 것이 있으면 409 이고 오류의 문장이 서버의 까닭 그대로다. 성공은 `{ removed, branch_deleted, warnings }`

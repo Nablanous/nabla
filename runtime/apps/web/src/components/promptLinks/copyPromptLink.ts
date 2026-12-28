@@ -5,6 +5,7 @@ import {
   repositoryGroupingKeyOf,
   type ServerProvider,
 } from "@nabla-engine/contracts";
+import { NABLA_HOSTED_APP_URL } from "@nabla-engine/shared/nablaIdentity";
 import {
   buildNewThreadLink,
   parsePromptLinkRepository,
@@ -30,7 +31,10 @@ export function promptLinkFor(
 ): string | null {
   const trimmed = isAttachmentOnlyBootstrapPrompt(prompt) ? "" : prompt.trim();
   if (trimmed.length === 0 || trimmed.length > PROMPT_LINK_MAX_PROMPT_LENGTH) return null;
-  return buildNewThreadLink({ prompt: trimmed, ...context, origin: configuredHostedAppUrl() });
+  const origin = configuredHostedAppUrl();
+  // Nabla has no hosted app: a link to the stand-in for it opens nowhere, so none is offered.
+  if (origin === NABLA_HOSTED_APP_URL) return null;
+  return buildNewThreadLink({ prompt: trimmed, ...context, origin });
 }
 
 export function promptLinkRepositoryOf(

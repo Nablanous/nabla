@@ -76,13 +76,13 @@ export function signInReopenLabel(attempt, now = Date.now()) {
   return isPendingSignInAttempt(attempt, now) ? 'Open sign-in page' : 'Start new sign-in'
 }
 
-/** 상태 응답 → `{ signedIn, email, tier, picture }`. 사진은 그리기 전에 profileOf 가 Google 주소인지 검사한다. */
+/** 상태 응답 → `{ signedIn, id, email, tier, picture }`. 사진은 그리기 전에 profileOf 가 Google 주소인지 검사한다. */
 export function connectAccountOf(status) {
   if (!status || typeof status !== 'object' || Array.isArray(status) || typeof status.signed_in !== 'boolean') return null
   const account = status.signed_in && status.account && typeof status.account === 'object' ? status.account : {}
   const email = typeof account.email === 'string' && account.email.length <= EMAIL_MAX && account.email.includes('@') ? account.email : ''
   const picture = typeof account.picture === 'string' ? account.picture : ''
-  return { signedIn: status.signed_in, email, tier: typeof account.tier === 'string' ? account.tier : '', picture }
+  return { signedIn: status.signed_in, id: typeof account.user_id === 'string' ? account.user_id : '', email, tier: typeof account.tier === 'string' ? account.tier : '', picture }
 }
 
 /**

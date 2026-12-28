@@ -146,7 +146,7 @@ def test_buzz_relay_on_a_high_port_is_kept(client, root):
     res = client.post("/api/notifications/channels", json={"kind": "buzz", "name": "Self", "url": url, "secret": BUZZ_SECRET})
     assert res.status_code == 200, res.text
     row = next(c for c in res.json()["channels"] if c["id"] == res.json()["channel_id"])
-    assert row["url"]["masked"].startswith("relay.fixture-buzz.net:8443/")
+    assert row["url"]["masked"] == "relay.fixture-buzz.net:8443/••••••••5e6f"
 
 
 @pytest.mark.parametrize("body", [

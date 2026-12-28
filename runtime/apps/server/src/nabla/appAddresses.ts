@@ -40,8 +40,16 @@ const DEFAULT_PORTS: Readonly<Record<string, string>> = {
   "wss:": "443",
 };
 
-const matches = (pattern: string, value: string) =>
-  new RegExp(`^${pattern.replace(/[.[\]]/g, "\\$&").replaceAll("*", ".*")}$`).test(value);
+// Only the fixed loopback rules have a wildcard, at most one per rule.
+const matches = (pattern: string, value: string) => {
+  const wildcard = pattern.indexOf("*");
+  if (wildcard === -1) return value === pattern;
+  return (
+    value.length >= pattern.length - 1 &&
+    value.startsWith(pattern.slice(0, wildcard)) &&
+    value.endsWith(pattern.slice(wildcard + 1))
+  );
+};
 
 const hostAndPort = (raw: string) => {
   const url = URL.parse(raw);

@@ -92,7 +92,8 @@ def test_the_form_and_the_server_agree_on_which_host_may_get_a_known_providers_k
     [problems] = call_js(tmp_path, [["formProblems", [{"harness": "claude-code", "label": "x", "id": "gw", "idTouched": False, "base_url": "https://gw.example.com/v1",
                                                       "api_key_env": "OPENAI_API_KEY", "models": [{"model": "m", "label": "", "context": "", "input": "", "cached_input": "", "output": ""}]},
                                                      {"takenIds": [], "rules": mc.key_name_rules(), "keyHosts": hosts}]]])
-    assert any("api.openai.com" in p for p in problems), problems
+    assert problems == ["OPENAI_API_KEY holds the key of api.openai.com, which would be sent to gw.example.com - "
+                        "use a variable of its own for this endpoint's key"]
 
 
 def test_the_request_carries_variable_names_and_never_a_key_value(tmp_path):
@@ -272,10 +273,11 @@ def test_a_subscription_row_shows_its_billing_alone_and_an_unpriced_model_says_u
 
 
 @pytest.mark.parametrize("rid,billing", [("claude-code", "Subscription"), ("codex", "Subscription"), ("grok-cli", "Subscription"),
-                                         ("antigravity", "Subscription"), ("hermes-acp", "Local"), ("opencode-acp", "Local"), ("qwen-local", "Local")])
+                                         ("antigravity", "Subscription"), ("hermes-acp", ""), ("opencode-acp", ""), ("qwen-local", "Local")])
 def test_a_row_not_billed_per_token_draws_no_price_line_even_if_a_price_arrives(tmp_path, rid, billing):
     """구독 · 에이전트가 고르는 모델 · 로컬 행은 단가 줄을 아예 그리지 않는다 - 0 원 · unknown · 자리 표시 없이. 서버가 그 행의 조합 보기에서 단가 칸을 빼고
-    (`model_catalog.public_view`), 화면도 스스로 지킨다: 옛 서버처럼 단가와 `unverified: price` 가 실려 와도 그리지 않는다."""
+    (`model_catalog.public_view`), 화면도 스스로 지킨다: 옛 서버처럼 단가와 `unverified: price` 가 실려 와도 그리지 않는다.
+    에이전트의 설정이 모델을 고르는 행(Hermes · OpenCode)은 어떻게 과금되는지 카탈로그가 모르므로 `Local` 이라고도 하지 않는다."""
     from backend import storage
 
     row = json.loads(json.dumps({r["id"]: r for r in storage.list_models()}[rid]))

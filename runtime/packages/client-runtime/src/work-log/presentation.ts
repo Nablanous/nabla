@@ -132,7 +132,10 @@ export type ToolGroupSummaryKind =
   | "mixed";
 
 export function normalizeCompactToolLabel(value: string): string {
-  return value.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
+  return value
+    .trimEnd()
+    .replace(/\scompleted?$/i, "")
+    .trim();
 }
 
 function workEntryToolName(
@@ -696,10 +699,32 @@ export function toolGroupSummaryKind(
   return fallbackKinds.size === 1 ? fallbackKinds.values().next().value! : "mixed";
 }
 
+// Stop at the first unfinished target: no later link could close either.
+function thoughtLinkLabels(text: string): string {
+  const parts: string[] = [];
+  let offset = 0;
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "[") start = i;
+    if (start < 0 || text[i] !== "]") continue;
+    if (text[i + 1] === "(") {
+      const end = text.indexOf(")", i + 2);
+      if (end === -1) break;
+      const image = start > offset && text[start - 1] === "!";
+      parts.push(text.slice(offset, image ? start - 1 : start), text.slice(start + 1, i));
+      i = end;
+      offset = end + 1;
+    }
+    start = -1;
+  }
+  if (offset === 0) return text;
+  parts.push(text.slice(offset));
+  return parts.join("");
+}
+
 export function liveThoughtLine(markdown: string): string {
   const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = (heading ?? markdown)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  const text = thoughtLinkLabels(heading ?? markdown)
     .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
     .replace(/`+|\*\*|~~/g, "")
     .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")

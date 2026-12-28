@@ -54,6 +54,17 @@ def test_engine_words_fold_into_the_six_states(tmp_path):
     assert out == ["working", "working", "working", "working", "working", "done", "failed", "failed", "stopped", "stopped", "idle", "idle", "waiting"]
 
 
+def test_only_an_answer_that_says_what_happened_ends_the_doubt_about_a_request(tmp_path):
+    """답이 없거나 서버 안에서 무너진 부탁은 됐는지 모른다 - 같은 이름으로 다시 보낸다. 거절은 안다. 저 컴퓨터가 받지도 못한 부탁은 하지 않은 것이지만, 앞서 보낸 것을 모르고 있었다면 여전히 모른다."""
+    lost = [{}, {"status": 408}, {"status": 500}, {"status": 502, "code": "connection_lost"}, {"status": 504, "code": "computer_slow"}, {"status": 502, "code": "computer_failed"}]
+    refused = [{"status": 400}, {"status": 403}, {"status": 404}, {"status": 409, "code": "claimed"}, {"status": 429}]
+    never = [{"status": 503, "code": "computer_offline"}, {"status": 502, "code": "unreachable"}, {"status": 409, "code": "not_connected"}, {"status": 409, "code": "update_needed"},
+             {"status": 403, "code": "remote_access_needed"}, {"status": 403, "code": "client_not_approved"}, {"status": 429, "code": "busy"}]
+    out = js(tmp_path, *[("uncertainDelivery", [error, before]) for error in (*lost, *refused, *never) for before in (False, True)])
+    pairs = [out[at:at + 2] for at in range(0, len(out), 2)]
+    assert pairs == [[True, True]] * len(lost) + [[False, False]] * len(refused) + [[False, True]] * len(never)
+
+
 def test_cost_is_tokens_without_a_guessed_billing_dollars_when_metered_and_not_counted_otherwise(tmp_path):
     """엔진의 보고는 비용 · 요금 종류를 싣지 않는다 - 토큰만 있는 차례를 `Subscription` 이라 부르지 않는다(원장이 말할 때만)."""
     out = js(tmp_path, ("costCell", [{"tokens": 41_200, "usd": None, "billing": None}]), ("costCell", [{"tokens": 30_000, "usd": 0.32}]),
@@ -136,7 +147,7 @@ def test_the_session_panel_leaves_the_web_tabs_alone_and_rests_while_hidden():
     assert "useEscape(onClose, { enabled: active, overlay: false, when: mine })" in frame
     assert "useSessionDetail(projectId, row.id, active, " in panel
     reading = panel[panel.index("function useSessionDetail"):panel.index("export default function SessionPanel")]
-    assert reading.index("if (!active) return undefined") < reading.index("api.")          # 읽기보다 먼저 물러난다
+    assert reading.index("if (!active) return undefined") < reading.index("host.projectSession(")          # 읽기보다 먼저 물러난다
 
 
 def test_the_spend_line_says_a_dash_when_nothing_is_counted(tmp_path):

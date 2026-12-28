@@ -20,6 +20,7 @@ import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../state/serv
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { nablaAgentsAtom } from "./nablaAgents";
+import { useNablaComputer } from "./nablaComputers";
 import { openInNabla, providerRecoveryAgents, type providerRecoveryTarget } from "./nablaOpen";
 import { useNablaSignedOut } from "./nablaSignIns";
 import { recoveryStep } from "./providerTrouble";
@@ -33,10 +34,11 @@ export function NablaProviderRecovery({ target }: { readonly target: Target }) {
   const environment = useEnvironment(environmentId);
   const local =
     primary === environmentId && environment?.entry.target._tag === "PrimaryConnectionTarget";
+  const computer = useNablaComputer(primary === environmentId ? null : environmentId);
   const connected = environment?.connection.phase === "connected";
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const listing = useEnvironmentQuery(
-    local && connected && canRead ? nablaAgentsAtom(environmentId) : null,
+    (local || computer) && connected && canRead ? nablaAgentsAtom(environmentId) : null,
   );
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const provider = providers.find(
@@ -44,10 +46,6 @@ export function NablaProviderRecovery({ target }: { readonly target: Target }) {
       row.instanceId === instanceId &&
       (target.driver === undefined || target.driver === row.driver),
   );
-  const agents =
-    local && provider && listing.isSuccess && listing.data
-      ? providerRecoveryAgents(target, primary, provider.driver, listing.data)
-      : [];
   const refresh = useAtomCommand(serverEnvironment.refreshProviders, {
     label: "Refresh provider status",
   });
@@ -63,8 +61,14 @@ export function NablaProviderRecovery({ target }: { readonly target: Target }) {
     signedOut,
     provider ? getIncompatibleVersion(provider) : null,
   );
+  // Nabla signs in another computer's account; whatever else that one needs is done there.
+  const agents =
+    (local || (computer && step.signIn)) && provider && listing.isSuccess && listing.data
+      ? providerRecoveryAgents(instanceId, provider.driver, listing.data)
+      : [];
   const open = (agentId: string) => {
-    if (openInNabla({ place: "agents", agentId, ...step }, recheck)) void close();
+    const away = computer ? { environmentId } : {};
+    if (openInNabla({ place: "agents", agentId, ...step, ...away }, recheck)) void close();
     else setUnlisted(true);
   };
   const exact = agents.length === 1 ? agents[0] : undefined;

@@ -214,7 +214,7 @@ pending[3].resolve({ signed_in: true, account: { email: 'owner@example.com', tie
 await settle()
 out(seen)
 """)
-    assert got == [{"signedIn": False, "email": "", "tier": "", "picture": ""}, None]
+    assert got == [{"signedIn": False, "id": "", "email": "", "tier": "", "picture": ""}, None]
 
 
 def test_an_added_account_stands_under_its_plan_before_the_roster_has_it(tmp_path):
@@ -226,14 +226,15 @@ const snapshot = { account_id: 'claude-2', available: [], installed: [{ id: 'cla
 const roster = [{ id: 'claude', name: 'Claude', harness_id: 'claude', runtime: 'cli', enabled: true }]
 const made = model.addedAccount(snapshot)
 const shown = model.rosterWithAdded(roster, [{ ...made, harness: 'claude' }])
-const row = (list) => model.subscriptionRows(snapshot, list).find((r) => r.harness === 'claude')
+const accounts = (list) => model.subscriptionRows(snapshot, list).find((r) => r.harness === 'claude').lines.filter((one) => one.account)
+  .map(({ id, name, title, enabled, removable }) => ({ id, name, title, enabled, removable }))
 const later = [...roster, { id: 'claude-2', name: 'Claude · Work', harness_id: 'claude', runtime: 'cli', enabled: false, account: { label: 'Work' } }]
-out({ made, before: row(roster).accounts, after: row(shown).accounts, same: model.rosterWithAdded(later, [{ ...made, harness: 'claude' }]) === later,
+out({ made, before: accounts(roster), after: accounts(shown), same: model.rosterWithAdded(later, [{ ...made, harness: 'claude' }]) === later,
       none: model.rosterWithAdded(roster, []) === roster })
 """)
     assert got["made"] == {"id": "claude-2", "name": "Claude · Account 2", "label": "Account 2"}
     assert got["before"] == []
-    assert got["after"] == [{"id": "claude-2", "name": "Claude · Account 2", "label": "Account 2", "enabled": True, "removable": True}]
+    assert got["after"] == [{"id": "claude-2", "name": "Claude · Account 2", "title": "Account 2", "enabled": True, "removable": True}]
     assert got["same"] is True and got["none"] is True
 
 

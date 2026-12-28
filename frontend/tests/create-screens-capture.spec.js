@@ -1,6 +1,6 @@
-// PR 그림 - 만들기 화면(Agent Hub 의 ⋯ 메뉴 · 계정 추가 창, Advanced agent setup 의 API · 제공 끝점 폼과 Studio 의 dsh 폼)을 라이트 · 다크로 찍는다. 켤 때만 돈다:
+// PR 그림 - 만들기 화면(Agent Hub 의 ⋯ 메뉴, Advanced agent setup 의 API · 제공 끝점 폼)을 라이트 · 다크로 찍는다. 켤 때만 돈다:
 //   python scripts/browser_tests.py create-screens-capture.spec.js --pictures <출력 폴더>
-// 길 고르기 · 명령줄 폼 · 빈 캔버스는 polish-studio-capture.spec.js, 이 PC 의 Add agent 창은 add-agent-capture.spec.js 가 찍는다.
+// 길 고르기 · 명령줄 폼 · 빈 캔버스는 polish-studio-capture.spec.js, 계정을 더하는 폼은 settings-connect-capture.spec.js 가 찍는다.
 // 로스터 · 팀 목록은 지어낸 표본의 스텁이고(agentsTab · agentHubFixtures) 저장하는 것은 없다. 고르는 것은 testid 와 역할 이름뿐이라 바꾸기 전 화면에서도 같은 그림을 찍는다.
 import { test, expect } from './nablaTest.js'
 import { join } from 'node:path'
@@ -8,8 +8,7 @@ import { mkdirSync } from 'node:fs'
 import { stubOwnerName } from './chatFixture.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
 import { ROSTER, TEAMS, STATUSES, stubTeams } from './agentHubFixtures.js'
-import { chooseWay, openAddAgent, openCreateAgent } from './addAgent.js'
-import { CATALOG as HARNESSES, DSH } from './studioAgentSeeds.js'
+import { chooseWay, openCreateAgent } from './addAgent.js'
 
 const output = process.env.NABLA_CREATE_SHOTS
 // 제공 끝점 폼이 읽는 모델 카탈로그(`model_catalog.flat_view` 의 부분집합, provider-endpoint.spec.js 와 같은 꼴)
@@ -34,8 +33,6 @@ async function open(page, theme) {
   mkdirSync(output, { recursive: true })
   await page.route('**/api/**', (route) => (new URL(route.request().url()).pathname.startsWith('/api/auth/') ? route.continue() : route.fulfill({ json: [] })))
   await page.route('**/api/registry/model-catalog', (route) => route.fulfill({ json: CATALOG }))
-  await page.route('**/api/registry/studio-harnesses/catalog', (route) => route.fulfill({ json: HARNESSES }))
-  await page.route('**/api/registry/harness/catalog', (route) => route.fulfill({ json: DSH }))
   await stubOwnerName(page)
   await stubAgentsTab(page, { roster: ROSTER, statuses: STATUSES })
   await stubTeams(page, TEAMS)
@@ -53,15 +50,11 @@ const shot = async (page, theme, name, target = page) => {
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
 
 for (const theme of ['light', 'dark']) {
-  test(`capture the More menu and the account window (${theme} theme)`, async ({ page }) => {
+  test(`capture the More menu (${theme} theme)`, async ({ page }) => {
     await open(page, theme)
     await page.getByTestId('agents-more').click()
     await expect(page.getByTestId('agents-create')).toBeVisible()
     await shot(page, theme, 'create-more-menu')
-    await page.keyboard.press('Escape')
-
-    const dialog = await openAddAgent(page, 'account')
-    await shot(page, theme, 'create-add-account', dialog)
   })
 
   test(`capture the Create agent forms (${theme} theme)`, async ({ page }) => {
@@ -73,10 +66,5 @@ for (const theme of ['light', 'dark']) {
     await surface.getByTestId('create-back').click()
     await chooseWay(surface, 'endpoint')
     await shot(page, theme, 'create-endpoint-form')
-
-    await surface.getByTestId('create-back').click()
-    await chooseWay(surface, 'dsh')                       // Studio › Agents 의 그 하네스 폼으로 간다(D769)
-    await expect(page.getByTestId('agent-editor')).toBeVisible({ timeout: 20_000 })
-    await shot(page, theme, 'create-dsh-form')
   })
 }

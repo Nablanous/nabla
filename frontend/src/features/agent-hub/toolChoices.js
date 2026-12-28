@@ -12,7 +12,7 @@ export function serverBlock(server) {
   if (server.enabled === false) return 'Turned off'
   if ((server.secret_env || []).length) return 'Needs a secret. Works in teams'
   if (Object.entries(server.env || {}).some(([name, value]) => !ENGINE_ENV[name]?.test(value))) return 'Uses variables. Works in teams'
-  if (engineOwnsServerId(server.id)) return 'Reserved ID. Works in teams'
+  if (engineOwnsServerId(server.id)) return /^nabla-/i.test(server.id) ? 'Reserved ID' : 'Reserved ID. Works in teams'
   return null
 }
 

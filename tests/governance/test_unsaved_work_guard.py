@@ -96,10 +96,10 @@ def test_the_registered_forms_are_the_ones_we_decided_on():
         # Studio › Agents 안의 Agent Hub 상세(D769) - 그 안의 편집기(위의 TextFileEditor 따위)가 알리는 표시를 보기의 범위에 옮겨 적을 뿐이라 Save 는 그 편집기가 낸다
         "components/studio/StudioAgentsView.jsx": 1,
         "features/agent-hub/connect/ApiKeyConnect.jsx": 1,  # Providers · Settings › API keys 의 키 칸 - Save 없음(키는 사람이 누를 때만 키링에 넣는다)
-        # Providers 의 Add another … account 폼 초안 - Save 없음(계정 등록은 사람이 Register account 를 누를 때만, 반쯤 채운 계정을 대신 들이지 않는다)
+        # Providers 의 계정 목록에서 여는 폴더 폼 초안(D884) - Save 없음(계정 등록은 사람이 Register account 를 누를 때만, 반쯤 채운 계정을 대신 들이지 않는다)
         "features/agent-hub/connect/ConnectSettings.jsx": 1,
-        # Providers › Advanced(설치된 도구 목록)의 Add account · Change folder 폼 초안(D746) - Save 없음(위와 같이 등록 · 폴더 바꾸기는 사람이 누를 때만)
-        "features/accounts/Accounts.jsx": 2,
+        # Providers › Advanced(설치된 도구 목록)의 Change folder 폼 초안(D746) - Save 없음(폴더 바꾸기는 사람이 누를 때만)
+        "features/accounts/Accounts.jsx": 1,
         "features/bot-chats/BotChatComposer.jsx": 1,  # 봇 대화 창의 사람의 지시(D595 · D654) - Save 없음(보내기는 사람이 Send 를 누르는 일이다), Discard = 글 지우기
         "components/settings/ConnectSection.jsx": 1,  # Settings › Computers - Device name · Relay URL 은 Save 있음, 보내지 않은 비밀 · 페어링 코드가 있으면 없음
     }

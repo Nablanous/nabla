@@ -107,6 +107,7 @@ import {
   scheduleFromDraft,
   scheduleLabel,
   scheduledTaskDefaultModel,
+  scheduledTaskInstances,
   WEEKDAY_LABELS,
   taskToDraft,
   unbindDraftFromThread,
@@ -1429,10 +1430,9 @@ function ScheduledTaskEditorForm({
     : task;
   const selectedProjectId = draft.projectId || projects[0]?.id || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
-  const instanceEntries = providerInstanceEntriesFor(
-    providers,
-    settings,
-    selectedProject?.id ?? null,
+  const instanceEntries = scheduledTaskInstances(
+    providerInstanceEntriesFor(providers, settings, selectedProject?.id ?? null),
+    draft.threadId !== "",
   );
 
   const firstInstance = instanceEntries[0];

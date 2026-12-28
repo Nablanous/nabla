@@ -8,6 +8,15 @@ export const ACP_SESSION_MODE_OPTION_ID = "_nabla-engine/session-mode";
 /** Encodes a valid empty ACP choice as a non-empty Nabla ID; map back before applying. */
 export const ACP_EMPTY_OPTION_VALUE = "_nabla-engine/empty";
 
+// Copilot advertises URL ids such as `https://agentclientprotocol.com/protocol/session-modes#plan`.
+export function isAcpPlanModeId(id: string): boolean {
+  const name = id.slice(id.lastIndexOf("#") + 1);
+  return name === "plan" || name === "architect";
+}
+
+/** Nabla: a mode of an agent that asks as it is told in no other (`asksInDefaultModeOnly`). */
+export const isAcpAskingModeId = (id: string): boolean => id === "default" || isAcpPlanModeId(id);
+
 const MAX_OPTION_DESCRIPTORS = 16;
 const MAX_OPTION_CHOICES = 64;
 const MAX_TEXT_LENGTH = 256;
@@ -55,7 +64,10 @@ function selectChoices(
 export function acpProviderOptionDescriptors(input: {
   readonly configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined;
   readonly modeState: AcpSessionModeState | undefined;
+  /** Nabla: which of the agent's modes a chat can pick, when not all of them. */
+  readonly offersMode?: ((id: string) => boolean) | undefined;
 }): ReadonlyArray<ProviderOptionDescriptor> {
+  const { offersMode = () => true } = input;
   const descriptors: Array<ProviderOptionDescriptor> = [];
   const seen = new Set<string>();
   const mirroredModeChoiceSets: Array<ReadonlySet<string>> = [];
@@ -85,7 +97,11 @@ export function acpProviderOptionDescriptors(input: {
       if (descriptors.length === MAX_OPTION_DESCRIPTORS) return descriptors;
       continue;
     }
-    const choices = selectChoices(flattenSelectChoices(option.options));
+    const choices = selectChoices(
+      flattenSelectChoices(option.options).filter(
+        ({ value }) => option.category !== "mode" || offersMode(value),
+      ),
+    );
     if (choices.length === 0) {
       seen.delete(id);
       continue;
@@ -110,11 +126,13 @@ export function acpProviderOptionDescriptors(input: {
   const modeState = input.modeState;
   if (modeState !== undefined && !hasModeCategory) {
     const choices = selectChoices(
-      modeState.availableModes.map((mode) => ({
-        value: mode.id,
-        name: mode.name,
-        description: mode.description,
-      })),
+      modeState.availableModes
+        .filter(({ id }) => offersMode(id))
+        .map((mode) => ({
+          value: mode.id,
+          name: mode.name,
+          description: mode.description,
+        })),
     );
     const currentValue = choiceId(modeState.currentModeId);
     // Some agents duplicate modes in config options; show each control once.

@@ -6,7 +6,7 @@
 //
 // 앱 문서가 넘긴 주소를 믿지 않는다. 부를 수 있는 것은 앱 창의 최상위 앱 문서(`isAppSender`)뿐이고, 주소는 벤더 승인 페이지 허용 목록(`SIGN_IN_PAGES`)을
 // 글자 그대로 지나야 한다: `https://<호스트>[:443]<경로>[?<질의>]`, 인쇄되는 ASCII 만(공백 · 제어 문자 · 역슬래시 · `#` 없음), (호스트, 경로)가 목록의 한 쌍과 같음.
-// URL 파서에 맡기지 않는다(파서는 인코딩된 호스트 · 점 조각을 풀어 읽는다). 표는 백엔드 `agent_installers.LOGIN_FLOWS` 의 `pages` 를 모두 모은 사본이고(셸은
+// URL 파서에 맡기지 않는다(파서는 인코딩된 호스트 · 점 조각을 풀어 읽는다). 표는 백엔드 `agent_installers` 의 `LOGIN_FLOWS` 와 `AWAY_LOGINS`(D883) 의 `pages` 를 모두 모은 사본이고(셸은
 // 설치본의 asar 안에서 백엔드 파일을 읽지 않는다), 같은 규칙이 백엔드 `agent_login.page_on_list` 와 화면 `signInCard.allowedPage` 에 있다 - 표와 답은
 // `tests/surface/test_sign_in_card_logic.py` 가 한 입력 표로 맞춘다. 셸은 어느 벤더의 창인지 모르므로 모든 벤더의 표를 받는다(화면 · 서버는 그 세션의 벤더 표만 받는다).
 // 주소는 로그에 싣지 않는다. electron 을 import 하지 않는 순수 모듈이라 node 시험(`desktop/test/agent-signin.test.mjs`)이 잰다.
@@ -14,11 +14,12 @@
 const CHANNELS = Object.freeze({ open: 'agent-login:openPage' })
 
 const SIGN_IN_URL_MAX = 4096
-// (정확한 호스트, 정확한 경로) - 백엔드 `agent_installers.LOGIN_FLOWS` 의 `pages` 를 모두 모은 것(claude · codex · kimi · copilot · cursor · grok · antigravity)
+// (정확한 호스트, 정확한 경로) - 백엔드 `agent_installers` 의 `LOGIN_FLOWS` 와 `AWAY_LOGINS` 의 `pages` 를 모두 모은 것(claude · codex · kimi · copilot · cursor · grok · antigravity)
 const SIGN_IN_PAGES = Object.freeze([
   Object.freeze(['claude.com', '/cai/oauth/authorize']),
   Object.freeze(['claude.ai', '/oauth/authorize']),
   Object.freeze(['auth.openai.com', '/oauth/authorize']),
+  Object.freeze(['auth.openai.com', '/codex/device']),
   Object.freeze(['www.kimi.ai', '/code/authorize_device']),
   Object.freeze(['www.kimi.com', '/code/authorize_device']),
   Object.freeze(['github.com', '/login/device']),

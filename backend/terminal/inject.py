@@ -81,10 +81,18 @@ def launch_argv(row: dict[str, Any], prompt: Optional[str] = None, *,
     mode = row.get("inject") or "argv"
     if prompt is None or needs_typing(mode):
         return argv
+    if not isinstance(prompt, str) or "\0" in prompt:
+        raise ValueError("Terminal prompt must be text without NUL characters")
     sep = row.get("inject_separator")
-    if sep:
-        argv.append(sep)                       # `--` 로 옵션 파싱을 끊는다
     flag = _FLAG_FOR_MODE.get(mode)
+    # 대시로 시작하는 질문도 옵션이 아닌 한 값이다. 플래그의 값이면 = 로 붙이고, 위치 인자면 -- 뒤에 둔다.
+    if sep:
+        argv.append(sep)
+    if prompt.startswith("-") and not sep:
+        if flag:
+            argv.append(f"{flag}={prompt}")
+            return argv
+        argv.append("--")
     if flag:
         argv.append(flag)
     argv.append(prompt)

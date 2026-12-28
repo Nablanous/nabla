@@ -149,8 +149,8 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(?:nsec|ncryptsec)1[02-9ac-hj-np-z]{20,}"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}"),
 )
-# 이름이 키 · 비밀번호인 칸에 글자와 숫자가 섞인 12자 이상의 값(`skill_store` 의 경고 꼴) - 이름은 남기고 값만 가린다
-_KEY_VALUE = re.compile(r"(?i)(\b\w*(?:api[_-]?key|secret|token|password|passwd)\w*\b\s*[:=]\s*['\"]?)"
+# 이름이 키 · 비밀번호인 칸에 글자와 숫자가 섞인 12자 이상의 값(`skill_store` 의 경고 꼴) - 이름은 남기고 값만 가린다. 낱말 뒤에 `:` 나 `=` 가 있을 때만 이름을 읽는다
+_KEY_VALUE = re.compile(r"(?i)(\b(?=\w*+(?:-\w*+)?\s*[:=])(?>\w*(?:api[_-]?key|secret|token|password|passwd))\w*+\s*[:=]\s*['\"]?)"
                         r"((?=[^\s'\"<>{}$]*\d)(?=[^\s'\"<>{}$]*[a-z])[^\s'\"<>{}$]{12,})")
 REDACTED = "<redacted>"
 # 감사 원장의 종류 둘 - 비용 문의 판정 한 줄과 그 밖의 호출 한 줄. 엔진이 몇 초마다 부르므로 기본 Activity 에서는 조용하다(`tracking_kinds.QUIET_KINDS`)
@@ -177,8 +177,7 @@ _OVERLAY_MCP_ENV = {
     "PYTHONUTF8": re.compile(r"^[01]$"),
     "PYTHONIOENCODING": re.compile(r"^[A-Za-z0-9_.:-]{1,64}$"),
 }
-_RESERVED_OVERLAY_MCP_PREFIXES = ("nabla-engine", "t3-")
-_RESERVED_OVERLAY_MCP_NAMES = frozenset({DESIGN_SERVER, APPS_SERVER})
+_RESERVED_OVERLAY_MCP_PREFIXES = ("nabla-", "t3-")       # 앞의 것은 Nabla 자신의 서버들이다(`mcp/registry.py` 의 `_is_nablas` 와 같은 뜻)
 MAX_OVERLAY_MCP = 16
 
 
@@ -439,6 +438,7 @@ class EngineAgent:
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)  # `registry/mcp.json` 의 비밀 없는 로컬 stdio MCP 서버 오버레이
     team: Optional[dict[str, Any]] = None        # 팀의 리더 줄이면 그 팀의 지휘 절 재료(`chat_engine_leads`), 아니면 None
     tools: Optional[list[dict[str, Any]]] = None  # 이 PC 의 모델로 도는 편이면 함수로 실을 Studio 도구(`chat_local_agents.attach`), 아니면 None
+    read_only: Optional[bool] = None             # Nabla 가 띄우는 하네스로 도는 편이면 읽는 도구만 남기는가(`chat_harness_agents`), 다른 기반은 None
 
     account_id: Optional[str] = None
     account_name: Optional[str] = None
@@ -461,9 +461,9 @@ def account_version(agent: str, driver: Optional[str], account: Optional[str], h
 
 
 def account_label(base: dict[str, Any]) -> str:
-    account = base.get("account")
-    label = account.get("label") if isinstance(account, dict) else None
-    return _text(label, 80) or _text(base.get("name"), 120) or "Default account"
+    from backend.accounts import names
+
+    return _text(names.title(base), 120) or "Default account"
 
 
 def _text(value: Any, limit: int) -> str:
@@ -483,8 +483,10 @@ def _vendor_of(doc: Optional[dict[str, Any]]) -> Optional[str]:
 
 def _driver_of(doc: Optional[dict[str, Any]]) -> Optional[str]:
     """이 등록의 CLI 를 돌리는 엔진 드라이버 - Chat 이 특화 에이전트의 기반으로 쓰지 않는 것이면 None."""
+    from backend import chat_harness_agents
+
     vendor = _vendor_of(doc)
-    return (DRIVERS.get(vendor) or HARNESS_BASE_DRIVERS.get(vendor)) if vendor else None
+    return (DRIVERS.get(vendor) or HARNESS_BASE_DRIVERS.get(vendor) if vendor else None) or chat_harness_agents.driver_of(doc)
 
 
 def _bases_on(vendors: dict[str, str]) -> dict[str, str]:
@@ -531,8 +533,7 @@ def _base_of(doc: dict[str, Any], setting: dict[str, Any]) -> tuple[Optional[dic
 
 
 def _is_reserved_mcp_name(name: str) -> bool:
-    low = name.lower()
-    return low in _RESERVED_OVERLAY_MCP_NAMES or any(low.startswith(prefix) for prefix in _RESERVED_OVERLAY_MCP_PREFIXES)
+    return name.lower().startswith(_RESERVED_OVERLAY_MCP_PREFIXES)
 
 
 def _registry_mcp_map() -> dict[str, dict[str, Any]]:
@@ -699,9 +700,11 @@ def _ended_model(doc: dict[str, Any], row: Optional[dict[str, Any]]) -> Optional
 def _model_of(doc: dict[str, Any], row: Optional[dict[str, Any]]) -> tuple[Optional[str], Optional[dict[str, str]]]:
     """엔진 모델 이름 - 이 편의 `engine.submodel` 을 모델 카탈로그로 투영한 행(`roster.model_rows`)의 목록에서 찾는다. 없으면 None(instance 기본). 카탈로그가 모르거나
     은퇴로 표시한 이름이면 거절이다 - 엔진이 다른 모델로 조용히 돌지 않게."""
+    from backend import default_model
+
     engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
     sub = engine.get("submodel")
-    if not isinstance(sub, str) or not sub.strip() or engine.get("model_source") == "cli":
+    if not isinstance(sub, str) or sub.strip() in ("", default_model.AGENT_DEFAULT) or engine.get("model_source") == "cli":
         return None, None
     if (ended := _ended_model(doc, row)) is not None:
         return None, ended
@@ -853,8 +856,9 @@ def _instructions(item: EngineAgent) -> str:
 
 
 def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[str, Any]]) -> EngineAgent:
-    """로스터의 커스텀 편 하나 → 목록의 한 줄. 거절은 첫 것 하나만 싣는다(모델이 모두 은퇴한 행 → 격리 → 기반 → 칸 → 계정 → 모델 순)."""
-    from backend import availability, chat_local_agents
+    """로스터의 커스텀 편 하나 → 목록의 한 줄. 거절은 첫 것 하나만 싣는다(모델이 모두 은퇴한 행 → 격리 → 기반 → 칸 → 계정 → 모델 순). Nabla 가 띄우는 하네스로 도는 편은
+    이 PC 에서 그 하네스를 시작할 수 없는 까닭이 맨 뒤다(`chat_harness_agents`)."""
+    from backend import availability, chat_harness_agents, chat_local_agents
     from backend.executor.adapters.isolation import ISOLATED
 
     if (local := chat_local_agents.build(doc, setting, rows)) is not None:
@@ -878,7 +882,7 @@ def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[st
         structural = why
     if structural is None and driver is None:
         label = {"kimi": "Kimi", "grok": "Grok Build", "gemini": "Gemini", "cursor": "Cursor"}.get(vendor or "")
-        structural = _refusal("unsupported_base", "Chat runs agents built on Claude Code, Codex, Antigravity or a local model. "
+        structural = _refusal("unsupported_base", "Chat runs agents built on Claude Code, Codex, Antigravity, DeepSeek or a local model. "
                                                   + (f"This agent runs on {label}." if label else "This agent's model is none of these."))
     fields, disallowed = _unsupported(doc, vendor)
     if structural is None and fields:
@@ -895,12 +899,15 @@ def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[st
     if structural is None:
         structural = read_only_refusal(driver, ceiling)
     disallowed = _read_only_tools(disallowed, ceiling, vendor)
+    on_harness = chat_harness_agents.harness_of(base) if driver == chat_harness_agents.DRIVER else None
     enabled = setting.get("enabled") is True
     refusal = structural
     if refusal is None and doc.get("enabled") is False:
         refusal = _refusal("disabled", "This agent is turned off in Agent Hub.")
     if refusal is None and not enabled:
         refusal = _refusal("disabled", "Turn on Use in chat for this agent in Agent Hub to use it in chat.")
+    if refusal is None and on_harness is not None:
+        refusal = chat_harness_agents.setup_refusal(base)
     skills = [s for s in (harness.get("skills") or []) if isinstance(s, str)][:MAX_SKILLS]
     summary = {
         "agentId": aid, "instanceId": instance_id(aid), "name": _text(doc.get("name"), 120) or aid,
@@ -910,13 +917,17 @@ def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[st
         "baseDriver": driver, "homePath": home, "model": model, "modelLabel": None, "allowedModels": [model] if model else [], "effort": effort,
         "runtimeModeCeiling": _runtime_mode_ceiling_of(ceiling, setting),
         "memoryReadOnly": _memory_read_only(ceiling),
-        "delegatable": setting.get("delegatable") is True, "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
+        # 사람의 API 키로 도는 하네스의 편은 저장된 스위치와 상관없이 다른 에이전트의 일을 받지 않는다
+        "delegatable": setting.get("delegatable") is True and not chat_harness_agents.on_your_key(on_harness),
+        "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
+        **(chat_harness_agents.fields(on_harness, row, model) if on_harness is not None else {}),
     }
     soul = harness.get("soul") if isinstance(harness.get("soul"), str) and harness.get("soul") else None
     resolved_mcp, unresolved_mcp = _overlay_mcp_servers(doc)
     return EngineAgent(doc=doc, summary=summary, ceiling=ceiling, soul=soul, skills=skills, disallowed=disallowed,
                        structural=structural, notes=notes, mcp_servers=resolved_mcp if not unresolved_mcp else {},
-                       account_id=(base or {}).get("id"), account_name=account_label(base) if base and base is not doc else "Default account")
+                       account_id=(base or {}).get("id"), account_name=account_label(base) if base and base is not doc else "Default account",
+                       read_only=chat_harness_agents.reads_only(ceiling) if on_harness is not None else None)
 
 
 def _claude_row(rows: dict[str, dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -1002,8 +1013,9 @@ def _memory_read_only(ceiling: Optional[str]) -> bool:
 
 def _fingerprint(item: EngineAgent) -> str:
     """이 편이 엔진에 주는 모든 것의 지문 - 요약 칸 · 지침 글 · 막는 도구 · 앱의 판. soul · 스킬 파일만 고쳐도, 앱을 잇거나 끄거나 지워도 판이 바뀐다(엔진의 오버레이
-    캐시가 풀린다 - D661 3). 앱의 판은 비밀이 없는 앱 id 와 세대뿐이고, 앱이 없는 편의 지문은 앱의 판이 생기기 전과 같은 바이트다."""
-    view = {key: value for key, value in item.summary.items() if key != "revision"}
+    캐시가 풀린다 - D661 3). 앱의 판은 비밀이 없는 앱 id 와 세대뿐이고, 앱이 없는 편의 지문은 앱의 판이 생기기 전과 같은 바이트다. 팀장의 이름(`leadName`)은 목록에만
+    보이는 칸이라 뺀다 - 이름을 바꿨다고 도는 팀 대화를 다시 열지 않는다(D884)."""
+    view = {key: value for key, value in item.summary.items() if key not in ("revision", "leadName")}
     doc: dict[str, Any] = {"summary": view, "instructions": item.instructions, "disallowed": item.disallowed}
     if item.apps:
         doc["apps"] = item.apps
@@ -1011,6 +1023,8 @@ def _fingerprint(item: EngineAgent) -> str:
         doc["mcp_servers"] = item.mcp_servers
     if item.tools:
         doc["tools"] = item.tools
+    if item.read_only is not None:                    # plan · research 와 "늘 묻는다" 는 엔진의 모드가 같다 - 바꾸면 도는 세션을 새로 열어야 한다
+        doc["read_only"] = item.read_only
     data = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
@@ -1161,11 +1175,12 @@ def owner_listing() -> dict[str, Any]:
 
     상한은 엔진의 런타임 모드(`runtimeModeCeiling`)로는 가를 수 없다 - plan · research 둘 다 approval-required 이고 그 둘의 Claude 에이전트는 편집 · 셸 도구가
     빠진다(`READ_ONLY_TOOLS`). Agent Hub 가 그것을 "모든 동작을 묻는다" 로 읽지 않게 Nabla 의 낱말(plan · research · edits · full, 없으면 None)을 따로 싣는다(D662 4)."""
+    from backend import chat_harness_agents
+
     items = engine_agents()
     settings = read_settings()
     out = listing(items)
-    for row, item in zip(out["agents"], items):
-        row.update(_owner_extras(item, settings))
+    out["agents"] = [{**chat_harness_agents.for_person(row), **_owner_extras(item, settings)} for row, item in zip(out["agents"], items)]
     return out
 
 
@@ -1359,8 +1374,9 @@ def overlay(body: Any, *, conn_id: Optional[str] = None, control_plane: Optional
     설계 어시스턴트의 세션(D650)에는 설계 도구의 stdio 서버(`nabla-design`)와 그 도구만 허락하는 규칙이 더해진다 - 띄우개가 부를 연결 id(`conn_id`)와 이 Nabla 의
     루프백 주소(`control_plane`)는 라우트가 준다. 켜지고 연결된 앱이 있는 특화 에이전트의 세션(D661)에는 앱 중계(`nabla-apps`)가 더해지고 미리 허락하지 않는다 - 그
     스레드와 작업 폴더(`cwd`)는 중계의 장부에 적힌다(`chat_engine_apps.remember`). 중계의 인자로 실을 수 없는 꼴의 스레드(`%` 가 든 id)에는 싣지 않는다.
-    이 PC 의 Labs 모델로 도는 편은 그 모델이 고른 때 그대로 있는지 여기서 묻는다(D768)."""
-    from backend import chat_local_agents
+    이 PC 의 Labs 모델로 도는 편은 그 모델이 고른 때 그대로 있는지 여기서 묻는다(D768). Nabla 가 띄우는 하네스로 도는 편에는 `readOnly` 를 싣고, 도구 서버의 명령을 절대
+    경로로 바꾼다 - 띄울 수 없는 것이 있으면 세션을 열기 전에 거절한다(D880)."""
+    from backend import chat_harness_agents, chat_local_agents
 
     body = _object(body)
     agent_id = body.get("agentId")
@@ -1388,7 +1404,7 @@ def overlay(body: Any, *, conn_id: Optional[str] = None, control_plane: Optional
                    if instance is not None and instance != item.summary["instanceId"] else None)
                # 계약의 요청은 늘 모드를 싣는다 - 싣지 않았으면 가장 넓은 모드로 잰다(D657, 비용 문과 같다)
                or _model_refusal(item, model) or _mode_refusal(item, mode or UNSAID_MODE, said=mode is not None)
-               or chat_local_agents.missing_model(item))
+               or chat_local_agents.missing_model(item) or chat_harness_agents.missing_tool(item))
     if refusal is not None:
         answer["refusal"] = refusal
         return answer
@@ -1398,7 +1414,8 @@ def overlay(body: Any, *, conn_id: Optional[str] = None, control_plane: Optional
         # 부르게 되고 그 호출은 `_connection` 이 거절한다 - 도구 없이 조용히 돌지 않고 그 턴을 세운다(R3 P1). 연결마다 열쇠를 싣는 길은 포크 계약의 일이다
         answer["refusal"] = refused
         return answer
-    answer.update(instructions=item.instructions, disallowedTools=list(item.disallowed), **({"tools": item.tools} if item.tools else {}))
+    answer.update(instructions=item.instructions, disallowedTools=list(item.disallowed), **({"tools": item.tools} if item.tools else {}),
+                  **({"readOnly": item.read_only} if item.read_only is not None else {}))
     if item.assistant is not None:
         origin = _loopback_origin(control_plane)
         if inproc_ids.engine_chat_id(thread) is None:
@@ -1408,8 +1425,11 @@ def overlay(body: Any, *, conn_id: Optional[str] = None, control_plane: Optional
         answer.update(mcpServers={DESIGN_SERVER: design_launcher(thread, agent_id=item.agent_id, conn_id=conn_id, control_plane=origin)},
                       allowedTools=[f"mcp__{DESIGN_SERVER}__*"])
     elif item.apps or item.mcp_servers:
+        specs = item.mcp_servers
+        if chat_harness_agents.of_row(item.summary) is not None:
+            specs = {name: chat_harness_agents.resolved(spec) or spec for name, spec in specs.items()}      # 위의 `missing_tool` 이 못 찾는 것을 이미 걸렀다
         servers: dict[str, Any] = {name: {"type": spec["type"], "command": spec["command"], "args": list(spec["args"]), "env": dict(spec["env"])}
-                                   for name, spec in item.mcp_servers.items()}
+                                   for name, spec in specs.items()}
         if item.apps:
             from backend import chat_engine_apps
 
@@ -3499,6 +3519,8 @@ def set_switches(agent_id: str, body: Any) -> dict[str, Any]:
 
 
 def _set_switches(agent_id: str, body: dict[str, Any], found: Optional[dict[str, Any]]) -> dict[str, Any]:
+    from backend import chat_harness_agents
+
     item = find(agent_id)
     if item is None:
         raise EngineError(404, "not_found", "Nabla has no specialized agent with this id")
@@ -3587,6 +3609,8 @@ def _set_switches(agent_id: str, body: dict[str, Any], found: Optional[dict[str,
         raise EngineError(409, "not_delegatable", f"Other agents cannot delegate to {item.summary['name']}. A person chats with its lead.")
     if item.team is not None and ("permissionCeiling" in body or "runtimeModeCeiling" in body):
         raise EngineError(409, "fixed_ceiling", f"{item.summary['name']}'s permission ceiling comes from its lead and the team.")
+    if body.get("delegatable") is True and chat_harness_agents.only_person(item.summary) is not None:
+        raise EngineError(409, "not_delegatable", chat_harness_agents.no_delegation(item.summary["name"], chat_harness_agents.of_row(item.summary)))
     # 칸 하나만 보낸 쓰기가 줄을 새로 지을 때 보내지 않은 칸은 지금 값이다 - 설계 어시스턴트 · 팀의 켬(기본)이 꺼지지 않게(D657)
     patch: dict[str, Any] = {}
     if "enabled" in body:
@@ -3625,7 +3649,9 @@ def owner_view(agent_id: str) -> dict[str, Any]:
     item = find(agent_id)
     if item is None:
         raise EngineError(404, "not_found", "Nabla has no specialized agent with this id")
-    return {**item.summary, **_owner_extras(item, read_settings())}
+    from backend import chat_harness_agents
+
+    return {**chat_harness_agents.for_person(item.summary), **_owner_extras(item, read_settings())}
 
 
 def _check_studio_ids(ids: list[str], mcp_ids: list[str]) -> None:
@@ -3689,6 +3715,8 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
     base_id, shape = (None, None) if found is not None else _cli_shape(body)
     if shape is not None and (unheld := read_only_refusal(_driver_of(shape), ceiling)) is not None:
         raise _invalid(unheld["message"])
+    if delegatable and chat_harness_agents.on_your_key(on_harness := chat_harness_agents.harness_of(roster.get_agent(base_id) if base_id else None)):
+        raise _invalid(chat_harness_agents.no_delegation(name.strip(), on_harness))
     model = body.get("model")
     harness: dict[str, Any] = {}
     effort = body.get("effort")
@@ -3720,6 +3748,9 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
     new_tools = body.get("newTools", [])
     if not isinstance(new_tools, list) or len(new_tools) + len(studio_ids) + len(saved_tools) > 6 or len(set(saved_tools)) != len(saved_tools):
         raise _invalid("Choose up to six Studio tools")
+    agent_id = body.get("id")
+    if isinstance(agent_id, str) and roster.exists(agent_id):    # 이미 있는 id 로는 도구의 시험을 돌리지 않는다. 남은 지시문 파일까지 보는 검사는 아래 잠금 안의 것이다
+        raise EngineError(409, "conflict", "That id is already used by another agent or prompt file")
     try:
         studio_tools.prove_new(new_tools)
     except ValueError as exc:
@@ -3730,7 +3761,6 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
         if bad:
             raise _invalid("mcp servers must be enabled secret-free local stdio servers in registry/mcp.json: " + ", ".join(bad[:5]))
         harness["mcp"] = mcp_ids
-    agent_id = body.get("id")
     with repository_edit.transaction():
         # 이 PC 의 모델로 도는 편은 제 모델 행과 같은 id 를 쓴다 - 이미 선 행의 id 를 고르면 남의 행을 덮는다
         rows = {row.get("id") for row in roster.model_rows()} if found is not None else set()
@@ -3791,9 +3821,9 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
                     with studio_tools.register_for_agent(agent_id, new_tools, saved_tools):
                         if enabled:
                             write_setting(agent_id, enabled=True)
-                    if record is not None:
-                        made = _written(agent_id, soul_path)
-                        record(agent_id)
+                        if record is not None:
+                            made = _written(agent_id, soul_path)
+                            record(agent_id)
                 except BaseException as exc:
                     left = _undo_create(agent_id, soul_path, wrote, made)
                     if left:
@@ -3866,17 +3896,16 @@ def _cli_shape(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise _invalid("That installed agent is turned off. Turn it on in Agent Hub first")
     vendor = _vendor_of(base)
     model_id = (base.get("engine") or {}).get("model_id") if isinstance(base.get("engine"), dict) else None
-    if vendor not in (*DRIVERS, *HARNESS_BASE_DRIVERS) or not isinstance(model_id, str):
-        raise _invalid("Chat runs specialized agents built on Claude Code, Codex or Antigravity — choose one of those installed agents")
+    if _driver_of(base) is None or not isinstance(model_id, str):
+        raise _invalid("Chat runs specialized agents built on Claude Code, Codex, Antigravity or DeepSeek — choose one of those installed agents")
     engine: dict[str, Any] = {"model_id": model_id}
     model = body.get("model")
     if model is not None:
         # Antigravity 의 모델 이름에는 빈칸과 괄호가 있다(D814) - 목록에 있는 이름인지는 `_check_model_choice` 가 본다
-        if not isinstance(model, str) or vendor in DRIVERS and not _SLUG_RE.fullmatch(model):
+        if not isinstance(model, str) or vendor not in HARNESS_BASE_DRIVERS and not _SLUG_RE.fullmatch(model):
             raise _invalid("model must be a model name from the model catalog")
         engine["submodel"] = model
-    caps = base.get("capabilities") if isinstance(base.get("capabilities"), dict) else {}
-    permission = caps.get("permission") if caps.get("permission") in ("enforced", "unenforced") else "unenforced"
+    permission = "enforced" if roster.permission_enforced(base) else "unenforced"
     return base_id, {"runtime": "cli", "engine": engine, "harness_mode": INHERIT, "transport": "headless",
                      "capabilities": {"agentic": True, "permission": permission}}
 

@@ -256,6 +256,23 @@ describe("initial user input drafts", () => {
     );
   });
 });
+const requestItem = {
+  id: TurnItemId.make("async-question-item"),
+  threadId: v2Projection.thread.id,
+  runId: null,
+  nodeId,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal: 0,
+  status: "completed",
+  title: null,
+  startedAt: v2Now,
+  completedAt: v2Now,
+  updatedAt: v2Now,
+  requestId,
+} as const;
 const projection: OrchestrationV2ThreadProjection = {
   ...v2Projection,
   runtimeRequests: [
@@ -273,22 +290,8 @@ const projection: OrchestrationV2ThreadProjection = {
   ],
   turnItems: [
     {
-      id: TurnItemId.make("async-question-item"),
-      threadId: v2Projection.thread.id,
-      runId: null,
-      nodeId,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
-      ordinal: 0,
-      status: "completed",
-      title: null,
-      startedAt: v2Now,
-      completedAt: v2Now,
-      updatedAt: v2Now,
+      ...requestItem,
       type: "user_input_request",
-      requestId,
       responseMode: "message",
       questions: [
         {
@@ -303,6 +306,31 @@ const projection: OrchestrationV2ThreadProjection = {
     },
   ],
 };
+
+describe("pending v2 approvals", () => {
+  it("shows the characters of a call that a person would not see", () => {
+    const { approvals } = derivePendingThreadRequests({
+      ...projection,
+      runtimeRequests: projection.runtimeRequests.map((request) => ({
+        ...request,
+        kind: "command",
+      })),
+      turnItems: [
+        {
+          ...requestItem,
+          type: "approval_request",
+          requestKind: "command",
+          prompt: "del report\u202Etxt.exe",
+          reason: "Tidy\u200Bup",
+          appName: "Notes\u2060",
+        },
+      ],
+    });
+    expect(approvals).toMatchObject([
+      { detail: "del report[U+202E]txt.exe", reason: "Tidy[U+200B]up", appName: "Notes[U+2060]" },
+    ]);
+  });
+});
 
 describe("pending v2 questions", () => {
   it("keeps message responses available after the originating runtime exits", () => {

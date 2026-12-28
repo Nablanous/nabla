@@ -95,7 +95,7 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 _ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,120}$")
 _ROUTE_ID_RE = re.compile(r"^rte_[0-9a-f]{12,64}$")
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _warned_policies: dict[Path, tuple[int, int] | None] = {}
 
 router = APIRouter()

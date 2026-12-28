@@ -9,6 +9,7 @@ import { hasEmail } from '../lib/privateText.js'
 import Notice from './Notice.jsx'
 import { UsageBar } from './UsageParts.jsx'
 import { API_RUNTIMES } from '../lib/nodeFamily.js'
+import { startedByNabla } from '../lib/agentCard.js'
 import { probeAnswer, probeHeadline } from '../lib/agentsCopy.js'
 import {
   USAGE_LIMITED_LABEL_EN,
@@ -18,7 +19,9 @@ import {
   relTime,
 } from '../lib/format.js'
 
-export const canProbe = (agent) => !API_RUNTIMES.has(agent?.runtime)
+/** `Test connection` 을 돌릴 수 있는 에이전트인가 - 시험은 CLI 를 팀의 길로 한 번 부른다. API 에이전트에는 부를 CLI 가 없고, Nabla 가 사람의 키로 띄우는 하네스(DeepSeek)는
+ *  비용의 상한을 구할 수 없어 서버가 늘 거절한다(D880). 그 하네스가 도는지는 엔진이 띄워 본 결과(상태 줄)가 말한다. */
+export const canProbe = (agent) => !API_RUNTIMES.has(agent?.runtime) && !startedByNabla(agent?.harness_id)
 
 // 사용량 한 줄 — `agentCard.cardUsage` 의 값(그 계정 · 모델에 걸리는 창 중 지금 쓸 수 있는 버킷)을 막대 · 퍼센트 · 리셋까지로 그린다. 값이 없으면(쿼터를 모른다)
 // 카드는 높이만 지키는 빈칸이 필요하고(`placeholder`) 상세는 줄째 숨긴다

@@ -7,6 +7,7 @@ import {
   ProviderSessionId,
   ThreadId,
   type AntigravitySettings,
+  type RuntimeMode,
 } from "@nabla-engine/contracts";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import { HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
+import { isAntigravityAskHook } from "../../nabla/antigravityApproval.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
@@ -213,6 +215,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     environment: [
       { name: "PATH", value: instancePath },
       { name: "NABLAENGINE_ACP_ANTIGRAVITY", value: "1" },
+      // A chat below full access opens only on a release that asks first.
+      { name: "NABLAENGINE_ACP_AGENT_VERSION", value: "1.6.4" },
       { name: "NABLAENGINE_ACP_REQUEST_LOG_PATH", value: requestLog },
       { name: "GEMINI_API_KEY", value: "must-not-be-used" },
       { name: "google_api_key", value: "must-not-be-used" },
@@ -261,6 +265,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     launches,
     readRequests,
     assertClosed,
+    nodePath,
+    mockAgentPath,
   };
 });
 
@@ -445,6 +451,54 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           ).toEqual(["default"]);
         }
       }),
+  );
+
+  // Node runs the chat folder's `acp` file, as the agy CLI runs its `acp` command on any system.
+  it.effect("gives the CLI a hook that makes it ask, and stops one too old to follow it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      h.controls.selected = {
+        executablePath: h.nodePath,
+        harnessPath: null,
+        source: "path",
+        version: null,
+        managedVersionDirectory: null,
+      };
+      const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "nabla-engine-ag-ask-" });
+      const agent = yield* h.path.toFileUrl(h.mockAgentPath);
+      const open = Effect.fnUntraced(function* (version: string, runtimeMode: RuntimeMode) {
+        yield* h.fs.writeFileString(
+          h.path.join(workspace, "acp"),
+          `process.env.NABLAENGINE_ACP_AGENT_VERSION = "${version}";\nimport("${agent.href}");\n`,
+        );
+        const id = `antigravity-ask-${version}-${runtimeMode}`;
+        const threadId = ThreadId.make(id);
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode,
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const session = yield* h.instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`provider-session-${id}`),
+          modelSelection,
+          runtimePolicy,
+        });
+        return yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+      });
+      const hooks = h.path.join(h.profileDirectory, "config", "hooks.json");
+      yield* h.fs.makeDirectory(h.path.dirname(hooks), { recursive: true });
+      yield* h.fs.writeFileString(hooks, "{}");
+
+      yield* open("1.6.4", "approval-required");
+      expect(isAntigravityAskHook(yield* h.fs.readFileString(hooks))).toBe(true);
+      expect(h.launches.at(-1)?.profileDirectory).toBe(h.profileDirectory);
+
+      const refused = yield* open("1.5.26", "auto-accept-edits").pipe(Effect.flip);
+      expect(String(refused.cause)).toContain("Update Antigravity to 1.5.27 or later");
+      yield* open("1.5.26", "full-access");
+    }).pipe(Effect.scoped),
   );
 
   it.effect.skipIf(windowsHost)(

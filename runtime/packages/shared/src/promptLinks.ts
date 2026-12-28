@@ -39,6 +39,15 @@ export type PromptLinkResult<T> =
 const HIDDEN_CHARACTERS =
   // oxlint-disable-next-line no-misleading-character-class -- these are the characters it removes.
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF0-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
+/**
+ * Nabla: a text that a person judges, with each such character by its number. Some of them turn
+ * the letters after them around, so the text would read as another one than what is run.
+ */
+export const withHiddenCharactersShown = (text: string): string =>
+  text.replace(
+    HIDDEN_CHARACTERS,
+    (hidden) => `[U+${(hidden.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}]`,
+  );
 // Numeric emoji ranges because Hermes lacks Unicode property escapes.
 const isEmojiPart = (codePoint: number | undefined) =>
   codePoint !== undefined &&

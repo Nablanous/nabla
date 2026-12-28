@@ -660,8 +660,8 @@
         "darwin": "npm i -g @deepseek-ai/dsh"
       },
       "chat": {
-        "models": "none",
-        "efforts": "none",
+        "models": "catalog",
+        "efforts": "catalog",
         "commands": [],
         "sources": [
           "https://github.com/deepseek-ai/deepseek-harness"

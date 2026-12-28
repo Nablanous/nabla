@@ -18,7 +18,7 @@ import pytest
 
 from backend import audit, spend_gate as gate, spend_guard as sg, spend_ledger as ledger
 from backend.executor.adapters import base
-from backend.executor.adapters.anthropic_api import AnthropicAdapter
+from backend.executor.adapters.anthropic_api import AnthropicAdapter, MessagesRelay
 from backend.executor.adapters.openai_compat import OpenAICompatAdapter
 from backend.executor.team_runner import _state_for_status
 from _spend_helpers import Clock, Wire, chat_ok, make_approval, paid_entry
@@ -96,13 +96,39 @@ def test_an_image_in_the_body_is_reserved_at_the_per_image_ceiling_not_its_base6
     guard, _doc = guard_with(1000)
     body = {"model": "paid-model", "max_tokens": 500, "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}, image]}]}
     sent = json.dumps(body)
-    stub = {**body, "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}, {"type": image["type"]}]}]}
-    size = len(json.dumps(stub, ensure_ascii=False).encode())
+    bare = {"type": image["type"], **({"source": {**image["source"], "data": ""}} if "source" in image else {})}
+
+    def size_of(part):
+        return len(json.dumps({**body, "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}, part]}]}, ensure_ascii=False).encode())
+
+    size = size_of(bare)
     assert guard.bound(body) == ledger.milli_ceil(((size + 16 + 64 + inline_images.TOKEN_CEILING) / 1e6 * 1.0 + 500 / 1e6 * 4.0))
     assert json.dumps(body) == sent
     # 끝점이 장당 최댓값을 밝혔으면(`catalog.image_tokens`) 그 값으로 예약한다 — 장당 1천 토큰 남짓 쓰는 모델의 턴이 그림 몇 장에 승인액을 넘지 않게
     priced, _doc = guard_with(1000, entry={**OAI, "catalog": {"image_tokens": 1024}}, tag="img")
     assert priced.bound(body) == ledger.milli_ceil(((size + 16 + 64 + 1024) / 1e6 * 1.0 + 500 / 1e6 * 4.0))
+    # 비우는 것은 그림의 자료뿐이다 - 그 곁에 적힌 글은 그림값에 묻히지 않고 바이트로 센다
+    for name in ("title", "source" if image["type"] == "image_url" else "image_url"):               # 다른 종류의 그림 칸 이름을 빌린 글도 그렇다
+        beside = {**body, "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}, {**image, name: "x" * 100_000}]}]}
+        assert priced.bound(beside) == ledger.milli_ceil(((size_of({**bare, name: "x" * 100_000}) + 16 + 64 + 1024) / 1e6 * 1.0 + 500 / 1e6 * 4.0)) > 100, name
+
+
+def test_an_image_a_tool_returned_is_reserved_like_any_other_image():
+    """에이전트가 읽은 그림 파일은 도구의 결과 안에 실린다(D880). 거기서도 base64 를 글로 재지 않는다."""
+    from backend import inline_images
+
+    picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A" * 1_400_000}}
+
+    def body(image):
+        return {"model": "claude-test", "max_tokens": 500, "messages": [
+            {"role": "user", "content": [image, {"type": "tool_result", "tool_use_id": "t", "content": [image, {"type": "text", "text": "seen"}]},
+                                         {"type": "tool_result", "tool_use_id": "u", "content": "plain"}]}]}
+    guard, _doc = guard_with(1000, ANT, tag="inner")
+    asked = body(picture)
+    sent = json.dumps(asked)
+    size = len(json.dumps(body({"type": "image", "source": {**picture["source"], "data": ""}}), ensure_ascii=False).encode())
+    assert guard.bound(asked) == ledger.milli_ceil((size + 16 + 64 + 2 * inline_images.TOKEN_CEILING) / 1e6 * 1.0 + 500 / 1e6 * 4.0)
+    assert json.dumps(asked) == sent
 
 
 def test_the_output_cap_is_carried_only_when_a_guard_is_present_and_it_is_the_entrys_own():
@@ -434,6 +460,20 @@ def test_a_declared_peak_multiplier_scales_the_reservation():
     assert peak_guard.bound(body) >= 2 * plain_guard.bound(body) - 1                               # 시각과 상관없이 선언된 최댓값을 곱한다(올림 오차 1)
 
 
+@pytest.mark.parametrize("sent, answered, times", [((9, 59), (10, 1), 2), ((5, 59), (6, 1), 2), ((9, 0), (9, 1), 2), ((11, 0), (11, 1), 1)])
+def test_a_request_across_the_edge_of_the_peak_hours_is_booked_at_the_dearer_side(monkeypatch, sent, answered, times):
+    """벤더가 보낸 때와 끝난 때 가운데 어느 쪽의 단가로 받는지 밝히지 않으면 비싼 쪽으로 센다 - 싼 쪽으로 세면 승인보다 많이 쓴다."""
+    peaky = paid_entry("edge-api", model="edge", max_tokens=500, peak={"multiplier": 2.0, "utc_windows": [["06:00", "10:00"]], "weekdays": [0, 1, 2, 3, 4, 5, 6]})
+    clock = Clock(2026, 12, 28)
+    clock.now = datetime(2026, 12, 28, *sent, tzinfo=timezone.utc)
+    monkeypatch.setattr(ledger, "clock", clock)
+    guard, _ = guard_with(1000, entry=peaky)
+    got = guard.reserve({"model": "edge", "max_tokens": 500, "messages": [{"role": "user", "content": "x" * 100_000}]})
+    clock.now = datetime(2026, 12, 28, *answered, tzinfo=timezone.utc)
+    settled = got.settle({"prompt_tokens": 100_000, "completion_tokens": 500}, "stop")
+    assert settled["ok"] and ledger_lines("request.settle")[0]["usd_milli"] == ledger.milli_ceil((0.1 * 1.0 + 0.0005 * 4.0) * times) <= got.usd_milli
+
+
 def test_the_reservation_covers_a_long_prompt_that_reaches_a_tier():
     """구간 단가가 있는 모델 - 입력 상한(본문 바이트)이 문턱에 닿으면 예약은 구간 단가로 잡는다. 기본 단가로 잡으면 정산이 예약을 넘는다(초과 → 그날 닫힘)."""
     tiered = paid_entry("tier-test-api", model="tier", max_tokens=16_384, price=(2.0, 6.0))
@@ -551,6 +591,18 @@ def assert_counted_as_spent(settled: dict, reserved: dict) -> None:
                             ("anthropic", {"input_tokens": 0, "output_tokens": 7})])
 def test_a_usage_missing_one_side_or_the_input_is_unknown_and_never_zero_filled(fmt, usage):
     assert sg.tokens_of(fmt, sg.flatten_usage(usage)) is None
+
+
+@pytest.mark.parametrize("field", ["cache_read_input_tokens", "cache_creation_input_tokens"])
+def test_a_cache_count_nobody_can_read_makes_the_whole_usage_unknown(field):
+    """Anthropic 형식의 캐시 칸은 입력에 더한다. 읽지 못한 칸을 빼고 정산하면 0 으로 센 것이고, 큰 입력이 거의 공짜가 된다. null 은 없는 것이다."""
+    for count in ("500000", 500000.0, -1, True, [500000]):
+        assert sg.flatten_usage({"input_tokens": 5, "output_tokens": 2, field: count}) == {}, count
+    assert sg.tokens_of("anthropic", sg.flatten_usage({"input_tokens": 5, "output_tokens": 2, field: None})) == {"input": 5, "output": 2, "cached": 0}
+    guard, _ = guard_with(1000, ANT, tag="cache")
+    body = {"content": [{"type": "text", "text": "hi"}], "usage": {"input_tokens": 5, "output_tokens": 2, field: "500000"}, "stop_reason": "end_turn"}
+    assert call(AnthropicAdapter(ANT, transport=Wire(body).transport), guard).ok
+    assert_counted_as_spent(ledger_lines("request.settle")[0], ledger_lines("request.reserve")[0])
 
 
 @pytest.mark.parametrize("usage", HALF_OAI)
@@ -813,3 +865,55 @@ def test_a_deadline_handed_to_the_ledger_is_judged_inside_the_lock_with_the_rese
     assert late == {"ok": False, "code": "approval_expired"}
     assert [row["request_ref"] for row in ledger_lines("request.reserve")] == ["r-ok"]
     assert ledger.request_reserve(aid, 5, "r-none", "p", since=since)["ok"] is True                # 기한을 안 주는 호출(Task 승인 · 다른 소비자)은 종전과 같다
+
+
+# ═══ 띄운 프로그램의 요청(D880) - 프로그램이 한 턴에 몇 번을, 하위 에이전트와 몇을 함께 부르든 승인 하나의 몫 안이다 ═══════════════
+def through_the_relay(guard, upstream, use):
+    async def go():
+        relay = MessagesRelay(guard, model="claude-test", url="https://paid.test/v1", key="sk-test", output_cap=1000, transport=httpx.MockTransport(upstream))
+        async with relay, httpx.AsyncClient(base_url=relay.address, headers={"x-api-key": relay.token}, timeout=10, trust_env=False) as client:
+            return await use(lambda: client.post("/v1/messages", json={"model": "claude-test", "stream": True, "max_tokens": 256_000,
+                                                                       "messages": [{"role": "user", "content": "hello"}]})), relay
+    return asyncio.run(go())
+
+
+def test_requests_a_program_sends_together_never_pass_the_approved_maximum():
+    """승인 10 밀리달러 · 요청당 예약 5. 다섯이 함께 와도 둘만 나가고, 둘이 적게 쓰고 끝나면 남은 몫으로 다음 요청이 나간다."""
+    guard, doc = guard_with(10, ANT, tag="together")
+    sent: list[dict] = []
+    reply = ant_stream(A_START, A_TEXT, {"type": "message_delta", "delta": A_END, "usage": {"output_tokens": 6}}, A_STOP)
+
+    async def use(ask):
+        may = asyncio.Event()
+        use.may = may
+        asked = [asyncio.ensure_future(ask()) for _ in range(5)]
+        while sum(task.done() for task in asked) < 3 or len(sent) < 2:
+            await asyncio.sleep(0.01)
+        held = await asyncio.to_thread(ledger.approval_spend, doc["approval_id"])
+        may.set()
+        codes = [(await task).status_code for task in asked]
+        return held, sorted(codes), (await ask()).status_code
+
+    async def upstream(request):
+        sent.append(json.loads(request.content))
+        await use.may.wait()
+        return reply(request)
+
+    (held, codes, later), relay = through_the_relay(guard, upstream, use)
+    assert held["inflight"] == 10 and codes == [200, 200, 402, 402, 402] and later == 200 and len(sent) == 3
+    assert "approved budget is used up" in relay.denied and relay.denied.startswith(base.SPEND_LIMIT_PREFIX)
+    spent = ledger.approval_spend(doc["approval_id"])
+    assert spent["inflight"] == 0 and spent["unknown"] == 0 and spent["settled"] == 3 * ledger.milli_ceil((12 * 1.0 + 6 * 4.0) / 1e6)
+    assert relay.tokens() == {"input": 36, "output": 18, "total": 54, "requests": 3}
+
+
+def test_a_program_that_never_hears_an_answer_cannot_repeat_past_the_approved_maximum():
+    """벤더가 넘어져 있으면 프로그램은 스스로 다시 부른다. 나간 요청은 모두 예약액을 쓴 것으로 세므로 두 번이면 승인이 바닥난다."""
+    guard, doc = guard_with(10, ANT, tag="retry")
+
+    async def use(ask):
+        return [(await ask()).status_code for _ in range(6)]
+
+    codes, relay = through_the_relay(guard, lambda request: httpx.Response(529, json={"error": {"message": "overloaded"}}), use)
+    assert codes == [529, 529, 402, 402, 402, 402] and relay.tokens()["incomplete"] is True
+    assert ledger.approval_spend(doc["approval_id"]) == {"settled": 10, "inflight": 0, "requests": 2, "unknown": 2, "spent": 10}

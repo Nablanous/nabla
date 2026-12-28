@@ -174,7 +174,10 @@ export function agentReview(
     approved?.model !== undefined
       ? approved.model
       : (place?.model ?? review?.model ?? input.model ?? null);
-  const models = modelChoicesFor(bases, place);
+  const models = modelChoicesFor(
+    input.delegatable === true ? bases.filter(({ personOnly }) => personOnly !== true) : bases,
+    place,
+  );
   const efforts = models.find(({ id }) => id === model)?.efforts ?? [];
   const effort =
     approved?.effort !== undefined

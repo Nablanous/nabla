@@ -16,7 +16,7 @@ import {
 
 /** Whether a text holds nothing that looks like a key, a password or a signed address. */
 export const isCredentialFreeText = (value: string) =>
-  !/(?:\bbearer\s+\S+|\bbasic\s+[a-z0-9+/]{16,}={0,2}\b|[a-z]+:\/\/[^/\s]+@|(?:api[_ -]?key|token|password|secret|cookie|authorization)\s*[:=]|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[A-Za-z0-9_-]+\.)[\w.-]{6,})/iu.test(
+  !/(?:\bbearer\s+\S+|\bbasic\s+[a-z0-9+/]{16,}={0,2}\b|(?<![a-z])[a-z]+:\/\/[^/\s]+@|(?:api[_ -]?key|token|password|secret|cookie|authorization)\s*[:=]|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[A-Za-z0-9_-]+\.)[\w.-]{6,})/iu.test(
     value,
   );
 

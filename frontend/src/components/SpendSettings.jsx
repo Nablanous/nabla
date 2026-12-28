@@ -112,20 +112,25 @@ function BillingRows({ agents, busyId, error, onChange }) {
 }
 
 // 서버의 범위 문장 `머리 - 꼬리` 는 머리만 보이고 꼬리는 ⓘ 에 둔다 - 서버 문장은 고치지 않고 화면이 줄인다
-// 종량 API 에이전트마다 출력 상한 측정을 여는 줄(D526) - 비용 문의 처방("Run the measurement for this model in Settings")이 가리키는 자리다.
-// 측정이 필요 없으면(이미 잰 모델) 창이 그렇다고 말한다. 측정 창의 누름과 저장은 사람의 것이다(MeasureCap).
+// 잴 모델마다 출력 상한 측정을 여는 줄(D526) - 비용 문의 처방("Run the measurement for this model in Settings")이 가리키는 자리다. 어느 모델이 서고 이미 잰 것인지는 서버의
+// 말(`measure`)이다. 고를 모델이 여럿인 에이전트(DeepSeek, D880)는 모델마다 한 줄이고 그 이름이 둘째 줄에 선다. 측정 창의 누름과 저장은 사람의 것이다(MeasureCap).
 function MeasureList({ agents, onMeasure }) {
-  const rows = (agents || []).filter(measurable)
+  const rows = (agents || []).filter(measurable).flatMap((a) => a.measure.map((one) => ({ a, ...one })))
   if (!rows.length) return null
   const labelOf = billingLabels(agents)
   return <div className="space-y-2" data-testid="spend-measure-list">
     <h3 className="text-base font-medium text-ink">Output cap measurements</h3>
-    <p className="text-xs text-dim">A pay-per-use API model runs only after one measured call proves its output cap.{' '}
+    <p className="text-xs text-dim">Teams and routines run a pay-per-use model only after one measured call proves its output cap.{' '}
       <InfoTip label="Measuring a model" text="Opens the window for that model. You start the one paid call, then save the result." /></p>
-    <ul className="settings-group">{rows.map((a) => <li key={a.agent_id} className="settings-row" data-testid="spend-measure-row" data-agent={a.agent_id}>
-      <span className="settings-row-title min-w-0 break-words">{labelOf(a).name}
-        {labelOf(a).clash && <span className="ml-2 font-mono text-xs font-normal text-dim">{a.agent_id}</span>}</span>
-      <button type="button" className="btn-secondary btn-sm shrink-0" data-testid="spend-measure-open" onClick={() => onMeasure(a)}>Measure cap</button>
+    <ul className="settings-group">{rows.map(({ a, model, name, measured }) => <li key={`${a.agent_id} ${model}`} className="settings-row" data-testid="spend-measure-row" data-agent={a.agent_id}>
+      <span className="settings-row-text">
+        <span className="settings-row-title break-words">{labelOf(a).name}
+          {labelOf(a).clash && <span className="ml-2 font-mono text-xs font-normal text-dim">{a.agent_id}</span>}</span>
+        {name && <span className="settings-row-desc">{name}</span>}
+      </span>
+      {measured ? <span className="shrink-0 text-sm text-mut">Measured</span>
+        : <button type="button" className="btn-secondary btn-sm shrink-0" aria-label={`Measure cap of ${name || labelOf(a).label}`} data-testid="spend-measure-open"
+            onClick={() => onMeasure({ agentId: a.agent_id, name: name || a.name, model })}>Measure cap</button>}
     </li>)}</ul>
   </div>
 }
@@ -175,7 +180,7 @@ export default function SpendSettings() {
   const [confirm, setConfirm] = useState(null)      // 미리보기 응답 - 줄어드는 승인이 있어 사람의 확인을 기다린다
   const [billingBusy, setBillingBusy] = useState(null)
   const [billingErr, setBillingErr] = useState(null)
-  const [measuring, setMeasuring] = useState(null)   // 측정 창을 연 에이전트 행
+  const [measuring, setMeasuring] = useState(null)   // 측정 창을 연 줄 - `{ agentId, name, model }`
 
   const loads = useRef(0)                       // 읽기 순번 - 가장 나중에 시작한 읽기의 응답만 받는다(개발의 이중 마운트 · 다시 읽기가 겹쳐도 앞 응답이 새 값을 못 덮는다)
   const touched = useRef(false)                 // 사람이 칸을 고쳤다 - 그 뒤 도착한 읽기는 칸의 글을 덮지 않는다(서버 값만 갱신한다)
@@ -301,7 +306,7 @@ export default function SpendSettings() {
     </div>
 
     <MeasureList agents={agents} onMeasure={setMeasuring} />
-    {measuring && <MeasureCap agentId={measuring.agent_id} name={measuring.name} onClose={() => setMeasuring(null)} />}
+    {measuring && <MeasureCap {...measuring} onClose={(saved) => { setMeasuring(null); if (saved) { loadAgents().catch(() => {}); loadToday() } }} />}
 
     {confirm && <Modal portal z="z-dialog" onClose={() => { if (!busy) setConfirm(null) }} label="Lower the daily cap" testId="spend-shrink-confirm"
       className="w-[460px] max-w-[92vw] p-4 space-y-3">

@@ -10,6 +10,7 @@ import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type {
   AcpAdapterV2Flavor,
   AcpApprovalDescription,
+  AcpChatAnswer,
 } from "@nabla-engine/provider-acp/server/adapter";
 import type * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 import { findModelConfigOption } from "@nabla-engine/provider-acp/server/runtimeModel";
@@ -20,6 +21,7 @@ import {
   type ProviderHostConnectedTools,
   UNKNOWN_CONNECTED_TOOLS,
 } from "@nabla-engine/provider-core/server/ProviderHost";
+import { isPrivateNetworkHost } from "@nabla-engine/shared/hostClassification";
 import { workspaceRelativeFilePath } from "@nabla-engine/shared/path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -42,7 +44,7 @@ export const isDeepSeekHarness = (
 const SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"] as const;
 export type DeepSeekSandboxMode = (typeof SANDBOX_MODES)[number];
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
+export const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
@@ -136,6 +138,10 @@ export const tryDeepSeekModels = Effect.fn("deepseekAcp.tryModels")(function* (
   return states;
 });
 
+/** `DeepSeek-V4-Pro` as the rest of Nabla writes it. A model of the person's own settings keeps its name. */
+const withPlainName = (name: string): string =>
+  name.startsWith("DeepSeek-") ? name.replaceAll("-", " ") : name;
+
 const isReasoning = (option: ProviderOptionDescriptor): boolean =>
   option.type === "select" && option.role === "reasoning";
 
@@ -168,7 +174,8 @@ export function deepSeekConfiguration(
     const id = deepSeekModelName(model.id);
     if (id === undefined || (outside && model.id === start.currentModelId)) return [];
     const reasoningEffort = levels.get(model.id);
-    return [{ ...model, id, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }];
+    const name = withPlainName(model.name);
+    return [{ ...model, id, name, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }];
   });
   const current = chosen.currentModelId === null ? null : deepSeekModelName(chosen.currentModelId);
   return {
@@ -219,7 +226,7 @@ export function normalizeDeepSeekSessionUpdate(
 }
 
 type ToolInput = Readonly<Record<string, unknown>>;
-const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+export const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
 /** The files a patch names, by the lines dsh reads them from. */
 const PATCHED_FILE = /^[\s\u0085]*\*\*\* (?:Add File|Update File|Delete File|Move to): ([\s\S]+)$/u;
@@ -227,6 +234,15 @@ const patchedFiles = (patch: unknown): ReadonlyArray<string> =>
   text(patch)
     .split(/\r?\n/u)
     .flatMap((line) => PATCHED_FILE.exec(line)?.[1]?.trim() ?? []);
+
+/** The answers that cover all of a chat, in the words every agent's card has (D845). */
+export const FOR_CHAT = {
+  commands: "Allow all commands in this chat",
+  pages: "Always allow web pages",
+  searches: "Always allow web searches",
+  files: "Always allow file searches",
+  tool: "Always allow this session",
+} as const;
 
 /** How a card asks about one of dsh's own tools. */
 interface ToolQuestion {
@@ -236,6 +252,7 @@ interface ToolQuestion {
   readonly target: (input: ToolInput) => ReadonlyArray<string>;
   /** Its arguments that are in `target`, or that a person need not judge. The rest is shown as it is. */
   readonly known: ReadonlyArray<string>;
+  readonly forChat?: string;
 }
 /** More than its sandbox gives, which dsh asks with a reason. A card says both in words. */
 const ESCALATION = ["sandbox_permissions", "justification"];
@@ -244,6 +261,7 @@ const SHELL: ToolQuestion = {
   requestKind: "command",
   target: ({ command }) => [text(command)],
   known: ["command", "description", "timeoutMs", "workdir", "run_in_background", ...ESCALATION],
+  forChat: FOR_CHAT.commands,
 };
 const READER: ToolQuestion = {
   requestKind: "file-read",
@@ -270,12 +288,18 @@ const TOOL_QUESTIONS: Readonly<Record<string, ToolQuestion>> = {
   bash: SHELL,
   pwsh: SHELL,
   // The card asks "Open this page?" about a command that is one web address.
-  web_fetch: { requestKind: "command", target: ({ url }) => [text(url)], known: ["url"] },
+  web_fetch: {
+    requestKind: "command",
+    target: ({ url }) => [text(url)],
+    known: ["url"],
+    forChat: FOR_CHAT.pages,
+  },
   web_search: {
     requestKind: "command",
     appName: "web search",
     target: ({ queries }) => (Array.isArray(queries) ? queries.map(text) : []),
     known: ["queries"],
+    forChat: FOR_CHAT.searches,
   },
   workflow: {
     requestKind: "command",
@@ -365,11 +389,34 @@ export function describeDeepSeekApproval(
   };
 }
 
-// dsh takes an answer for the one request only (0.3.0-rc.5), so its card promises no lasting one.
-const APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+/** For an agent that is told of the one request only: the chat keeps any lasting answer itself. */
+export const APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "accept", label: "Approve" },
   { decision: "decline", label: "Decline" },
 ];
+
+export const isOnTheWeb = (address: string) =>
+  URL.canParse(address) && !isPrivateNetworkHost(new URL(address).hostname);
+
+/**
+ * The answer for the whole chat, which the session keeps in dsh's place. Whatever reaches past the
+ * project has none, so it is asked about each time, and so is a page of this computer or network.
+ */
+export function deepSeekChatAnswer({
+  toolCall,
+}: EffectAcpSchema.RequestPermissionRequest): AcpChatAnswer | undefined {
+  const name = text(toolCall.title);
+  if (CONNECTED_TOOL.test(name)) return { covers: name, label: FOR_CHAT.tool };
+  const question = Object.hasOwn(TOOL_QUESTIONS, name) ? TOOL_QUESTIONS[name] : undefined;
+  const input = record(toolCall.rawInput);
+  if (question?.forChat === undefined || input === undefined) return undefined;
+  if (name === "web_fetch" && !isOnTheWeb(text(input.url))) return undefined;
+  const wider = input.sandbox_permissions;
+  return (wider === undefined || wider === "workspace-write") &&
+    Object.keys(input).every((key) => question.known.includes(key))
+    ? { covers: question.forChat, label: question.forChat }
+    : undefined;
+}
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 /** How dsh 0.3.0-rc.5 passes on what ended a turn, DeepSeek's own answer included. */
@@ -434,11 +481,17 @@ export const makeDeepSeekFlavor = ({
   describe,
 }: ProviderHostConnectedTools = UNKNOWN_CONNECTED_TOOLS) =>
   ({
+    // What the agent is told it runs on. The driver's own name says nothing to a person who asks.
+    runtimeHarness: "DeepSeek",
     promptFailure: deepSeekPromptFailure,
     // The key belongs to the process: the next message starts one with the key that is saved then.
     restartRuntimeAfterPromptError: (error) => turnReason(error)?.key === true,
-    // The sandbox belongs to the process, so another access level starts a new one.
-    runtimeKeyForPolicy: deepSeekSandboxMode,
+    // The sandbox and the agent belong to the process, so another one of either starts a new one.
+    runtimeKeyForPolicy: (policy) => {
+      const sandbox = deepSeekSandboxMode(policy);
+      const agent = policy.agentProfile;
+      return agent === undefined ? sandbox : `${sandbox} ${agent.id}@${agent.revision}`;
+    },
     // Nabla's own tools run as they do for Claude. About all else a person answers, or nobody does.
     permissionDisposition: (policy, request) => {
       if (runsUnasked(request.toolCall.title ?? "", policy)) return "allow";
@@ -447,6 +500,7 @@ export const makeDeepSeekFlavor = ({
     describeApproval: (request, workspace) =>
       describeDeepSeekApproval(request, workspace, describe),
     approvalOptions: () => APPROVAL_OPTIONS,
+    chatAnswer: deepSeekChatAnswer,
     normalizeSessionUpdate: normalizeDeepSeekSessionUpdate,
     resolveModelId: ({ model }) => deepSeekModelValue(model),
   }) satisfies Partial<AcpAdapterV2Flavor>;

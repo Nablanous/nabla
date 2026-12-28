@@ -156,10 +156,9 @@ def missing_model(item: Any) -> Optional[dict[str, str]]:
     endpoint = local_models.labs_endpoint_of(api.get("base_url") or "")
     if endpoint is None or not api.get("weights_digest"):
         return None
-    try:
-        local_models.find_model(f"labs:{endpoint}", weights_digest=api["weights_digest"], labs_url=api["base_url"])
-    except local_models.LocalModelError as exc:
-        return chat_engine._refusal("model_unavailable", str(exc))
+    result = local_models.lookup_model(f"labs:{endpoint}", weights_digest=api["weights_digest"], labs_url=api["base_url"])
+    if isinstance(result, str):
+        return chat_engine._refusal("model_unavailable", result)
     return None
 
 
@@ -168,10 +167,9 @@ def find(ref: Any) -> dict[str, Any]:
     """에이전트로 돌 모델을 지금 그 서버에 물어 찾는다. 서버에 묻는 일이라 부르는 쪽이 저장소 잠금을 잡기 전에 한다."""
     from backend import chat_engine
 
-    try:
-        found = local_models.find_model(ref if isinstance(ref, str) else "")
-    except local_models.LocalModelError as exc:
-        raise chat_engine._invalid(str(exc)) from None
+    found = local_models.lookup_model(ref if isinstance(ref, str) else "")
+    if isinstance(found, str):
+        raise chat_engine._invalid(found)
     if found.get("runs_elsewhere"):
         raise chat_engine._invalid("This model runs on Ollama's servers, not on this computer. Choose another one.")
     if not found["agent_capable"]:

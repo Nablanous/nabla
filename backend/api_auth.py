@@ -126,6 +126,13 @@ def require_session(request: Request, detail: str | None = None) -> str:
     return auth["session"]
 
 
+def own_device(request: Request) -> ingress.Device | None:
+    """본인의 다른 컴퓨터가 터널로 한 부탁(D883)이면 그 컴퓨터, 아니면 None. 부탁받는 길을 정하는 것은 표(`route_capabilities.DEVICE_ROUTES`) 하나다.
+    `require_session` · `login_denied` 처럼 누구인지 묻는 문은 이 자격의 이름(`kind: "device"`)을 몰라 닫힌 채이므로, 그런 처리기를 그 컴퓨터에 열 때 이것을 부른다."""
+    auth = getattr(request.state, "nabla_auth", None) or {}
+    return ingress.device(request.scope) if auth.get("kind") == "device" else None
+
+
 def require_human(request: Request) -> dict:
     """허락 경계 한 곳. 켠 정책에서는 Bearer가 세션 쿠키와 함께 있어도 세션으로 올리지 않는다."""
     from backend import approval_policy
@@ -930,6 +937,9 @@ class ApiAuth:
         from backend import account_login                    # 늦게 읽는다 - account_login 이 이 모듈을 먼저 읽는다
 
         team = self.store.team_mode()
+        device = ingress.device(scope)
+        if device is not None:                                # 본인의 다른 컴퓨터(D883) - 승인은 넘긴 쪽(`HostTunnelRunner._own_device`)이 방금 보았다. 머리의 쿠키 · 토큰은 읽지 않는다
+            return {"kind": "device", "label": device.label}, team, False, None, None
         if ingress.is_relay(scope):
             seats: dict[str, Any] = {}
             return self.store.relay_credentials(headers, _snapshot=seats), team, False, None, seats.get("active_seats")
@@ -994,7 +1004,7 @@ class ApiAuth:
                     return
             await self.app(scope, receive, send)
             return
-        if lan and not ingress.is_relay(scope):
+        if lan and not ingress.is_relay(scope) and ingress.device(scope) is None:
             why = ingress.refusal(scope)
             if why:
                 await self._refuse(kind, scope, receive, send, why)
@@ -1145,6 +1155,13 @@ class ApiAuth:
         if not auth and login:
             # 토큰·세션이 먼저다. opt-in tailnet 신원은 HTTP 와 WS 에 같이 적용한다(D180). LAN 요청은 tailnet 신원도 받지 못하고, 사람 여럿 모드에서는 D180 자체가 꺼진다(`_resolve` 가 재지 않는다).
             auth = {"kind": "tailnet", "login": login}
+        if auth and auth.get("kind") == "device":
+            # 본인의 다른 컴퓨터(D883)는 이름을 적은 길만 연다. 로그인 입구도 WS 도 그 밖이다
+            from backend import connection_keys, route_capabilities
+
+            if kind == "websocket" or not route_capabilities.device_route_allowed(connection_keys.dispatched_route(scope)):
+                await self._refuse(kind, scope, receive, send, route_capabilities.NOT_FROM_COMPUTER)
+                return
         refused = None                                  # 자격은 있으나 이 설치가 닫은 세션의 까닭 - 로그인 입구에서만 상태(`nabla_refused`)가 말한다
         if auth and auth.get("kind") == "account":
             # 실제 디스패치 템플릿과 현재 사람 역할로 판정한다. GET 이라도 폴더·키·Probe 는 host 다. 표 밖은 기본 거절이며 WS 의 기존 경계도 유지한다.

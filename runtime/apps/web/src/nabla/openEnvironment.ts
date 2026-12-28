@@ -102,7 +102,7 @@ export function createNablaEnvironmentOpener(
         stopPrimary();
       };
     },
-    navigate: ({ environmentId, label }) => {
+    navigate: ({ environmentId, label, threadId }) => {
       setConnectSelection(environmentId);
       if (environmentId === null) {
         void router.navigate({
@@ -116,6 +116,7 @@ export function createNablaEnvironmentOpener(
       void router.navigate({
         to: "/nabla/environment/$environmentId",
         params: { environmentId },
+        search: threadId === undefined ? {} : { thread: threadId },
       });
     },
     takeRequest: takeChatRequest,

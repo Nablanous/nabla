@@ -933,7 +933,7 @@ def test_the_engine_tries_a_harness_again_before_the_answer_when_a_person_asks(r
     monkeypatch.setattr(chat_engines, "tell_engine", lambda: order.append("engine"))
     monkeypatch.setattr(chat_engines, "engine_driver", lambda doc: {"driver": "acpRegistry", "home": None, "harness": "dsh", "refusal": None})
     monkeypatch.setattr(chat_engines, "setup_code", lambda doc: None)
-    assert roster_api._fresh_status(roster.get_agent("codex")) == {"id": "codex"}
+    assert roster_api.fresh_status(roster.get_agent("codex")) == {"id": "codex"}
     assert order == ["status", "engine"]
 
 

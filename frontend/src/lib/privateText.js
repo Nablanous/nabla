@@ -23,14 +23,62 @@ export function maskLike(value) {
 // 2~63자이고 숫자로 시작해도 된다(서버 `backend/usage.py` 의 `_EMAIL` 처럼). 국제화 도메인(`owner@例子.公司` · `a@bücher.de`)의 유니코드 글자와 그 표기가 쓰는
 // 마침표(`。` `．` `｡`)도 잡고, 대괄호 주소(RFC 5321 - `owner@[192.0.2.1]` · `owner@[IPv6:2001:db8::1]`, `IPv6:` 표지는 대소문자를 가리지 않는다)도 받는다.
 // 계정 메일 칸에 받을 값을 고르는 서버 판정보다 넓다 - 바깥 표면을 거르는 쪽이라 넓게 잡아야 새지 않는다.
-const EMAIL = /(?:"(?:[^"\\\r\n]|\\.)+"|[\p{L}\p{N}\p{M}!#$%&*+\/=?^_`{|}~-][\p{L}\p{N}\p{M}!#$%&'*+\/=?^_`{|}~.-]*)@(?:\[(?:[Ii][Pp][Vv]6:[0-9A-Fa-f:.]+|\d{1,3}(?:\.\d{1,3}){3})\]|(?:[\p{L}\p{N}\p{M}-]+[.\u3002\uFF0E\uFF61])+[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{1,62}(?![\p{L}\p{N}\p{M}-]))/gu
+// 주소는 `@` 에서 찾는다 - 글자마다 주소가 시작하는지 보면 `@` 가 없는 긴 낱말(base64 · 자릿수)에서 길이의 제곱으로 느려져 화면이 멈춘다.
+// `BEFORE_AT` 은 `@` 와 그 앞에 이어진 로컬 부분의 글자, `DOMAIN` 은 `@` 바로 뒤에서 읽는 도메인이다
+const BEFORE_AT = /(?<![\p{L}\p{N}\p{M}!#$%&'*+\/=?^_`{|}~.-])[\p{L}\p{N}\p{M}!#$%&'*+\/=?^_`{|}~.-]*@/gu
+const DOMAIN = /\[(?:[Ii][Pp][Vv]6:[0-9A-Fa-f:.]+|\d{1,3}(?:\.\d{1,3}){3})\]|(?:[\p{L}\p{N}\p{M}-]+[.\u3002\uFF0E\uFF61])+[\p{L}\p{N}][\p{L}\p{N}\p{M}-]{1,62}(?![\p{L}\p{N}\p{M}-])/uy
+
+// `at` 의 글자가 이스케이프되었는가 - 바로 앞에 이어진 역슬래시가 홀수 개다
+const escaped = (source, at) => {
+  let first = at
+  while (first && source[first - 1] === '\\') first -= 1
+  return (at - first) % 2 === 1
+}
+
+// 닫는 따옴표 `close` 의 짝 - 같은 줄에서 사이의 따옴표가 모두 이스케이프된 것 가운데 가장 앞의 것이다. 빈 따옴표(`""@…`)와 앞 주소가 이미 가져간
+// 따옴표는 짝이 아니다. 없으면 -1
+const openingQuote = (source, close, found) => {
+  let opening = -1
+  let before = found.length - 1
+  for (let at = close; escaped(source, at) === (at !== close);) {
+    const left = at ? source.lastIndexOf('"', at - 1) : -1
+    if (left < 0 || /[\r\n]/.test(source.slice(left, at))) break
+    while (before >= 0 && found[before][0] >= left) before -= 1
+    if (left < close - 1 && !(before >= 0 && found[before][1] > left)) opening = left
+    at = left
+  }
+  return opening
+}
+
+// 주소마다 `[시작, 끝)` - 왼쪽부터 겹치지 않게. 따옴표 로컬 부분(`"o connor"@…`) 안에 든 주소는 바깥 주소의 일부다
+const addresses = (source) => {
+  const found = []
+  for (const run of source.matchAll(BEFORE_AT)) {
+    const at = run.index + run[0].length - 1
+    DOMAIN.lastIndex = at + 1
+    const domain = DOMAIN.exec(source)
+    if (!domain) continue
+    let from = Math.max(run.index, found.length ? found[found.length - 1][1] : 0)
+    if (source[at - 1] === '"') {
+      from = openingQuote(source, at - 1, found)
+      if (from < 0) continue
+      while (found.length && found[found.length - 1][0] > from) found.pop()
+    } else {
+      while (source[from] === "'" || source[from] === '.') from += 1
+      if (from === at) continue
+    }
+    found.push([from, DOMAIN.lastIndex])
+  }
+  return found
+}
+
 // 판 번호는 주소가 아니다. `@` 바로 뒤에서 판 번호 · 도메인에 드는 글자(글자 · 숫자 · `.` · `-` · `+`)를 끝까지 읽은 낱말(끝의 마침표는 뺀다)로 가른다 - 맞은 도메인
 // 꼴보다 길 수 있다(`codex@0.120.0-beta.1` 은 `0.120.0-beta` 까지만 도메인 꼴이다). 닫는 괄호 · 문장 부호 앞에서 멈춘다(`[codex@0.120.0]`).
 // 빌드 꼬리(`+…`)가 있는 SemVer 2.0 은 프리릴리스 마디가 무엇이든(`codex@0.120.0-beta.preview+build.4`) 판 번호다 - `+` 는 DNS 이름에 없다. 빌드 꼬리가 없으면
 // 프리릴리스 뒤에는 숫자 마디만 판 번호로 받는다 - 글자 라벨이 이어지는 `owner@1.2.3-mail.example.com` 은 도메인이다. 숫자 라벨뿐인 낱말(`node@18.20.4`)도
 // 판 번호다. 글자 라벨이 있는 도메인(`a@host.123`)과 대괄호 주소는 주소다
 const VERSION_TOKEN = /[\p{L}\p{N}\p{M}.+\u3002\uFF0E\uFF61-]*/uy
-const TRAILING = /[.\u3002\uFF0E\uFF61]+$/u
+const TRAILING = /(?<![.\u3002\uFF0E\uFF61])[.\u3002\uFF0E\uFF61]+$/u
 const SEMVER_BUILD = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/
 const SEMVER = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.\d+)*)?$/
 const LABEL_DOT = /[.\u3002\uFF0E\uFF61]/u
@@ -72,8 +120,9 @@ const quotedStart = (source, m) => {
 export function splitEmails(text) {
   const source = String(text ?? '')
   const spans = []
-  for (const m of source.matchAll(EMAIL)) {
-    if (isVersion(source, m.index + m[0].lastIndexOf('@') + 1)) continue
+  for (const [index, end] of addresses(source)) {
+    const m = { 0: source.slice(index, end), index }
+    if (isVersion(source, index + m[0].lastIndexOf('@') + 1)) continue
     const ticks = codeTicks(source, m)
     let from = quotedStart(source, m) + ticks + pathCut(m[0].slice(ticks))
     // 넓힌 따옴표 주소가 앞서 맞힌 주소를 품으면(`"hint@inside.test review-owner\\"…"@…` 의 `hint@inside.test`) 바깥 주소 하나로 합친다

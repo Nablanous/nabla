@@ -235,7 +235,7 @@ def chat_reach(doc: dict, index: Optional[dict[str, Any]], *, runs: Optional[dic
     if item is None:
         return {**off, "reason": CHAT_UNKNOWN}
     driver = item.summary.get("baseDriver")
-    delivery = app_delivery.chat_public(driver)
+    delivery = app_delivery.chat_public(app_delivery.chat_key(item.summary))
     blocked = item.structural or item.refusal
     undelivered = CHAT_LOCAL if driver == chat_local_agents.DRIVER else CHAT_UNKNOWN
     reason = str(blocked.get("message") or CHAT_UNKNOWN) if blocked else (None if delivery is not None else undelivered)

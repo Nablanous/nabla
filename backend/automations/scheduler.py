@@ -452,7 +452,7 @@ class Scheduler:
             return await self._skip(ident, {**state, 'blocked': reason}, at, reason, manual=manual, **more)
         return {'status': 'skipped', 'reason': reason, **more}
 
-    async def _fire_chat(self, routine, state, at, daily, *, untouched, manual, hook):
+    async def _fire_chat(self, routine, state, at, daily, *, untouched, manual, hook, recheck):
         """회차를 Chat 으로 보낸다. 보내기 전에 몫과 자리를 적는다 - 보낸 뒤 Nabla 가 꺼져도 다음 틱이 회차의 번호로 그 대화를 찾는다. `untouched` 는 아무것도 보내지
         못했을 때 되돌릴 상태다."""
         ident, rid = routine['id'], uuid.uuid4().hex[:12]
@@ -468,6 +468,8 @@ class Scheduler:
         state.update(daily=daily, active=rid, active_chat=seat, **({'last_hook': hook} if hook else {}))
         await asyncio.to_thread(store.write_state, ident, state)
         try:
+            if recheck is not None:
+                recheck()
             place = await asyncio.to_thread(chat_runs.begin, routine, plan, rid, state.get('chat'))
         except chat_runs.NotReady as exc:
             await asyncio.to_thread(store.write_state, ident, untouched)
@@ -809,13 +811,15 @@ class Scheduler:
             return chat_runs.not_ready(routine)
         return 'busy' if routine and _no_room(routine) else None
 
-    async def fire(self, ident, *, scheduled=False, trigger_event=None, hook=None, force=False, seen_at=None, seen=None):
+    async def fire(self, ident, *, scheduled=False, trigger_event=None, hook=None, force=False, seen_at=None, seen=None, recheck=None):
         """Routine 하나를 돌린다 - 일정(`scheduled`), 이벤트(`trigger_event`), 바깥의 요청(`hook` 은 그 id), 아니면 사람이 누른 실행. 누른 실행은 꺼져 있어도 돈다.
-        `seen_at` 은 스케줄러가 이 때를 본 시각이다 - 앞선 Routine 의 시작이 오래 걸린 것은 놓친 회차가 아니다. `seen` 은 누른 사람이 본 것의 지문이다(`authoring.still_seen`)."""
+        `seen_at` 은 스케줄러가 이 때를 본 시각이다 - 앞선 Routine 의 시작이 오래 걸린 것은 놓친 회차가 아니다. `seen` 은 누른 사람이 본 것의 지문이다(`authoring.still_seen`).
+        `recheck` 는 정말 시작하기 바로 앞에 부르고, 예외를 내면 시작하지 않는다 - 준비하는 사이에 실행을 부탁한 컴퓨터의 승인이 거두어졌을 수 있다(D886)."""
         if not scheduled:
             await asyncio.shield(self._settling(ident))     # 막 끝난 회차를 아직 도는 것으로 읽지 않는다
         unready = await asyncio.to_thread(self._not_ready, ident)   # 잠금 밖에서 묻는다 - 꺼진 엔진을 아는 데 몇 초가 든다
-        lease = filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=0)
+        # 바깥의 요청은 여기서 비켜서면 1분 뒤에야 다시 본다. 끝난 회차를 뒤늦게 살피는 쪽(`_keep_look`)이 잠깐 쥔 것이면 기다린다
+        lease = filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=LOOK_LOCK_SECONDS if hook else 0)
         at = self.now()
         try:
             await asyncio.to_thread(lease.__enter__)
@@ -882,7 +886,7 @@ class Scheduler:
             if webhook.is_hook(routine['trigger']):
                 routine = await asyncio.to_thread(webhook.filled, routine, hook)
             if chat_runs.chat_of(routine):
-                return await self._fire_chat(routine, state, at, {'date': day, 'count': count + 1}, untouched=untouched, manual=manual, hook=hook)
+                return await self._fire_chat(routine, state, at, {'date': day, 'count': count + 1}, untouched=untouched, manual=manual, hook=hook, recheck=recheck)
 
             bypass_soft_gates = force or manual
             project = None
@@ -1057,6 +1061,8 @@ class Scheduler:
             try:
                 # `task` 는 사람이 읽는 물음이다 - `query` 는 앞 상태와 보고의 꼴까지 실은 프롬프트라 실행의 화면에 그대로 서면 사람이 쓴 글이 아니다
                 origin = {'automation_id': ident, 'task': routine['task']['template']}
+                if recheck is not None:
+                    recheck()
                 self.manager.start(structure, query, 'batch', run_id=rid, source='automation', origin=origin, **launch)
                 started = True
                 self.held.pop(ident, None)

@@ -71,6 +71,17 @@ async def test_health_reports_db_block(app):
     assert body["db"] == {"configured": False, "ok": None, "url": None, "error": None}
 
 
+async def test_health_keeps_database_diagnostics_local(app, monkeypatch):
+    monkeypatch.setattr(db, "configured", lambda: True)
+    monkeypatch.setattr(db, "available", lambda: False)
+    monkeypatch.setattr(db, "_down_error", "private driver diagnostic")
+    async with _c(app) as c:
+        response = await c.get("/health")
+    assert response.status_code == 200 and "private driver diagnostic" not in response.text
+    assert response.json()["db"]["ok"] is False and "nabla db status" in response.json()["db"]["error"]
+    assert db.health()["error"] == "private driver diagnostic"
+
+
 @needs_seed_roster
 async def test_a_busy_computer_refuses_a_run_with_429_and_runs_have_no_fixed_cap(app, monkeypatch):
     """옛 동시 실행 상한(D114, 8)은 없다 — 도는 run 이 있어도 시작하고, 이 PC 가 바쁠 때만 429 다(D568)."""

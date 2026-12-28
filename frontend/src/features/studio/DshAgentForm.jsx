@@ -1,4 +1,5 @@
-// Studio › Agents - DeepSeek harness(dsh)의 폼(D96 · D187 → D769). 고를 것은 이 PC 의 dsh 가 말한 것이다(`api.harnessCatalog()` 가 dsh 를 한 번 부르므로 몇 초 걸린다) - 목록을 화면에 적으면
+// Studio › Agents - DeepSeek harness(dsh)의 옛 폼(D96 · D187 → D769). 이 폼으로 지어 둔 편을 고칠 때만 선다: 이 편은 Chat 에서도 팀에서도 돌지 않아 새 에이전트는 다른 공급자처럼 New agent
+// 창이 짓고(HarnessPicker.jsx, D880), 여기서는 `Make again` 이 적힌 글을 그 창으로 옮긴다. 고를 것은 이 PC 의 dsh 가 말한 것이다(`api.harnessCatalog()` 가 dsh 를 한 번 부르므로 몇 초 걸린다) - 목록을 화면에 적으면
 // dsh 의 판이 오를 때마다 갈라진다. 셈은 dshForm.js, 문은 backend/harness.py 다. API 키의 값은 저장 요청에만 실리고 서버가 dsh 의 자격 파일로 보낸다(화면 · 에이전트 문서에는 이름만).
 import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
@@ -66,12 +67,12 @@ function useCheck(agentId) {
   return { ...state, run, clear: () => setState({ busy: false, result: null, error: null }) }
 }
 
-function Form({ harness, options, files, agent = null, carry = null, taken, onSaved, onChangeHarness = null, actions = null, notice = null, ...rest }) {
+function Form({ harness, options, files, agent, taken, onSaved, onRemake, actions = null, notice = null, ...rest }) {
   const form = useAgentForm({
-    harness, agent, carry, taken, onSaved, settingsOf: (saved) => dshSettings(saved, options), problemsOf: (draft, used) => dshProblems(draft, used, options),
+    harness, agent, taken, onSaved, settingsOf: (saved) => dshSettings(saved, options), problemsOf: (draft, used) => dshProblems(draft, used, options),
     send: (body, settings) => api.saveHarnessAgent({ ...body, ...dshBody(settings, options) }), settle: (settings) => ({ ...settings, key: '' }),
   })
-  const check = useCheck(agent?.id)
+  const check = useCheck(agent.id)
   const { problems, setSettings: set } = form
   const s = form.draft.settings
   const keyName = keyNameOf(s, options)
@@ -86,18 +87,19 @@ function Form({ harness, options, files, agent = null, carry = null, taken, onSa
   )
   return (
     <AgentEditor form={form} harness={harness} agent={agent} files={files} settings={settings} servers={options.mcp.supported ? options.mcp.servers : null} kit={<KitRow rows={tools} onChange={set} />}
-      advancedProblem={Boolean(problems.keyName)} onChangeHarness={onChangeHarness && (() => onChangeHarness(form.carried()))} {...rest}
-      actions={<>{agent && !form.dirty && <Button onClick={check.run} busy={check.busy} title="Starts the agent and sends one short message" data-testid="agent-check">Check it runs</Button>}{actions}</>}
+      advancedProblem={Boolean(problems.keyName)} {...rest}
+      actions={<>{!form.dirty && <Button onClick={check.run} busy={check.busy} title="Starts the agent and sends one short message" data-testid="agent-check">Check it runs</Button>}{actions}</>}
       strip={<>
         {notice || (!options.available && <StudioError error={{ line: 'Update dsh first', detail: options.reason }} surface="card" />)}
+        <Notice tone="warn" title="Make it again to use it in Chat" action={{ label: 'Make again', onClick: onRemake, testId: 'agent-remake' }} testId="agent-old-form" />
         {/* 폼이 설정을 적기 전에 지은 편 - 화면의 값은 처음 값이고, 지금 도는 설정은 Advanced 의 dsh file 이 보인다 */}
-        {agent && !agent.settings && <Notice tone="warn" title="Saving replaces its dsh file" testId="agent-replaces" />}
+        {!agent.settings && <Notice tone="warn" title="Saving replaces its dsh file" testId="agent-replaces" />}
         {check.result && <Notice title={`Works · ${check.result.seconds}s`} detail={check.result.answer} onClose={check.clear} testId="agent-check-result" />}
         <StudioError error={check.error} surface="card" />
       </>}
       advanced={<>
         <TextField title="Key name" className="input font-mono" spellCheck={false} value={keyName} problem={problems.keyName} onChange={(value) => set({ keyName: value.trim() })} testId="agent-key-name" />
-        {agent?.patch && <BoardRow title="dsh file" text><pre className="exact-text">{agent.patch}</pre></BoardRow>}
+        {agent.patch && <BoardRow title="dsh file" text><pre className="exact-text">{agent.patch}</pre></BoardRow>}
       </>}>
       {groups.length > 0 && (
         <CollapsibleGroup title="Plugins" testId="agent-plugins">

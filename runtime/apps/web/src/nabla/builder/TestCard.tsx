@@ -12,12 +12,13 @@ import { openInNabla } from "../nablaOpen";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
 import { outcomeText, toggled } from "./buildCard.logic";
 import type { NablaTestHost, SwarmCardRef, TestPlan, TestRun } from "./builderHost";
-import { BuilderAgentIcon, BuildFrame, BuildTexts, Note, PickRow, Working } from "./parts";
+import { BuildFrame, BuildTexts, Note, PickRow, Working } from "./parts";
 import {
   AccessControl,
   ApproveCost,
   Heading,
   type Looked,
+  PressFailed,
   StartedRun,
   useKept,
   useStartedRun,
@@ -39,7 +40,7 @@ import {
   shownSetups,
   startedText,
 } from "./testCard.logic";
-import type { BuildCardState } from "./useBuildCard";
+import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 
 interface TestCardProps {
@@ -83,7 +84,7 @@ export function TestCard(props: TestCardProps) {
             over={looked.run?.status !== "running"}
             environmentId={environmentId}
           />
-          <Used test={test} />
+          <Used test={test} there={card.computer !== null} />
         </>
       )}
     </StartedRun>
@@ -96,7 +97,7 @@ function Plan(props: TestCardProps & { readonly looked: Looked }) {
   const copy = useInlineCardCopy();
   const words = copy.test;
   const lookOf = useAgentLooks(environmentId);
-  const { edits, open, problem } = card;
+  const { computer, edits, open, problem } = card;
   const host = card.builder?.test;
   const access = edits.access ?? input.access ?? "read";
   const source = open && host ? host.plan(askOf(input, access)) : undefined;
@@ -125,6 +126,8 @@ function Plan(props: TestCardProps & { readonly looked: Looked }) {
   return (
     <BuildFrame
       tool="nabla_build_test"
+      reopen={card.reopen}
+      place={computer && copy.runsOn(computer.name)}
       foot={
         open && host ? (
           <CardFoot
@@ -178,7 +181,10 @@ function Plan(props: TestCardProps & { readonly looked: Looked }) {
         <Note title={copy.notHere} />
       ) : plan === null ? (
         read?.phase === "failed" ? (
-          <NablaErrorState title={words.loadFailed} onRetry={source?.retry} />
+          <NablaErrorState
+            title={reasonOf(read.error) || words.loadFailed}
+            onRetry={source?.retry}
+          />
         ) : (
           <Skeleton className="h-24" aria-label="Loading" />
         )
@@ -192,11 +198,11 @@ function Plan(props: TestCardProps & { readonly looked: Looked }) {
         />
       )}
       {!open ? null : problem !== null ? (
-        <NablaErrorState title={problem.title} detail={problem.detail} onRetry={card.resend} />
+        <PressFailed problem={problem} onRetry={card.resend} />
       ) : plan?.problem ? (
         <NablaErrorState title={plan.problem} className="whitespace-pre-line" />
       ) : edits.approval === true ? (
-        <ApproveCost />
+        <ApproveCost computer={computer} />
       ) : plan !== null && tooMany ? (
         <Note title={words.tooMany(plan.most)} />
       ) : look !== null && isWider(access, look.access) ? (
@@ -233,14 +239,7 @@ function Setups(props: {
               name={setupName(copy, setup)}
               sub={setup.blocked ?? runsOn(copy, setup)}
               mark={setup.behind ? words.behind : undefined}
-              icon={
-                <BuilderAgentIcon
-                  agentId={setup.agent}
-                  name={setup.harness}
-                  driver={lookOf(setup.agent).driver}
-                  size={32}
-                />
-              }
+              icon={lookOf(setup.agent).face(32)}
               picked={setup.blocked === null && picked.has(setup.id)}
               onPick={onPick && setup.blocked === null ? () => onPick(setup.id) : undefined}
             >
@@ -297,12 +296,7 @@ function Scores(props: {
             className="flex min-h-11 min-w-0 items-center gap-3 py-1"
           >
             <span aria-hidden className="flex size-8 shrink-0 items-center justify-center">
-              <BuilderAgentIcon
-                agentId={setup.agent}
-                name={setup.harness}
-                driver={lookOf(setup.agent).driver}
-                size={32}
-              />
+              {lookOf(setup.agent).face(32)}
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex min-w-0 items-baseline gap-1.5 text-sm">
@@ -351,7 +345,12 @@ function Scores(props: {
 }
 
 /** What the person had done about it, until that is no longer how it is. */
-function Used({ test }: { readonly test: TestRun }) {
+function Used(props: {
+  readonly test: TestRun;
+  /** On another computer, whose agents Nabla doesn't open from here. */
+  readonly there: boolean;
+}) {
+  const { test } = props;
   const copy = useInlineCardCopy();
   const { use, used } = test;
   if (use !== null || used === null) return null;
@@ -368,13 +367,15 @@ function Used({ test }: { readonly test: TestRun }) {
           </p>
         )}
       </div>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => openInNabla({ place: "agents", agentId: used.agent })}
-      >
-        <span className="text-sm">{copy.test.openAgent}</span>
-      </Button>
+      {props.there ? null : (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => openInNabla({ place: "agents", agentId: used.agent })}
+        >
+          <span className="text-sm">{copy.test.openAgent}</span>
+        </Button>
+      )}
     </div>
   );
 }

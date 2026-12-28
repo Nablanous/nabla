@@ -10,10 +10,10 @@ import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
 import { labelsIn, outcomeText, toggled } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
-import { BuildFrame, BuildTexts, ChoiceList, Control, Note, Working } from "./parts";
+import { BuildFrame, BuildTexts, ChoiceList, Control, Note, placeOf, Working } from "./parts";
 import { useAgentLooks } from "./TeamCard";
 import { exampleText } from "./toolTexts";
-import type { BuildCardState } from "./useBuildCard";
+import { type BuildCardState, isUnreached, problemLine, reasonOf } from "./useBuildCard";
 
 /**
  * Small tools the agent wrote as code with tests (`nabla_build_tools`). None of it runs before the
@@ -31,7 +31,7 @@ export function ToolsCard(props: {
   const words = copy.tools;
   const lookOf = useAgentLooks(props.environmentId);
   const saveTool = card.builder?.saveTool;
-  const { problem } = card;
+  const { computer, problem } = card;
 
   const names = tools.map(({ name }) => name);
   const onlyChanges = tools.every(({ baseVersion }) => baseVersion !== undefined);
@@ -56,8 +56,9 @@ export function ToolsCard(props: {
       } catch (error) {
         // Nabla tested it and said what is wrong, which only the agent can fix. Anything else may
         // go better the next time.
-        if (!(error instanceof Error) || typeof error.cause !== "string") throw error;
-        reasons.push(`${tool.name}: ${error.cause}`);
+        const reason = reasonOf(error);
+        if (reason === "" || isUnreached(error)) throw error;
+        reasons.push(`${tool.name}: ${reason}`);
       }
     }
     const named = (kept: boolean) =>
@@ -69,6 +70,8 @@ export function ToolsCard(props: {
   return (
     <BuildFrame
       tool="nabla_build_tools"
+      reopen={card.reopen}
+      place={computer && placeOf(copy, computer, made)}
       foot={
         card.open ? (
           <CardFoot
@@ -109,7 +112,7 @@ export function ToolsCard(props: {
     >
       <ChoiceList
         question={cardText(question, copy.hidden)}
-        description={card.open ? words.tested : undefined}
+        description={!card.open ? undefined : computer ? words.testedThere : words.tested}
         choices={tools.map(({ id, name, description }) => ({
           value: id,
           label: cardText(name, copy.hidden),
@@ -123,7 +126,7 @@ export function ToolsCard(props: {
       {!card.open ? null : run === undefined ? (
         <Note title={copy.notHere} />
       ) : problem === null ? null : (
-        <NablaErrorState title={problem.title} onRetry={card.resend ?? run} />
+        <NablaErrorState title={problemLine(problem)} onRetry={card.resend ?? run} />
       )}
     </BuildFrame>
   );

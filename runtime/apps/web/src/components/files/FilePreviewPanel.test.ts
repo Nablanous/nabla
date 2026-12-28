@@ -161,7 +161,7 @@ describe("document preview contents", () => {
   ])("keeps the text of %s", (_name, source, expected) => {
     const result = openRtf(bytes(source));
     if (result.type !== "document") throw new Error("Expected document");
-    expect(result.pages[0]!.html.replaceAll(/<[^>]*>/g, "")).toBe(expected);
+    expect(result.pages[0]!.html).toBe(`<p>${expected}</p>`);
   });
 
   it.each(["?", String.raw`\'3f`, String.raw`\\`])(
@@ -198,8 +198,7 @@ describe("document preview contents", () => {
     expect(result.type).toBe("document");
     if (result.type !== "document") throw new Error("Expected document");
     const html = result.pages[0]!.html;
-    expect(html.replaceAll(/<[^>]*>/g, "")).toBe("Hello boldUnicode: αvisible");
-    expect(html).toContain("<strong>");
+    expect(html).toBe("<p>Hello <strong>bold</strong><br>Unicode: αvisible</p>");
     expect(html).not.toContain("https:");
   });
 

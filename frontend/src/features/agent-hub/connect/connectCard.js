@@ -28,3 +28,13 @@ export function stepLeft(row, { status, keySaved = false, refusal = null } = {})
   if (view.state !== 'connected') return null
   return { disabled: 'turn-on', signed_out: 'signin' }[refusal?.code] || null     // CLI 는 되는데 Chat 의 제 스위치나 제 로그인이 남았다
 }
+
+const DO_THERE = { not_installed: 'Install it on that computer', key_missing: 'Add its key on that computer', disabled: 'Turn it on from that computer' }
+
+/** 본인의 다른 컴퓨터에서 이어지기까지 남은 것 `{step, why}`(D886) - 로그인만 여기서 하는 걸음이고, 나머지는 그 컴퓨터 앞에서 할 일을 말한다. `status` 는 그 컴퓨터가 말한 설치와 로그인이다 */
+export function leftThere({ found, refusal = null, why = '', status = {} }) {
+  if (!found.agentId) return { step: null, why: 'Set it up on that computer' }
+  if (status.installed === false) return { step: null, why: DO_THERE.not_installed }
+  if (status.logged_in === false || refusal?.code === 'signed_out') return { step: 'signin', why: null }
+  return { step: null, why: DO_THERE[refusal?.code] || why || null }
+}

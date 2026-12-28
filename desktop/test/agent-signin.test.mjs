@@ -36,7 +36,7 @@ function bridge({ sender = true, open = async () => {} } = {}) {
 
 test('the shell takes only the vendor sign-in pages, letter for letter', () => {
   for (const url of [PAGE, 'https://claude.ai/oauth/authorize?state=x', 'https://auth.openai.com/oauth/authorize?state=x',
-    'https://auth.openai.com:443/oauth/authorize', 'https://www.kimi.ai/code/authorize_device?user_code=WXYZ-2468',
+    'https://auth.openai.com:443/oauth/authorize', 'https://auth.openai.com/codex/device', 'https://www.kimi.ai/code/authorize_device?user_code=WXYZ-2468',
     'https://www.kimi.com/code/authorize_device', 'https://github.com/login/device', 'https://auth.x.ai/oauth2/authorize?state=x',
     'HTTPS://Claude.COM/cai/oauth/authorize?x=1']) {
     assert.equal(signInPage(url), url, url)

@@ -99,10 +99,11 @@ export const isEnvironmentId = (value) =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ENVIRONMENT_ID_LENGTH && value === value.trim() && !CONTROL_CHARACTER.test(value)
 
 /**
- * Chat 칸에 걸린 부탁 하나(openRequest.js) → 런타임에 맡길 일 `{kind: 'agent', agentId} | {kind: 'thread', threadId} | {kind: 'view', view} | {kind: 'build-agent', provider, providerLabel, model}
- * | {kind: 'environment', environmentId, label?}`, 아니면 null. 부탁이 `OPEN_AGENT_TTL_MS` 보다 낡았거나 id 가 그 꼴이 아니면 맡기지 않는다. 꼴 `{agentId}` 의 옛 부탁은 에이전트 부탁이다.
+ * Chat 칸에 걸린 부탁 하나(openRequest.js) → 런타임에 맡길 일 `{kind: 'agent', agentId, environmentId?} | {kind: 'thread', threadId} | {kind: 'view', view} | {kind: 'build-agent', provider, providerLabel, model}
+ * | {kind: 'environment', environmentId, label?, threadId?}`, 아니면 null. 부탁이 `OPEN_AGENT_TTL_MS` 보다 낡았거나 id 가 그 꼴이 아니면 맡기지 않는다. 꼴 `{agentId}` 의 옛 부탁은 에이전트 부탁이다.
  * PC 열기(`environment`, D684)만은 낡아도, id 가 그 꼴이 아니어도 맡긴다 - 버리면 Chat 이 이 PC 의 최근 프로젝트를 보인 채 남아 첫 메시지가 엉뚱한 PC 로 간다.
- * 꼴이 아닌 id 는 빈 id 로 맡기고, 런타임은 그 부탁에 「열 PC 를 알 수 없다」 화면(작성창 없음)을 보인다.
+ * 꼴이 아닌 id 는 빈 id 로 맡기고, 런타임은 그 부탁에 「열 PC 를 알 수 없다」 화면(작성창 없음)을 보인다. 그 PC 의 대화(`threadId`)가 스레드 id 꼴이 아니면 그 PC 만 연다.
+ * 다른 컴퓨터의 에이전트(D886)는 그 컴퓨터를 모르면 맡기지 않는다 - 같은 id 의 에이전트를 이 PC 에서 열지 않는다.
  */
 export function openRequestAction(request, now = Date.now()) {
   if (!isObj(request)) return null
@@ -110,7 +111,10 @@ export function openRequestAction(request, now = Date.now()) {
     if (!Number.isFinite(request.at)) return null
     if (!isEnvironmentId(request.environmentId)) return { kind: 'environment', environmentId: '' }
     const label = cleanDraftLine(request.label, MAX_ENVIRONMENT_LABEL_LENGTH)
-    return label ? { kind: 'environment', environmentId: request.environmentId, label } : { kind: 'environment', environmentId: request.environmentId }
+    return {
+      kind: 'environment', environmentId: request.environmentId,
+      ...(label ? { label } : {}), ...(isThreadId(request.threadId) ? { threadId: request.threadId } : {}),
+    }
   }
   if (!fresh(request.at, now)) return null
   if (request.kind === 'thread') return isThreadId(request.threadId) ? { kind: 'thread', threadId: request.threadId } : null
@@ -134,7 +138,9 @@ export function openRequestAction(request, now = Date.now()) {
     const folder = cleanDraftLine(request.folder, MAX_FOLDER_LENGTH)
     return { kind: 'prompt-draft', prompt, ...(draftKind ? { draftKind } : {}), ...(folder ? { folder } : {}) }
   }
-  return isListedAgentId(request.agentId) ? { kind: 'agent', agentId: request.agentId } : null
+  if (!isListedAgentId(request.agentId)) return null
+  if (request.environmentId === undefined) return { kind: 'agent', agentId: request.agentId }
+  return isEnvironmentId(request.environmentId) ? { kind: 'agent', agentId: request.agentId, environmentId: request.environmentId } : null
 }
 
 // ── 런타임이 청하는 Nabla 자리(`openPlace`, D670 - 계약 6절 「Open a Nabla place」) ─────────────────────────────────────
@@ -168,8 +174,9 @@ const isValidProjectRequestId = (value) =>
   typeof value === 'string' && value.length > 0 && value.length <= 128 && value === value.trim() && !CONTROL_CHARACTER.test(value)
 
 /**
- * 런타임이 청한 `{type: 'nabla:open', place, ...}` → `{place, section?, agentId?, signIn?, update?, teamId?, routineId?, runId?, action?, source?, requestId?}`(그 자리의 칸은 있을 때만), 아니면 null(통째로 버린다).
+ * 런타임이 청한 `{type: 'nabla:open', place, ...}` → `{place, section?, agentId?, signIn?, environmentId?, update?, teamId?, routineId?, runId?, action?, source?, requestId?}`(그 자리의 칸은 있을 때만), 아니면 null(통째로 버린다).
  * `signIn` 과 `update` 는 `agentId` 와 함께일 때만, 둘 가운데 하나만 받는다 - Chat 에서 `Sign in` · `Update` 를 누른 것이라 그 에이전트의 로그인 카드 · 갱신 칸까지 연다.
+ * `environmentId` 는 `signIn` 과 함께일 때만 받는다(D883) - 대화가 도는 본인의 다른 컴퓨터이고, `agentId` 는 그 컴퓨터의 것이다. 여는 것은 Providers 의 그 계정까지이고 로그인은 사람이 거기서 시작한다.
  * `source` 와 `requestId` 는 workspace 의 `action: 'create-project'` 와 함께일 때만 받는다(D697 - 그 길로 Create project 창을 열고 같은 id 로 답한다).
  * `sections` 는 셸의 절 id 목록이다.
  */
@@ -183,10 +190,12 @@ export function readOpenMessage(data, sections) {
   const keys = Object.keys(data)
   const isCreateProject = data.place === 'workspace' && data.action === 'create-project'
   const asks = place === 'agents' && Object.hasOwn(data, 'agentId') ? ['signIn', 'update'].filter((k) => Object.hasOwn(data, k)) : []
+  const away = asks.includes('signIn') && Object.hasOwn(data, 'environmentId')
   const withSource = isCreateProject && Object.prototype.hasOwnProperty.call(data, 'source')
   const withRequestId = isCreateProject && Object.prototype.hasOwnProperty.call(data, 'requestId')
-  if (keys.some((k) => k !== 'type' && k !== 'place' && k !== input && !asks.includes(k) && !(withSource && k === 'source') && !(withRequestId && k === 'requestId'))) return null
+  if (keys.some((k) => k !== 'type' && k !== 'place' && k !== input && !asks.includes(k) && !(away && k === 'environmentId') && !(withSource && k === 'source') && !(withRequestId && k === 'requestId'))) return null
   if (asks.length > 1 || asks.some((k) => data[k] !== true)) return null
+  if (away && !isEnvironmentId(data.environmentId)) return null
   if (withSource && !PROJECT_SOURCES.includes(data.source)) return null
   if (withRequestId && !isValidProjectRequestId(data.requestId)) return null
   const out = { place }
@@ -201,6 +210,7 @@ export function readOpenMessage(data, sections) {
     out[field] = value
   }
   for (const k of asks) out[k] = true
+  if (away) out.environmentId = data.environmentId
   if (withSource) out.source = data.source
   if (withRequestId) out.requestId = data.requestId
   return out

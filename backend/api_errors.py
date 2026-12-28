@@ -63,7 +63,7 @@ _RE_URL_SENSITIVE_PARAM = re.compile(
 _MAX_EMBEDDED_JSON_DEPTH = 6
 _RE_HAS_ANSI_OR_C1 = re.compile(r"[\x1b\x80-\x9f]")
 _RE_ANSI_ESCAPE = re.compile(
-    r"(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|\Z)|[ -/]+[0-~]|[@-OQ-WY\\])|\x9b[0-9:;<=>?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|\Z)|[\x80-\x8f\x91-\x97\x99\x9a\x9c])"
+    r"(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|\Z)|[ -/]+[0-~]|[@A-OQ-WY\\])|\x9b[0-9:;<=>?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|\Z)|[\x80-\x8f\x91-\x97\x99\x9a\x9c])"
 )
 _RE_INCOMPLETE_ANSI_SUFFIX = re.compile(
     r"(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x1b)?|[ -/]+)?|\x9b[0-9:;<=>?]*[ -/]*|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x1b)?)\Z"
@@ -86,10 +86,13 @@ _RE_POST_MULTILINE_QUOTE_BOUNDARY = re.compile(
     r"\s*(?:\Z|[\r\n,}\]):;]|\\{1,4}(?:u00(?:2c|3a|5d|7d)|u\{0*(?:2c|3a|5d|7d)\}|x(?:2c|3a|5d|7d)))",
     re.IGNORECASE,
 )
+# 앞머리를 읽는 갈래는 이름의 첫 글자에서만 시작한다 - 마침표가 길게 이어진 줄(진행 표시)에서 마침표마다 줄 끝까지 다시 읽지 않는다. 앞머리 없는 이름은 마침표 뒤에서도 읽는다(`req.sid`)
+_KEY_HEAD = r"(?<![\w.-])[\w.-]*"
+_KEY_START = r"(?<![\w-])"
 _SENSITIVE_KEY_CORE = (
-    r"(?:[\w.-]*(?:set-)?cookies?|[\w.-]*session(?:[_-]?ids?|[_-]?tokens?)?|"
-    r"(?:[\w.-]*[_-])?sid|csrf[_-]?tokens?|authorization|(?:[\w.-]*[_-])?auth|"
-    r"[\w.-]*(?:tokens?|secrets?|passwords?|passwd|(?:api|private|signing|access|secret)[_-]?keys?|"
+    rf"(?:{_KEY_HEAD}(?:set-)?cookies?|{_KEY_HEAD}session(?:[_-]?ids?|[_-]?tokens?)?|"
+    rf"(?:{_KEY_HEAD}[_-]|{_KEY_START})sid|{_KEY_START}csrf[_-]?tokens?|{_KEY_START}authorization|(?:{_KEY_HEAD}[_-]|{_KEY_START})auth|"
+    rf"{_KEY_HEAD}(?:tokens?|secrets?|passwords?|passwd|(?:api|private|signing|access|secret)[_-]?keys?|"
     r"credentials?|signatures?)(?:[_-]?\d+)?)"
 )
 _RE_SENSITIVE_PENDING_VALUE_END = re.compile(
@@ -691,11 +694,11 @@ _RE_AUTH_HEADER = re.compile(
     re.IGNORECASE,
 )
 _RE_SESSION_KV_QUOTED = re.compile(
-    r'((?<![\w-])(?:[\w.-]*(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|\Z)|\'(?:\\[\s\S]|[^\'\\])*\\?(?:\'|\Z))',
+    rf'((?:{_KEY_HEAD}(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|{_KEY_START}sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|\Z)|\'(?:\\[\s\S]|[^\'\\])*\\?(?:\'|\Z))',
     re.IGNORECASE,
 )
 _RE_SESSION_KV = re.compile(
-    r'((?<![\w-])(?:[\w.-]*(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|\Z)|\'(?:\\[\s\S]|[^\'\\])*\\?(?:\'|\Z)|[^\s;,\r\n]+)',
+    rf'((?:{_KEY_HEAD}(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|{_KEY_START}sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|\Z)|\'(?:\\[\s\S]|[^\'\\])*\\?(?:\'|\Z)|[^\s;,\r\n]+)',
     re.IGNORECASE,
 )
 _RE_GENERIC_KV_SECRET_QUOTED = re.compile(
@@ -722,7 +725,7 @@ def _redact_multiline_text_internal(text: str, depth: int) -> str:
         return ""
     cleaned = _redact_embedded_json_strings(cleaned, depth)
     cleaned = redact._RE_PEM.sub("<redacted-key>", cleaned)
-    cleaned = redact._RE_URL_CRED.sub(r"\1<redacted>@", cleaned)
+    cleaned = redact.hide_url_cred(cleaned)
     cleaned = _RE_URL_SENSITIVE_PARAM.sub(r"\1<redacted>", cleaned)
     # 1단계: 경계가 분명한 컨테이너·인용 비밀값을 먼저 가려 여러 줄 리터럴 안의 \u0022 조기 종료를 막는다.
     cleaned = _redact_sensitive_json_containers(cleaned)
@@ -789,6 +792,20 @@ def is_technical_detail(text: str) -> bool:
     if _contains_sensitive_text(raw):
         return True
     return any(pattern.search(raw) for pattern in _TECHNICAL_PATTERNS)
+
+
+def known_detail(exc: BaseException, *choices: str, fallback: str) -> str:
+    """고정된 안내 중 하나만 내보낸다. 예외의 기술 진단이나 알 수 없는 문장은 옮기지 않는다."""
+    return next((choice for choice in choices if exc.args == (choice,)), fallback)
+
+
+def own_detail(exc: BaseException, *, fallback: str, logger: Optional[logging.Logger] = None, context: str = "API request") -> str:
+    """우리가 지은 거절(`detail` 칸에 제 문장을 든 예외)은 그 문장 그대로 낸다. 그 밖의 예외는 까닭을 가려 서버 로그에 남기고 대신 안내를 낸다."""
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail:
+        return detail
+    (logger or _log).warning("%s failed (%s): %s", context, type(exc).__name__, redact_log_text(str(exc)) or "<empty>")
+    return fallback
 
 
 def safe_api_detail(

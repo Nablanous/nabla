@@ -23,3 +23,11 @@ def test_acp_requires_a_measured_true_for_this_permission():
     assert adapters.intercepts_all_tools(entry, "edits") is True
     assert adapters.intercepts_all_tools(entry, "full") is False
     assert adapters.intercepts_all_tools(entry, "plan") is False
+
+
+@pytest.mark.parametrize("permission", ["full", "edits", "plan"])
+def test_a_harness_that_nabla_starts_itself_never_counts_as_asking(permission):
+    """DeepSeek 의 팀 걸음 안에서는 아무것도 묻지 않는다(D880) - 행이 묻는다고 적어도 시작 승인을 비껴 가지 않는다."""
+    entry = {"adapter": "acp", "command": "dsh", "acp": {"asks_all_tools": {"full": True, "edits": True, "plan": True}}}
+    assert adapters.adapter_target(entry) == adapters._HARNESS_ACP
+    assert adapters.intercepts_all_tools(entry, permission) is False

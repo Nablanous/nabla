@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { connectApi } from '../../api.js'
 import { onConnectResult, pairConnectDevice, unpairConnectDevice } from '../../features/chat/runtimeHost.js'
+import { tierLabel } from '../../features/profile/profile.js'
 import { announceConnectAuth, createSignInAttempt, reopenSignInPage, signInAttemptView, signInReopenLabel, useSignInAttemptExpiry } from '../../lib/connectAccount.js'
 import { DEFAULT_RELAY_URL } from '../../lib/connectAccountState.js'
 import { desktopSignIn, focusAfterSignIn } from '../../lib/desktopBridge.js'
+import { extensionSlot } from '../../lib/extensions.js'
 import { useDirtyGuard } from '../../lib/useDirtyGuard.js'
 import { pollWhileVisible } from '../../lib/visiblePoll.js'
 import ActivityIndicator from '../ActivityIndicator.jsx'
@@ -292,6 +294,9 @@ export default function ConnectSection({
   const [authFlow, setAuthFlow] = useState(null) // createSignInAttempt() 결과
   const [authError, setAuthError] = useState(null)
   useSignInAttemptExpiry(authFlow)
+  // 계정 옆의 등급 - 계정 메뉴와 같은 이름이다(D882). 읽는 동안(null)은 비우고, 그 이름이 없는 판(공개판)에서는 relay 가 준 등급이다
+  const planLabel = extensionSlot('people').usePlanLabel(status?.signed_in === true, false, status?.account?.user_id || '')
+  const accountPlan = planLabel === null ? '' : planLabel || tierLabel(status?.account?.tier)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [relayUrlInput, setRelayUrlInput] = useState(DEFAULT_RELAY_URL)
   const [relaySaved, setRelaySaved] = useState(false)
@@ -1190,9 +1195,7 @@ export default function ConnectSection({
                   <span className="settings-row-title" data-testid="connect-account-email">
                     {status.account?.email ? <PrivateText value={status.account.email} /> : (status.account?.user_id || 'Signed in')}
                   </span>
-                  {status.account?.tier && (
-                    <span className="chip" data-testid="connect-account-tier">{status.account.tier}</span>
-                  )}
+                  {accountPlan && <span className="chip" data-testid="connect-account-tier">{accountPlan}</span>}
                 </div>
               </div>
               <button

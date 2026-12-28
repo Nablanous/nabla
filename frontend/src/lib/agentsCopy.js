@@ -10,7 +10,7 @@ import { studioError, testFailure } from './studioError.js'
 export const PROBE_ANSWER_MAX = 60
 
 // 행마다 되풀이되는 예상된 오류 - 실측 argv 도 launch 도 없는 행(카탈로그에서는 dsh)은 adopt-all 마다 같은 말을 한다(harness_catalog._pty_manifest).
-// Rescan 의 토스트에 띄우지 않는다. 그 행은 Add agent 창에서 재고 들인다.
+// Rescan 의 토스트에 띄우지 않는다. 그 CLI 는 Providers 에서 들인다.
 export const EXPECTED_ADOPT_ERROR = 'has neither a measured argv nor a launch command'
 
 const plainName = (agent) => agent?.name || agent?.id

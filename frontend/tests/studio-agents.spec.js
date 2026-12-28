@@ -2,7 +2,6 @@
 // 스위치 하나가 설정의 어느 칸인지는 tests/surface/test_studio_agent_form.py 가 모든 하네스에서 재고, 여기서는 화면의 길만 잰다.
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
-import { chooseWay, openCreateAgent } from './addAgent.js'
 import { CATALOG, DSH, FLASH } from './studioAgentSeeds.js'
 
 const SKILL = { file: 'triage.md', name: 'triage', title: 'Triage', description: 'Sorts problems by risk', tags: [], draft: false, reasons: [], visibility: 'public', used_by: { agents: [], teams: [] } }
@@ -230,10 +229,9 @@ test('a harness that is not on this computer is installed right there, and its a
   await expect(page.getByTestId('harness-install').getByTestId('harness-install-card')).toBeVisible()
 })
 
-test('the DeepSeek harness card of Advanced agent setup opens its form in Studio, with a model already chosen and the internals folded away', async ({ page }) => {
-  const world = await openStudioAgents(page)
-  await page.getByTestId('studio-close').click()
-  await chooseWay(await openCreateAgent(page), 'dsh')
+test('an agent of the old DeepSeek form still opens in it, with the internals folded away, and only what differs from the defaults is saved', async ({ page }) => {
+  const saved = { preset: '', provider: 'deepseek-official', model: 'deepseek-flash', permission: 'workspace-write', plugins: {}, mcp: [], api_key_env: 'DEEPSEEK_API_KEY' }
+  const world = await openStudioAgents(page, { agents: [[row('coder', 'Coder', 'dsh'), spec('coder', 'Coder', 'dsh', saved)]] })
   const form = editor(page, 'dsh')
   await expect(form).toBeVisible()
   const text = await form.innerText()
@@ -248,11 +246,11 @@ test('the DeepSeek harness card of Advanced agent setup opens its form in Studio
   await form.getByRole('switch', { name: 'Goals' }).click()
   await expect(form.getByTestId('agent-plugins')).toHaveJSProperty('open', false)
   await openAdvanced(form)
-  await expect(form.getByTestId('agent-id')).toHaveValue('flash-reviewer')
+  await expect(form.getByTestId('agent-id')).toHaveValue('coder')
   await expect(form.getByTestId('agent-key-name')).toHaveValue('DEEPSEEK_API_KEY')
   await form.getByTestId('agent-save').click()
-  await expect(page.getByTestId('toast')).toContainText('Created Flash reviewer')
-  expect(world.saves[0]).toMatchObject({ harness: 'dsh', id: 'flash-reviewer', provider: 'deepseek-official', model: 'deepseek-flash', permission: 'workspace-write', plugins: { 'tool-fs': false }, api_key: { name: 'DEEPSEEK_API_KEY', value: '' } })
+  await expect(page.getByTestId('toast')).toContainText('Saved Flash reviewer')
+  expect(world.saves[0]).toMatchObject({ harness: 'dsh', id: 'coder', name: 'Flash reviewer', provider: 'deepseek-official', model: 'deepseek-flash', permission: 'workspace-write', plugins: { 'tool-fs': false }, api_key: { name: 'DEEPSEEK_API_KEY', value: '' } })
 })
 
 test('a DeepSeek agent takes a model by name, keeps its key out of the form after saving, and can be checked', async ({ page }) => {

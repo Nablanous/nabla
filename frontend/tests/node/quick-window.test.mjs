@@ -40,6 +40,7 @@ test('a place the quick window asks for passes the main window’s check unchang
     { place: 'settings', section: 'connect' },
     { place: 'agents', agentId: 'codex' },
     { place: 'agents', agentId: 'codex', signIn: true },
+    { place: 'agents', agentId: 'codex', signIn: true, environmentId: 'e-2' },
     { place: 'agents', agentId: 'codex', update: true },
     { place: 'workspace', action: 'create-project', source: 'github' },
     { place: 'usage' },

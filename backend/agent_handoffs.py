@@ -378,18 +378,20 @@ def admission(permission_mode: str) -> Callable[[dict[str, Any], dict[str, Any]]
 
 def prompt_problem(target: str, prompt: str, *, bypass: bool) -> Optional[str]:
     """첫 프롬프트가 그 CLI 의 명령줄에 들어가지 않으면 사람이 읽을 까닭, 들어가면 None. 대화형 터미널은 과제를 argv 로 받으므로 Windows 의
-    명령줄 한도(`_winexec.command_line_problem`)가 상한이다 — 띄우기 전에 잰다(띄운 뒤의 막연한 실패 대신)."""
-    from backend import _winexec
-    from backend.terminal import inject
+    명령줄 한도가 상한이다 — 띄우기 전에 잰다(띄운 뒤의 막연한 실패 대신). 띄우는 문과 같은 인자를 터미널이 실제로 띄우는 꼴로 잰다(#386)."""
+    from backend import roster
+    from backend.terminal import api as terminal_api
+    from backend.terminal import session as term
 
     problem, row, _ceiling = _target_check(target)
     if problem:
         return problem
     try:
-        argv = inject.launch_argv(row, prompt, yolo=bypass)
+        # 터미널의 id 는 띄울 때 정해진다 - 여기서는 길이가 같은 자리 글이면 된다
+        argv = terminal_api.agent_argv(roster.get_agent(target) or {}, row, prompt, yolo=bypass, sid="0" * 12)
     except ValueError:
         return "This agent has no terminal to open on this computer"
-    if _winexec.command_line_problem(argv) is None:
+    if term.command_line_problem(argv) is None:
         return None
     return "The task with this agent's instructions and skills is too long to pass to its terminal. Shorten the task"
 

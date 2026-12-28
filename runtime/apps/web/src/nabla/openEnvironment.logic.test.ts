@@ -17,6 +17,7 @@ import {
   type NablaEnvironmentProject,
   type NablaEnvironmentState,
   type NablaEnvironmentThread,
+  readEnvironmentPageSearch,
   readEnvironmentRequestId,
   scopedNewThreadTarget,
 } from "./openEnvironment.logic";
@@ -232,6 +233,33 @@ describe("decideEnvironmentOpen", () => {
     });
   });
 
+  it("opens the conversation Nabla named there instead of the latest one, once the computer is ready", () => {
+    const threads = [
+      thread(thisPc, "thread-asked", "2026-12-13T10:00:00.000Z"),
+      thread(remotePc, "thread-asked", "2026-12-10T08:00:00.000Z"),
+      thread(remotePc, "thread-remote-latest", "2026-12-13T09:00:00.000Z"),
+    ];
+    expect(decideEnvironmentOpen(remotePc, state({ threads }), false, "thread-asked")).toEqual({
+      kind: "thread",
+      threadId: "thread-asked",
+    });
+    // One it does not list yet, or no more, is asked for there too: never another conversation.
+    expect(decideEnvironmentOpen(remotePc, state({ threads }), false, "thread-new")).toEqual({
+      kind: "thread",
+      threadId: "thread-new",
+    });
+    // It waits like any other request, and never opens a conversation of this computer.
+    expect(
+      decideEnvironmentOpen(remotePc, state({ threads, live: false }), false, "thread-asked"),
+    ).toEqual({ kind: "waiting" });
+    expect(
+      decideEnvironmentOpen(remotePc, state({ phase: "offline" }), false, "thread-asked"),
+    ).toEqual({ kind: "unavailable", reason: "offline", detail: null });
+    expect(
+      decideEnvironmentOpen(thisPc, state({ threads, thisComputer: true }), false, "thread-asked"),
+    ).toEqual({ kind: "unavailable", reason: "this-computer", detail: null });
+  });
+
   it("skips archived conversations, subagents and side chats when picking the latest one", () => {
     const decision = decideEnvironmentOpen(
       remotePc,
@@ -429,6 +457,22 @@ describe("makeNablaEnvironmentOpener", () => {
     chat.turn(true);
     await expect(opened).resolves.toBe(true);
     expect(navigate).toHaveBeenCalledWith({ environmentId, label: null });
+  });
+});
+
+describe("readEnvironmentPageSearch", () => {
+  const bell = String.fromCharCode(7);
+  it.each<[string, Record<string, unknown>, { invalid?: true; thread?: string }]>([
+    ["nothing asked", {}, {}],
+    ["a conversation, trimmed", { thread: " thread-1 " }, { thread: "thread-1" }],
+    ["the longest id", { thread: "t".repeat(512) }, { thread: "t".repeat(512) }],
+    ["one too long", { thread: "t".repeat(513) }, {}],
+    ["a control character", { thread: `thread${bell}` }, {}],
+    ["no text", { thread: 7 }, {}],
+    ["no computer, so no conversation either", { invalid: true, thread: "t" }, { invalid: true }],
+    ["a refusal of another shape", { invalid: "true" }, {}],
+  ])("%s", (_, raw, search) => {
+    expect(readEnvironmentPageSearch(raw)).toEqual(search);
   });
 });
 

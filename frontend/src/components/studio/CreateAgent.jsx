@@ -1,7 +1,7 @@
 // Agent Hub › Advanced agent setup(D699 - 명세 3.5 · 8.5 D13, 옛 Studio › Create an agent) - Agent Hub 캔버스의 한 보기다. 에이전트를 들이는 길 다섯: 이 PC 의 에이전트 ·
-// 명령줄 에이전트 · API 모델 · 제공 끝점 · DeepSeek harness. 제공 끝점은 하네스를 다른 벤더의 API 에 향하게 한다.
+// 명령줄 에이전트 · API 모델 · 제공 끝점 · DeepSeek 에이전트. 제공 끝점은 하네스를 다른 벤더의 API 에 향하게 한다.
 // 두 단계다(D532): 길 카드(ActionCards)를 누르면 그 길로 간다. 폼인 길(명령줄 · API · 제공 끝점)은 다음 단계에서 Back 과 함께 그 폼만 보이고, 나머지 둘은 다른 화면을 연다 -
-// 이 PC 의 에이전트는 Providers(`onAgentOnPc` - 깔린 CLI 의 Sign in 이 들이기와 로그인이다), dsh 는 Studio › Agents 의 폼이다(`onOpenHarness`, D769).
+// 이 PC 의 에이전트는 Providers(`onAgentOnPc` - 깔린 CLI 의 Sign in 이 들이기와 로그인이다), dsh 는 Studio › Agents 의 새 에이전트다(`onOpenHarness`, D769 · D880).
 // 세 폼(명령줄 · API · 제공 끝점)에 적은 칸이 있으면 떠나기 전에 묻는다 - Back 은 여기서, 머리의 Studio 와 Close 는 App 이 부르는 닫기 확인(registerClose)으로.
 // 폼을 저장하면 곧 등록되고 켜진다 - POST /api/registry/models 가 실행 선언을 쓰고 로스터 편이 없으면 만든다(`storage.save_model` 은 폼 저장에 꺼짐 표지를 달지 않는다).
 // 사람에게 다음 단추(등록 · 켜기)를 더 누르게 하지 않는다. 그래서 길마다의 끝(폼 · 제공 끝점의 Open agent)이 모두 `finish(id)` 하나다:
@@ -24,7 +24,7 @@ const WAYS = [
   { value: 'command', title: 'Command-line agent', hint: 'Any CLI that takes a prompt', icon: IconTerminal },
   { value: 'http', title: 'API model', hint: 'OpenAI, Anthropic, DeepSeek, local and more', icon: IconServer },
   { value: 'endpoint', title: 'Provider endpoint', hint: "Run a CLI agent on another provider's API", icon: IconFork },
-  { value: 'dsh', title: 'DeepSeek harness', hint: 'Build on a dsh preset', icon: IconWrench },
+  { value: 'dsh', title: 'DeepSeek agent', hint: 'Works in Chat with your DeepSeek key', icon: IconWrench },
 ]
 
 // API 폼의 제공자 타일에 붙는 그림 - 공식 마크가 있는 제공자는 그 마크, 내 PC 에서 도는 서버는 서버 선 그림, 직접 적는 주소는 플러그다. 로고 모듈은

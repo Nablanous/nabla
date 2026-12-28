@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -173,26 +174,76 @@ async def test_a_computer_that_leaves_by_itself_is_not_kept_away(tmp_path, monke
             await comes_online(relay, pc, pat)
 
 
-@pytest.mark.parametrize("how", ["google", "shared-secret"])
-async def test_signing_in_on_a_removed_computer_brings_it_back(tmp_path, monkeypatch, how):
+def signs_in(pc, monkeypatch, how):
+    """Sign in at a relay that answers with whoever is asked for."""
     login = {"login_id": "login", "poll_token": "poll", "authorize_url": "https://relay.example/auth/go/login", "expires_in": 300}
-    signed_in = {"access_token": "new", "refresh_token": "", "expires_at": int(time.time()) + 3600, "account": {"user_id": "usr_pat"}}
-    pc = manager(tmp_path, monkeypatch)
+    signed_in = {"access_token": "new", "refresh_token": "", "expires_at": int(time.time()) + 3600}
     monkeypatch.setattr(pc, "_sync_host_runner", AsyncMock())
-    monkeypatch.setattr(pc, "_relay_http_transport", httpx.MockTransport(
-        lambda request: httpx.Response(200, json=login if request.url.path == "/v1/auth/start" else signed_in)))
+    pc.store.update_settings({"relay_url": "https://relay.example"})
 
-    async def sign_in():
+    async def sign_in(user_id="usr_pat"):
+        monkeypatch.setattr(pc, "_relay_http_transport", httpx.MockTransport(
+            lambda request: httpx.Response(200, json=login if request.url.path == "/v1/auth/start" else {**signed_in, "account": {"user_id": user_id}})))
         if how == "google":
             await pc.poll_auth((await pc.start_auth())["login_id"])
         else:
             await pc.login_shared_secret(shared_secret="secret")
         return pc.store.get_settings()["host_enabled"]
 
-    pc.store.update_settings({"relay_url": "https://relay.example", "host_enabled": False, "host_removed": True})
+    return sign_in
+
+
+@pytest.mark.parametrize("how", ["google", "shared-secret"])
+async def test_signing_in_on_a_removed_computer_brings_it_back(tmp_path, monkeypatch, how):
+    pc = manager(tmp_path, monkeypatch)
+    sign_in = signs_in(pc, monkeypatch, how)
+    pc.store.update_settings({"host_enabled": False, "host_removed": True})
     assert await sign_in() is True and pc.host_runner.asked_here and not pc.store.get_settings()["host_removed"]
     pc.store.update_settings({"host_enabled": False})                                            # switched off by the person, not by a removal
     assert await sign_in() is False
+
+
+@pytest.mark.parametrize("how", ["google", "shared-secret"])
+async def test_only_another_account_ends_what_was_open(tmp_path, monkeypatch, how):
+    """What one account opened to other computers does not go over to the next one, also when nobody signed out in between."""
+    pc = manager(tmp_path, monkeypatch)
+    sign_in = signs_in(pc, monkeypatch, how)
+
+    def opened():
+        pc._proxies.update({name: SimpleNamespace(direct_only=name == "by-code", stop=AsyncMock()) for name in ("by-code", "by-relay")})
+        return pc._proxies["by-relay"].stop
+
+    await sign_in()
+    stop = opened()
+    await sign_in()                                                                              # the same person, whose sign-in had expired
+    assert set(pc._proxies) == {"by-code", "by-relay"} and not stop.called
+
+    await sign_in("usr_ana")
+    assert set(pc._proxies) == {"by-code"} and stop.await_count == 1
+    assert pc.store.load_auth("https://relay.example")["account"]["user_id"] == "usr_ana"
+
+    stop = opened()
+    await sign_in("")                                                                            # a relay that does not say who it is
+    assert stop.await_count == 1
+    stop = opened()
+    pc.store.update_settings({"relay_url": "https://other.example"})                             # and one on which nobody was signed in
+    await sign_in("usr_ana")
+    assert stop.await_count == 1 and set(pc._proxies) == {"by-code"}
+
+
+async def test_signing_out_while_another_account_signs_in_wins(tmp_path, monkeypatch):
+    pc = manager(tmp_path, monkeypatch)
+    sign_in, log_out = signs_in(pc, monkeypatch, "google"), pc.logout
+    await sign_in()
+
+    async def twice():
+        await log_out()
+        return await log_out()
+
+    monkeypatch.setattr(pc, "logout", twice)
+    with pytest.raises(ConnectError) as refused:
+        await sign_in("usr_ana")
+    assert refused.value.code == "not_signed_in" and pc.store.load_auth("https://relay.example") is None
 
 
 def test_what_the_relay_keeps_of_removed_computers(tmp_path, monkeypatch):

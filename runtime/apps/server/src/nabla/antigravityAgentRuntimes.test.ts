@@ -98,6 +98,7 @@ const makeInstance = Effect.fn("makeAntigravityInstance")(function* (id: string)
     config: AntigravityDriver.defaultConfig(),
     environment: [
       { name: "NABLAENGINE_ACP_ANTIGRAVITY", value: "1" },
+      { name: "NABLAENGINE_ACP_AGENT_VERSION", value: agy.version },
       { name: "NABLAENGINE_ACP_PROMPT_DELAY_MS", value: "1500" },
       { name: "NABLAENGINE_ACP_PROMPT_RESPONSE_TEXT", value: ANSWER },
     ].map((variable) => ({ ...variable, sensitive: false })),

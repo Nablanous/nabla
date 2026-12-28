@@ -1,6 +1,6 @@
 import "~/index.css";
 
-import { ProviderDriverKind } from "@nabla-engine/contracts";
+import { nablaHarnessIconUrl, ProviderDriverKind } from "@nabla-engine/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeTestNablaHost } from "../../test/nablaHost";
@@ -8,6 +8,7 @@ import { render } from "../../test/render";
 import { Button } from "../components/ui/button";
 import { AgentFace, AgentModelLine, HarnessMark } from "./AgentFace";
 import type { NablaAgentIdentity } from "./agentNames";
+import { HarnessLogo } from "./harnessLogos";
 import {
   setNablaHost,
   type NablaAgentIconProps,
@@ -54,6 +55,7 @@ it("asks Nabla for a specialized agent's face, also under a name this build does
     profileHead: "twin",
     size: 32,
     harness: false,
+    away: false,
     fallback: expect.anything(),
   });
   const face = screen.container.querySelector(
@@ -93,6 +95,21 @@ it("draws a team with its agents' faces, and with a plain mark where Nabla has n
   const { teamId: _gone, ...nameless } = crew;
   await screen.rerender(<AgentFace agent={nameless} size={36} />);
   expect(drawn(screen.container)).toEqual([0, 1]);
+});
+
+it("says that an agent is on another computer, and draws no team of this one for a team there", async () => {
+  const agentIcon = vi.fn((_props: NablaAgentIconProps) => <i data-host-face="" />);
+  const teamIcon = vi.fn((_props: NablaTeamIconProps) => <i data-team-picture="" />);
+  using _host = insideNabla(agentIcon, { teamIcon });
+  await using screen = await render(
+    <>
+      <AgentFace agent={{ ...REVIEWER, away: true }} size={32} />
+      <AgentFace agent={{ ...REVIEWER, kind: "team", teamId: "launch", away: true }} size={32} />
+    </>,
+  );
+  expect(agentIcon.mock.lastCall?.[0]).toMatchObject({ agentId: "code_reviewer", away: true });
+  expect(teamIcon).not.toHaveBeenCalled();
+  expect(screen.container.querySelectorAll(".lucide-users")).toHaveLength(1);
 });
 
 it("keeps a bot's eyes in place in a button, which sizes and pulls in its own icons", async () => {
@@ -156,6 +173,29 @@ it("shows a harness's logo for a specialized agent only", async () => {
     await screen.rerender(<HarnessMark agent={agent} />);
     expect(screen.container.querySelector("svg, [data-nabla-harness]")).toBeNull();
   }
+});
+
+it("shows DeepSeek for an agent on it, not the driver it shares with other coding agents", async () => {
+  const agentIcon = vi.fn((props: NablaAgentIconProps) => <>{props.fallback}</>);
+  using _host = insideNabla(agentIcon);
+  const acp = { ...REVIEWER, driverKind: ProviderDriverKind.make("acpRegistry") };
+  await using screen = await render(
+    <>
+      <AgentFace agent={{ ...acp, harness: "dsh" }} size={32} />
+      <HarnessMark agent={{ ...acp, harness: "dsh" }} />
+      <HarnessLogo iconUrl={nablaHarnessIconUrl("dsh")!} className="size-3" />
+    </>,
+  );
+  // Nabla knows the agent's base by its own id, and draws that one's logo on the face.
+  expect(agentIcon.mock.lastCall?.[0].driver).toBe("dsh");
+  const drawn = [...screen.container.querySelectorAll("svg")].map((svg) => svg.innerHTML);
+  expect(drawn).toHaveLength(3);
+  expect(new Set(drawn).size, "one logo in the face, the mark and the settings").toBe(1);
+  expect(screen.container.querySelector('[data-nabla-harness="dsh"]')).not.toBeNull();
+
+  // The harness counts for that driver only: an older row may still say one.
+  await screen.rerender(<HarnessMark agent={{ ...REVIEWER, harness: "dsh" }} />);
+  expect(screen.container.querySelector('[data-nabla-harness="codex"]')).not.toBeNull();
 });
 
 it("asks Nabla for the maker's logo of an agent on a model of the person's own", async () => {

@@ -2,9 +2,11 @@ import {
   canonicalTeamAgent,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  NABLA_HARNESS_DRIVER,
   NablaInstanceId,
   type NablaAgentsSnapshot,
   type NablaEngineAgent,
+  type NablaEngineLaunch,
   type NablaReason,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
@@ -39,6 +41,7 @@ const SUPPORTED_BASE_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "antigravity",
   "localModel",
+  NABLA_HARNESS_DRIVER,
 ]);
 const MANIFEST_FILE = "nabla-agent-instances.json";
 
@@ -151,6 +154,25 @@ const localModelAgentConfig = (
     : undefined;
 
 /**
+ * How a coding agent that Nabla starts itself runs (D880): Nabla's launcher and nothing else, never
+ * through a shell. The harness id picks its rules and its logo.
+ */
+export const harnessConfig = (harness: string, launch: NablaEngineLaunch) => ({
+  source: "local",
+  harness,
+  commandPath: launch.command,
+  commandArgs: [...launch.args],
+});
+
+/** The config of an agent on such a coding agent, from its own row: no instance's settings carry over. */
+const harnessAgentConfig = (
+  agent: NablaEngineAgent,
+): Readonly<Record<string, unknown>> | undefined =>
+  agent.harness == null || agent.launch == null
+    ? undefined
+    : harnessConfig(agent.harness, agent.launch);
+
+/**
  * The provider instance an agent runs as, or undefined when it must not run on the engine. The
  * config is the base driver's default instance's, so the agent starts like the user's own; its
  * environment is never copied, launch arguments that would override the agent's limits are
@@ -184,11 +206,13 @@ const desiredProviderInstance = (
   const agentConfig =
     driver === "localModel"
       ? localModelAgentConfig(agent)
-      : driver === "codex"
-        ? codexConfig(codexAgentConfig(config, agent.homePath, codexExecutable))
-        : agent.homePath === null
-          ? config
-          : { ...config, homePath: agent.homePath };
+      : driver === NABLA_HARNESS_DRIVER
+        ? harnessAgentConfig(agent)
+        : driver === "codex"
+          ? codexConfig(codexAgentConfig(config, agent.homePath, codexExecutable))
+          : agent.homePath === null
+            ? config
+            : { ...config, homePath: agent.homePath };
   if (agentConfig === undefined) return undefined;
   return {
     driver,
@@ -198,6 +222,10 @@ const desiredProviderInstance = (
     config: agentConfig,
   };
 };
+
+/** An agent as a client sees it: how this computer starts it is nobody else's business. */
+const forClient = ({ launch: _launch, ...agent }: NablaEngineAgent): NablaEngineAgent =>
+  canonicalTeamAgent(agent);
 
 /**
  * What `nabla.subscribeAgents` streams: nothing before Nabla has listed its agents once, so a
@@ -215,7 +243,7 @@ export const subscribeAgents: Stream.Stream<NablaAgentsSnapshot> = Stream.unwrap
             Stream.filter(NablaAgentDirectory.hasListed),
             Stream.map((snapshot) => ({
               ...snapshot,
-              agents: snapshot.agents.map(canonicalTeamAgent),
+              agents: snapshot.agents.map(forClient),
             })),
           ),
       }),

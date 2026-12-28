@@ -9,7 +9,7 @@ import secrets
 import socket
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -21,7 +21,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import _free_ports
-from backend import chat_engine_supervisor as sup, connect_protocol as cp
+from backend import chat_engine_supervisor as sup, connect_client, connect_protocol as cp
 from backend.connect_client import (
     FORBIDDEN_PORTS,
     HostTunnelRunner,
@@ -1844,6 +1844,19 @@ async def test_a_relayed_answer_comes_as_it_is_written(tmp_path, monkeypatch):
         monkeypatch.setattr(host.host_runner, "_ws_send_bytes", count)
         assert (await http.get(f"{origin}/burst")).content == b"".join(b"%04d" % number for number in range(4000))
         assert frames < 400
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_pauses_is_not_held_back(monkeypatch):
+    """Small chunks are gathered until there is a gap. A steady stream leaves none, so what was gathered goes out after a moment anyway."""
+    async def ticks():
+        while True:
+            yield b"tick"
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(connect_client, "_PIECE_WAIT_S", 60.0)  # no gap is ever long enough
+    async with asyncio.timeout(8), aclosing(connect_client._pieces(ticks())) as pieces:
+        assert 0 < len(await anext(pieces)) < cp.STREAM_CHUNK_BYTES
 
 
 @pytest.mark.asyncio
@@ -4044,8 +4057,7 @@ async def test_create_pairing_link_and_lan_endpoints_for_mode4(tmp_path, monkeyp
         store.update_settings({"direct_mode": "private", "device_name": "Workstation"})
         status_on = await mgr.get_status()
         lan_eps = status_on["this_device"]["lan_endpoints"]
-        assert "https://serve-mode2.tailnet.ts.net" in probed_https
-        assert "https://workstation.tailnet.ts.net" in probed_https
+        assert set(probed_https) == {"https://serve-mode2.tailnet.ts.net", "https://workstation.tailnet.ts.net"}
         assert [ep["kind"] for ep in lan_eps] == ["https"]
         assert [ep["url"] for ep in lan_eps] == ["https://workstation.tailnet.ts.net"]
 

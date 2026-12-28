@@ -13,7 +13,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictInt
@@ -40,7 +41,7 @@ class EvalPick(BaseModel):
 
 
 class EvalAsk(BaseModel):
-    """무엇을 시험하는가. 평가는 저장한 것의 id(`eval`)이거나 아직 저장하지 않은 정의(`definition`)다 - 정의로 시작하면 먼저 저장한다. 정의의 `version` 이 0 이면 새 평가이고, 읽은 판이면 그 평가를 고친 것이다."""
+    """무엇을 시험하는가. 평가는 저장한 것의 id(`eval`)이거나 아직 저장하지 않은 정의(`definition`)다 - 정의로 시작하면 그것도 저장한다. 정의의 `version` 이 0 이면 새 평가이고, 읽은 판이면 그 평가를 고친 것이다."""
     model_config = ConfigDict(extra="forbid")
 
     eval: Optional[str] = None
@@ -65,29 +66,51 @@ def need() -> None:
         raise HTTPException(404, ABSENT)
 
 
-def asked(body: EvalAsk, *, save: bool) -> Any:
-    """요청 → `service.Ask`. 파일을 읽고 쓰므로 스레드에서 부른다. `save` 면 저장하지 않은 정의를 저장한다."""
-    if (body.eval is None) == (body.definition is None):
-        raise HTTPException(400, "Send eval or definition")
+@contextmanager
+def _unreadable() -> Iterator[None]:
     try:
-        if body.definition is not None:
-            doc = eval_store.keep(body.definition) if save else eval_store.preview(eval_store.planned(body.definition))
-        elif (doc := eval_store.detail(str(body.eval))) is None:
-            raise eval_store.EvalMissing("Eval not found")
+        yield
     except eval_store.EvalError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     except TimeoutError:
         raise HTTPException(409, "This eval is being edited. Try again") from None
+
+
+def asked(body: EvalAsk) -> Any:
+    """요청 → `service.Ask`. 파일을 읽으므로 스레드에서 부른다. 아직 저장하지 않은 정의도 여기서는 읽기만 한다."""
+    if (body.eval is None) == (body.definition is None):
+        raise HTTPException(400, "Send eval or definition")
+    with _unreadable():
+        if body.definition is not None:
+            doc = eval_store.preview(eval_store.planned(body.definition))
+        elif (doc := eval_store.detail(str(body.eval))) is None:
+            raise eval_store.EvalMissing("Eval not found")
     return _service.Ask(eval=doc, agent=body.agent, stakes=body.stakes, fields=tuple(body.fields), repeat=body.repeat, permission=body.permission,
                         compare=None if body.compare is None else tuple(pick.model_dump(exclude_none=True) for pick in body.compare))
 
 
-async def begin(manager: Any, body: EvalAsk, *, origin: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """시험을 시작한다 `{id, title, run_id, warnings}` - 사람의 세션인지는 부른 라우트가 먼저 본다."""
+def plan(manager: Any, body: EvalAsk) -> dict[str, Any]:
+    """지금 시작하면 무엇과 무엇을 견주고 모델을 몇 번 부르는가. `problems` 가 있으면 시작할 수 없다."""
     need()
-    ask = await asyncio.to_thread(asked, body, save=True)
     try:
-        return await _service.start(manager, ask, origin=origin)
+        return _service.plan(asked(body), check=manager._factory() is build_adapter)
+    except _service.Refused as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+async def begin(manager: Any, body: EvalAsk, *, origin: Optional[dict[str, Any]] = None, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
+    """시험을 시작한다 `{id, title, run_id, warnings}` - 사람의 세션인지는 부른 라우트가 먼저 본다. 저장하지 않은 정의는 시작할 수 있는 시험일 때만 저장한다. `recheck` 는 저장하기 앞과
+    정말 시작하기 앞에 부르고, 예외를 내면 하지 않는다."""
+    need()
+    ask = await asyncio.to_thread(asked, body)
+
+    def keep() -> dict[str, Any]:
+        if recheck is not None:
+            recheck()
+        with _unreadable():
+            return eval_store.keep(body.definition)
+    try:
+        return await _service.start(manager, ask, origin=origin, keep=None if body.definition is None else keep, recheck=recheck)
     except _service.Refused as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -99,17 +122,40 @@ def record(rid: str) -> dict[str, Any]:
     return found
 
 
+@contextmanager
+def _refusals() -> Iterator[None]:
+    try:
+        yield
+    except repository_edit.DocumentConflict:
+        raise
+    except _service.Refused as exc:
+        raise HTTPException(409, str(exc)) from None
+    except EngineError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    except TimeoutError:
+        raise HTTPException(409, "This agent is being edited. Try again") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def use(rid: str, setup: Optional[str] = None) -> dict[str, Any]:
+    """그 시험이 고른 설정을 에이전트에 옮긴다 `{id, used}` - 누가 눌렀는지는 부른 라우트가 먼저 본다."""
+    need()
+    record(rid)
+    with _refusals():
+        used = _apply.use(rid, setup)["used"]
+    availability.clear_cache()
+    roster_api.invalidate_status_refresh(used["agent"])
+    return {"id": rid, "used": used}
+
+
 def make_router(manager: Any) -> APIRouter:
     router = APIRouter()
 
     @router.post("/evals/plan")
     def plan_eval(body: EvalAsk):
-        """지금 시작하면 무엇과 무엇을 견주고 모델을 몇 번 부르는가. `problems` 가 있으면 시작할 수 없다."""
-        need()
-        try:
-            return _service.plan(asked(body, save=False), check=manager._factory() is build_adapter)
-        except _service.Refused as exc:
-            raise HTTPException(400, str(exc)) from None
+        """지금 시작하면 무엇과 무엇을 견주는가(`plan`)."""
+        return plan(manager, body)
 
     @router.post("/evals/runs")
     async def run_eval(body: EvalAsk, request: Request):
@@ -137,22 +183,9 @@ def make_router(manager: Any) -> APIRouter:
         require_human(request)
         need()
         found = record(rid)
-        try:
+        with _refusals():
             if _apply.brings_tools(found, body.setup):
                 require_session(request)
-            used = _apply.use(rid, body.setup)["used"]
-        except repository_edit.DocumentConflict:
-            raise
-        except _service.Refused as exc:
-            raise HTTPException(409, str(exc)) from None
-        except EngineError as exc:
-            raise HTTPException(exc.status, exc.message) from None
-        except TimeoutError:
-            raise HTTPException(409, "This agent is being edited. Try again") from None
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
-        availability.clear_cache()
-        roster_api.invalidate_status_refresh(used["agent"])
-        return {"id": rid, "used": used}
+        return use(rid, body.setup)
 
     return router

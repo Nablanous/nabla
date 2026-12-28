@@ -92,6 +92,11 @@ export const hydrateCachedProvider = (input: {
     checkedAt: input.cachedProvider.checkedAt,
     slashCommands: input.cachedProvider.slashCommands,
     skills: input.cachedProvider.skills,
+    // Nabla: what the agent said before the restart counts until it says more.
+    ...(input.fallbackProvider.asksFirst === undefined &&
+    input.cachedProvider.asksFirst !== undefined
+      ? { asksFirst: input.cachedProvider.asksFirst }
+      : {}),
   };
 
   return input.cachedProvider.message

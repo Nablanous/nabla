@@ -186,6 +186,56 @@ def test_a_sign_in_survives_the_browser_stopping_and_starting_again(tmp_path, mo
     asyncio.run(go())
 
 
+def test_a_page_left_by_a_failed_creation_does_not_stay_in_the_browser(tmp_path, monkeypatch, servers):
+    """새 페이지가 어떤 주소로 붙는지와 Ctrl 을 누르고 연 링크의 창이 어떤 모양으로 붙는지는 가짜로 잴 수 없다(#367)."""
+    base, _ = servers
+    monkeypatch.setenv("NABLA_WEB_ENGINE_PROFILE", str(tmp_path / "profile"))
+
+    async def go():
+        engine = WebEngine(tmp_path)
+        try:
+            tab, other = engine.add_tab(), engine.add_tab()
+            await engine.navigate(tab, base + "/")
+            await until(lambda: tab.title == "Home", "the title of the page")
+            cdp = engine._process.cdp
+            call, sends = cdp.call, [False, True]
+
+            async def gives_up(method, params=None, *args, **kwargs):
+                if method != "Target.createTarget":
+                    return await call(method, params, *args, **kwargs)
+                if sends.pop(0):
+                    cdp.post(method, params)
+                raise chromium.CdpError(f"{method} did not answer")
+
+            async def pages():
+                return {row["targetId"] for row in (await call("Target.getTargets"))["targetInfos"] if row["type"] == "page"}
+
+            monkeypatch.setattr(cdp, "call", gives_up)
+            assert await engine.navigate(other, base + "/two") == {"error": "engine", "code": "start"}      # 브라우저가 만들지 않은 실패
+            for kind in ("mousePressed", "mouseReleased"):
+                cdp.post("Input.dispatchMouseEvent", {"type": kind, "x": 40, "y": 30, "button": "left", "modifiers": 2, "clickCount": 1}, tab.session)
+            await until(lambda: len(engine.all_tabs()) == 3, "the window of a link opened with Ctrl")
+            window = engine.all_tabs()[-1]
+            await until(lambda: window.title == "Two", "the page of that window")
+
+            waiting = set(engine._failed)
+            assert await engine.navigate(other, base + "/two") == {"error": "engine", "code": "start"}      # 만들고도 답하지 않은 실패
+            await until(lambda: engine._failed == waiting, "the page that was left")
+            for _ in range(200):
+                if await pages() == engine._floor | {tab.target, window.target}:
+                    break
+                await asyncio.sleep(0.02)
+            assert await pages() == engine._floor | {tab.target, window.target} and engine.all_tabs() == [tab, other, window]
+
+            monkeypatch.setattr(cdp, "call", call)
+            assert await engine.reload(other) == {"ok": True}
+            await until(lambda: other.title == "Two" and not other.can_back, "the next creation")
+        finally:
+            await engine.shutdown()
+
+    asyncio.run(go())
+
+
 def test_a_click_on_a_real_page_says_what_came_of_it(tmp_path, monkeypatch, servers):
     """Chrome 이 입력에 언제 답하는지는 가짜로 잴 수 없다 - 0.2초 일한 뒤에 새 창 · 물음 창 · 이동을 부르는 단추 셋과, 열자마자 물음 창을 띄우는 페이지."""
     base, _ = servers

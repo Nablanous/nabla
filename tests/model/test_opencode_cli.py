@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -17,12 +18,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend import availability, model_refresh, opencode_cli
+from backend import answer_source, availability, harness_capabilities, harness_probe, model_refresh, opencode_cli
 from backend.executor.adapters import build_adapter, cli_common, isolation
 from backend.executor.adapters.cli_common import ProcResult
 
 # conftest 가 시험마다 봉인하는 함수들 — import 때의 원본을 잡아 둔다
 _AUTH = availability._run_auth_probe
+_VERSION_TEXT = harness_probe._version_text
 _LIST = model_refresh._run_list_command
 _OWN_SERVER = opencode_cli.own_server
 
@@ -79,6 +81,27 @@ def test_the_second_version_works_on_a_server_of_its_own(installed, args, expect
     assert _argv(["C:/npm/opencode.exe", *args]) == ["C:/npm/opencode.exe", *expected]
 
 
+@pytest.mark.parametrize("word", ["--version", "-v", "--help", "-h"])
+def test_what_a_program_says_about_itself_needs_no_version_first(monkeypatch, word):
+    def asked(command):
+        raise AssertionError(f"asked {command} for its version")
+
+    monkeypatch.setattr(opencode_cli, "version", asked)
+    assert opencode_cli.launch(["C:/npm/opencode.exe", word], {"A": "1"}) == (["C:/npm/opencode.exe", word], {"A": "1"})
+
+
+def test_reading_the_version_starts_the_program_once(monkeypatch, tmp_path):
+    """판을 읽는 `--version` 도 `launch` 를 지난다. 0.7.5 에서는 그 `launch` 가 다시 판을 물어, 파이썬이 그만둘 때까지 160번 띄웠다."""
+    monkeypatch.setattr(harness_probe, "_version_text", _VERSION_TEXT)
+    said = tmp_path / "said.py"
+    said.write_text(f"import sys\nopen({str(tmp_path / 'runs')!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\nprint('2.6.7')\n", encoding="utf-8")
+    program = tmp_path / ("opencode.cmd" if sys.platform == "win32" else "opencode")
+    program.write_text(f'@"{sys.executable}" "{said}" %*\n' if sys.platform == "win32" else f'#!/bin/sh\nexec "{sys.executable}" "{said}" "$@"\n', encoding="utf-8")
+    program.chmod(0o755)
+    assert harness_capabilities.current_version(str(program)) == "2.6.7"
+    assert (tmp_path / "runs").read_text(encoding="utf-8").splitlines() == ["--version"]
+
+
 def test_before_2_2_there_is_no_private_server_to_ask_for(installed):
     installed("2.1.9")
     assert _argv(["opencode", "export", "ses_1"]) == ["opencode", "session", "export", "ses_1"]
@@ -97,7 +120,7 @@ def test_an_effort_is_part_of_the_model_name(installed, args, expected):
     assert _argv(["opencode", "run", *args]) == ["opencode", "run", "--standalone", *expected]
 
 
-@pytest.mark.parametrize("args", [["run", "hi"], ["models"], ["session", "list"], ["export", "ses_1"], ["auth", "login"], ["mcp", "auth", "notion"], []],
+@pytest.mark.parametrize("args", [["run", "hi"], ["models"], ["session", "list"], ["export", "ses_1"], ["auth", "login"], ["mcp", "auth", "notion"], ["acp"], []],
                          ids=lambda args: " ".join(args) or "screen")
 def test_what_the_person_scheduled_is_left_to_their_own_opencode(installed, args):
     """예약한 일은 데이터베이스를 연 서버 하나가 맡는다. 0.7초 만에 끝나는 `session list` 도 맡아서, 때가 지난 일을 시작만 하고 "끝났다" 고 적었다(2.6.7 실측)."""
@@ -109,7 +132,7 @@ def test_what_the_person_scheduled_is_left_to_their_own_opencode(installed, args
 
 
 @pytest.mark.parametrize("version, args", [
-    ("2.6.7", ["acp"]), ("2.6.7", ["--version"]), ("2.6.7", ["run", "--server", "http://127.0.0.1:4096", "hi"]),
+    ("2.6.7", ["--version"]), ("2.6.7", ["run", "--server", "http://127.0.0.1:4096", "hi"]),
     ("2.1.9", ["run", "hi"]), ("1.19.6", ["run", "hi"]),
 ])
 def test_a_server_that_outlives_the_command_keeps_its_schedule(installed, version, args):
@@ -149,14 +172,70 @@ def test_the_persons_always_allow_does_not_answer_for_a_sealed_agent(installed, 
     assert doc["agent"]["reviewer"]["permission"] == {"bash": {"*": word, "git status *": "allow"}, "edit": word, "read": "allow", "webfetch": "deny"}
 
 
-@pytest.mark.parametrize("version, args", [("2.6.7", ["acp"]), ("2.1.9", ["run", "hi"]), ("1.19.6", ["run", "hi"]), (None, ["run", "hi"])])
-def test_the_persons_database_is_only_opened_by_a_server_that_ends_with_the_run(installed, version, args):
+@pytest.mark.parametrize("version", ["2.1.9", "1.19.6", None])
+def test_the_persons_database_is_only_opened_by_a_server_that_ends_with_the_run(installed, version, tmp_path):
     """남아서 도는 서버는 사람이 예약한 일과 하다 만 대화까지 이어받는다. 1.x 의 로그인은 격리 홈에 이은 `auth.json` 이라 그 데이터베이스가 필요 없다."""
     installed(version)
-    argv, env = opencode_cli.launch(["opencode", *args], SEALED)
-    assert argv == ["opencode", *args] and "OPENCODE_DB" not in env
+    argv, env = opencode_cli.launch(["opencode", "run", "hi"], SEALED, tmp_path)
+    assert argv == ["opencode", "run", "hi"] and "OPENCODE_DB" not in env
     policies = json.loads(env["OPENCODE_CONFIG_CONTENT"])["policies"] if "OPENCODE_CONFIG_CONTENT" in env else None
     assert policies == ([NO_PLUGINS, NO_SKILLS] if version and version[0] == "2" else None)
+
+
+@pytest.mark.parametrize("version", ["2.6.7", "2.2.0", "2.0.0"])
+def test_a_sealed_acp_agent_finds_the_sign_in_and_nothing_else_of_the_person(installed, version):
+    """`opencode acp` 는 스스로 제 서버를 띄우고 함께 끝난다(세 판 모두 실측). 정책을 주지 않던 동안에는 사람의 스킬의 이름과 설명이 모델에게 갔다."""
+    installed(version)
+    argv, env = opencode_cli.launch(["opencode", "acp"], SEALED)
+    assert (argv, env["OPENCODE_DB"]) == (["opencode", "acp"], SEALED["OPENCODE_DB"])
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {"policies": [NO_PLUGINS, NO_SKILLS], "automations": False}
+
+
+OLD_PLUGIN, UNSURE = "Update OpenCode to version 2, because version 1 would also run a plugin from {}.", "Fix {}, because Nabla can't read it as JSON"
+
+
+@pytest.mark.parametrize("version, args", [("1.19.6", ["run", "hi"]), ("1.19.6", ["acp"]), (None, ["run", "hi"])], ids=["run", "acp", "unknown"])
+@pytest.mark.parametrize("name, text, said", [
+    (".opencode/plugins/a.js", "", OLD_PLUGIN), (".opencode/plugin/a.ts", "", OLD_PLUGIN), (".opencode/Plugins/.hidden.JS", "", OLD_PLUGIN),
+    ("opencode.json", '{"plugin": ["./a.js"]}', OLD_PLUGIN), ("opencode.jsonc", '{"plugins": ["a@1.0.0"],}', OLD_PLUGIN),
+    (".opencode/opencode.json", '{"plugins": [{"package": "./a.js"}]}', OLD_PLUGIN), (".opencode/opencode.jsonc", '{// a note\r"plugin": ["./a.js"]\n}', OLD_PLUGIN),
+    ("opencode.json", '{"plugin": ["./a.js"]', UNSURE), ("opencode.jsonc", "[]", UNSURE),
+])
+def test_a_sealed_first_version_does_not_start_where_it_would_run_a_plugin(installed, tmp_path, version, args, name, text, said):
+    """1.19 는 격리 스위치를 모두 걸어도 폴더의 플러그인을 첫 말에 돌렸다(1.19.5 · 1.19.6 실측). git 저장소가 아니면 위 폴더의 것까지 돌린다."""
+    installed(version)
+    work = tmp_path / "project" / "src"
+    work.mkdir(parents=True)
+    file = work.parent / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8", newline="")
+    for folder in (work.parent, work):
+        with pytest.raises(ValueError, match=re.escape(said.format(file))):
+            opencode_cli.launch(["opencode", *args], SEALED, folder)
+    assert opencode_cli.launch(["opencode", *args], {"A": "1"}, work)[0] == ["opencode", *args], "사람의 홈에서 도는 실행은 사람의 것이다"
+    installed("2.6.7")
+    opencode_cli.launch(["opencode", *args], SEALED, work)                # 2.x 는 정책으로 막는다
+
+
+@pytest.mark.parametrize("name, text", [
+    (".opencode/plugins/deep/a.js", ""), (".opencode/plugins/a.mjs", ""), (".opencode/tool/a.js", ""), ("plugins/a.js", ""),
+    ("opencode.json", '{"mcp": {"x": {"type": "local", "command": ["x"]}}, "plugin": []}'), ("opencode.json", ""),
+])
+def test_what_the_first_version_leaves_alone_stops_nothing(installed, tmp_path, name, text):
+    installed("1.19.6")
+    file = tmp_path / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    assert opencode_cli.launch(["opencode", "run", "hi"], SEALED, tmp_path)[0] == ["opencode", "run", "hi"]
+
+
+def test_a_sealed_first_version_is_not_started_without_naming_its_folder(installed, monkeypatch, tmp_path):
+    """띄우는 자리가 폴더를 빠뜨리면 엉뚱한 폴더를 보고 괜찮다고 하게 된다."""
+    installed("1.19.6")
+    with pytest.raises(ValueError, match="which folder it would work in"):
+        opencode_cli.launch(["opencode", "run", "hi"], SEALED)
+    monkeypatch.setattr(cli_common, "run_sync", lambda argv, **_kw: ProcResult(0, "said", "", 0.1))
+    assert answer_source._run_command(["opencode", "export", "ses_1"], cwd=tmp_path, env=SEALED) == "said"
 
 
 def test_a_run_in_the_persons_own_home_keeps_their_skills_and_their_own_database(installed):

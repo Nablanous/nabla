@@ -37,7 +37,7 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend import api_errors, design_assistant, hostpath, permissions, roster, run_record, spend_gate, storage, swarm
+from backend import api_errors, design_assistant, hostpath, permissions, roster, run_record, safepath, spend_gate, storage, swarm
 from backend.executor.adapters import build_adapter
 from backend.executor.adapters.isolation import scratch_workspace
 from backend.executor.sessions import HeadlessSession, LAST_SESSION
@@ -122,7 +122,12 @@ def run_dir_of(run: dict[str, Any], run_id: str) -> Path:
     if rd:
         return Path(str(rd))
     found = storage.run_dir(run_id)
-    return found if found else storage.runs_dir() / f"run_{run_id}"
+    if found:
+        return found
+    fallback = safepath.child(storage.runs_dir(), f"run_{run_id}")
+    if fallback is None:
+        raise NodeChatError(404, "Run not found")
+    return fallback
 
 
 def chat_artifacts_dir(run_dir: Path, node: str) -> Optional[Path]:
@@ -134,9 +139,14 @@ def chat_artifacts_dir(run_dir: Path, node: str) -> Optional[Path]:
     if not Path(run_dir).is_dir():
         return None
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in node)[:48] or "node"
-    d = Path(run_dir) / "nodes" / f"chat_{safe}_{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:4]}"
+    nodes = safepath.child(run_dir, "nodes")
+    if nodes is None:
+        return None
+    d = safepath.child_entry(nodes, f"chat_{safe}_{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}")
+    if d is None:
+        return None
     try:
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(parents=True, exist_ok=False)
     except OSError:
         return None
     return d
@@ -599,8 +609,8 @@ def make_router(manager: Any, run_is_done: Callable[[str, Optional[Path], dict[s
         run = storage.get_run(run_id)
         if run is None:
             raise HTTPException(404, f"Run not found: {run_id}")
-        done = run_is_done(run_id, run_dir_of(run, run_id), getattr(manager, "handles", None) or {})
         try:
+            done = run_is_done(run_id, run_dir_of(run, run_id), getattr(manager, "handles", None) or {})
             out = await chat(run_id, node, msg, manager=manager, done=done, run=run)
         except NodeChatError as e:
             raise HTTPException(e.status, e.message)

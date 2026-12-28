@@ -15,7 +15,7 @@
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
 import { backToHub, openBaseAgent } from './agentHub.js'
-import { pickProvider } from './frame.js'
+import { openAccountActions, pickProvider } from './frame.js'
 import { engineDraft, engineRow, engineStatus, engineViewsReady, stubEngineAgents, stubEngineChat } from './engineFixture.js'
 import { CATALOG } from './settingsConnectFixtures.js'
 import { stubLoginTerminal } from './login-terminal.js'
@@ -278,7 +278,7 @@ for (const scheme of ['light', 'dark']) {
       const { engines } = await openHub(page, { engines: doc })
       const setup = await openProviders(page)
       await pickProvider(setup, 'sub-claude')
-      const connect = setup.getByTestId('connect-sub-claude-chat-action')
+      const connect = setup.getByTestId('connect-account-claude-chat-action')
       const next = async () => {
         const before = engines.reads
         await page.clock.runFor(1500)
@@ -322,18 +322,18 @@ for (const scheme of ['light', 'dark']) {
       await pickProvider(setup, 'sub-claude')
       // 연결된 상세의 메일은 가린 글이다(D703) - 둘째 글은 `Signed in as` 와 가림 글이고 메일 글자는 DOM 에 없다. 목록은 메일 없이 짧은 상태만 싣는다
       await expect(setup.getByTestId('connect-pick-sub-claude').locator('.list-row-meta')).toHaveText('Signed in')
-      await expect(setup.getByTestId('connect-sub-claude-meta')).toContainText('Signed in as')
-      await expect(setup.getByTestId('connect-sub-claude-meta')).not.toContainText('demo@example.com')
-      // 둘째 계정은 Claude 상세 안의 계정 줄이다 - 저마다의 스위치이고 메일은 가린 글이다
+      await expect(setup.getByTestId('connect-account-claude-meta')).toContainText('Signed in as')
+      await expect(setup.getByTestId('connect-account-claude-meta')).not.toContainText('demo@example.com')
+      // 둘째 계정은 같은 목록의 다음 줄이다 - 저마다의 스위치이고 메일은 가린 글이다
       const work = setup.getByTestId('connect-account-claude-work')
-      await expect(work.locator('.settings-row-title')).toHaveText('Work')                 // Claude 안이라 계정 이름만 선다 - 읽기 이름은 `Claude Code · Work` 그대로다
+      await expect(setup.getByTestId('connect-sub-claude').getByRole('region', { name: 'Accounts' }).locator('.settings-row-title')).toHaveText(['Claude Code', 'Work'])   // Claude 안이라 계정 이름만 선다 - 읽기 이름은 `Claude Code · Work` 그대로다
       await expect(work.getByRole('switch', { name: /Claude Code · Work/ })).toBeVisible()
       await expect(setup.getByTestId('connect-account-claude-work-meta')).toContainText('Signed in as')
       await expect(setup.getByTestId('connect-account-claude-work-meta')).not.toContainText('work@example.com')
       await expect(work.getByTestId('connect-account-claude-work-switch')).toHaveAttribute('aria-checked', 'true')
       await shot(page, `02-connect-providers-claude-${scheme}`)
       await pickProvider(setup, 'sub-kimi')
-      await expect(setup.getByTestId('connect-sub-kimi-meta').getByText('Signed in', { exact: true })).toBeVisible()
+      await expect(setup.getByTestId('connect-account-kimi-meta').getByText('Signed in', { exact: true })).toBeVisible()
       await expect(setup.getByTestId('connect-sub-kimi-meta').getByText('Runs in teams, not in Chat', { exact: true })).toBeVisible()
       // 엔진 전용 공급자는 Chat 의 켜기 스위치를 갖는다 - 칩이 없다
       await pickProvider(setup, 'other-engine-muse')
@@ -348,19 +348,20 @@ for (const scheme of ['light', 'dark']) {
       await shot(page, `02-connect-providers-others-${scheme}`)
     })
 
-    test("a subscription's Chat settings switches its engine on the engine page, and Agent page opens its page with a way back home", async ({ page }) => {
+    test("an account's Chat settings switches its engine on the engine page, and its agent page opens with a way back home", async ({ page }) => {
       const { chat, engines } = await openHub(page)
       const setup = await openProviders(page)
       await pickProvider(setup, 'sub-claude')
-      const claude = setup.getByTestId('connect-sub-claude')
-      const menu = await rowMenu(page, claude, 'Claude')
-      // 켜고 끄기는 목록의 스위치이고(옛 Remove from Nabla) 설정으로 가는 길 둘은 상세의 줄이다(D760) - ⋯ 에는 계정의 일만 남는다. 둘째 계정은 설치 표가 계정을 받는다고 말한
-      // 줄(`accounts_supported`)만 메뉴 · 상세 안에서 들인다
-      await expect(menu.getByRole('menuitem')).toHaveText(['Sign in again', 'Replace account…', 'Sign-out help ↗'])
-      await page.keyboard.press('Escape')
-      await setup.getByRole('button', { name: 'Open chat settings for Claude' }).click()
+      // 첫 계정도 더한 계정도 ⋯ 이 같다(D884). 켜고 끄기는 그 줄의 스위치다(옛 Remove from Nabla)
+      for (const id of ['claude', 'claude-work']) {
+        await expect((await openAccountActions(setup, id)).getByRole('menuitem')).toHaveText(['Sign in again', 'Rename…', 'Chat settings…', 'Open agent page', 'Replace account…', 'Sign-out help ↗', 'Remove account'])
+        await page.keyboard.press('Escape')
+      }
+      // 더하기는 설치 표가 계정을 받는다고 말한 것(`accounts_supported`)에만 있다
+      await expect(setup.getByTestId('connect-sub-claude-add-account')).toHaveCount(0)
+      await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Chat settings…' }).click()
       const dialog = page.getByTestId('engine-setup')
-      await expect(dialog.getByRole('heading', { name: 'Claude' })).toBeVisible()
+      await expect(dialog.getByRole('heading', { name: 'Claude Code' })).toBeVisible()
       await expect(dialog.getByTestId('chat-engine-use')).toHaveAttribute('aria-checked', 'true')
       // 창은 런타임의 그 엔진 페이지를 Nabla 의 문서 안에 그린다 - 로그인은 Chat 과 같은 하나다(엔진 페이지만의 주소를 청하지 않는다)
       await expect(dialog.getByTestId('fake-runtime-page')).toHaveAttribute('data-path', '/nabla/engines/claudeAgent')
@@ -374,7 +375,7 @@ for (const scheme of ['light', 'dark']) {
       await expect(dialog).toHaveCount(0)
       await expect.poll(() => engines.reads).toBeGreaterThan(reads)                    // 닫으면 엔진 목록을 다시 읽는다
 
-      await setup.getByRole('button', { name: 'Open agent page for Claude' }).click()
+      await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Open agent page' }).click()
       await expect(page.getByRole('heading', { level: 1, name: 'Claude Code', exact: true })).toBeVisible()
       await expect(page.getByTestId('agent-hub-setup')).toHaveCount(0)
       await expect(page.getByTestId('agent-detail-back')).toHaveAccessibleName('Back to Agent Hub')
@@ -418,10 +419,10 @@ for (const scheme of ['light', 'dark']) {
       const setup = await openProviders(page)
       await expect(setup.getByTestId('connect-pick-sub-kimi').locator('.list-row-meta')).toHaveText('Needs review')
       await pickProvider(setup, 'sub-kimi')
-      const review = setup.getByTestId('connect-sub-kimi-review')
+      const review = setup.getByTestId('connect-account-kimi-review')
       await expect(review).toHaveText('Review')
       await expect(review).toHaveAttribute('title', 'Turned off until you review what it runs')
-      await expect(setup.getByTestId('connect-sub-kimi-pill')).toHaveCount(0)
+      await expect(setup.getByTestId('connect-account-kimi-pill')).toHaveCount(0)
       await review.click()
       await expect(page.getByRole('heading', { level: 1, name: 'Kimi', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Review and enable' })).toBeVisible()
@@ -495,7 +496,8 @@ test.describe('Providers keeps every provider reachable and its state true', () 
       await dialog.getByRole('button', { name: label, exact: true }).click()
       await expect(dialog).toHaveCount(0)
       if (code === 'not_installed') {
-        await expect(work.getByTestId('install-card')).toBeVisible()
+        await expect(setup.getByTestId('connect-sub-claude').getByTestId('install-card')).toBeVisible()     // 설치는 계정이 아니라 공급자의 일이다
+        await expect(work.getByTestId('install-card')).toHaveCount(0)
         expect(term.opened).toEqual([])
         return
       }
@@ -526,10 +528,31 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     const { term } = await openHub(page, { statuses, loginTerminal: true })
     const setup = await openProviders(page)
     await pickProvider(setup, 'sub-claude')
-    await setup.getByTestId('connect-sub-claude-action').click()
+    await setup.getByTestId('connect-account-claude-action').click()
     const panel = setup.getByTestId('sign-in-command-panel')
     await expect(panel).toContainText('Use a terminal on this computer.')
     await expect(panel.getByTestId('sign-in-command')).toContainText('claude auth login')
+    expect(term.opened).toEqual([])
+  })
+
+  test("without in-app login an added account's command names its own folder, so it never replaces the first account", async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const signedOut = { installed: true, logged_in: false, login_available: false }
+    const work = { ...CLAUDE_WORK, account: { ...CLAUDE_WORK.account, config_dir: '/home/sam@example.com/.claude-work' } }
+    const { term } = await openHub(page, { roster: [CLAUDE, work, KIMI, REVIEWER], statuses: { ...STATUSES, claude: signedOut, 'claude-work': signedOut }, loginTerminal: true })
+    const setup = await openProviders(page)
+    await pickProvider(setup, 'sub-claude')
+    await setup.getByTestId('connect-account-claude-work-action').click()
+    const panel = setup.getByTestId('sign-in-command-panel')
+    const command = panel.getByTestId('sign-in-command')
+    await expect(panel).toContainText('Use a terminal on this computer.')
+    await expect(command).toContainText('CLAUDE_CONFIG_DIR=')
+    await expect(command).toContainText('claude auth login')
+    await expect(command).not.toContainText('sam@example.com')                              // 폴더에 든 메일은 가린 채고, Copy 는 온전한 명령을 담는다
+    await command.getByRole('button', { name: 'Copy sign-in command' }).click()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("CLAUDE_CONFIG_DIR='/home/sam@example.com/.claude-work' claude auth login")
+    await setup.getByTestId('connect-account-claude-action').click()
+    await expect(command).not.toContainText('CLAUDE_CONFIG_DIR')
     expect(term.opened).toEqual([])
   })
 
@@ -552,10 +575,10 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     })
     const setup = await openProviders(page)
     await pickProvider(setup, 'sub-claude')
-    const toggle = setup.getByTestId('connect-sub-claude-switch')
+    const toggle = setup.getByTestId('connect-account-claude-switch')
     const dialog = page.getByTestId('engine-setup')
     const chatWord = async (word) => {
-      await setup.getByTestId('connect-sub-claude-chat-settings').click()
+      await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Chat settings…' }).click()
       await expect(dialog.getByTestId('chat-engine-state')).toHaveAttribute('data-word', word)
       await dialog.getByRole('button', { name: 'Close' }).click()
       await expect(dialog).toHaveCount(0)
@@ -564,7 +587,7 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     await toggle.click()
     await expect.poll(() => writes).toEqual([{ id: 'claude', body: { enabled: false } }])
     await expect(toggle).toHaveAttribute('aria-checked', 'false')                      // CLI 는 로그인된 채다 - 상태 명령은 그대로 logged_in 이다
-    await expect(setup.getByTestId('connect-sub-claude-meta')).not.toContainText('Signed in')
+    await expect(setup.getByTestId('connect-account-claude-meta')).not.toContainText('Signed in')
     await expect(page.getByRole('dialog')).toHaveCount(0)                               // 스위치는 확인 창 없이 바뀐다(다시 켜면 된다)
     await expect(setup.getByTestId('connect-account-claude-work-switch')).toHaveAttribute('aria-checked', 'true')   // 둘째 계정은 그대로다
     await chatWord('Unavailable in Chat')                                             // 저장된 Chat 스위치는 켜져 있지만 등록이 꺼져 있다
@@ -572,7 +595,7 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     await toggle.click()
     await expect.poll(() => writes).toEqual([{ id: 'claude', body: { enabled: false } }, { id: 'claude', body: { enabled: true } }])
     await expect(toggle).toHaveAttribute('aria-checked', 'true')
-    await expect(setup.getByTestId('connect-sub-claude-meta')).toContainText('Signed in as')
+    await expect(setup.getByTestId('connect-account-claude-meta')).toContainText('Signed in as')
     await chatWord('Ready')                                                           // 다시 켠 뒤의 엔진 목록을 읽었다
   })
 
@@ -593,8 +616,8 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     })
     const setup = await openProviders(page)
     await pickProvider(setup, 'sub-claude')
-    await expect(setup.getByTestId('connect-sub-claude')).toHaveAttribute('data-agent-id', 'claude-debian')
-    const toggle = setup.getByTestId('connect-sub-claude-switch')
+    await expect(setup.getByTestId('connect-sub-claude').getByRole('switch')).toHaveCount(1)      // 등록이 있는 배포판의 계정 하나뿐이다
+    const toggle = setup.getByTestId('connect-account-claude-debian-switch')
     await expect(toggle).toHaveAttribute('aria-checked', 'false')
     // WSL 등록은 계정 라우트가 받지 않는다 - 그 CLI 의 등록 켜기(설치 표의 길)에 그 등록의 배포판을 싣는다
     await toggle.click()
@@ -608,10 +631,10 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     await openHub(page, { roster: [{ ...CLAUDE, enabled: false }, REVIEWER], catalog: null })
     const setup = await openProviders(page)
     await expect(setup.getByTestId('connect-pick-sub-claude').locator('.list-row-meta')).toHaveText('Off')
-    await expect(setup.getByTestId('connect-sub-claude-switch')).toHaveAttribute('aria-checked', 'false')
+    await expect(setup.getByTestId('connect-account-claude-switch')).toHaveAttribute('aria-checked', 'false')
     await pickProvider(setup, 'sub-claude')
-    await expect(setup.getByTestId('connect-sub-claude-meta')).not.toContainText('Signed in')    // CLI 는 로그인된 채지만 끈 공급자는 이어진 것이 아니다
-    await expect(setup.getByTestId('connect-sub-claude-action')).toHaveCount(0)
+    await expect(setup.getByTestId('connect-account-claude-meta')).not.toContainText('Signed in')    // CLI 는 로그인된 채지만 끈 공급자는 이어진 것이 아니다
+    await expect(setup.getByTestId('connect-account-claude-action')).toHaveCount(0)
   })
 
   test('removing the last connected provider turns the Agents group line into No providers connected', async ({ page }) => {
@@ -624,8 +647,8 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     const empty = page.getByTestId('agents-empty')
     await expect(empty).toContainText('No custom agents yet')
     const setup = await openProviders(page)
-    await setup.getByTestId('connect-sub-claude-switch').click()
-    await expect(setup.getByTestId('connect-sub-claude-switch')).toHaveAttribute('aria-checked', 'false')
+    await setup.getByTestId('connect-account-claude-switch').click()
+    await expect(setup.getByTestId('connect-account-claude-switch')).toHaveAttribute('aria-checked', 'false')
     await backToHub(page)
     await expect(empty).toContainText('No providers connected')                                    // CLI 는 로그인된 채지만 Nabla 에서 끈 공급자는 이어진 것이 아니다
     await expect(empty.getByRole('button')).toHaveCount(0)                                         // Providers 는 머리의 단추 하나다
@@ -655,28 +678,44 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     await openHub(page, { roster: [...ROSTER, cursor], statuses: { ...STATUSES, cursor: SIGNED_IN }, engines: doc })
     const setup = await openProviders(page)
     await pickProvider(setup, 'sub-cursor')
-    await expect(setup.getByTestId('connect-sub-cursor-switch')).toHaveAttribute('aria-checked', 'true')
-    await expect(setup.getByTestId('connect-sub-cursor-meta').getByText('Signed in', { exact: true })).toBeVisible()
+    await expect(setup.getByTestId('connect-account-cursor-switch')).toHaveAttribute('aria-checked', 'true')
+    await expect(setup.getByTestId('connect-account-cursor-meta').getByText('Signed in', { exact: true })).toBeVisible()
     await expect(setup.getByTestId('connect-sub-cursor-meta').getByText('Runs in teams, not in Chat', { exact: true })).toBeVisible()
   })
+
+  // 마우스 없이 계정의 ⋯ 을 열고 `Open agent page` 까지 내려가 누른다
+  const openAgentPageFromTheKeyboard = async (page, setup, id) => {
+    await setup.getByTestId(`connect-account-${id}`).getByRole('button', { name: /^More actions for / }).focus()
+    await page.keyboard.press('Enter')
+    const item = page.getByRole('menuitem', { name: 'Open agent page' })
+    await expect(item).toBeVisible()
+    await expect(async () => {
+      await page.keyboard.press('ArrowDown')
+      await expect(item).toBeFocused({ timeout: 200 })
+    }).toPass()
+    await page.keyboard.press('Enter')
+  }
 
   test('opening a provider page from the keyboard moves focus to that page, never to the page body', async ({ page }) => {
     await openHub(page)
     let setup = await openProviders(page)
-    // 목록의 줄에서 Shift+F10 은 켜고 끄기와 상세의 ⋯ 를 합친 메뉴이고 첫 켜진 줄이 초점을 받는다. 위 · 아래 화살표는 줄 사이를 옮긴다
-    await setup.getByTestId('connect-pick-sub-claude').locator('[data-list-row-trigger]').focus()
+    // 계정이 하나인 줄에서 Shift+F10 은 켜고 끄기와 그 계정의 ⋯ 를 합친 메뉴이고 첫 켜진 줄이 초점을 받는다. 위 · 아래 화살표는 줄 사이를 옮긴다
+    await setup.getByTestId('connect-pick-sub-kimi').locator('[data-list-row-trigger]').focus()
     await page.keyboard.press('Shift+F10')
     await expect(page.getByRole('menuitem', { name: 'Turn off' })).toBeFocused()
     await expect(page.getByRole('menuitem', { name: 'Sign in again' })).toBeVisible()
     await page.keyboard.press('Escape')
-    await expect(setup.getByTestId('connect-pick-sub-claude').locator('[data-list-row-trigger]')).toBeFocused()
+    await expect(setup.getByTestId('connect-pick-sub-kimi').locator('[data-list-row-trigger]')).toBeFocused()
+    // 계정이 여럿이면 어느 것을 끄는지 알 수 없다 - 메뉴는 저마다의 줄에만 있다
+    await setup.getByTestId('connect-pick-sub-claude').locator('[data-list-row-trigger]').focus()
+    await page.keyboard.press('Shift+F10')
+    await expect(page.getByRole('menuitem', { name: 'Turn off' })).toHaveCount(0)
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
     await expect(setup.getByTestId('connect-pick-sub-chatgpt')).toHaveAttribute('aria-current', 'true')
     await page.keyboard.press('ArrowUp')
     await page.keyboard.press('Enter')
-    await setup.getByTestId('connect-sub-claude-open').focus()
-    await page.keyboard.press('Enter')
+    await openAgentPageFromTheKeyboard(page, setup, 'claude')
     await expect(page.getByTestId('agent-detail').getByRole('heading', { level: 1, name: 'Claude Code', exact: true })).toBeFocused()
 
     // 엔진 전용 에이전트의 Open 도 같다 - 그 상세 제목이 받는다
@@ -696,8 +735,7 @@ test.describe('Providers keeps every provider reachable and its state true', () 
     await openHub(page, { rosterHeld: new Promise((resolve) => { release = resolve }) })
     await expect(page.getByTestId('agent-grid').getByTestId('agents-loading')).toBeVisible()   // 홈이 로스터를 읽는 중이다
     const setup = await openProviders(page)
-    await setup.getByTestId('connect-sub-claude-open').focus()
-    await page.keyboard.press('Enter')
+    await openAgentPageFromTheKeyboard(page, setup, 'claude')
     await expect(page.getByTestId('agent-detail')).toHaveCount(0)
     await expect(loadingTitle(page)).toBeFocused()
     return release

@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  NABLA_HARNESS_DRIVER,
   type NablaBuildCapabilityInput,
   type NablaCapabilityActionCard,
   type NablaCapabilityItem,
@@ -16,21 +17,23 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { appStanding, type ChatModel, resolveAgentPlacement } from "../builder/buildCard.logic";
 import type { NablaBuilder } from "../builder/builderHost";
 import { useCapabilityThreadOpen } from "../builder/capabilityScope";
-import { AgentParts, BuilderAgentIcon, controlLook, partLook } from "../builder/parts";
+import { useChatNabla } from "../builder/chatNabla";
+import { AgentParts, blockedLook, BuilderAgentIcon, controlLook, partLook } from "../builder/parts";
 import { nablaAgentLook } from "../agentNames";
 import type { NablaApp, NablaAppTarget } from "../connectApps/appConnections";
 import { useNablaAgentsSnapshot } from "../nablaAgents";
+import type { NablaComputer } from "../nablaComputers";
+import { reasonOf } from "../builder/useBuildCard";
 import { useHostSource } from "../builder/useHostSource";
 import { useModelName } from "../builder/useModelName";
 import { useNewFaces } from "../builder/useNewFaces";
-import { openInNabla } from "../nablaOpen";
 import {
   type CardHandle,
   type ChatActions,
-  StoredCard,
   storedCardKey,
   useChatActions,
   useHandleCard,
+  useStoredCard,
 } from "./chatActions";
 import {
   agentDecision,
@@ -45,6 +48,7 @@ import {
 import { type PartAsks, usePartAsks } from "./askChat";
 import type { InlineCardHandlers } from "./cardAnswers";
 import type { InlineCardText } from "./CardName";
+import { CardPlace } from "./CardPlace";
 import { effortName, type InlineCardCopy, useInlineCardCopy } from "./inlineCardCopy";
 import { NablaCardItem } from "./NablaCardItem";
 import { type InlineCardLook, NablaInlineCard } from "./NablaInlineCard";
@@ -56,6 +60,8 @@ interface Proposal {
   readonly suggestion: NablaBuildCapabilityInput;
   readonly chat: ChatActions;
   readonly builder: NablaBuilder | null;
+  /** The person's other computer that the chat runs on and `builder` saves to. Null for this one. */
+  readonly computer: NablaComputer | null;
   readonly environmentId: EnvironmentId;
   readonly message: { readonly threadId: string; readonly messageId: string };
   /** What a part that isn't ready asks the chat for. */
@@ -83,6 +89,7 @@ export default function CapabilityCards(props: {
   const ctx = use(TimelineRowCtx);
   const environmentId = ctx.activeThreadEnvironmentId;
   const chat = useChatActions(environmentId, item.threadId);
+  const { computer } = useChatNabla(environmentId);
   const open = useCapabilityThreadOpen(environmentId, item.threadId);
   const cards = chat.actions.cardsFor(item);
   const suggestion =
@@ -96,6 +103,7 @@ export default function CapabilityCards(props: {
     threadId: item.threadId,
     cardId: item.messageId,
     skills: suggestion?.items.filter(({ kind }) => kind === "skill") ?? [],
+    computer,
   });
   const [first] = cards;
   if (suggestion === undefined || first === undefined) return props.fallback;
@@ -104,6 +112,7 @@ export default function CapabilityCards(props: {
     suggestion,
     chat,
     builder,
+    computer,
     environmentId,
     message: { threadId: item.threadId, messageId: item.messageId },
     asks,
@@ -181,7 +190,7 @@ function usePlacement(
   proposal: Proposal,
   agent: NewAgentPlan,
 ): { readonly base: string | undefined; readonly look: InlineCardLook } {
-  const { builder, suggestion } = proposal;
+  const { builder, computer, suggestion } = proposal;
   const copy = useInlineCardCopy();
   const modelName = useModelName(proposal.environmentId);
   const bases = useHostSource(builder?.bases);
@@ -193,40 +202,34 @@ function usePlacement(
       base: undefined,
       look:
         bases.phase === "failed"
-          ? { note: copy.loadFailed, fix: { label: copy.retry, onClick: builder.bases.retry } }
+          ? {
+              note: reasonOf(bases.error) || copy.loadFailed,
+              fix: { label: copy.retry, onClick: builder.bases.retry },
+            }
           : { disabled: true },
     };
   }
   const placed = resolveAgentPlacement(
     bases.data.filter(({ kind }) => kind !== "api"),
-    { model: suggestion.model },
+    { model: suggestion.model, delegatable: agent.delegatable },
     proposal.chatModel,
   );
   if (!placed.ok) {
-    const { blocked } = placed;
-    const signIn = blocked.reason === "not_signed_in" || blocked.reason === "no_base";
-    return {
-      base: undefined,
-      look: {
-        note: copy.blocked(blocked),
-        fix:
-          blocked.action === undefined
-            ? undefined
-            : {
-                label: signIn ? copy.signIn : copy.openAgentHub,
-                onClick: () => void openInNabla({ place: "agents" }),
-              },
-      },
-    };
+    return { base: undefined, look: blockedLook(copy, builder, placed.blocked, computer) };
   }
-  const { base, driver, model } = placed.placement;
+  const { base, driver, provider, model } = placed.placement;
   // 모델을 정하지 않은 제안은 기반 에이전트의 기본 모델로 저장된다.
+  const runsOn =
+    !suggestion.model && driver === NABLA_HARNESS_DRIVER
+      ? (bases.data.find(({ id }) => id === base)?.name ?? "")
+      : modelName(driver, suggestion.model ? model : null);
   return {
     base,
     look: {
       driver: driver === null ? null : ProviderDriverKind.make(driver),
+      harness: provider ?? null,
       controls: [
-        cardText(modelName(driver, suggestion.model ? model : null), copy.hidden),
+        cardText(runsOn, copy.hidden),
         ...(suggestion.effort ? [effortName(copy, suggestion.effort)] : []),
         copy.access[agent.access ?? "read"],
       ].map((word) => (
@@ -248,12 +251,13 @@ function NewAgent({
   readonly agent: NewAgentPlan;
   readonly display: NablaCapabilityActionCard;
 }) {
-  const { suggestion, chat, builder, message, canAct } = proposal;
+  const { suggestion, chat, builder, computer, message, canAct } = proposal;
   const copy = useInlineCardCopy();
   const placement = usePlacement(proposal, agent);
   const catalog = useHostSource(builder?.apps.catalog);
   const key = storedCardKey(message, proposal.environmentId, display.id);
-  const [stored, store] = useLocalStorage(key, null, StoredCard);
+  const planned = { ...display, action: "capability" as const };
+  const [stored, store] = useStoredCard(key, planned, computer !== null);
   const [left, setLeft] = useLocalStorage(`${key}:left`, NOTHING_LEFT_OUT, LeftOut);
   const parts = planCards(suggestion, chat.exposed(), agent.id);
   const kept = parts
@@ -267,7 +271,7 @@ function NewAgent({
   );
   const live = useHandleCard(handle);
   // 빠진 항목은 사람이 뺀 것이라 에이전트 자체는 승인할 수 있다. 실행 여부는 핸들이 정한다.
-  const card = shownCard({ ...display, action: "capability" }, live, stored);
+  const card = shownCard(planned, live, stored);
   const settled = stored !== null && card === stored;
   const choosing = canAct && !settled && card.status === "pending";
   const agentId = card.result?.agentId ?? agent.id;
@@ -284,6 +288,8 @@ function NewAgent({
       look={{
         ...placement.look,
         about: agent.description,
+        computer: computer?.name,
+        reason: computer === null ? undefined : card.error_message,
         disabled: placement.look.disabled === true || (canAct && handle === null),
         details: agentTexts(copy, agent),
       }}
@@ -302,6 +308,7 @@ function NewAgent({
               catalog={catalog}
               target={{ appId: part.id, agentId }}
               asks={proposal.asks}
+              away={computer !== null}
               leftOut={left.includes(part.id)}
               {...(choosing
                 ? {
@@ -313,7 +320,7 @@ function NewAgent({
                       ),
                   }
                 : {})}
-              {...(canAct && builder !== null
+              {...(canAct && builder !== null && computer === null
                 ? { connect: (target: NablaAppTarget) => void builder.apps.connect([target]) }
                 : {})}
             />
@@ -338,6 +345,8 @@ function AgentPart(props: {
   readonly catalog: ReadonlyArray<NablaApp> | null;
   readonly target: NablaAppTarget;
   readonly asks: PartAsks;
+  /** The agent is on the person's other computer, where its apps have to be connected. */
+  readonly away: boolean;
   readonly leftOut: boolean;
   /** Leaves the part out of the agent, or puts it back, while the person chooses. */
   readonly toggle?: () => void;
@@ -393,7 +402,12 @@ function AgentPart(props: {
         shared: true,
         choosing: toggle !== undefined,
         problem:
-          row.shown.status === "failed" ? cardText(row.shown.error_message ?? "", "") : undefined,
+          row.shown.status === "failed"
+            ? cardText(row.shown.error_message ?? "", "")
+            : props.away && !props.leftOut
+              ? (standing?.problem ?? undefined)
+              : undefined,
+        away: props.away,
         details: itemTexts(copy, props.item, target.agentId),
       }}
       {...row.handlers}
@@ -423,6 +437,7 @@ function Additions({
   const copy = useInlineCardCopy();
   const { agents } = useNablaAgentsSnapshot(proposal.environmentId);
   const agent = agents.find(({ agentId }) => agentId === targetOf(proposal.suggestion));
+  const { computer } = proposal;
   return (
     <div className="@container flex min-w-0 flex-col rounded-lg border border-border bg-card py-2">
       {agent ? (
@@ -431,7 +446,9 @@ function Additions({
             agentId={agent.agentId}
             name={agent.name}
             driver={agent.baseDriver}
+            harness={agent.harness}
             {...nablaAgentLook(agent)}
+            away={computer !== null}
             size={32}
           />
           <span className="truncate text-sm font-medium text-foreground">{agent.name}</span>
@@ -442,6 +459,7 @@ function Additions({
           <ItemCard key={card.id} proposal={proposal} display={card} />
         ))}
       </AgentParts>
+      {computer ? <CardPlace className="px-5 pt-1 pb-2">{copy.on(computer.name)}</CardPlace> : null}
       {proposal.elsewhere ? (
         <p className="px-5 pt-1 pb-2 text-xs text-muted-foreground">{copy.notHere}</p>
       ) : null}
@@ -457,11 +475,11 @@ function ItemCard({
   readonly proposal: Proposal;
   readonly display: NablaCapabilityActionCard;
 }) {
-  const { suggestion, chat, builder, message, canAct } = proposal;
+  const { suggestion, chat, builder, computer, message, canAct } = proposal;
   const copy = useInlineCardCopy();
   const catalog = useHostSource(builder?.apps.catalog);
   const key = storedCardKey(message, proposal.environmentId, display.id);
-  const [stored, store] = useLocalStorage(key, null, StoredCard);
+  const [stored, store] = useStoredCard(key, display, computer !== null);
   const target = targetOf(suggestion);
   const isApp = display.action === "connect_app";
   const item = suggestion.items.find(({ id }) => id === display.id);
@@ -492,6 +510,8 @@ function ItemCard({
       look={{
         ...look,
         disabled: canAct && handle === null,
+        problem: computer === null ? undefined : (listed?.unavailable ?? card.error_message),
+        away: computer !== null,
         details: itemTexts(copy, item, target),
       }}
       {...answers(card, handle, canAct && !settled, store)}

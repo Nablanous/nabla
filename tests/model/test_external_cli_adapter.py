@@ -72,6 +72,15 @@ def test_args_are_substituted_and_prompt_is_one_argv(monkeypatch):
     assert seen["input"] is None
 
 
+def test_a_row_that_starts_a_harness_of_nablas_own_in_another_way_starts_nothing(monkeypatch):
+    """그렇게 뜬 DeepSeek 에는 권한 · 격리 · 비용이 걸리지 않는다(D880). 같은 낱말이 에이전트의 이름이면 그대로 돈다."""
+    seen = _capture(monkeypatch)
+    row = {**HERMES, "command": "volta", "cli": {"args": ["run", "dsh", "-p", "{prompt}"], "output": "text"}}
+    res = _run(row, {"id": "n"})
+    assert (res.ok, res.error, seen) == (False, "Teams and routines run DeepSeek only as Nabla's own DeepSeek model. Choose that one for this agent.", {})
+    assert _run({**OPENCLAW, "cli": {**OPENCLAW["cli"], "args": ["agent", "--agent", "dsh", "{prompt}"], "output": "text"}}, {"id": "n"}).ok and "dsh" in seen["args"]
+
+
 def test_optional_groups_are_dropped_whole(monkeypatch):
     """값 없는 묶음은 통째로 빠진다 — '-m' 만 남으면 다음 인자를 모델명으로 먹는다."""
     seen = _capture(monkeypatch)

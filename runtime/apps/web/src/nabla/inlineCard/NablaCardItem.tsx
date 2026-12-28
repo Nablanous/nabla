@@ -39,6 +39,8 @@ export interface CardItemLook {
   readonly reason?: string | undefined;
   /** What went wrong with it, in place of the reason. */
   readonly problem?: string | undefined;
+  /** It is for the person's other computer, so a card too narrow for reasons says `problem` too. */
+  readonly away?: boolean | undefined;
   /** An app's own icon, or an expert tool's own mark. The rest have the line icon of their kind. */
   readonly logo?: NablaApp["icon"] | null | undefined;
   /** An MCP server the person added themselves, which is no app Nabla knows. */
@@ -73,6 +75,7 @@ export function NablaCardItem({
   const { logo: Logo, problem, shared = false, step } = look;
   const title = cardText(card.title, copy.hidden);
   const about = card.subtitle ? cardText(card.subtitle, "") : "";
+  const under = look.away ? problem : undefined;
   const { state, buttons, dismiss, keep } = cardAnswers({
     card,
     title,
@@ -116,6 +119,16 @@ export function NablaCardItem({
           {step?.label ? (
             <span className="truncate text-xs text-muted-foreground @[30rem]:hidden">
               {step.label}
+            </span>
+          ) : null}
+          {under ? (
+            <span
+              className={cn(
+                "text-xs text-muted-foreground",
+                step ? "@[40rem]:hidden" : "@[30rem]:hidden",
+              )}
+            >
+              {under}
             </span>
           ) : null}
         </div>

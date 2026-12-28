@@ -77,6 +77,25 @@ def test_text_stays_here_only_while_labs_runs_the_model_on_this_computer():
         assert local_models.model_runs_here(here["endpoint_id"], transport=transport) is stays
 
 
+@pytest.mark.parametrize("failure, responded, labs_note", [
+    (httpx.ConnectError, False, local_models.LABS_OFF),
+    (httpx.ReadTimeout, True, local_models.LABS_TIMEOUT),
+    (httpx.RemoteProtocolError, True, local_models.LABS_UNREADABLE),
+])
+def test_model_probe_errors_keep_the_stage_and_drop_transport_details(failure, responded, labs_note):
+    def broken(request):
+        raise failure("internal diagnostic for " + str(request.url))
+
+    transport = httpx.MockTransport(broken)
+    assert local_models._probe_labs_raw(transport=transport) == (False, responded, [], labs_note)
+    for ok, models, note in (
+        local_models.probe_ollama_models(transport=transport),
+        local_models.probe_openai_compat_models("http://localhost:1234/v1", server_kind="lmstudio", transport=transport),
+    ):
+        assert not ok and not models
+        assert note and "internal diagnostic" not in note and "http://" not in note
+
+
 def test_role_classification_separates_agents_from_specialized_models():
     assert local_models.classify_model_role("local-coder:8b", capabilities=["completion", "tools"]) == "agent"
     assert local_models.classify_model_role("local-reasoner:7b", capabilities=["completion", "tools", "thinking"]) == "agent"

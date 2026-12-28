@@ -11,7 +11,7 @@ import type {
 } from "@opencode-ai/sdk/v2";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@nabla-engine/shared/model";
-import { GUARDED_FILE_WILDCARDS } from "@nabla-engine/shared/nablaGuardedFiles";
+import { guardedFileWildcardsFor } from "@nabla-engine/shared/nablaGuardedFiles";
 import { causeErrorTag } from "@nabla-engine/shared/observability";
 import {
   defaultInstanceIdForDriver,
@@ -746,7 +746,7 @@ export function openCodePermissionRules(
     const guarded = requiresApproval ? ("ask" as const) : ("deny" as const);
     rules.push(
       { permission: "edit", pattern: "*", action: "allow" },
-      ...GUARDED_FILE_WILDCARDS.map((pattern) => ({
+      ...guardedFileWildcardsFor(runtimePolicy.cwd).map((pattern) => ({
         permission: "edit",
         pattern,
         action: guarded,

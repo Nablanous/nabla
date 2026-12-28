@@ -508,11 +508,11 @@ async def roster_agent_status(agent_id: str, fresh: bool = False, cached_only: b
             return await screen_status_async(doc, opened=True)
         return await _screen_read(doc, lambda: _cached_status(doc, _status_refresh.get(agent_id), _first_answer_missing(doc)))
     if fresh:
-        return await asyncio.to_thread(_fresh_status, doc)
+        return await asyncio.to_thread(fresh_status, doc)
     return await screen_status_async(doc, wait=_STATUS_WAIT_MAX, opened=opened)
 
 
-def _fresh_status(doc: dict[str, Any]) -> dict[str, Any]:
+def fresh_status(doc: dict[str, Any]) -> dict[str, Any]:
     """로그인 창의 확인 - 그 자리에서 다시 잰다. 그 답으로 Chat 의 스위치가 바뀌면 엔진에 바로 알린다(D864). 로그인을 마친 사람은 곧 Chat 으로 돌아가는데, 엔진은 목록을 10초마다
     읽는다. 엔진이 목록을 되묻는 동안 이 답을 붙잡지 않는다.
 

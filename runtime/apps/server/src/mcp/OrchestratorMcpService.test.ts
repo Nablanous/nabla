@@ -4448,6 +4448,75 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect("offers and takes only the effort of an agent that has options of its own", () =>
+    Effect.gen(function* () {
+      const kimiId = ProviderInstanceId.make("acp-kimi");
+      const choice = (id: string, values: ReadonlyArray<string>) => ({
+        id,
+        label: id,
+        type: "select" as const,
+        options: values.map((value) => ({ id: value, label: value })),
+      });
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+          dispatch: () => Effect.die("a refused target must not dispatch"),
+        }),
+        ServerSettings.layerTest(),
+        providerRegistryLayer([
+          {
+            ...providerSnapshot({
+              instanceId: kimiId,
+              driver: ProviderDriverKind.make("acpRegistry"),
+            }),
+            models: [
+              {
+                slug: "k3",
+                name: "k3",
+                isCustom: false,
+                capabilities: {
+                  optionDescriptors: [
+                    choice("mode", ["default", "auto"]),
+                    { ...choice("depth", ["low", "high"]), role: "reasoning" as const },
+                  ],
+                },
+              },
+            ],
+          },
+        ]),
+        adapterRegistryLayer([kimiId]),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const { providers } = yield* service.capabilities(scope);
+        assert.deepEqual(
+          providers[0]?.models[0]?.options?.map(({ id }) => id),
+          ["depth"],
+        );
+        const error = yield* service
+          .delegateTask(scope, {
+            task: "Review the change.",
+            target: yield* decodeTarget({
+              providerInstanceId: kimiId,
+              options: { mode: "auto", depth: "high" },
+            }),
+            mode: "async",
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "invalid_request");
+        assert.include(error.message, "Only the user can choose mode");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   it.effect("validates options against the model a target names by alias", () =>
     Effect.gen(function* () {
       const dependencies = Layer.mergeAll(

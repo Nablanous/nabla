@@ -148,6 +148,7 @@ import type { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
+import { composerMessageId } from "../../nabla/composerMessageId";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
 import { openInNabla } from "../../nabla/nablaOpen";
 import { nablaCommandAsTyped, resolveNablaSlashCommand } from "../../nabla/nablaSlashCommands";
@@ -914,7 +915,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageContext = buildOutgoingMessageContext(
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
-    const messageIdForSend = newMessageId();
+    const messageIdForSend = composerMessageId(environmentId);
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,

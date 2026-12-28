@@ -12,6 +12,7 @@ import {
 } from "@nabla-engine/shared/toolActivity";
 import {
   isCanonicalNablaMemoryWriteTool,
+  parseQualifiedMcpToolName,
   NABLAENGINE_MCP_TOOL_NAMES,
 } from "@nabla-engine/shared/engineMcpToolPresentation";
 import type {
@@ -1062,7 +1063,9 @@ export interface AcpMcpToolCallIdentity {
   readonly input?: Record<string, unknown>;
 }
 
-const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?:\s+(.+?))?\s*$/u;
+// Match the header without consuming another possible call inside it. Only the
+// final line may contain input, so never scan the remaining text for each match.
+const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call(?=([\s"']+([A-Za-z0-9_.-]+)(?:\s+|$)))/gu;
 
 function acpMcpFallbackInput(value: string | undefined): Record<string, unknown> | undefined {
   if (value === undefined) return undefined;
@@ -1310,18 +1313,17 @@ export function extractMcpToolCallIdentity(
   ].filter((value): value is string => typeof value === "string");
   for (const candidate of candidates) {
     const trimmed = candidate.trim();
-    const qualified = /^mcp__(.+?)__(.+)$/i.exec(trimmed);
+    const qualified = parseQualifiedMcpToolName(trimmed);
     // Hermes renames client MCP servers to editor_<sanitized name>_<8 hex of a per-session hash>.
     if (
-      qualified?.[1] &&
-      qualified[2] &&
-      /^editor_nabla_?engine_[0-9a-f]{8}$/.test(qualified[1]) &&
-      NABLAENGINE_MCP_TOOL_NAMES.has(qualified[2])
+      qualified &&
+      /^editor_nabla_?engine_[0-9a-f]{8}$/.test(qualified.server) &&
+      NABLAENGINE_MCP_TOOL_NAMES.has(qualified.tool)
     ) {
-      return { server: "nabla-engine", tool: qualified[2] };
+      return { server: "nabla-engine", tool: qualified.tool };
     }
-    if (qualified?.[1] && qualified[2] && !/^nabla[-_ ]?engine$/i.test(qualified[1]))
-      return { server: qualified[1], tool: qualified[2] };
+    if (qualified && !/^nabla[-_ ]?engine$/i.test(qualified.server))
+      return { server: qualified.server, tool: qualified.tool };
     const match =
       NABLAENGINE_MCP_TITLE_CALL.exec(trimmed) ??
       NABLAENGINE_MCP_TITLE_SUFFIX_CALL.exec(trimmed) ??
@@ -1338,10 +1340,21 @@ export function extractMcpToolCallIdentity(
     ...(options?.embeddedTerminalCommands ?? []),
   ];
   for (const command of commands) {
-    const match = ACP_MCP_FALLBACK_CALL.exec(command);
-    if (match?.[1] !== undefined) {
-      const input = acpMcpFallbackInput(match[2]);
-      return { server: "nabla-engine", tool: match[1], ...(input === undefined ? {} : { input }) };
+    if (!command.includes("acp-mcp-call")) continue;
+    const text = command.trimEnd();
+    const lastBreak = Math.max(
+      text.lastIndexOf("\n"),
+      text.lastIndexOf("\r"),
+      text.lastIndexOf("\u2028"),
+      text.lastIndexOf("\u2029"),
+    );
+    for (const match of text.matchAll(ACP_MCP_FALLBACK_CALL)) {
+      const [prefix, header, tool] = match;
+      if (!header || !tool) continue;
+      const start = match.index + prefix.length + header.length;
+      if (start <= lastBreak) continue;
+      const input = start === text.length ? undefined : acpMcpFallbackInput(text.slice(start));
+      return { server: "nabla-engine", tool, ...(input === undefined ? {} : { input }) };
     }
   }
   return undefined;

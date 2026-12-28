@@ -133,13 +133,32 @@ const RULE = /^[ \t]*(?:\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-*:?|(?:[-*_][ \t
 const HEAD = /^[ \t]*#{1,6}[ \t]+/
 const ITEM = /^[ \t]*(?:[-*+]|(\d{1,3}[.)]))[ \t]+(?:\[[ xX]\][ \t]+)?/
 const QUOTE = /^[ \t]*(?:>[ \t]?)+/
-const bare = (line) => line
+// 미리보기는 일반 텍스트다. 안쪽 태그를 빼고 나서 양옆의 글자가 다시 태그가 되는 경우도 한 번에 걷는다.
+function withoutTags(line) {
+  if (!line.includes('<')) return line
+  const text = []
+  const starts = []
+  for (const ch of line) {
+    if (ch === '<') starts.push(text.length)
+    if (ch === '>' && starts.length) {
+      const start = starts.pop()
+      const name = text[start + 1] === '/' ? start + 2 : start + 1
+      if (name < text.length && /[a-z]/i.test(text[name])) {
+        text.length = start
+        continue
+      }
+    }
+    text.push(ch)
+  }
+  return text.join('')
+}
+
+const bare = (line) => withoutTags(line
   .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/(\*\*|__|~~)(?=\S)(.*?\S)\1/g, '$2')
   .replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?![\w*])/g, '$1$2')
   .replace(/`([^`]+)`/g, '$1')
-  .replace(/[ \t]*\|[ \t]*/g, ' ')
-  .replace(/<\/?[a-z][^>]*>/gi, '')
+  .replace(/[ \t]*\|[ \t]*/g, ' '))
 
 /** 마지막 답의 미리보기 - Markdown 의 표시를 걷은 글이다. 문단 안의 줄바꿈은 빈칸으로 잇고, 문단 · 제목 · 목록의 항목(`•` · 번호) · 인용 · 표의 줄 · 코드의 줄은 저마다 새 줄에 선다 -
  *  세 줄만 보이는 자리라 어디서 다음 말이 시작하는지 읽혀야 한다 */

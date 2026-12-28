@@ -224,14 +224,17 @@ def apply_dynamic_workflow(entry: dict[str, Any]) -> dict[str, Any]:
 # 한다 — 다른 모델과 조작법이 갈린다. 여기서 표시명을 (base, effort) 로 쪼개 나머지 모델과
 # 같은 UI 계약(submodels + submodel_efforts)으로 노출하고, 어댑터가 다시 합쳐 전달한다.
 # `(Thinking)` 처럼 강도가 아닌 접미는 건드리지 않는다 — 그건 별개 모델 변종이다.
-_EFFORT_SUFFIX = re.compile(r"^(?P<base>.+?)\s*\((?P<eff>XHigh|High|Medium|Low)\)$", re.IGNORECASE)
+_EFFORT_SUFFIX = re.compile(r"\((?P<eff>XHigh|High|Medium|Low)\)$", re.IGNORECASE)
 _NAMED_EFFORTS = ("low", "medium", "high", "xhigh")
 
 
 def split_effort_suffix(name: str) -> tuple[str, Optional[str]]:
     """`Gemini 3.6 Flash (High)` → (`Gemini 3.6 Flash`, `high`). 접미가 없으면 (원본, None)."""
-    m = _EFFORT_SUFFIX.match(name or "")
-    return (m.group("base").strip(), m.group("eff").lower()) if m else (name, None)
+    m = _EFFORT_SUFFIX.search(name or "")
+    if not m or not m.start() or name.startswith("\n"):
+        return name, None
+    base = name[:m.start()].rstrip()
+    return (name, None) if "\n" in base else (base.strip(), m.group("eff").lower())
 
 
 def split_submodel_efforts(entry: dict[str, Any]) -> dict[str, Any]:

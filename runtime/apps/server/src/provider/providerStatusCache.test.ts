@@ -130,6 +130,14 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
     );
   });
 
+  it("keeps what an agent said about asking until it says more", () => {
+    const asking = makeProvider(CODEX_DRIVER, { asksFirst: true });
+    const hydrated = (fallbackProvider: ServerProvider) =>
+      hydrateCachedProvider({ cachedProvider: asking, fallbackProvider }).asksFirst;
+    assert.strictEqual(hydrated(makeProvider(CODEX_DRIVER)), true);
+    assert.strictEqual(hydrated(makeProvider(CODEX_DRIVER, { asksFirst: false })), false);
+  });
+
   it("ignores stale cached enabled state when the provider is now disabled", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",

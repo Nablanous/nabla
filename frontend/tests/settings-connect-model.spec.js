@@ -1,13 +1,14 @@
 // Settings › Connections 의 순수 판정(features/agent-hub/connect/connectModel.js) — 브라우저 없이 표로 잰다(Playwright 가 node 에서 모듈을 그대로 부른다).
 import { test, expect } from '@playwright/test'
 import {
-  ACCOUNT_HARNESSES, BOTS, CHAT_ONLY, SUBSCRIPTIONS, accountRowState, apiKeyRows, botIdFrom, botIdProblem, botLinked, botPill, botRows, botWord, connectionClash, keyProblem,
-  keySourceText, keyWord, moreAgentRows, otherProviderFacts, otherProviderRows, otherProviderView, otherProviderWord, pcReach, providerRowState, remoteAddress, signedInAs, storageName,
+  ACCOUNT_HARNESSES, BOTS, CHAT_ONLY, SUBSCRIPTIONS, accountCommand, accountState, accountTitle, accountsWord, apiKeyRows, botIdFrom, botIdProblem, botLinked, botPill, botRows, botWord, connectionClash,
+  keyProblem, keySourceText, keyWord, listsAccounts, moreAgentRows, otherProviderFacts, otherProviderRows, otherProviderView, otherProviderWord, pcReach, providerRowState, remoteAddress, signedInAs, storageName,
   subscriptionFacts, subscriptionRows, subscriptionStatusLine, subscriptionSteps, subscriptionWord, switchLine, worksInText,
 } from '../src/features/agent-hub/connect/connectModel.js'
 import { CATALOG, CURSOR, ROSTER } from './settingsConnectFixtures.js'
 
 const byId = (rows) => Object.fromEntries(rows.map((r) => [r.id, r]))
+const line = (id, over = {}) => ({ id, name: '', title: id, distro: null, scanIncomplete: false, main: false, account: false, folder: '', enabled: true, removable: true, ...over })
 
 test('the subscription table is the agreed order and only Muse has no supported sign-in', () => {
   expect(SUBSCRIPTIONS.map((s) => s.id)).toEqual(['claude', 'chatgpt', 'grok', 'copilot', 'kimi', 'deepseek', 'muse', 'cursor', 'antigravity', 'opencode', 'hermes', 'devin'])
@@ -166,7 +167,7 @@ test('bot rows: cloud bots default to keyless OAuth, custom connections keep sta
   expect(BOTS.every((b) => b.auth === 'oauth')).toBe(true)
 })
 
-test('Claude Code, Codex and Kimi Code accounts stand under their subscription row, and the base registration keeps the row', () => {
+test('every account of a provider stands in one list, the first one first, and the list never changes its order', () => {
   const roster = [
     { id: 'claude', name: 'Claude Code', harness_id: 'claude', runtime: 'cli', enabled: true },
     { id: 'claude-work', name: 'Claude Code · Work', harness_id: 'claude', runtime: 'cli', enabled: false, account: { vendor: 'claude', label: 'Work' } },
@@ -185,18 +186,63 @@ test('Claude Code, Codex and Kimi Code accounts stand under their subscription r
   )) }
   const rows = byId(subscriptionRows(catalog, roster))
   expect(rows.claude).toMatchObject({ agentId: 'claude', accountsSupported: true, accountSetup: setup })
-  expect(rows.claude.accounts).toEqual([{ id: 'claude-work', name: 'Claude Code · Work', label: 'Work', enabled: false, removable: true }])   // 특화 에이전트는 계정 줄이 아니다
+  expect(rows.claude.lines).toEqual([                                                       // 특화 에이전트는 계정이 아니다
+    line('claude', { name: 'Claude Code', title: 'Claude Code', main: true }),
+    line('claude-work', { name: 'Claude Code · Work', title: 'Work', account: true, enabled: false })])
   expect(rows.kimi).toMatchObject({ agentId: 'kimi', accountsSupported: true, accountSetup: kimiSetup })
-  expect(rows.kimi.accounts).toEqual([{ id: 'kimi-work', name: 'Kimi · Work', label: 'Work', enabled: true, removable: true }])
-  expect(rows.grok.accounts).toEqual([])                                                    // 계정 줄은 Claude Code · Codex · Kimi Code 만이다
-  expect(rows.chatgpt).toMatchObject({ accounts: [], accountsSupported: false })            // 설치 표가 계정을 받는다고 말하지 않았다
+  expect(rows.kimi.lines.map((one) => [one.id, one.title, one.main, one.account])).toEqual([['kimi', 'Kimi', true, false], ['kimi-work', 'Work', false, true]])
+  expect(rows.grok.lines.map((one) => one.id)).toEqual(['grok'])                            // 계정을 여럿 두는 것은 Claude Code · Codex · Kimi Code 만이다
+  expect(rows.copilot.lines).toEqual([])                                                    // 아직 들이지 않았다
+  expect(rows.chatgpt.accountsSupported).toBe(false)                                        // 설치 표가 계정을 받는다고 말하지 않았다
   expect(ACCOUNT_HARNESSES).toEqual(['claude', 'codex', 'kimi'])
-  // 계정 줄로 선 등록은 Other providers 에 다시 서지 않는다
+  // 목록에 선 등록은 Other providers 에 다시 서지 않는다
   const bases = roster.filter((a) => a.agent_class !== 'custom').map((a) => ({ ...a, agent_class: 'base' }))
   expect(otherProviderRows(bases, subscriptionRows(catalog, bases), null).map((r) => r.id)).toEqual(['grok-alt'])
-  // 기본 등록이 없으면 대표가 없다 - 설치 표가 고른 계정도, 같은 CLI 위의 특화 에이전트도 대표가 되지 않고 계정은 계정 줄에 남는다
+  // 기본 등록이 없으면 대표가 없다 - 설치 표가 고른 계정도, 같은 CLI 위의 특화 에이전트도 대표가 되지 않고 계정은 목록에 남는다
   const onlyAccount = [roster[1], { id: 'reviewer', name: 'Reviewer', harness_id: 'claude', runtime: 'cli', agent_class: 'custom' }]
-  expect(byId(subscriptionRows(catalog, onlyAccount)).claude).toMatchObject({ agentId: null, accounts: [{ id: 'claude-work', enabled: false }] })
+  expect(byId(subscriptionRows(catalog, onlyAccount)).claude).toMatchObject({ agentId: null, lines: [{ id: 'claude-work', main: false, enabled: false }] })
+})
+
+test('the command for a terminal names the folder of an account that has its own', () => {
+  const login = 'claude auth login'
+  const claude = byId(subscriptionRows(CATALOG, [...ROSTER,
+    { id: 'claude-work', name: 'Claude Code · Work', harness_id: 'claude', runtime: 'cli', enabled: true, account: { vendor: 'claude', label: 'Work', config_dir: "/home/o'neil/.claude-work" } },
+    { id: 'claude-pinned', name: 'Pinned', harness_id: 'claude', runtime: 'cli', enabled: true, account: { vendor: 'claude' }, engine: { env: { CLAUDE_CONFIG_DIR: "D:\\it's\\claude" } } },
+    { id: 'claude-late', name: 'Late', harness_id: 'claude', runtime: 'cli', enabled: true, account: { vendor: 'claude', label: 'Late' } }])).claude
+  const commands = Object.fromEntries(claude.lines.map((one) => [one.id, accountCommand(claude, one, login)]))
+  expect(commands).toEqual({
+    claude: login,                                                                          // 첫 계정은 CLI 의 처음 폴더다
+    'claude-work': `CLAUDE_CONFIG_DIR='/home/o'\\''neil/.claude-work' ${login}`,
+    'claude-pinned': `$env:CLAUDE_CONFIG_DIR = 'D:\\it''s\\claude'; ${login}`,
+    'claude-late': login,                                                                   // 폴더를 모르면 화면이 말로 알린다
+  })
+  expect(claude.lines.map((one) => one.folder)).toEqual(['', "/home/o'neil/.claude-work", "D:\\it's\\claude", ''])
+  expect(accountCommand({ harness: 'codex' }, line('codex-2', { account: true, folder: '//server/share' }), 'codex login')).toBe("CODEX_HOME='//server/share' codex login")
+  expect(accountCommand({ harness: 'grok' }, line('grok-2', { account: true, folder: '/home/x' }), 'grok login')).toBe('grok login')
+  expect([accountCommand(claude, null, login), accountCommand(claude, claude.lines[1], undefined)]).toEqual([login, ''])
+})
+
+test('an account is called what the server calls it, and one in WSL says which', () => {
+  const agents = [{ id: 'claude', name: 'Claude Code · Personal', title: 'Personal', enabled: true, account_explicit: false, removable: true },
+    { id: 'claude-2', name: 'Claude Code · Account 2', title: 'Studio', enabled: true, account_explicit: true, removable: true }]
+  const catalog = { ...CATALOG, distros: ['Ubuntu', 'Debian'], installed: [...CATALOG.installed.map((r) => (r.id === 'claude' ? { ...r, agents } : r)),
+    ...['Ubuntu', 'Debian'].map((distro) => ({ id: 'claude', name: 'Claude Code', distro, agent_id: `claude-${distro.toLowerCase()}`, enabled: true, agents: [] }))] }
+  const wsl = (id, distro) => ({ id, name: 'Claude Code', harness_id: 'claude', runtime: 'cli', enabled: true, agent_class: 'base', engine: { wsl_distro: distro } })
+  const roster = [{ ...ROSTER[0], agent_class: 'base' }, { id: 'claude-2', name: 'Claude Code · Account 2', harness_id: 'claude', runtime: 'cli', enabled: true, agent_class: 'base', account: { vendor: 'claude', label: 'Account 2' } },
+    wsl('claude-ubuntu', 'Ubuntu'), wsl('claude-debian', 'Debian'), wsl('claude-extra', 'Ubuntu')]
+  const rows = subscriptionRows(catalog, roster)
+  const { lines } = byId(rows).claude
+  expect(lines.map(accountTitle)).toEqual(['Personal', 'Studio', 'Claude Code · WSL Ubuntu', 'Claude Code · WSL Debian'])
+  expect(lines.map((one) => one.main)).toEqual([true, false, false, false])
+  // 같은 배포판의 둘째 등록은 스위치가 하나라(그 자리의 등록을 함께 켜고 끈다) 목록에 서지 않고 Other providers 에 남는다
+  expect(otherProviderRows(roster, rows, null, { oneList: true }).map((r) => r.id)).toEqual(['claude-extra'])
+  // 첫 화면처럼 목록이 없는 자리에서는 WSL 의 등록이 제 줄로 남는다
+  expect(otherProviderRows(roster, rows, null).map((r) => r.id)).toEqual(['claude-ubuntu', 'claude-debian', 'claude-extra'])
+  // 이 PC 에 깔렸지만 들이지 않았으면 첫 WSL 등록이 대표다
+  const none = { ...catalog, installed: catalog.installed.map((r) => (r.id === 'claude' && !r.distro ? { ...r, agent_id: null, agents: [] } : r)) }
+  expect(byId(subscriptionRows(none, roster.slice(2))).claude.lines.map((one) => [one.id, one.main])).toEqual([['claude-ubuntu', true], ['claude-debian', false]])
+  // 키 하나가 계정을 대신하는 공급자와 프로필을 쓰는 Hermes 에는 목록이 없다
+  expect(SUBSCRIPTIONS.filter((s) => !listsAccounts({ ...s, supported: Boolean(s.harness) })).map((s) => s.id)).toEqual(['deepseek', 'muse', 'hermes'])
 })
 
 test('an account the install table marks explicit never stands for the subscription, even before the roster arrives', () => {
@@ -205,18 +251,18 @@ test('an account the install table marks explicit never stands for the subscript
   const withWork = table({ agent_id: 'claude-work', agents: [work] })
   // 설치 표가 로스터보다 먼저 왔다 - 표가 계정이라 적은 등록은 그것만으로 대표가 아니고, 줄은 계정만 있는 CLI 다(Sign in 이 없다)
   const early = byId(subscriptionRows(withWork, [])).claude
-  expect(early).toMatchObject({ agentId: null, hasAccounts: true, accounts: [] })
+  expect(early).toMatchObject({ agentId: null, hasAccounts: true, lines: [] })
   expect(providerRowState(early, undefined)).toMatchObject({ state: 'accounts', on: null, action: null })
-  // 로스터가 온 뒤도 같은 줄이고 그 계정은 계정 줄에 선다
+  // 로스터가 온 뒤도 같은 줄이고 그 계정은 목록에 선다
   const roster = [{ id: 'claude-work', name: 'Claude Code · Work', harness_id: 'claude', runtime: 'cli', enabled: true, account: { vendor: 'claude', label: 'Work' } }]
   const late = byId(subscriptionRows(withWork, roster)).claude
   expect(late).toMatchObject({ agentId: null, hasAccounts: true })
-  expect(late.accounts.map((a) => a.id)).toEqual(['claude-work'])
+  expect(late.lines.map((a) => [a.id, a.main])).toEqual([['claude-work', false]])
   // 계정 폴더만 고정하고 `account` 칸이 없는 등록 - 표가 계정이라 하면 로스터의 길도 계정으로 읽는다(로스터가 와도 대표로 올라가지 않는다)
   const pinned = [{ id: 'claude-work', name: 'Claude Code · Work', harness_id: 'claude', runtime: 'cli', enabled: true, engine: { env: { CLAUDE_CONFIG_DIR: 'C:\\Users\\you\\.claude-work' } } }]
   const pinnedRow = byId(subscriptionRows(withWork, pinned)).claude
   expect(pinnedRow.agentId).toBe(null)
-  expect(pinnedRow.accounts.map((a) => a.id)).toEqual(['claude-work'])
+  expect(pinnedRow.lines.map((a) => [a.id, a.main])).toEqual([['claude-work', false]])
   // 표가 계정이라 하지 않은 기본 등록은 로스터 전에도 대표다
   const base = byId(subscriptionRows(table({ agent_id: 'claude', agents: [{ id: 'claude', name: 'Claude Code', enabled: true, account_explicit: false }] }), [])).claude
   expect(base).toMatchObject({ agentId: 'claude', hasAccounts: false })
@@ -227,7 +273,7 @@ test('without a base registration, turning an account on never moves it into the
   const table = (agentId) => ({ ...CATALOG, installed: CATALOG.installed.map((r) => (r.id === 'claude' ? { ...r, agent_id: agentId, accounts_supported: true } : r)) })
   const shape = (catalog, roster) => {
     const row = byId(subscriptionRows(catalog, roster)).claude
-    return { agentId: row.agentId, accounts: row.accounts.map((a) => `${a.id}:${a.enabled ? 'on' : 'off'}`), view: providerRowState(row, undefined) }
+    return { agentId: row.agentId, accounts: row.lines.map((a) => `${a.id}:${a.enabled ? 'on' : 'off'}`), view: providerRowState(row, undefined) }
   }
   // 계정 둘이 꺼져 있고 설치 표는 위 계정을 대표로 적었다
   const off = [account('claude-work', 'Work', false), account('claude-home', 'Home', false)]
@@ -242,14 +288,44 @@ test('without a base registration, turning an account on never moves it into the
   expect(after.accounts).toEqual(['claude-work:off', 'claude-home:on'])
 })
 
-test('an account row says who is signed in, offers Sign in only when it can act, and says nothing while unknown', () => {
-  const on = { id: 'claude-work', enabled: true }
-  expect(accountRowState(on, { logged_in: true, email: 'work@example.com' })).toEqual({ meta: 'Signed in as work@example.com', action: null })
-  expect(accountRowState(on, { logged_in: false, login_available: true })).toEqual({ meta: 'Signed out', action: { kind: 'signin', label: 'Sign in' } })
-  expect(accountRowState({ ...on, enabled: false }, { logged_in: false, login_available: true }).action).toBeNull()   // 꺼진 계정은 스위치가 먼저다
-  expect(accountRowState(on, { logged_in: false, login_available: false }).action).toBeNull()
-  expect(accountRowState(on, { logged_in: null })).toEqual({ meta: '', action: null })
-  expect(accountRowState(on, undefined)).toEqual({ meta: '', action: null })
+test('every account follows one rule: who is signed in, a Sign in while there is one to do, and nothing claimed that was not checked', () => {
+  const rows = byId(subscriptionRows(CATALOG, ROSTER))
+  const signIn = { kind: 'signin', label: 'Sign in' }
+  for (const one of [rows.claude.lines[0], line('claude-work', { account: true })]) {
+    const view = (status, over = {}, facts = {}) => { const { meta, on, action } = accountState(rows.claude, { ...one, ...over }, status, facts); return { meta, on, action } }
+    expect(view({ installed: true, logged_in: true, email: 'work@example.com' })).toEqual({ meta: 'Signed in as work@example.com', on: true, action: null })
+    expect(view({ installed: true, logged_in: false })).toEqual({ meta: 'Signed out', on: true, action: signIn })
+    expect(view({ installed: true, logged_in: null })).toEqual({ meta: 'Installed', on: true, action: signIn })          // 로그인을 알 수 없으면 됐다고도 안 됐다고도 하지 않는다
+    expect(view(undefined)).toEqual({ meta: 'Checking', on: true, action: null })
+    expect(view({ error: true, logged_in: null })).toEqual({ meta: 'Status unavailable', on: true, action: null })
+    // 꺼 둔 계정은 스위치가 먼저다 - CLI 가 로그인된 채여도 이어졌다고 하지 않고, 누구의 것인지만 남는다
+    expect(view({ installed: true, logged_in: true, email: 'work@example.com', org: 'Studio' }, { enabled: false })).toEqual({ meta: 'work@example.com (Studio)', on: false, action: null })
+    expect(view({ installed: true, logged_in: true }, { enabled: false })).toEqual({ meta: 'Off', on: false, action: null })
+    expect(view({ installed: true, logged_in: false }, { enabled: false })).toEqual({ meta: 'Signed out', on: false, action: null })
+    // 이미 이어진 계정으로 로그인해 서버가 껐다 - 로그아웃됐다고만 하면 다시 로그인하려 든다
+    for (const enabled of [true, false]) expect(view({ installed: true, logged_in: false, duplicate_of: { id: 'claude' } }, { enabled })).toEqual({ meta: 'Already connected', on: enabled, action: null })
+    expect(view({ installed: true, logged_in: true, email: 'work@example.com', readiness: { reason_code: 'model_disabled' } })).toEqual({ meta: 'Model disabled · Signed in as work@example.com', on: true, action: null })
+    // 마지막 답으로 다시 선 줄 - 옛 답이 고른 단추는 새 답이 온 뒤에 선다
+    expect(view({ installed: true, logged_in: false }, {}, { kept: true, catalogPhase: 'checking' })).toEqual({ meta: 'Signed out', on: true, action: null })
+  }
+  // 프로그램이 사라졌으면 설치가 먼저이고, 그 단추는 공급자의 머리에 있다
+  const gone = byId(subscriptionRows({ ...CATALOG, installed: [] }, ROSTER)).claude
+  expect(accountState({ ...gone, installed: false }, gone.lines[0], { installed: false })).toMatchObject({ meta: 'Not installed', on: null, action: null })
+})
+
+test('an account in WSL is judged by its own WSL, never by what is or is not on this PC', () => {
+  const ubuntu = { id: 'codex', name: 'Codex', distro: 'Ubuntu', agent_id: 'codex-ubuntu', enabled: true, agents: [] }
+  const there = { id: 'codex-ubuntu', name: 'Codex', harness_id: 'codex', runtime: 'cli', enabled: true, engine: { wsl_distro: 'Ubuntu' } }
+  const at = (installed, errors = []) => {
+    const row = byId(subscriptionRows({ ...CATALOG, distros: ['Ubuntu'], installed, errors }, [...ROSTER, there])).chatgpt
+    const own = row.lines.find((one) => one.id === 'codex-ubuntu')
+    return (status) => accountState(row, own, status)
+  }
+  const here = CATALOG.installed.find((r) => r.id === 'codex')
+  expect(at([here, ubuntu])({ installed: true, logged_in: true })).toMatchObject({ state: 'connected', meta: 'Signed in' })
+  expect(at([ubuntu])({ installed: true, logged_in: false })).toMatchObject({ state: 'signed-out', action: { kind: 'signin' } })                   // 이 PC 에 없어도 거기서는 된다
+  expect(at([here])({ installed: false })).toMatchObject({ state: 'not-installed', meta: 'Not installed', on: null, action: null })                 // 이 PC 의 것이 거기의 것을 대신하지 않는다
+  expect(at([here], ['Could not inspect WSL Ubuntu'])({ installed: false })).toMatchObject({ state: 'unknown', on: true, action: null })             // 못 들여다봤으면 없다고 하지 않는다
 })
 
 test('each bot window step list is two or three short lines', () => {
@@ -433,7 +509,7 @@ test('while the install table loads, Other providers holds back every registrati
   const subs = subscriptionRows(catalog, roster)
   const claude = subs.find((r) => r.id === 'claude')
   expect(claude.agentId).toBe(null)
-  expect(claude.accounts.map((a) => a.id)).toEqual(['claude-work'])
+  expect(claude.lines.map((a) => [a.id, a.main])).toEqual([['claude-work', false]])
   expect(ids(subs)).toEqual(['agent:grok', 'agent:deepseek', 'agent:aider', 'engine:gemini_cli'])
   expect(ids(null).filter((id) => !ids(subs).includes(id))).toEqual([])
 })
@@ -474,19 +550,34 @@ test('incomplete account checks are never presented as a connected subscription 
   const rows = byId(subscriptionRows(CATALOG, ROSTER))
   const pending = { installed: true, logged_in: true, email: 'demo@example.test', uniqueness_verified: false }
   expect(providerRowState(rows.claude, pending)).toMatchObject({ state: 'unknown', meta: 'Checking sign-in', action: null })
-  expect(accountRowState({ enabled: true }, pending)).toEqual({ meta: 'Checking sign-in', action: null })
+  for (const one of [rows.claude.lines[0], line('claude-work', { account: true })]) expect(accountState(rows.claude, one, pending)).toMatchObject({ state: 'unknown', meta: 'Checking sign-in', action: null })
   expect(signedInAs(pending)).toBeNull()
   expect(subscriptionSteps(rows.claude, pending).at(-1).done).toBe(false)
   expect(subscriptionStatusLine(rows.claude, pending)).toEqual({ tone: 'live', text: 'Checking sign-in' })
   const verified = { ...pending, uniqueness_verified: true }
   expect(providerRowState(rows.claude, verified).state).toBe('connected')
-  expect(accountRowState({ enabled: true }, verified).meta).toBe('Signed in as demo@example.test')
+  expect(accountState(rows.claude, rows.claude.lines[0], verified).meta).toBe('Signed in as demo@example.test')
 })
 
 // D760 · D769 - 공급자 하나는 짧은 상태 하나를 갖는다. `tone` 은 점의 모양이고(`warn` 은 할 일이 남았을 때만), `calm` 은 별일 없다는 낱말이라 왼쪽 줄에 그리지 않는다.
 // 확인하지 못한 것을 됐다고 하지 않고, 메일은 어느 낱말에도 없다
 const calm = (word, tone = 'unknown') => ({ word, tone, calm: true })
 const said = (word, tone = 'unknown') => ({ word, tone, calm: false })
+
+// 계정 하나의 짧은 상태(`accountState` 가 내는 꼴)
+const IN = { on: true, said: calm('Signed in', 'ok') }, OUT = { on: true, said: said('Signed out', 'warn') }, OFF = { on: false, said: said('Off') }
+
+test('the accounts of a provider add up to one word, and one that is switched off asks for nothing', () => {
+  const cases = [
+    [[IN], calm('Signed in', 'ok')], [[OUT], said('Signed out', 'warn')], [[OFF], said('Off')],
+    [[IN, OUT], said('Account signed out', 'warn')], [[OUT, IN], said('Account signed out', 'warn')],                    // 되는 계정이 따로 있으면 그 공급자가 로그아웃된 것은 아니다
+    [[OUT, OUT], said('Signed out', 'warn')], [[OFF, IN], calm('Signed in', 'ok')], [[OFF, OUT], said('Signed out', 'warn')],
+    [[IN, { on: false, said: said('Signed out', 'warn') }], calm('Signed in', 'ok')],                                       // 꺼 둔 계정의 로그아웃은 할 일이 아니다
+    [[IN, { on: true, said: said('Model disabled', 'warn') }], said('Model disabled', 'warn')],
+    [[{ on: null, said: said('Not installed') }, IN], calm('Signed in', 'ok')], [[{ on: true, said: calm('Checking') }], calm('Checking')],
+  ]
+  for (const [accounts, want] of cases) expect(accountsWord(accounts), JSON.stringify(accounts.map((one) => one.said.word))).toEqual(want)
+})
 
 test('a listed provider has one short word, is quiet when all is well, and warns only when something is left to do', () => {
   const rows = byId(subscriptionRows(CATALOG, ROSTER))
@@ -504,7 +595,7 @@ test('a listed provider has one short word, is quiet when all is well, and warns
     [rows.claude, { ...claude, uniqueness_verified: false }, {}, {}, calm('Checking sign-in')],
     [rows.claude, { ...claude, duplicate_of: 'other' }, {}, {}, said('Already connected', 'warn')],
     [rows.claude, { ...claude, readiness: { reason_code: 'model_disabled' } }, {}, {}, said('Model disabled', 'warn')],
-    [rows.claude, claude, {}, { accountOut: true }, said('Account signed out', 'warn')],
+    [rows.claude, claude, {}, { accounts: [IN, OUT] }, said('Account signed out', 'warn')],
     [rows.chatgpt, { installed: true, logged_in: false }, {}, { signingIn: true }, said('Signing in')],
     [rows.claude, claude, {}, { review: true }, said('Needs review', 'warn')],
     [rows.claude, claude, {}, { duplicate: true }, said('Already connected', 'warn')],
@@ -518,8 +609,10 @@ test('a listed provider has one short word, is quiet when all is well, and warns
   const only = byId(subscriptionRows(CATALOG, ROSTER.filter((a) => a.id !== 'claude').concat({ id: 'claude-work', name: 'Claude Work', harness_id: 'claude', runtime: 'cli', enabled: true,
     account: { vendor: 'claude', label: 'Work' } }))).claude
   const accounts = { ...only, agentId: null, installed: true }
-  expect(subscriptionWord(accounts, undefined, {}, { accountIn: true })).toEqual(calm('Signed in', 'ok'))
-  expect(subscriptionWord(accounts, undefined, {}, { accountIn: true, accountOut: true })).toEqual(said('Account signed out', 'warn'))
+  expect(subscriptionWord(accounts, undefined, {}, { accounts: [IN] })).toEqual(calm('Signed in', 'ok'))
+  expect(subscriptionWord(accounts, undefined, {}, { accounts: [IN, OUT] })).toEqual(said('Account signed out', 'warn'))
+  // 사람이 지금 하는 일은 계정들의 낱말보다 앞이다
+  expect(subscriptionWord(accounts, undefined, {}, { accounts: [IN, OUT], signingIn: true })).toEqual(said('Signing in'))
 })
 
 test('the open provider says who is signed in, keeps the thing to do first, and leaves the other accounts to their own rows', () => {
@@ -530,7 +623,7 @@ test('the open provider says who is signed in, keeps the thing to do first, and 
   expect(subscriptionFacts(rows.chatgpt, { installed: true, logged_in: false })).toEqual({ tone: 'warn', lines: ['Signed out'] })
   expect(subscriptionFacts(rows.claude, claude, {}, { review: true })).toEqual({ tone: 'warn', lines: ['Needs review', 'Signed in as demo@example.com'] })
   // 둘째 계정의 로그아웃은 그 계정의 줄이 말한다 - 왼쪽 줄만 그 사정을 알린다
-  expect(subscriptionFacts(rows.claude, claude, {}, { accountOut: true })).toEqual({ tone: 'ok', lines: ['Signed in as demo@example.com'] })
+  expect(subscriptionFacts(rows.claude, claude, {}, { accounts: [IN, OUT] })).toEqual({ tone: 'ok', lines: ['Signed in as demo@example.com'] })
   // 엔진 전용은 Chat 에서만 돈다는 말, 엔진이 없는 것은 팀과 루틴에서 돈다는 말이 뒤에 선다
   const engine = { kind: 'engine', id: 'gemini_cli', engine: { instanceId: 'gemini_cli', driver: 'acpRegistry', useInChat: true, enabled: true,
     instance: { installed: true, status: 'ready', auth: 'authenticated', authLabel: null, running: false, pendingEnabled: null } } }

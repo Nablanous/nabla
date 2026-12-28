@@ -2605,6 +2605,55 @@ def test_failed_automatic_duplicate_removal_reports_retained_registration(world,
     assert roster.get_agent(keeper["id"])["enabled"] is True
 
 
+def test_a_signed_out_check_still_answers_when_the_storage_lock_cannot_be_used(world, monkeypatch):
+    """로그아웃된 계정의 상태를 물으면 남은 기록의 복구도 덤으로 해 본다. 저장소의 잠금 자리를 쓸 수 없어도 그 물음은 답하고, 이미 확정한 중복 안내도 그대로다
+    (#895). 등록을 고치는 길은 같은 잠금에서 여전히 거절한다."""
+    from backend import repository_edit
+    from backend.accounts import identity
+
+    keeper_dir = world / "lock-keeper"
+    _seed_vendor_identity("claude", keeper_dir, email="owner@example.test")
+    _enable_claude_official_status(monkeypatch)
+    keeper = store.register("claude", {"id": "lock-keeper", "label": "Keeper", "config_dir": str(keeper_dir), "existing": True})
+    pending, plain = register(world, "claude", "lock-pending"), register(world, "claude", "lock-plain")
+    aid, folder = pending["id"], Path(pending["account"]["config_dir"])
+    _seed_vendor_identity("claude", folder, email="owner@example.test")
+    identity.clear_cache()
+
+    def unavailable(*args, **kwargs):
+        raise OSError("managed storage unavailable")
+
+    def conflict():
+        raise repository_edit.DocumentConflict("The Repository lock folder cannot contain links")
+
+    def told(ident, suffix=""):
+        response = client.get(f"/api/registry/roster/{ident}/status{suffix}")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return {key: body.get(key) for key in ("logged_in", "duplicate_of", "duplicate_removed", "duplicate_disabled", "duplicate_removal_failed")}
+
+    with TestClient(create_app()) as client:
+        with monkeypatch.context() as busy:
+            busy.setattr(store, "check_isolated_storage_cleanup", unavailable)
+            confirmed = told(aid, "?fresh=1")
+        assert confirmed["duplicate_of"]["id"] == keeper["id"] and confirmed["duplicate_removal_failed"] is True
+        # 그 뒤 그 폴더에서 로그아웃했고, 저장소의 잠금 자리를 믿을 수 없게 되었다
+        (folder / ".claude.json").unlink()
+        identity.clear_cache()
+        monkeypatch.setattr(repository_edit, "_lock_path", conflict)
+        saved = store.path(aid).read_bytes()
+        assert told(aid, "?fresh=1") == told(aid) == confirmed
+        with store._RECENT_LOCK:
+            store._RECENT_DUPLICATES.clear()                        # 최근 영수증이 만료돼도 남은 기록에서 같은 안내가 나온다
+        assert told(aid, "?fresh=1") == confirmed
+        assert told(plain["id"], "?fresh=1") == {**dict.fromkeys(confirmed), "logged_in": False}
+        with pytest.raises(repository_edit.DocumentConflict):
+            store.enforce_unique_account(aid, fresh=True)
+        refused = client.delete(f"/api/registry/roster/{aid}")
+        assert refused.status_code == 400 and refused.json()["detail"] == "The Repository lock folder cannot contain links"
+        assert store.path(aid).read_bytes() == saved
+
+
 @pytest.mark.parametrize("check_keeper", [False, True])
 @pytest.mark.parametrize("disable_result,persist_failed,repair_via", [
     ("failed", False, "keeper"), ("committed_error", False, "keeper"),

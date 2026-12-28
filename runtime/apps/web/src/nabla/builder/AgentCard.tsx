@@ -32,7 +32,6 @@ import { replyShown, type Shown } from "../inlineCard/inlineCard.logic";
 import { type InlineCardCopy, useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { type InlineCardLook, NablaInlineCard } from "../inlineCard/NablaInlineCard";
 import { useNablaAgents } from "../nablaAgents";
-import { openInNabla } from "../nablaOpen";
 import { createNablaAgentOpener } from "../openAgent";
 import { listsAgentForChat } from "../openAgent.logic";
 import { AgentItems } from "./AgentApps";
@@ -54,7 +53,8 @@ import {
 import { type BuildDisplay, BuildInlineCard } from "./BuildInlineCard";
 import type { NablaBuilder } from "./builderHost";
 import { registerAgent } from "./capabilityActions";
-import type { BuildCardState } from "./useBuildCard";
+import { blockedLook } from "./parts";
+import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 import { useModelName } from "./useModelName";
 import { useNewFaces } from "./useNewFaces";
@@ -165,6 +165,8 @@ function useAgentActivity(
   const [activity, store] = useLocalStorage(key, IDLE, AgentActivity);
   const queued = useRef(false);
   const [waiting, setWaiting] = useState(false);
+  // 확인하지 못한 까닭 - 다른 컴퓨터가 꺼졌다는 말처럼 Nabla 가 한 줄로 말한 것만 있다.
+  const [unchecked, setUnchecked] = useState("");
   const working = !!activity.working;
   const { builder, cancelledReply } = source;
   const peer = working && !source.busy && source.reply === null;
@@ -177,8 +179,9 @@ function useAgentActivity(
       if (current.working && current.pending) {
         try {
           await restoreRegistration(itemsKey, agents, builder, current.pending);
-        } catch {
+        } catch (error) {
           // 조회 실패는 미등록이 아니다. 선택을 유지하고 저장 대신 조회만 다시 시도한다.
+          setUnchecked(reasonOf(error));
           writeLocalStorageValue(key, { pending: current.pending }, IDLE, AgentActivity);
           return;
         }
@@ -209,12 +212,12 @@ function useAgentActivity(
     const { pending } = readActivity(key);
     if (!pending) throw error;
     // 호스트가 명시적으로 거절한 경우에만 원인 문자열을 준다. 응답 유실은 잠금 안에서 먼저 확인한다.
-    const reason =
-      error instanceof Error && typeof error.cause === "string" ? error.cause : undefined;
+    const reason = reasonOf(error) || undefined;
     if (reason === undefined && builder?.matchesAgent) {
       try {
         if (await restoreRegistration(itemsKey, agents, builder, pending)) return null;
-      } catch {
+      } catch (unread) {
+        setUnchecked(reasonOf(unread));
         store({ pending });
         return null;
       }
@@ -272,8 +275,9 @@ function useAgentActivity(
   const card: BuildCardState = {
     ...source,
     open: source.open && !working && !delivered(activity.sent),
+    reopen: working || delivered(activity.sent) ? undefined : source.reopen,
     busy: source.busy || peer || waiting,
-    problem: verify ? { title: loadFailed, detail: "" } : source.problem,
+    problem: verify ? { title: loadFailed, detail: unchecked } : source.problem,
     save,
     answer,
     resend: verify
@@ -409,6 +413,7 @@ export function AgentCard(props: {
     skills: planned.flatMap(({ items }) =>
       items.filter((item) => item.kind === "skill" && item.selected),
     ),
+    computer: card.computer,
   });
   const unsaved = planned.filter((entry) => !entry.registered);
   // 만들 수 없는 에이전트는 제 줄에 까닭을 보이고, 나머지를 만드는 것을 막지 않는다.
@@ -563,20 +568,9 @@ export function AgentCard(props: {
 
   const isUnsupported = (blocked: Planned["blocked"]) =>
     blocked !== null && blocked.action === undefined;
-  const fixFor = (blocked: AgentPlacementBlocked): Pick<InlineCardLook, "note" | "fix"> => ({
-    note: copy.blocked(blocked),
-    ...(blocked.action === undefined
-      ? {}
-      : {
-          fix: {
-            label:
-              blocked.reason === "not_signed_in" || blocked.reason === "no_base"
-                ? copy.signIn
-                : copy.openAgentHub,
-            onClick: () => void openInNabla({ place: "agents" }),
-          },
-        }),
-  });
+  const computer = card.computer?.name;
+  const fixFor = (blocked: AgentPlacementBlocked) =>
+    blockedLook(copy, card.builder, blocked, card.computer);
   // Nabla 이 링크나 인증값이 섞인 계획을 카드로 내지 않으면 계획에서 같은 모양을 만든다.
   const displayOf = ({ agent, place }: Planned): BuildDisplay => {
     const planCard: BuildDisplay = {
@@ -636,6 +630,8 @@ export function AgentCard(props: {
     // 줄마다 일의 단계가 서면 그것이 무엇을 하는 에이전트인지 말한다. 설명은 이름을 누른 창에 있다.
     about: each.items.some(({ step }) => step) ? undefined : each.agent.description,
     driver: each.place?.driver ? ProviderDriverKind.make(each.place.driver) : null,
+    harness: each.place?.provider ?? null,
+    computer,
     controls: (
       <AgentControls
         planned={each}
@@ -665,7 +661,10 @@ export function AgentCard(props: {
     const { builder } = card;
     if (builder === null) return {};
     if (bases?.phase === "failed") {
-      return { note: copy.loadFailed, fix: { label: copy.retry, onClick: builder.bases.retry } };
+      return {
+        note: reasonOf(bases.error) || copy.loadFailed,
+        fix: { label: copy.retry, onClick: builder.bases.retry },
+      };
     }
     if (!bases?.data) return { disabled: true };
     if (firstBlocked !== null)
@@ -704,6 +703,7 @@ export function AgentCard(props: {
   const rowsOf = (each: Planned) => (
     <AgentItems
       builder={card.builder}
+      away={card.computer !== null}
       parent={displayOf(each).action}
       items={each.items}
       catalog={catalog}
@@ -783,6 +783,7 @@ export function AgentCard(props: {
         save={create}
         texts={texts}
         look={{
+          computer,
           ...saving(),
           // 어느 에이전트가 왜 실패했는지는 그 에이전트의 줄이 말한다.
           ...(planned.some(({ agent }) => card.reviews.get(agent.id)?.failure)

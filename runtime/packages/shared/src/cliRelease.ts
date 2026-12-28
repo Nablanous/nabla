@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "./path.ts";
 import { compareSemverVersions } from "./semver.ts";
 
 // Nabla: no upstream release repository; archives download only when a release base URL is given.
@@ -53,13 +54,15 @@ export function cliReleaseDownloadBaseUrl(
       `No release base URL is configured. Set ${CLI_RELEASE_BASE_URL_ENV} to a mirror URL.`,
     );
   }
-  return `${effectiveBaseUrl.replace(/\/+$/, "")}/v${version}`;
+  return `${stripTrailingSlashes(effectiveBaseUrl)}/v${version}`;
 }
 
 /** `segments` added to `baseUrl`'s path, keeping its query, such as a signed mirror URL's token. */
 export function releaseAssetUrl(baseUrl: string, ...segments: ReadonlyArray<string>): string {
   const url = new URL(baseUrl);
-  url.pathname = [url.pathname.replace(/\/+$/, ""), ...segments.map(encodeURIComponent)].join("/");
+  url.pathname = [stripTrailingSlashes(url.pathname), ...segments.map(encodeURIComponent)].join(
+    "/",
+  );
   return url.toString();
 }
 

@@ -1,5 +1,5 @@
 // 서버 · 하네스가 준 오류 글에서 사람이 한 줄로 읽을 만큼만 남긴다(UI5) - 첫 줄, 공백 정리, 상한(`…` 포함)을 넘으면 자른다.
-// 원문은 호출 쪽이 접힌 `Details` 안에 그대로 둔다(P2: 지우지 않는다). 순수 모듈이다(React import 없음 - tests/surface/test_add_agent_view_logic.py).
+// 원문은 호출 쪽이 접힌 `Details` 안에 그대로 둔다(P2: 지우지 않는다). 순수 모듈이다(React import 없음 - tests/surface/test_one_line_logic.py).
 import { emailSpans } from './privateText.js'
 
 export const LINE_MAX = 100

@@ -22,7 +22,6 @@ import EngineAgentDetail from '../features/agent-hub/EngineAgentDetail.jsx'
 import { HUB_FACE, HubCard } from '../features/agent-hub/HubCards.jsx'
 import { useAsk } from '../components/AskBox.jsx'
 import { useAutoRegisterState } from '../features/first-run/useAutoRegister.js'
-import AddAgentPanel from '../components/AddAgentPanel.jsx'
 import CreateWithAgentDialog, { useAssistedCreateAvailable } from '../components/CreateWithAgentDialog.jsx'
 import TerminalPane from '../components/TerminalPane.jsx'
 import Toast from '../components/Toast.jsx'
@@ -30,7 +29,6 @@ import { isAssistedCreateAvailable } from '../features/chat/assistedCreateHandof
 import SignInCard from '../features/agent-hub/connect/SignInCard.jsx'
 import { mergeAgentStatuses, useAgentStatuses } from '../lib/useAgentStatus.js'
 import { duplicateSignInNotice } from '../lib/signInCard.js'
-import { useAgentScan } from '../lib/useAgentScan.js'
 import { useAgentActivity, activityOf } from '../lib/useAgentActivity.js'
 import { canProbe } from '../components/AgentStatus.jsx'
 import { agentOuterName, cardTip, cardUsage, dedupeHermesBaseAgents, isHermesRosterAgent, readinessDot } from '../lib/agentCard.js'
@@ -144,7 +142,6 @@ export default function Agents({ active = true, visible = active, selection = nu
   const hubSlot = extensionSlot('assistant')?.hub || null
   const useHubEntry = hubSlot ? hubSlot.useEntry : noHubEntry
   const hubEntry = useHubEntry({ active })
-  const [adding, setAdding] = useState(false)     // Add another account 창
   // 채팅 엔진(D648) - 엔진이 구성된 판에서만 New agent 창이 열린다
   const engineStatus = useEngineStatus(active)
   const engineOn = isConfigured(engineStatus.status)
@@ -175,13 +172,14 @@ export default function Agents({ active = true, visible = active, selection = nu
     return true
   }
   const select = async (next, { extraDirty = false } = {}) => {
-    if (!extraDirty && selection && next && selection.kind === next.kind && (selection.id ?? null) === (next.id ?? null)) {
+    // Providers 가 이미 열려 있어도 다른 컴퓨터의 계정을 청했으면(D886) 그 컴퓨터로 옮긴다
+    const same = Boolean(selection && next && selection.kind === next.kind && (selection.id ?? null) === (next.id ?? null) && (selection.computer ?? null) === (next.computer ?? null))
+    if (!extraDirty && same) {
       onSelect(next, { reveal: true, same: true })
       return true
     }
     if (confirmLeave) {
       if (!(await confirmLeave(next, { extraDirty }))) return false
-      const same = Boolean(selection && next && selection.kind === next.kind && (selection.id ?? null) === (next.id ?? null))
       if (!same) detailDirty.current = false
       onSelect(next, same ? { reveal: true, same: true } : undefined)
       return true
@@ -211,17 +209,16 @@ export default function Agents({ active = true, visible = active, selection = nu
   const { statuses: screenStatuses, refresh: refreshStatus } = useAgentStatuses(
     ids, active && roster !== null, providersOpen ? 0 : 60_000, null, { refreshOnFocus: !providersOpen, cachedOnly: providersOpen })
   const statuses = useMemo(() => mergeAgentStatuses(screenStatuses, loginWatch.statuses), [screenStatuses, loginWatch.statuses])
-  const duplicateNotices = useMemo(() => loginWatch.receipts.filter((r) => ['detail', 'add'].includes(r.context?.surface)).map((r) => {
-    const notice = duplicateSignInNotice(r.outcome)
-    return { agentId: r.agentId, surface: r.context.surface, rowId: r.context.rowId, notice,
-      toast: { tone: 'warn', text: [notice.title, notice.detail].filter(Boolean).join(' ') } }
-  }), [loginWatch.receipts])
-  const addDuplicates = useMemo(() => duplicateNotices.filter((n) => n.surface === 'add'), [duplicateNotices])
-  const duplicateToast = duplicateNotices.find((n) => n.surface === 'detail' || !adding)
+  const duplicateToast = useMemo(() => {
+    const receipt = loginWatch.receipts.find((r) => r.context?.surface === 'detail')
+    if (!receipt) return null
+    const { title, detail } = duplicateSignInNotice(receipt.outcome)
+    return { agentId: receipt.agentId, toast: { tone: 'warn', text: [title, detail].filter(Boolean).join(' ') } }
+  }, [loginWatch.receipts])
   const seenReceipts = useRef(new WeakSet())
   useEffect(() => {
     for (const receipt of loginWatch.receipts) {
-      if (!['detail', 'add'].includes(receipt.context?.surface) || seenReceipts.current.has(receipt)) continue
+      if (receipt.context?.surface !== 'detail' || seenReceipts.current.has(receipt)) continue
       seenReceipts.current.add(receipt)
       setLoginPane((cur) => cur?.agentId === receipt.agentId ? null : cur)
       afterChange()
@@ -240,7 +237,6 @@ export default function Agents({ active = true, visible = active, selection = nu
     refreshShared(force)
       .then(() => setErr(null))
       .catch((e) => setErr(e.message))
-  const { scan, scanning, doScan } = useAgentScan(setErr)
   const loadSetup = () => api.setup().then(setSetup).catch(() => setSetup(null))
 
   const probe = async (id) => {
@@ -262,16 +258,16 @@ export default function Agents({ active = true, visible = active, selection = nu
 
   useEffect(() => {
     if (!active) return
-    loadRoster(false); loadSetup(); if (scan === null) doScan()
+    loadRoster(false); loadSetup()
   }, [active])  // eslint-disable-line
   const settledRef = useRef(firstRun.settledSeq)
   useEffect(() => {
     if (firstRun.settledSeq === settledRef.current) return
     settledRef.current = firstRun.settledSeq
-    doScan(); loadSetup()
+    loadSetup()
   }, [firstRun.settledSeq])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Rescan this computer(S19) — 사람이 누르는 자동 등록. 앱이 열릴 때의 자동 등록과 같은 길이고 그 뒤 로스터 → 스캔 → 에이전트 상태 → 막힌 것을 다시 읽는다.
+  // Rescan this computer(S19) — 사람이 누르는 자동 등록. 앱이 열릴 때의 자동 등록과 같은 길이고 그 뒤 로스터 → 에이전트 상태 → 막힌 것을 다시 읽는다.
   // 자동으로는 절대 부르지 않는다 — 자동 등록은 앱이 열릴 때의 한 번뿐이다(D110, auto-register.spec 이 앱 수명당 POST 한 번을 잰다)
   const rescan = async () => {
     if (searching) return
@@ -281,7 +277,6 @@ export default function Agents({ active = true, visible = active, selection = nu
     catch (e) { line = { text: failedLine(e?.message), tone: 'err' } }
     try {
       await loadRoster()
-      await doScan()
       if (!providersOpen) refreshStatus(undefined, { fresh: true })
       hubEntry?.reload()
       await loadSetup()
@@ -342,7 +337,7 @@ export default function Agents({ active = true, visible = active, selection = nu
       if (loginWatch.watchIds.includes(p.agentId)) loginExited(p.agentId, false)
     }
   }, [selection?.kind, selection?.id])  // eslint-disable-line react-hooks/exhaustive-deps
-  const afterChange = () => { loadRoster(); doScan(); refreshStatus() }
+  const afterChange = () => { loadRoster(); refreshStatus() }
   const openTerminal = (a) => setTerminal({ harnessId: a.engine?.harness_id || null, agentId: a.id, title: cardName(a) })
   const closeTerminal = () => {
     const t = terminal
@@ -611,18 +606,6 @@ export default function Agents({ active = true, visible = active, selection = nu
 
   const overlays = (
     <>
-      {adding && (
-        <AddAgentPanel scan={scan} scanning={scanning} onScan={() => doScan()} onImported={() => afterChange()} statuses={statuses}
-          onOpen={(id) => select({ kind: 'agent', id })}
-          duplicateReceipts={addDuplicates}
-          onDismissDuplicate={loginWatch.dismiss}
-          onLoginStarted={(id, rowId) => loginWatch.begin(id, { context: { surface: 'add', rowId }, signedInAtStart: statuses[id]?.logged_in === true })}
-          onLoginExited={loginExited} onClose={() => {
-            setAdding(false)
-            // 보이지 않는 창의 영수증을 닫기만 해서 버리지 않는다. 돌아오면 토스트로 알린다.
-            if (visible) for (const notice of addDuplicates) loginWatch.dismiss(notice.agentId)
-          }} />
-      )}
       {assistedAgent && engineOn && (
         <CreateWithAgentDialog
           kind="agent"
@@ -634,12 +617,16 @@ export default function Agents({ active = true, visible = active, selection = nu
       {creating && (engineOn || creating.localModel) && (
         <NewAgentDialog roster={roster || []} models={registry?.models || []} statuses={statuses}
           initialBaseAgent={creating.baseAgent || null} initialLocalModel={creating.localModel || null}
-          onClose={() => setCreating(null)} onConnectProviders={(dialogDirty) => select({ kind: 'providers', id: null }, { extraDirty: dialogDirty })}
+          onClose={() => setCreating(null)} onConnectProviders={(dialogDirty, computer) => select({ kind: 'providers', id: null, computer }, { extraDirty: dialogDirty })}
+          onCreatedThere={({ id, name, host }) => {
+            // 다른 컴퓨터의 에이전트는 이 목록에 없다 - 어디에 생겼는지 말하고, 그 컴퓨터의 대화로 가는 길을 둔다
+            setCreating(null)
+            setToast({ text: `Created ${name} on ${host.label}`, action: host.environmentId && { label: 'Chat', testId: 'created-there-chat', onClick: () => { closeToast(); onOpenChat(id, { environmentId: host.environmentId }) } } })
+          }}
           onCreated={async (id, pictureProblem) => {
             setCreating(null)
             // 새 편과 그 엔진 줄을 함께 읽은 뒤에 고른다 - 상세가 엔진 칸 없이 먼저 서지 않게
             await Promise.all([loadRoster(true), refreshEngineAgents().catch(() => {})])
-            doScan()
             if (pictureProblem) setToast({ text: pictureProblem, tone: 'err' })
             if (id) {
               refreshStatus(id, { fresh: true })
@@ -690,7 +677,7 @@ export default function Agents({ active = true, visible = active, selection = nu
       {terminal && (
         <TerminalPane key={terminal.harnessId || terminal.agentId || 'agent'} {...terminal} portal onClose={closeTerminal} />
       )}
-      <Toast message={duplicateToast ? (visible ? duplicateToast.toast : null) : toast}
+      <Toast message={duplicateToast ? (visible ? duplicateToast.toast : null) : toast} action={duplicateToast ? null : toast?.action}
         onClose={() => duplicateToast ? loginWatch.dismiss(duplicateToast.agentId) : closeToast()} />
       {askLayer}
     </>
@@ -704,7 +691,7 @@ export default function Agents({ active = true, visible = active, selection = nu
     guard, isDirty: () => detailDirty.current, clearDirty: () => { detailDirty.current = false }, searching,
     actions: {
       rescan, newAgent: openNewAgent, makeAgent: (model) => setCreating({ localModel: model.ref }),
-      addAccount: () => setAdding(true), fromRegistry: () => setRegistry_(true),
+      fromRegistry: () => setRegistry_(true),
       afterChange,
       refreshSetup: loadSetup,
     },

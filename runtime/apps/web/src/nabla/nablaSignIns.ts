@@ -8,14 +8,17 @@ import type {
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../providerInstances";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { useNablaAgentsSnapshot } from "./nablaAgents";
+import { type NablaComputer, useNablaComputer } from "./nablaComputers";
 import { useNablaEmbedded } from "./nablaEmbedded";
 
-/** A program on this computer that Chat has no models of until the person signs in. */
+/** A program on the chat's computer that Chat has no models of until the person signs in. */
 export interface NablaSignIn {
   readonly agentId: string;
   readonly name: string;
   readonly driver: ProviderDriverKind;
   readonly instanceId: ProviderInstanceId | null;
+  /** The person's other computer it is on. */
+  readonly computer?: NablaComputer;
 }
 
 /**
@@ -38,14 +41,16 @@ export function nablaSignIns(
   });
 }
 
-/** Only this computer's: Agent Hub signs in no other computer's programs. */
+/** Of this computer, or of another of the person's: Agent Hub signs in no program anywhere else. */
 export function useNablaSignIns(
   environmentId: EnvironmentId | null,
   entries: ReadonlyArray<ProviderInstanceEntry>,
 ): ReadonlyArray<NablaSignIn> {
-  const primary = usePrimaryEnvironmentId();
-  const { installed } = useNablaAgentsSnapshot(environmentId === primary ? environmentId : null);
-  return nablaSignIns(installed, entries.filter(isProviderInstancePickerReady));
+  const here = usePrimaryEnvironmentId() === environmentId;
+  const computer = useNablaComputer(here ? null : environmentId);
+  const { installed } = useNablaAgentsSnapshot(here || computer ? environmentId : null);
+  const signIns = nablaSignIns(installed, entries.filter(isProviderInstancePickerReady));
+  return computer ? signIns.map((signIn) => ({ ...signIn, computer })) : signIns;
 }
 
 const NO_ENTRIES: ReadonlyArray<ProviderInstanceEntry> = [];

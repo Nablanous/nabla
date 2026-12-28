@@ -98,8 +98,8 @@ it.live("an agent's browser never opens the Nabla app that runs its thread", () 
       response.end("<title>app</title>");
     });
     const other = yield* listen((request, response) => {
-      const to = new URL(request.url ?? "/", "http://other").searchParams.get("to");
-      if (to) response.writeHead(302, { location: to }).end();
+      if (request.url === "/redirect")
+        response.writeHead(302, { location: `http://127.0.0.1:${app}/runs` }).end();
       else response.setHeader("content-type", "text/html").end("<title>other</title>");
     });
     yield* Effect.acquireRelease(
@@ -149,7 +149,7 @@ it.live("an agent's browser never opens the Nabla app that runs its thread", () 
       // Another server can send the browser on; the browser itself refuses that request.
       const events = yield* manager.subscribeEvents;
       yield* navigate({
-        url: `http://127.0.0.1:${other}/?to=${encodeURIComponent(`http://127.0.0.1:${app}/runs`)}`,
+        url: `http://127.0.0.1:${other}/redirect`,
       });
       const failed = yield* Stream.fromSubscription(events).pipe(
         Stream.filter((event) => event.type === "failed" && event.tabId === tabId),

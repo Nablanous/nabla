@@ -565,6 +565,15 @@ def patch_lines(tr: dict[str, Any]) -> list[str]:
 VERIFY_TASK = "Reply with OK."
 
 
+def launch_problem(exc: Exception) -> str:
+    """명령 인자와 파일 경로는 돌려주지 않는다."""
+    import subprocess
+
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "dsh didn't answer in time."
+    return "Nabla couldn't start dsh. Check its installation."
+
+
 def verify(patch: Path, *, task: str = VERIFY_TASK, timeout: int = 180) -> dict[str, Any]:
     """패치를 **실제로 부팅**시켜 본다. 합성이 아니라 활성화를 재는 유일한 방법이다.
 
@@ -587,7 +596,7 @@ def verify(patch: Path, *, task: str = VERIFY_TASK, timeout: int = 180) -> dict[
         # 환경은 어댑터(external_cli)와 같은 clean_env — Nabla 의 `.env` 키·DB URL 을 dsh 에 넘기지 않는다(D117, V2-A-8)
         r = run_sync([exe, "--profile", "headless", "--patch", str(patch), task], timeout=timeout, env=clean_env())
     except (OSError, subprocess.SubprocessError, RuntimeError) as e:          # RuntimeError = 못 펴는 shim(`_winexec.UnsafeShimError`)
-        return {"ok": False, "reason": f"{e.__class__.__name__}: {e}",
+        return {"ok": False, "reason": launch_problem(e),
                 "code": None, "seconds": round(time.time() - t0, 1)}
     secs = round(time.time() - t0, 1)
     if r.returncode == 0:

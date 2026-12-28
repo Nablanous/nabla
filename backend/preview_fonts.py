@@ -24,7 +24,7 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from backend import atomic_io, http_guard, storage
+from backend import atomic_io, http_guard, safepath, storage
 
 _log = logging.getLogger("nabla.preview_fonts")
 router = APIRouter()
@@ -120,7 +120,11 @@ def installed(face: Face) -> Optional[bytes]:
 
 
 def _kept(name: str) -> Path:
-    return storage.runs_dir() / "cache" / "fonts" / name
+    root = storage.runs_dir()
+    kept = safepath.child(root / "cache" / "fonts", name)
+    if kept is None or not safepath.inside(root, kept):
+        raise Unavailable("Invalid font cache path")
+    return kept
 
 
 def _checked(face: Face, data: bytes) -> bool:

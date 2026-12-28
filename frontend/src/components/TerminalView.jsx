@@ -18,6 +18,7 @@
 //   · reconnecting — 그 신호로 다시 붙는 중. backlog 로 되감으면 live 다.
 import { useEffect, useRef } from 'react'
 import { api, checkStreamAuth } from '../api.js'
+import { copyText, justPressed, programCopy } from '../lib/terminalCopy.js'
 import { terminalKeyIntent } from '../lib/terminalKeys.js'
 
 // 터미널 팔레트(ANSI 16색은 xterm 이 리터럴로 받는다 — 노랑·파랑은 ANSI 의 뜻이라 플랫폼 색이 아니다). 바탕(--color-term)과
@@ -118,6 +119,7 @@ export default function TerminalView({ sessionId = null, open = null, reconnectS
     let owned = false
     let exited = false     // 서버가 exit 를 알렸다 — 이 뒤의 닫힘은 끊김이 아니다
     let failed = false     // 서버가 error 를 알렸다(세션 없음) — 다시 붙어도 소용없다
+    let replaying = 0      // 되감는 중인 조각의 수 - 지난 출력 속의 복사(OSC 52)는 다시 하지 않는다
     let unhold = () => {}
     const emit = (k, v) => { try { cbRef.current[k]?.(v) } catch { /* 부모 오류가 세션을 죽이면 안 된다 */ } }
 
@@ -141,7 +143,8 @@ export default function TerminalView({ sessionId = null, open = null, reconnectS
           // 서버가 밀린 조각을 버리고 최신 링버퍼를 보낸 것이다 — 같은 식으로 화면을 바꾼다.
           // 비우기도 쓰기 큐에 넣는다(RIS `\x1bc`). 동기 `term.reset()` 은 큐에 밀려 있던 옛 write 보다 먼저 실행돼, 그 옛 화면이
           // 스냅샷 뒤에 되살아났다 — 밀렸다는 것이 바로 스냅샷이 오는 까닭이다.
-          term.write('\x1bc' + (msg.data || ''))
+          replaying += 1
+          term.write('\x1bc' + (msg.data || ''), () => { replaying -= 1 })
           if (msg.info) emit('onInfo', msg.info)
           emit('onState', 'live')
         } else if (msg.event === 'data') {
@@ -197,12 +200,16 @@ export default function TerminalView({ sessionId = null, open = null, reconnectS
         }
         if (intent === 'copy') {
           e.preventDefault()
-          const text = term.getSelection()
-          try { navigator.clipboard?.writeText(text)?.catch?.(() => {}) } catch { /* 클립보드가 없다 - 고른 글은 그대로 둔다 */ }
-          term.clearSelection()
+          copyText(term.getSelection()).then(() => term.clearSelection(), () => { /* 넣지 못했다 - 고른 글을 그대로 둔다 */ })
           return false
         }
         return intent !== 'paste'
+      })
+      term.parser.registerOscHandler(52, (data) => {
+        const here = term.element?.contains(document.activeElement)
+        const text = here && !replaying && justPressed() ? programCopy(data) : null
+        if (text) copyText(text).catch(() => { /* 브라우저가 막았다 */ })
+        return true
       })
       emit('onTerm', term)
 

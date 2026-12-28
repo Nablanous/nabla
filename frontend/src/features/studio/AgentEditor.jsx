@@ -1,5 +1,5 @@
 // Studio › Agents 의 폼(D769) - 하네스가 무엇이든 같은 틀이다: 머리의 얼굴과 이름, 지시, 설정(어디서 도는가 · 모델 · 권한), 장착한 것(앱 · 스킬 · 도구), 접힌 Advanced, 저장 줄.
-// 하네스마다 다른 줄은 HarnessAgentForm.jsx(아홉 하네스)와 DshAgentForm.jsx(DeepSeek harness)가 채운다.
+// 하네스마다 다른 줄은 HarnessAgentForm.jsx(아홉 하네스)와 DshAgentForm.jsx(옛 DeepSeek harness 편)가 채운다.
 import { useEffect, useRef, useState } from 'react'
 import CollapsibleGroup from '../../components/CollapsibleGroup.jsx'
 import DetailFrame, { DETAIL_FACE } from '../../components/DetailFrame.jsx'

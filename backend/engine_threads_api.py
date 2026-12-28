@@ -27,7 +27,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from backend import approval_policy, audit, chat_engine, engine_threads, ingress
-from backend.api_auth import require_human, require_session
+from backend.api_auth import own_device, require_human, require_session
 from backend.chat_engine import EngineError
 
 router = APIRouter()
@@ -328,9 +328,11 @@ def engine_request_answer(thread_id: str, request_id: str, request: Request, bod
 @router.get("/engine/targets")
 def engine_targets(request: Request):
     """TUI 가 대화할 수 있는 상대 - 기본 에이전트(Claude Code · Codex 와 그 계정) · Use in chat 이 켜진 특화 에이전트 · Del. 줄마다 엔진에 물어(`POST /api/nabla/targets`)
-    지금 돌 수 있는지 붙이고(`available` · `refusal`), 엔진에서 돌 수 없는 줄은 까닭과 함께 남긴다. 계정 폴더 경로는 싣지 않는다."""
+    지금 돌 수 있는지 붙이고(`available` · `refusal`), 엔진에서 돌 수 없는 줄은 까닭과 함께 남긴다. 계정 폴더 경로는 싣지 않는다.
+    본인의 다른 컴퓨터도 읽는다(D885) - 이 컴퓨터의 조직에서 새 세션을 맡길 상대를 고른다."""
     try:
-        _owner(request)
+        if own_device(request) is None:
+            _owner(request)
         rows = engine_threads.candidates()
         asked = [index for index, row in enumerate(rows) if row["_target"] is not None and row["refusal"] is None]
         verdicts = engine_threads.resolve_targets([rows[index]["_target"] for index in asked]) if asked else []

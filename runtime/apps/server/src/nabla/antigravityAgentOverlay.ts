@@ -1,7 +1,10 @@
 import type { NablaOverlay } from "@nabla-engine/contracts";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
+import { overlayMcpServers } from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 
 import { isReservedEngineMcpServerName } from "./NablaAgentOverlayResolver.ts";
+
+export { withOverlayServers as withAntigravityOverlayServers } from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 
 /** What a start shows when an Antigravity release cannot take the agent's instructions. */
 export const ANTIGRAVITY_OVERLAY_NOT_CARRIED =
@@ -34,38 +37,5 @@ export function antigravityOverlayMcpServers(
   overlay: NablaOverlay | undefined,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   if (overlay === undefined) return [];
-  return Object.entries(overlay.mcpServers)
-    .filter(([name]) => !isReservedEngineMcpServerName(name))
-    .map(([name, server]) => ({
-      name,
-      command: server.command,
-      args: [...server.args],
-      env: Object.entries(server.env).map(([key, value]) => ({ name: key, value })),
-    }));
-}
-
-interface McpServerLists {
-  readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
-  readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
-  readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer> | undefined;
-}
-
-/**
- * The lists with the overlay's servers beside the engine's. A session takes one list: the ACP or
- * HTTP one when the agent offers that and it is not empty, else the stdio one, so the servers join
- * every list it could take and no empty list is filled.
- */
-export function withAntigravityOverlayServers<Lists extends McpServerLists>(
-  lists: Lists,
-  servers: ReadonlyArray<EffectAcpSchema.McpServer>,
-): Lists {
-  if (servers.length === 0) return lists;
-  const joined = (list: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
-    list !== undefined && list.length > 0 ? [...list, ...servers] : list;
-  return {
-    ...lists,
-    mcpServers: [...(lists.mcpServers ?? []), ...servers],
-    ...(lists.acpMcpServers === undefined ? {} : { acpMcpServers: joined(lists.acpMcpServers) }),
-    ...(lists.httpMcpServers === undefined ? {} : { httpMcpServers: joined(lists.httpMcpServers) }),
-  };
+  return overlayMcpServers(overlay).filter(({ name }) => !isReservedEngineMcpServerName(name));
 }

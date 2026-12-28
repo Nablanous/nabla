@@ -64,8 +64,10 @@ const usd = (n) => (n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`)
 /** 모델 카탈로그가 이 (행, 서브모델) 조합에 대해 아는 것을 화면 문구로 — 모르는 값은 `null` 이 아니라 "unknown" 이라고 말한다.
  *  종량 행은 단가를 낸다. 행에 카탈로그 칸이 없으면(사용자 행) null.
  *  단가는 토큰당 돈이 나가는 행(`catalog.metered === true`)에만 보인다 — 구독 · 에이전트가 고르는 모델 · 로컬 행은 단가 줄을 아예 그리지 않는다
- *  (0 원 · unknown · 자리 표시 없이, 확인 못 한 칸 목록의 `price` 도 뺀다). 서버도 그 행의 조합 보기에서 단가 칸을 뺀다(`model_catalog.public_view`). */
-export function catalogFacts(entry, submodel) {
+ *  (0 원 · unknown · 자리 표시 없이, 확인 못 한 칸 목록의 `price` 도 뺀다). 서버도 그 행의 조합 보기에서 단가 칸을 뺀다(`model_catalog.public_view`).
+ *  `Local` 은 로그인도 과금도 없다고 확인한 끝점에만 쓴다 - 에이전트의 설정이 모델을 정하는 행(`agent-managed`)은 어떻게 과금되는지 카탈로그가 모르므로 말하지 않는다.
+ *  `onYourKey` - Nabla 가 사람의 API 키로 띄우는 하네스(DeepSeek)다. 행의 끝점은 `agent-managed` 지만 과금은 안다. */
+export function catalogFacts(entry, submodel, { onYourKey = false } = {}) {
   const cat = entry?.catalog
   if (!cat || typeof cat !== 'object') return null
   const name = submodel || entry.cli_model || entry.api?.model
@@ -73,7 +75,8 @@ export function catalogFacts(entry, submodel) {
   const metered = cat.metered === true
   const price = metered ? combo?.price : null
   const hasPrice = price && typeof price.input === 'number' && typeof price.output === 'number'
-  const billing = metered ? 'Pay per token' : cat.auth_type === 'subscription' ? 'Subscription' : cat.auth_type === 'none' ? 'Local' : ''
+  const billing = metered || onYourKey ? 'Pay per token' : cat.auth_type === 'subscription' ? 'Subscription'
+    : cat.auth_type === 'none' && !(cat.endpoint_unverified || []).includes('auth_type') ? 'Local' : ''
   const unverified = (combo?.unverified || []).filter((field) => metered || field !== 'price')
   const priceChecked = !unverified.includes('price')
   return {

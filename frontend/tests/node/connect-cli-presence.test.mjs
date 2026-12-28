@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import test, { after } from 'node:test'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
-import { accountRowState, providerRowState, signedInAs, subscriptionRows, SUBSCRIPTIONS } from '../../src/features/agent-hub/connect/connectModel.js'
+import { accountState, providerRowState, signedInAs, subscriptionRows, SUBSCRIPTIONS } from '../../src/features/agent-hub/connect/connectModel.js'
 
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const offer = { id: 'devin', name: 'Devin', install: 'synthetic installer', website: 'https://example.invalid' }
@@ -33,11 +33,14 @@ test('presence evidence is separate from authentication and registration', () =>
   check(present, { installed: true, logged_in: null }, {}, 'unknown', 'signin')
   // 서버가 아직 확인하는 중이다 - 로그인하라는 단추는 그 답이 온 뒤에 선다
   assert.equal(check(present, { installed: true, logged_in: null, checking: true }, {}, 'checking', null).meta, 'Checking sign-in')
-  assert.deepEqual(accountRowState({ enabled: true }, { installed: true, logged_in: null, checking: true, login_available: true }), { meta: 'Checking sign-in', action: null })
+  const waiting = accountState(present, present.lines[0], { installed: true, logged_in: null, checking: true, login_available: true })
+  assert.deepEqual([waiting.state, waiting.said.word, waiting.meta, waiting.action], ['checking', 'Checking', 'Checking', null])
   check(present, { installed: true, logged_in: true, uniqueness_verified: false }, {}, 'unknown', null)
   check(present, { installed: true, logged_in: true, duplicate_of: 'other' }, {}, 'unknown', null)
   check(present, { installed: true, logged_in: true }, {}, 'connected', null)
   assert.equal(check(absent, { installed: false, logged_in: false }, {}, 'not-installed', 'install').meta, absent.blurb)
+  check(absent, { installed: false, logged_in: true }, {}, 'not-installed', 'install')            // 키나 로그인은 남고 프로그램만 사라졌다
+  check(absent, { installed: false, logged_in: true }, { catalogPhase: 'checking' }, 'connected', null)
   assert.equal(check(absent, { installed: false, logged_in: false }, { catalogPhase: 'checking' }, 'checking', null).meta, 'Checking installation')
   assert.equal(check(absent, { error: true }, { catalogPhase: 'checking' }, 'unknown', null).meta, 'Checking installation')
   for (const status of [{ installed: false, logged_in: false }, { error: true }, undefined]) {
@@ -216,6 +219,7 @@ async function setup(t, { hermesInstalled = true, hermesRegistered = false, herm
     define: { 'import.meta.glob': 'emptyGlob', 'import.meta.env': '{}' },
     banner: { js: 'const emptyGlob = () => ({});' },
     loader: { '.css': 'empty' },
+    external: ['@nabla-engine/web/native'],             // Chat 의 런타임이다. 컴퓨터를 고르는 부품이 부를 줄만 알고 여기서는 부르지 않는다
   }))
   const browser = await (browserPromise ||= chromium.launch({ headless: true }))
   const context = await browser.newContext({ viewport: { width: 1080, height: 900 } })
@@ -303,8 +307,8 @@ test('reopening the screen draws the last install table at once and keeps Instal
   const { page, waitCount, resolve, reject, settleRender, pick } = await setup(t, { authRows: true })
   const claude = [{ ...found, id: 'claude', name: 'Claude Code', agent_id: null, agents: [] }]
   const wait = page.getByTestId('connect-checking')
-  const action = page.getByTestId('connect-sub-devin-action')
-  const meta = page.getByTestId('connect-sub-devin-meta')
+  const action = page.getByTestId('connect-sub-devin-action')          // 머리에는 공급자의 일(설치)만 있고, 로그인과 상태는 계정 줄의 것이다(D884)
+  const meta = page.getByTestId('connect-account-devin-meta')
   const closed = () => page.getByTestId('agent-hub-setup').waitFor({ state: 'detached' })
   const reopen = async () => {
     await page.evaluate(() => window.closeSetup())
@@ -334,7 +338,7 @@ test('reopening the screen draws the last install table at once and keeps Instal
 
   // 이번 훑기에서 사라진 CLI - 새 답이 오기 전에는 Install 이 서지 않는다
   await resolve(1, catalog(claude, [offer]))
-  await page.waitForFunction(() => !document.querySelector('[data-testid="connect-sub-devin-meta"]').textContent.includes('Checking'))
+  await page.waitForFunction(() => !document.querySelector('[data-testid="connect-account-devin-meta"]').textContent.includes('Checking'))
   await reopen()
   await waitCount(3)
   assert.equal(await wait.count(), 0)
@@ -371,7 +375,7 @@ test('an agent registered while the screen was closed gets its first full sign-i
   await waitCount(1)
   await resolve(0, catalog([found], []))
   await pick('sub-devin')
-  await page.getByTestId('connect-sub-devin-meta').waitFor()
+  await page.getByTestId('connect-account-devin-meta').waitFor()
   await settleRender()
   await page.evaluate(() => { window.closeSetup(); window.statusRequests.length = 0 })
   await page.getByTestId('agent-hub-setup').waitFor({ state: 'detached' })
@@ -392,7 +396,8 @@ test('an agent list that cannot be read keeps neither the found tools nor Add pr
   await page.getByTestId('connect-add').waitFor()
   assert.equal(await page.getByTestId('connect-checking').count(), 0)
   await pick('sub-devin')
-  assert.equal(await page.getByTestId('connect-sub-devin-action').textContent(), 'Sign in')
+  assert.equal(await page.getByTestId('connect-sub-devin-add-account').textContent(), 'Add account')
+  assert.equal(await page.getByTestId('connect-sub-devin-action').count(), 0)
 })
 
 test('shared catalog refreshes on rescan, focus and installer completion without stale reads', { timeout: 45_000 }, async (t) => {
@@ -400,8 +405,8 @@ test('shared catalog refreshes on rescan, focus and installer completion without
   const sub = page.getByTestId('connect-sub-devin')
   const installed = advanced.getByTestId('installed-agent')           // 상세를 보는 동안 Advanced 는 숨어 있지만 같은 표를 읽는다
   const tile = page.getByTestId('connect-tile-sub-devin')
-  const action = page.getByTestId('connect-sub-devin-action')
-  const meta = page.getByTestId('connect-sub-devin-meta')
+  const action = page.getByTestId('connect-sub-devin-action')          // 머리에는 공급자의 일(설치)만 있고, 로그인과 상태는 계정 줄의 것이다(D884)
+  const meta = page.getByTestId('connect-account-devin-meta')
   await waitCount(1)
   await resolve(0, catalog())
   // 깔리지 않은 CLI 는 목록의 줄이 아니라 Add provider 의 타일이다
@@ -426,7 +431,7 @@ test('shared catalog refreshes on rescan, focus and installer completion without
   await settleRender()
   assert.equal(await page.evaluate(() => window.requests.length), 2)
   await resolve(1, catalog([found], []))
-  await page.waitForFunction(() => document.querySelector('[data-testid="connect-sub-devin-meta"]')?.textContent.includes('Status unavailable')).catch(async e => { console.error(await sub.innerText()); throw e })
+  await page.waitForFunction(() => document.querySelector('[data-testid="connect-account-devin-meta"]')?.textContent.includes('Status unavailable')).catch(async e => { console.error(await sub.innerText()); throw e })
   await installed.waitFor({ state: 'attached' })
   assert.equal(await action.count(), 0)
   // Focus bursts share a pending scan, a failed scan retains positive evidence.
@@ -465,7 +470,7 @@ test('shared catalog refreshes on rescan, focus and installer completion without
   await page.evaluate(() => window.show(true))
   await waitCount(7)
   await resolve(6, catalog([found], []))
-  await page.waitForFunction(() => document.querySelector('[data-testid="connect-sub-devin-meta"]')?.textContent.includes('Status unavailable')).catch(async e => { console.error(await sub.innerText()); throw e })
+  await page.waitForFunction(() => document.querySelector('[data-testid="connect-account-devin-meta"]')?.textContent.includes('Status unavailable')).catch(async e => { console.error(await sub.innerText()); throw e })
   if (process.env.NABLA_PRESENCE_SCREENSHOT) {
     const { compile } = await import('@tailwindcss/node')
     const { Scanner } = await import('@tailwindcss/oxide')
@@ -501,8 +506,10 @@ test('shared catalog refreshes on rescan, focus and installer completion without
   await waitCached(beforeAdvancedInstall + 1)
   await advanced.getByTestId('install-done').click()
   await pick('sub-devin')
-  await action.waitFor()
-  assert.equal(await action.textContent(), 'Sign in')
+  const signIn = page.getByTestId('connect-account-devin-action')
+  await signIn.waitFor()
+  assert.equal(await signIn.textContent(), 'Sign in')
+  assert.equal(await action.count(), 0)
 
   // Use only currently available status data. A positive account or Other
   // providers CLI status hides its Advanced install action, unlike an API row.
@@ -530,7 +537,7 @@ test('shared catalog refreshes on rescan, focus and installer completion without
   await resolve(9, catalog([], [offer, ...extraOffers]))
   const detected = advanced.getByText('Rescan to find where it is installed')
   await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="agent-catalog"] [data-testid="available-agent"] button')].filter(b => b.textContent === 'Install').length === 1)
-  assert.equal(await action.textContent(), 'Sign in')
+  assert.equal(await signIn.textContent(), 'Sign in')
   await openAdvanced()
   assert.equal(await detected.count(), 4)
   for (const name of ['Devin', 'Claude Code', 'Aider', 'Hermes']) {

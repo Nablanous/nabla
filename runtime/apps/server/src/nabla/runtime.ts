@@ -32,7 +32,12 @@ import * as NablaHttp from "./http.ts";
 export const layerServices = NablaChatStart.layer.pipe(
   Layer.provideMerge(
     Layer.merge(
-      Layer.merge(NablaAgentOverlayResolver.layer, NablaOrgDirectory.layer).pipe(
+      Layer.merge(
+        NablaAgentOverlayResolver.hostLayer.pipe(
+          Layer.provideMerge(NablaAgentOverlayResolver.layer),
+        ),
+        NablaOrgDirectory.layer,
+      ).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
             NablaControlPlane.layer,

@@ -149,7 +149,15 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - 보관 정리 실패가 서버를 막지 않는다(다음 기동이 다시 한다)
                 _log.warning("Audit retention failed (%s: %s)", type(exc).__name__, exc)
 
-        background_warm = [asyncio.create_task(_warm_cli_home()), asyncio.create_task(_prune_audit())]
+        async def _sweep_steps() -> None:
+            try:
+                from backend import harness_launch
+
+                await asyncio.to_thread(harness_launch.sweep_left)
+            except Exception as exc:  # noqa: BLE001 - 남은 폴더를 지우지 못해도 서버는 뜬다(다음 기동이 다시 한다)
+                _log.warning("Folders of earlier steps were not removed (%s: %s)", type(exc).__name__, exc)
+
+        background_warm = [asyncio.create_task(job()) for job in (_warm_cli_home, _prune_audit, _sweep_steps)]
         from backend import chat_engine_supervisor
 
         engine_start_task: Optional[asyncio.Task] = None
@@ -669,7 +677,12 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
 
         tenancy = ground.tenancy()
         boot = getattr(app.state, "bootstrap", None) or {}
-        payload = {"ok": True, "db": db.health(), "version": app_version(), "commit": code_commit,
+        # 인증 없이 읽는 상태에는 드라이버의 오류 원문을 싣지 않는다. 상세 진단은 로컬 `nabla db status` 에 남는다.
+        configured = db.configured()
+        db_ok = db.available() if configured else None
+        db_status = {"configured": configured, "ok": db_ok, "url": db.masked_url() if configured else None,
+                     "error": "The database is unavailable. Check nabla db status." if db_ok is False else None}
+        payload = {"ok": True, "db": db_status, "version": app_version(), "commit": code_commit,
                    "instance": os.environ.get("NABLA_INSTANCE_ID") or None,
                    "pid": os.getpid(), "started": procinfo.self_started_at(), "root": str(storage.root()),
                    # 데이터 뿌리(D147) — 씨앗을 깔았나(seeded) · 병합했나(merged) · 그대로인가(current). 셸이 씨앗을 주지 않으면 null
@@ -853,6 +866,16 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
     from backend import connect_api
 
     app.include_router(connect_api.router, prefix="/api")
+
+    # 본인의 다른 컴퓨터 - 이 앱의 화면이 그 컴퓨터에 부탁하는 길(`/api/computers/*`, D883)과, 그 컴퓨터가 이 앱에 부탁하는 길(`/api/provider-accounts` · `/api/provider-sign-ins*`,
+    # 대화에 선 카드 `/api/new-agents*` · `/api/chat-cards/*` D886)
+    from backend import away_agents, away_cards, away_runs, away_sign_ins, computers_api
+
+    app.include_router(computers_api.router, prefix="/api")
+    app.include_router(away_sign_ins.router, prefix="/api")
+    app.include_router(away_agents.router, prefix="/api")
+    app.include_router(away_cards.router, prefix="/api")
+    app.include_router(away_runs.make_router(manager), prefix="/api")
 
     # 단일 출처 런타임 역프록시(D685 M2) - `/api/runtime` · `/api/runtime/{path}` HTTP+WS. 맨 끝이라 기존 순서는 그대로다
     app.include_router(runtime_proxy_api.router, prefix="/api")

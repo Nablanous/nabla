@@ -12,6 +12,7 @@ import type {
   ProviderRequestKind,
   RuntimeRequestId,
 } from "@nabla-engine/contracts";
+import { withHiddenCharactersShown } from "@nabla-engine/shared/promptLinks";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
@@ -275,13 +276,19 @@ export function derivePendingThreadRequests(
       requestId: request.id,
       requestKind: request.kind,
       createdAt: DateTime.formatIso(request.createdAt),
-      ...(item?.type === "approval_request" && item.prompt ? { detail: item.prompt } : {}),
-      ...(item?.type === "approval_request" && item.reason ? { reason: item.reason } : {}),
+      ...(item?.type === "approval_request" && item.prompt
+        ? { detail: withHiddenCharactersShown(item.prompt) }
+        : {}),
+      ...(item?.type === "approval_request" && item.reason
+        ? { reason: withHiddenCharactersShown(item.reason) }
+        : {}),
       ...(item?.type === "approval_request" && item.cwd ? { cwd: item.cwd } : {}),
       ...(item?.type === "approval_request" && item.fullAccessOverride
         ? { fullAccessOverride: item.fullAccessOverride }
         : {}),
-      ...(item?.type === "approval_request" && item.appName ? { appName: item.appName } : {}),
+      ...(item?.type === "approval_request" && item.appName
+        ? { appName: withHiddenCharactersShown(item.appName) }
+        : {}),
       ...(item?.type === "approval_request" && item.options !== undefined
         ? { options: item.options }
         : {}),

@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from backend import harness_inventory, read_scope, roster
+from backend import api_errors, harness_inventory, read_scope, roster
 from backend.harness_inventory import agy, gemini, hermes, kimi, prime_agent, safe
 from backend.harness_inventory.context import Ctx, InventoryError
 
@@ -507,10 +507,12 @@ def _view(agent_id: str) -> dict[str, Any]:
         return {**head, "note": note}
     try:
         resolved = _found(doc)
-    except (InventoryError, ValueError) as e:      # 둘 다 화면에 그대로 내는 문장이다(`accounts.validate` 의 까닭 …)
-        return {**head, "note": str(e)}
-    except OSError as e:
-        return {**head, "note": f"Nabla couldn't read this agent's settings ({type(e).__name__})."}
+    except (InventoryError, ValueError) as exc:      # 못 읽은 까닭(`InventoryError`)과 못 쓰는 계정(`AccountError`)은 제 문장을 낸다
+        return {**head, "note": api_errors.own_detail(exc, fallback="Nabla couldn't determine this agent's settings location.", context="agent settings")}
+    except PermissionError:
+        return {**head, "note": "Nabla couldn't read this agent's settings (PermissionError)."}
+    except OSError:
+        return {**head, "note": "Nabla couldn't read this agent's settings."}
     found = resolved.found
     readers = _readers(agent_id) if any(f.read for f in found) else {}
     replaced = next((f for f in found if f.read and f.replaces_builtin), None)

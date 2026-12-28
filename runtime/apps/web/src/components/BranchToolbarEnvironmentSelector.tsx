@@ -24,8 +24,6 @@ interface BranchToolbarEnvironmentSelectorProps {
   availableEnvironments: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
   onAddToMachine?: (() => void) | undefined;
-  /** Stands on its own directly below the composer. */
-  standalone?: boolean;
 }
 
 const ROW =
@@ -41,7 +39,6 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   availableEnvironments,
   onEnvironmentChange,
   onAddToMachine,
-  standalone = false,
 }: BranchToolbarEnvironmentSelectorProps) {
   const [open, setOpen] = useState(false);
   const insideNabla = useNablaEmbedded();
@@ -67,18 +64,13 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
     void updateClientSettings({ pinnedEnvironmentId: nextPinned });
   };
 
-  const triggerClasses = standalone
-    ? "inline-flex h-7 max-w-[16rem] min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-normal text-muted-foreground transition-colors hover:bg-accent hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-    : "relative inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-(--control-radius) border border-transparent px-1.75 font-normal text-foreground/70 text-sm outline-none hover:bg-accent hover:text-foreground data-popup-open:bg-accent dark:text-muted-foreground sm:h-6 sm:text-xs";
+  const triggerClasses =
+    "relative inline-flex h-7 min-w-0 max-w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-(--control-radius) border border-transparent px-1.75 font-normal text-foreground/70 text-sm outline-none hover:bg-accent hover:text-foreground data-popup-open:bg-accent dark:text-muted-foreground sm:h-6 sm:text-xs";
 
   if (!canInteract) {
     const lockedRow = (
       <span
-        className={cn(
-          standalone
-            ? "inline-flex h-7 max-w-[16rem] min-w-0 items-center gap-1.5 px-2.5 text-xs font-normal text-muted-foreground/80"
-            : "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-sm sm:h-6 sm:text-xs",
-        )}
+        className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-sm sm:h-6 sm:text-xs"
         data-composer-context-control
         data-testid="composer-host-pill"
       >

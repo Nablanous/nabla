@@ -5,7 +5,7 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 
-import { HtmlRenderDocument } from "./BrowserDocumentFrame";
+import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
 
 const sizeChanged = (height: number) => ({
   jsonrpc: "2.0",
@@ -218,4 +218,34 @@ it("keeps the first and last selected card rings inside the fitted renderer fram
     expect(bounds.bottom).toBeLessThanOrEqual(bounds.viewportHeight);
     expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.viewportWidth);
   }
+});
+
+it.each([
+  ["a rendered page", (src: string) => <HtmlRenderDocument src={src} title="Copy" />],
+  ["an HTML file", (src: string) => <BrowserDocumentFrame src={src} title="Copy" pdf={false} />],
+])("lets the copy buttons of %s write to the clipboard, never read it", async (_name, document) => {
+  // The headless browser refuses every clipboard write, so ask what the frame leaves to the page.
+  const html = `<!doctype html><script>
+    parent.postMessage({
+      type: "clipboard-policy",
+      write: document.featurePolicy.allowsFeature("clipboard-write"),
+      read: document.featurePolicy.allowsFeature("clipboard-read")
+    }, "*");
+  </script>`;
+  const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+  using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+  const policy = vi.fn();
+  const messages = new AbortController();
+  using _messages = { [Symbol.dispose]: () => messages.abort() };
+  window.addEventListener(
+    "message",
+    (event) => {
+      if (event.data?.type !== "clipboard-policy") return;
+      policy({ write: event.data.write, read: event.data.read });
+    },
+    { signal: messages.signal },
+  );
+  await using _screen = await render(document(src));
+
+  await vi.waitFor(() => expect(policy).toHaveBeenCalledWith({ write: true, read: false }));
 });

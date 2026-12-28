@@ -1,5 +1,6 @@
-// Studio › Agents(D769) - 특화 에이전트의 도서관. Studio 의 폼이 지은 편(하네스 아홉과 DeepSeek harness)은 바로 고칠 수 있는 폼으로 서고, 나머지(대화 · Agent Hub 에서 지은 편)는
-// Agent Hub 의 상세가 그대로 선다. 새 에이전트는 하네스를 먼저 고른다. 폼은 features/studio/HarnessAgentForm.jsx · DshAgentForm.jsx 이고 문은 backend/studio_harness_builders.py 다.
+// Studio › Agents(D769) - 특화 에이전트의 도서관. Studio 의 폼이 지은 편은 바로 고칠 수 있는 폼으로 서고, 나머지(대화 · New agent 창이 지은 편)는 Agent Hub 의 상세가 그대로 선다.
+// 새 에이전트는 하네스를 먼저 고른다. DeepSeek 은 폼 대신 New agent 창이 짓는다(HarnessPicker.jsx 의 NewDeepSeekAgent, D880). 폼은 features/studio/HarnessAgentForm.jsx 와 옛 DeepSeek 편의
+// DshAgentForm.jsx 이고 문은 backend/studio_harness_builders.py 다.
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import { DetailPending } from '../DetailFrame.jsx'
@@ -12,7 +13,7 @@ import { IconTrash, IconUsers } from '../icons.jsx'
 import AgentHubDetail from '../../features/agent-hub/AgentHubDetail.jsx'
 import DshAgentForm from '../../features/studio/DshAgentForm.jsx'
 import HarnessAgentForm from '../../features/studio/HarnessAgentForm.jsx'
-import HarnessPicker, { HarnessInstall, HarnessSetup } from '../../features/studio/HarnessPicker.jsx'
+import HarnessPicker, { HarnessInstall, HarnessSetup, NewDeepSeekAgent } from '../../features/studio/HarnessPicker.jsx'
 import LibraryView, { useLibraryPick } from '../../features/studio/LibraryView.jsx'
 import { isSpecialized } from '../../lib/agentCard.js'
 import { isStudioForm } from '../../lib/agentDetail.js'
@@ -61,7 +62,7 @@ export default function StudioAgentsView({ active, registry, registryError, requ
   const { current, choose, pick, pane, setPane } = useLibraryPick({ storeKey: 'nabla.studio.agent', rows: agents, request: request?.kind === 'new' ? null : request, onRequestConsumed, leave })
   const [read, retry] = useSpec(current)
   const back = useSplitBack(setPane)
-  const startNew = async (harness = null) => { if (await leave()) { setMode({ kind: 'new', harness, carry: null }); setPane('detail') } }
+  const startNew = async (harness = null, carry = null) => { if (await leave()) { setMode({ kind: 'new', harness, carry }); setPane('detail') } }
   const startRef = useRef(startNew)
   startRef.current = startNew
   useEffect(() => {
@@ -73,6 +74,13 @@ export default function StudioAgentsView({ active, registry, registryError, requ
   const created = (doc, faceProblem) => {
     setMode({ kind: 'view' }); pick(doc.id)
     setToast(faceProblem ? { text: faceProblem, tone: 'err' } : doc.connect_warning ? { text: "Couldn't add it to Personal agents", tone: 'err' } : `Created ${doc.name}`)
+  }
+  /** New agent 창이 지었다 - 목록에 선 뒤 그 상세로 간다 */
+  const built = async (id, faceProblem) => {
+    await refreshRegistry(true).catch(() => {})
+    load()
+    setMode({ kind: 'view' }); pick(id)
+    setToast(faceProblem ? { text: faceProblem, tone: 'err' } : 'Agent created')
   }
   const remove = async (agent) => {
     const name = cardName(agent)
@@ -87,12 +95,17 @@ export default function StudioAgentsView({ active, registry, registryError, requ
 
   const harnessOf = (id) => catalog.harnesses.find((harness) => harness.id === id)
   const shared = { catalog, taken: registry?.roster.map((agent) => agent.id) || [], onOpenStudio, onBack: back }
-  const form = (harness, props) => (harness.id === 'dsh' ? <DshAgentForm harness={harness} files={catalog.knowledge} {...shared} {...props} /> : <HarnessAgentForm harness={harness} {...shared} {...props} />)
+  const form = (harness, props) => <HarnessAgentForm harness={harness} {...shared} {...props} />
 
   const newAgent = () => {
     const harness = mode.harness ? harnessOf(mode.harness) : null
     const change = (carry = mode.carry) => setMode({ kind: 'new', harness: null, carry })
-    if (!harness) return <HarnessPicker harnesses={catalog.harnesses} carry={mode.carry} onPick={(id) => setMode({ kind: 'new', harness: id, carry: mode.carry })} onBack={back && cancelNew} />
+    const picker = (carry) => <HarnessPicker harnesses={catalog.harnesses} carry={carry} onPick={(id) => setMode({ kind: 'new', harness: id, carry: mode.carry })} onBack={back && cancelNew} />
+    if (!harness) return picker(mode.carry)
+    if (harness.id === 'dsh') {
+      const again = (carry) => { change(carry); load() }                     // 그사이 깔렸을 수 있다
+      return <NewDeepSeekAgent registry={registry} carry={mode.carry} onBack={() => again(mode.carry)} onClose={() => again(null)} onCreated={built}>{picker(null)}</NewDeepSeekAgent>
+    }
     if (!harness.installed) return <HarnessInstall harness={harness} carry={mode.carry} onDone={load} onClose={() => change()} onBack={back && cancelNew} />
     return form(harness, { key: `new:${harness.id}:${round}`, carry: mode.carry, onChangeHarness: change, onSaved: created, onCancel: cancelNew, onBack: back && cancelNew })
   }
@@ -105,7 +118,7 @@ export default function StudioAgentsView({ active, registry, registryError, requ
     }
     if (!read?.spec) return <DetailPending label="Loading agent" error={read?.error} onRetry={retry} onBack={back} />
     const harness = harnessOf(read.spec.harness)
-    return form(harness, {
+    const props = {
       key: `${agent.id}:${round}`, agent: read.spec, blocked: !harness.installed, onSaved: (doc) => setToast(`Saved ${doc.name}`),
       notice: harness.installed ? null : <HarnessSetup harness={harness} onDone={load} onClose={load} />,
       actions: (
@@ -115,7 +128,10 @@ export default function StudioAgentsView({ active, registry, registryError, requ
           { id: 'delete', label: 'Delete agent', icon: IconTrash, danger: true, onSelect: () => remove(agent) },
         ]} />
       ),
-    })
+    }
+    if (harness.id !== 'dsh') return form(harness, props)
+    const { name, description, instructions, knowledge } = read.spec
+    return <DshAgentForm harness={harness} files={catalog.knowledge} {...shared} {...props} onRemake={() => startNew('dsh', { name, description, instructions, knowledge })} />
   }
   const needsCatalog = mode.kind === 'new' || !current || isStudioForm(current)
   const pending = needsCatalog && !catalog && <DetailPending label="Loading options" error={catalogError} onRetry={load} onBack={back} />

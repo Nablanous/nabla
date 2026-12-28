@@ -29,17 +29,13 @@ function writeStored(key, value) {
   }
 }
 
+const UNREAD = Object.freeze({ loaded: false, refused: false, signedIn: false, status: null, devices: null, devicesOf: null, hosts: Object.freeze([]), error: null, lastRead: 0, inFlight: null })
 const state = {
-  loaded: false,
-  signedIn: false,
-  status: null,
-  hosts: [],
+  ...UNREAD,
   pinnedId: readStored(PIN_KEY),
   selectedId: readStored(SELECTED_KEY),
   connectingId: null,
-  error: null,
-  lastRead: 0,
-  inFlight: null,
+  turn: 0,
   subs: new Set(),
 }
 
@@ -53,6 +49,8 @@ function snapshot() {
     null
   return {
     loaded: state.loaded,
+    refused: state.refused,
+    listed: state.devices !== null,
     signedIn: state.signedIn,
     status: state.status,
     hosts,
@@ -106,6 +104,7 @@ function normalizeHosts(status, devicesDoc) {
       relayOnline: dev.relay_online === true,
       hostEnabled: true,
       transport: dev.transport || null,
+      reason: dev.reason_code || null,
       localProxyOrigin: dev.local_proxy_origin || null,
       lastSeenAt: dev.last_seen_at || null,
     })
@@ -125,30 +124,26 @@ function normalizeHosts(status, devicesDoc) {
 
 export async function refreshConnectHosts({ force = false } = {}) {
   if (state.inFlight && !force) return state.inFlight
+  const turn = ++state.turn
   const run = (async () => {
     state.lastRead = Date.now()
+    let read
     try {
       const status = await connectApi.getStatus()
-      state.status = status
-      state.signedIn = Boolean(status?.signed_in)
-      let devicesDoc = { devices: [] }
-      if (state.signedIn) {
-        try {
-          devicesDoc = await connectApi.listDevices()
-        } catch {
-          devicesDoc = { devices: [] }
-        }
-      }
-      state.hosts = normalizeHosts(status, devicesDoc)
-      state.loaded = true
-      state.error = null
+      const signedIn = Boolean(status?.signed_in)
+      const devicesOf = signedIn ? status.account?.email || 'signed in' : null
+      // A list that could not be read is not an empty one: this account's computers stay as they were read last
+      const last = state.devicesOf === devicesOf ? state.devices : null
+      const devices = signedIn ? await connectApi.listDevices().catch(() => last) : null
+      read = { status, signedIn, devices, devicesOf, hosts: normalizeHosts(status, devices), refused: false, error: null }
     } catch (err) {
-      state.loaded = true
-      state.error = err?.message || null
-    } finally {
-      if (state.inFlight === run) state.inFlight = null
-      emit()
+      // This session may not read it at all, which asking again does not change
+      read = { refused: err?.status === 403 || err?.status === 404, error: err?.message || null }
     }
+    // A later read knows better, and one from before the account changed belongs to the last account
+    if (turn !== state.turn) return state.inFlight || snapshot()
+    Object.assign(state, read, { loaded: true, inFlight: null })
+    emit()
     return snapshot()
   })()
   state.inFlight = run
@@ -181,27 +176,28 @@ export function setSelectedHostId(hostId) {
 
 /**
  * Connects a remote sibling computer and pairs it into Chat's runtime catalog when approved.
+ * `select: false` leaves the computer the pills share as it is, and does not wait for Chat.
  * Returns `{ status: 'connected' | 'approval_required' | 'error', ... }`.
  */
-export async function connectSiblingHost(host) {
+export async function connectSiblingHost(host, { select = true } = {}) {
   if (!host || host.isSelf) return { status: 'connected', host }
   state.connectingId = host.deviceId
   emit()
   try {
     const res = await connectApi.connectDevice(host.deviceId)
     if (res?.status === 'connected' && res.proxy_origin && res.credential && res.environment_id) {
-      try {
-        await pairConnectDevice({
-          proxyOrigin: res.proxy_origin,
-          credential: res.credential,
-          label: res.name || host.label,
-          environmentId: res.environment_id,
-          expiresAt: res.expires_at,
-        })
-      } catch {
-        // Pairing retries automatically when Chat runtime loads
+      // Pairing retries automatically when Chat runtime loads
+      const paired = pairConnectDevice({
+        proxyOrigin: res.proxy_origin,
+        credential: res.credential,
+        label: res.name || host.label,
+        environmentId: res.environment_id,
+        expiresAt: res.expires_at,
+      }).catch(() => {})
+      if (select) {
+        await paired
+        setSelectedHostId(host.deviceId)
       }
-      setSelectedHostId(host.deviceId)
       await refreshConnectHosts({ force: true })
       return { status: 'connected', environmentId: res.environment_id, label: res.name || host.label }
     }
@@ -268,21 +264,19 @@ function onFocus() {
   }
 }
 
+// Signing in or out is heard even while nobody is looking, so that whoever looks next does not start from the last account's computers
 function onAuthChanged() {
-  void refreshConnectHosts({ force: true })
+  if (state.subs.size > 0) { void refreshConnectHosts({ force: true }); return }
+  Object.assign(state, UNREAD, { turn: state.turn + 1 })
 }
+if (typeof window !== 'undefined') window.addEventListener(CONNECT_AUTH_CHANGED, onAuthChanged)
 
 function subscribe(fn) {
-  if (state.subs.size === 0 && typeof window !== 'undefined') {
-    window.addEventListener(CONNECT_AUTH_CHANGED, onAuthChanged)
-    window.addEventListener('focus', onFocus)
-  }
+  if (state.subs.size === 0 && typeof window !== 'undefined') window.addEventListener('focus', onFocus)
   state.subs.add(fn)
   return () => {
     state.subs.delete(fn)
-    if (state.subs.size > 0 || typeof window === 'undefined') return
-    window.removeEventListener(CONNECT_AUTH_CHANGED, onAuthChanged)
-    window.removeEventListener('focus', onFocus)
+    if (state.subs.size === 0 && typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
   }
 }
 

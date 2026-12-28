@@ -747,9 +747,13 @@ QUIET_CALLBACKS = (CALLBACK_PATH, http_guard.SIGN_IN_CALLBACK, "/api/mcp-oauth/p
 _SEARCH_WORDS = re.compile(r"([?&](?:q|filter)=)[^&#\s]+")
 
 
+#: 본인의 다른 컴퓨터에 묻는 길(D883)에서 첫 조각 뒤의 것 - 그 컴퓨터의 루틴 · 팀 · 대화 · 카드의 id 라 이 컴퓨터의 기록에 남기지 않는다
+_OTHER_COMPUTER = re.compile(r"^(/api/computers/[^/?]+/api/[^/?]+)[/?].*", re.DOTALL)
+
+
 class AccessLogFilter(logging.Filter):
     """uvicorn 의 접근 기록은 요청 줄(경로 + 질의)을 그대로 찍는다 - 콜백의 질의에는 **한 번 쓰는 코드**가 든다. 검증자 없이는 바꿀 수 없고 5분이면 죽는 코드지만 "코드는 어디에도 싣지 않는다" 를
-    지키려고 콜백 경로(`QUIET_CALLBACKS`)의 질의를 통째로 가리고, 경로에 상관없이 찾는 말(`_SEARCH_WORDS`)과 초대 토큰 원문도 가린다. uvicorn 의 기록 인자는 `(상대, 메서드, 경로+질의, HTTP 판, 상태)` 다."""
+    지키려고 콜백 경로(`QUIET_CALLBACKS`)의 질의를 통째로 가리고, 경로에 상관없이 찾는 말(`_SEARCH_WORDS`)과 초대 토큰 원문, 다른 컴퓨터에 물은 것(`_OTHER_COMPUTER`)도 가린다. uvicorn 의 기록 인자는 `(상대, 메서드, 경로+질의, HTTP 판, 상태)` 다."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
@@ -759,7 +763,7 @@ class AccessLogFilter(logging.Filter):
                     record.args = (*args[:2], path + "?<redacted>", *args[3:])
                     break
             else:
-                record.args = (*args[:2], _SEARCH_WORDS.sub(r"\1<redacted>", args[2]), *args[3:])
+                record.args = (*args[:2], _OTHER_COMPUTER.sub(r"\1/<redacted>", _SEARCH_WORDS.sub(r"\1<redacted>", args[2])), *args[3:])
         # 조각은 HTTP 로 오지 않지만 잘못 붙인 질의/경로도 접근 기록에 원문을 남기지 않는다.
         if isinstance(record.msg, str):
             record.msg = invite_links.TOKEN.sub("<redacted>", record.msg)

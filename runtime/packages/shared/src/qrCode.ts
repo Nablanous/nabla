@@ -1,4 +1,4 @@
-/* oxlint-disable eslint/no-useless-escape -- vendored Project Nayuki code, kept as upstream wrote it. */
+/* oxlint-disable eslint/no-useless-escape -- vendored Project Nayuki code with checked matrix coordinates. */
 /*
  * QR Code generator library (TypeScript)
  *
@@ -241,8 +241,20 @@ export class QrCode {
   }
 
   private setFunctionModule(x: int, y: int, isDark: boolean): void {
-    this.modules[y]![x] = isDark;
-    this.isFunction[y]![x] = true;
+    if (
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      y < 0 ||
+      x >= this.size ||
+      y >= this.size
+    )
+      throw new RangeError("Invalid QR module coordinates");
+    const modules = this.modules.at(y);
+    const functions = this.isFunction.at(y);
+    if (!modules || !functions) throw new RangeError("Missing QR module row");
+    modules[x] = isDark;
+    functions[x] = true;
   }
 
   private addEccAndInterleave(data: Readonly<Array<byte>>): Array<byte> {

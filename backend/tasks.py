@@ -207,6 +207,11 @@ class TaskError(Exception):
     status = 400
     extra: dict[str, Any] = {}
 
+    @property
+    def detail(self) -> str:
+        """화면 · 비서 · 다른 도구에 그대로 내는 그 문장."""
+        return str(self)
+
 
 class Invalid(TaskError):
     status = 400

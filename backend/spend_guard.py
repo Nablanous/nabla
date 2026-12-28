@@ -6,8 +6,9 @@
 
 예약액 = (입력 토큰 상한 × 입력 단가 + 요청에 **실제로 싣는** 출력 토큰 상한 × 출력 단가) × max(1, 선언된 피크 배수). 입력 토큰 상한은 직렬화한 요청 본문의 바이트 수에 메시지당
 고정 여유를 더한 값이다(토큰은 최소 한 바이트다). 캐시 할인은 상한에 쓰지 않는다. 단가는 정산이 고를 수 있는 가장 비싼 값이다(`pricing.bound_rates`) - 지금의 날짜 단계와 하루 안에
-시작하는 단계, 입력 상한이 닿을 수 있는 긴 프롬프트 구간 가운데 최댓값이다(정산은 실제 길이 · 시각으로 그 가운데 하나를 고른다). 검사는 둘이다(`spend_ledger.request_reserve`): 그 승인의 남은 몫 `R_a` 와
-그날 정산 + 진행 중 + 이 요청이 지금의 하루 상한 이하여야 한다. 예약 줄이 내구로 적히는 순간이 "보냄" 이고(보냄의 경계) 어댑터는 그 뒤 다시 재지 않고 보낸다.
+시작하는 단계, 입력 상한이 닿을 수 있는 긴 프롬프트 구간 가운데 최댓값이다(정산은 실제 길이로, 그리고 보낸 때와 끝난 때 가운데 비싼 쪽으로 그 가운데 하나를 고른다). 검사는 둘이다
+(`spend_ledger.request_reserve`): 그 승인의 남은 몫 `R_a` 와 그날 정산 + 진행 중 + 이 요청이 지금의 하루 상한 이하여야 한다. 예약 줄이 내구로 적히는 순간이 "보냄" 이고(보냄의 경계)
+어댑터는 그 뒤 다시 재지 않고 보낸다.
 
 정산은 어댑터가 응답을 D116 의 실패로 바꾸기 **전에** 전송 자리에서 한다 — 벤더가 보고한 원시 토큰 칸과 끝 사유를 그대로 받으므로 출력 상한에서 끊긴 응답도 실제 사용량으로 정산되고
 (측정 모드가 그 값을 읽는다), 사용량을 못 읽은 응답 · 보낸 뒤 시간 초과 · 연결 끊김은 예약액을 쓴 것으로 센다. **입력 · 출력 칸이 둘 다 유효하지 않은 사용량과 끝까지 읽지 못한 스트림도 모름이다** -
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from backend import pricing, spend_gate, spend_ledger, storage
+from backend import harness_acp, pricing, spend_gate, spend_ledger, storage
 
 _log = logging.getLogger("nabla.spend")
 
@@ -47,20 +48,39 @@ def _images_apart(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
         if not isinstance(parts, list):
             out.append(m)
             continue
-        kept: list[Any] = []
-        for part in parts:
-            kind = part.get("type") if isinstance(part, dict) else None
-            if kind in ("image_url", "image"):
-                count += 1
-                kept.append({"type": kind})
-            else:
-                kept.append(part)
+        kept, seen = _parts_apart(parts)
+        count += seen
         out.append({**m, "content": kept})
     return ({**body, "messages": out}, count) if count else (body, 0)
+
+
+def _parts_apart(parts: list[Any]) -> tuple[list[Any], int]:
+    """블록 목록에서 그림의 바이트를 비운다 - 도구의 결과(`tool_result`) 안에 든 그림도 같다(D880, 에이전트가 읽은 그림 파일이 거기 실린다). 비우는 것은 그림의 자료뿐이고,
+    그 블록의 나머지 칸은 글로 센다."""
+    kept: list[Any] = []
+    count = 0
+    for part in parts:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind in ("image_url", "image"):
+            count += 1
+            source = part.get("source")
+            if kind == "image_url":                          # 자료가 든 칸은 종류마다 하나다 - 다른 종류의 칸 이름을 빌린 글은 센다
+                kept.append({name: value for name, value in part.items() if name != "image_url"})
+            else:
+                kept.append({**part, "source": {**source, "data": ""}} if isinstance(source, dict) else part)
+        elif kind == "tool_result" and isinstance(part.get("content"), list):
+            inner, seen = _parts_apart(part["content"])
+            count += seen
+            kept.append({**part, "content": inner})
+        else:
+            kept.append(part)
+    return kept, count
 
 # 벤더가 보고한 사용량 칸 가운데 장부에 적는 것(숫자만). 그 밖의 칸은 적지 않는다 — 장부는 본문을 싣지 않는다.
 USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "prompt_cache_hit_tokens", "cached_tokens", "reasoning_tokens",
                 "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+#: Anthropic 형식에서 `input_tokens` 와 따로 와서 입력에 더하는 칸
+_ADDED_INPUT = ("cache_creation_input_tokens", "cache_read_input_tokens")
 #: 벤더가 과금하는 출력 토큰 칸(추론 토큰 포함) — 측정 결과 행에 이름을 적는다
 BILLED_OUTPUT_FIELD = {"openai_compat": "completion_tokens", "anthropic": "output_tokens"}
 
@@ -70,8 +90,10 @@ def _int(value: Any) -> Optional[int]:
 
 
 def flatten_usage(raw: Any) -> dict[str, int]:
-    """벤더의 `usage` 객체 → 알려진 숫자 칸만 평평하게(`prompt_tokens_details.cached_tokens` 같은 안쪽 칸 포함). 장부에 적는 꼴이다."""
-    if not isinstance(raw, dict):
+    """벤더의 `usage` 객체 → 알려진 숫자 칸만 평평하게(`prompt_tokens_details.cached_tokens` 같은 안쪽 칸 포함). 장부에 적는 꼴이다.
+
+    입력에 더하는 캐시 칸이 있는데 토큰 수가 아니면(`"500000"` · `500000.0` · -1) 전체를 모름으로 둔다 - 그 칸만 빼면 0 으로 읽혀 그만큼 적게 정산한다. null 은 없는 것이다."""
+    if not isinstance(raw, dict) or any(raw.get(key) is not None and _int(raw[key]) is None for key in _ADDED_INPUT):
         return {}
     out: dict[str, int] = {}
     for key in USAGE_FIELDS:
@@ -138,6 +160,7 @@ class Reservation:
     request_ref: str
     day: str
     usd_milli: int
+    at: datetime = field(default_factory=lambda: spend_ledger.now())      # 예약한(= 보낸) 시각
     done: bool = False
     result: dict[str, Any] = field(default_factory=dict)
 
@@ -151,8 +174,9 @@ class Reservation:
         tokens = tokens_of(self.guard.fmt, flat)
         milli: Optional[int] = None
         if tokens is not None:
-            cost = pricing.cost_usd(self.guard.entry, tokens, at=spend_ledger.now(), submodel=self.guard.pair.get("model") or None)
-            milli = spend_ledger.milli_ceil(cost) if cost is not None else None
+            # 시간대 요금의 경계를 넘긴 요청은 보낸 때와 끝난 때 가운데 비싼 쪽으로 센다 - 어느 쪽으로 받는지 밝히지 않는 벤더가 있다(DeepSeek)
+            costs = [pricing.cost_usd(self.guard.entry, tokens, at=at, submodel=self.guard.pair.get("model") or None) for at in (self.at, spend_ledger.now())]
+            milli = spend_ledger.milli_ceil(max(costs)) if None not in costs else None
         try:
             self.result = spend_ledger.request_settle(self.guard.approval_id, self.request_ref, self.day, usd_milli=milli,
                                                       finish=str(finish or ""), usage=flat if milli is not None else {})
@@ -191,7 +215,7 @@ class Guard:
         self.entry = entry
         self.since = since or None
         self.pair_key = spend_gate.pair_key(pair)
-        self.fmt = str((entry.get("api") or {}).get("format") or "")
+        self.fmt = str(harness_acp.api_of(entry).get("format") or "")
         self.cap_field = spend_gate.cap_field_of(entry)
         # 날짜 단계 · 긴 프롬프트 구간을 든 단가표 그대로 쥔다 - 단가는 요청마다 그 요청의 입력 상한과 시각으로 고른다(`bound`)
         self.table = pricing.table_for(entry, str(pair.get("model") or "") or None) or {}

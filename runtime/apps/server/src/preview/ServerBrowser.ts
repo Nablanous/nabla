@@ -99,6 +99,7 @@ import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { warmWhenExpected } from "../nabla/browser/BrowserWarmUp.ts";
 import { cursorPace } from "../nabla/browser/cursorPace.ts";
+import { bringCopies, notePress } from "../nabla/browser/pageCopies.ts";
 import { dragBetweenPoints, isPointDrag } from "../nabla/browser/pageDrag.ts";
 import { withEditorText } from "../nabla/browser/pageEditors.ts";
 import { awaitPage, type PageLook, watchDownload, watchPage } from "../nabla/browser/pageWatch.ts";
@@ -1216,6 +1217,7 @@ const make = Effect.gen(function* () {
       capturing: 0,
     };
     if (!desktop) {
+      await bringCopies(tab, cdp);
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
     await applyRendering(tab, snapshot);
@@ -1664,6 +1666,7 @@ const make = Effect.gen(function* () {
       if (!frame.isDetached()) void recordFrameCopies(tab, frame);
     });
     await recordCopies(cdp).catch(constVoid);
+    await bringCopies(tab, cdp).catch(constVoid);
   };
 
   const takeSessionCopies = async (cdp: CDPSession, since: number, until: number) => {
@@ -3072,6 +3075,7 @@ const make = Effect.gen(function* () {
   ) => {
     const message = asRecord(raw);
     if (!message) return;
+    notePress(tab, viewer, message);
     const modifiers = modifiersOf(message);
     switch (message.type) {
       case "mouse": {

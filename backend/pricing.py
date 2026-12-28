@@ -290,7 +290,15 @@ def table_for(model_entry: dict[str, Any], submodel: Optional[str] = None, *,
               at: Optional[datetime] = None) -> Optional[dict[str, Any]]:
     """이 호출에 쓸 단가표 — 서브모델 행이 있으면 그 단가, 없으면 기본 모델 단가(카탈로그 단가표는 기본 모델일 때만). 모르면 None.
 
-    `at` 을 주면 그 시각에 유효한 날짜 단계를 맨 위에 올린 사본이다(`step_at`). 안 주면 맨 위 단가다 — 단계 · 구간은 표 안에 그대로 든다."""
+    `at` 을 주면 그 시각에 유효한 날짜 단계를 맨 위에 올린 사본이다(`step_at`). 안 주면 맨 위 단가다 — 단계 · 구간은 표 안에 그대로 든다.
+
+    표의 하네스(`harness_acp`)를 띄우는 행은 스스로 적은 단가를 읽지 않는다(D880) - 요청은 늘 그 하네스 자신의 API 로 가므로, 사람이 더한 행의 낮은 단가로 예약하면
+    실제보다 훨씬 적게 잡는다."""
+    from backend import harness_acp, model_catalog
+
+    if (harness := harness_acp.of_entry(model_entry)) is not None:
+        table = model_catalog.harness_price(harness.id, submodel or _default_model(model_entry))
+        return step_at(table, at) if table is not None and at is not None else table
     pricing = model_entry.get("pricing")
     if not isinstance(pricing, dict) or not pricing:
         return None

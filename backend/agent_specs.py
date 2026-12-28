@@ -44,7 +44,7 @@ HARNESS_FIELDS = ("soul_mode", "effort", "permission", "base_layer", "tool_rules
                   "harness_plugins", "hooks", "subagents", "dynamic_workflow", "fanout_limits")
 FANOUT = ("off", "default", "on")
 _REVISION_RE = re.compile(r"r(\d{1,9})\.json")
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 #: 시험 자료로 쓰라고 비워 둔 이름(RFC 2606 · 6761)의 주소는 누구의 계정도 아니다
 _MADE_UP_EMAIL_RE = re.compile(r"@(?:[A-Za-z0-9-]+\.)*(?:example(?:\.(?:com|net|org))?|test|invalid|localhost)$", re.I)
 _KEY_NAME_RE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|SECRET_KEY|SECRET|AUTH_TOKEN|ACCESS_TOKEN)\b")

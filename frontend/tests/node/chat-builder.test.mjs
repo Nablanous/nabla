@@ -453,13 +453,13 @@ describe('chatBuilder.saveAgent', () => {
 })
 
 describe('chatBuilder.connect', () => {
-  const ROW = { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat_only', agentId: null, connected: false }
+  const ROW = { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat', personOnly: true, agentId: null, connected: false }
   const OFFER = { install: 'npm install -g @deepseek-ai/dsh', guide: 'https://example.com/dsh', note: "Needs Node.js, which isn't installed." }
-  const PROGRAM = { id: 'dsh', name: 'DeepSeek', location: 'Windows', distro: null, path: 'C:/tools/dsh.cmd', agent_id: null, enabled: false, works_in: 'chat_only', agents: [] }
+  const PROGRAM = { id: 'dsh', name: 'DeepSeek', location: 'Windows', distro: null, path: 'C:/tools/dsh.cmd', agent_id: null, enabled: false, works_in: 'chat', agents: [] }
 
   /** 이 PC 의 판 하나 - 시험이 고치면 다음 읽기가 그것을 싣는다 */
   function computer(first = {}) {
-    const pc = { row: ROW, installed: [], available: [{ id: 'dsh', name: 'DeepSeek', works_in: 'chat_only', install: OFFER.install }], keySaved: false, refusals: [], roster: [],
+    const pc = { row: ROW, installed: [], available: [{ id: 'dsh', name: 'DeepSeek', works_in: 'chat', install: OFFER.install }], keySaved: false, refusals: [], roster: [],
       instance: { enabled: true, installed: true, auth: 'authenticated', status: 'ready', message: null }, ...first }
     const { calls } = resetMocks({
       api: {
@@ -485,6 +485,7 @@ describe('chatBuilder.connect', () => {
     await source.refresh()
     return source.current()
   }
+  const until = async (ready) => { for (let i = 0; i < 50 && !ready(); i += 1) await new Promise((resolve) => setImmediate(resolve)) }
 
   test('says what is left and what an install runs, and never carries a key', async () => {
     const { chatBuilder } = await loadChatBuilder()
@@ -492,7 +493,7 @@ describe('chatBuilder.connect', () => {
     const source = chatBuilder.connect.look('deepseek harness')
     assert.equal(chatBuilder.connect.look('deepseek harness'), source, 'one name has one source')
     const { icon, ...look } = (await reading(source)).data
-    assert.deepEqual(look, { id: 'dsh', name: 'DeepSeek', worksIn: 'chat_only', agentId: null, connected: false, step: 'install', why: null,
+    assert.deepEqual(look, { id: 'dsh', name: 'DeepSeek', worksIn: 'chat', agentId: null, connected: false, step: 'install', why: null,
       command: OFFER.install, guide: OFFER.guide, note: OFFER.note })
     assert.equal(typeof icon, 'function')
     Object.assign(pc, { installed: [PROGRAM], available: [] })
@@ -538,9 +539,10 @@ describe('chatBuilder.connect', () => {
     const { chatBuilder, openProvider } = await loadChatBuilder()
     const { pc, calls } = computer()
     const source = chatBuilder.connect.look('dsh')
-    await reading(source)
-    const closed = chatBuilder.connect.run('dsh')
-    assert.equal(openProvider.current().provider, source.current().data)
+    const shown = (await reading(source)).data
+    assert.equal(shown.command, 'npm install -g @deepseek-ai/dsh')
+    const closed = chatBuilder.connect.run('dsh', shown.command)
+    assert.deepEqual(openProvider.current().provider, shown)
     Object.assign(pc, { installed: [PROGRAM], available: [] })
     openProvider.current().done()
     assert.equal(await closed, null)
@@ -560,6 +562,28 @@ describe('chatBuilder.connect', () => {
     assert.equal(await first, null)
     openProvider.current().done()
     assert.equal(await second, null)
+  })
+
+  test('a card that has not read the provider yet opens the same window, and gets its place once it is connected', async () => {
+    const { chatBuilder, openProvider } = await loadChatBuilder()
+    const { pc } = computer()
+    const MODEL = { id: 'dsh-acp', cli_model: 'agent-default', submodels: ['agent-default', 'deepseek-official/deepseek-flash'] }
+    globalThis.__chatBuilderMocks.refreshRegistry = async () => ({ roster: pc.roster, models: [MODEL] })
+    const place = () => chatBuilder.bases.current().data.map(({ id, ready, connect, personOnly, models }) => [id, ready, connect, personOnly, models.length])
+    await reading(chatBuilder.bases)
+    assert.deepEqual(place(), [['dsh', false, 'dsh', true, 1]], 'a provider that can be connected has a place before it is connected')
+    const answer = chatBuilder.connect.run('DeepSeek')          // 아무 카드도 읽지 않은 이름이다
+    await until(() => openProvider.current())
+    const { name, step, command } = openProvider.current().provider
+    assert.deepEqual([name, step, command], ['DeepSeek', 'install', null], 'no card showed the command, so the window waits with it')
+    Object.assign(pc, { row: { ...ROW, agentId: 'deepseek', connected: true }, roster: [{ id: 'deepseek', name: 'DeepSeek', runtime: 'cli', harness_id: 'dsh', enabled: true, engine: { model_id: 'dsh-acp' } }] })
+    openProvider.current().done('deepseek')
+    assert.equal(await answer, 'deepseek')
+    await until(() => place()[0][1])
+    assert.deepEqual(place(), [['deepseek', true, 'dsh', true, 1]], 'the same card can go on')
+    // 읽을 수 없으면 창 없이 말한다 - 카드가 Agent Hub 로 이끈다
+    await assert.rejects(() => chatBuilder.connect.run('딥시크'), /Couldn't read 딥시크/)
+    assert.equal(openProvider.current(), null)
   })
 })
 

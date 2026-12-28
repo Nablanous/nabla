@@ -7,6 +7,16 @@ import { IconArrowUp } from '../../components/icons.jsx'
 import Button from '../../components/ui/Button.jsx'
 import { isComposingKey } from '../../lib/shortcuts.js'
 
+/** `note` 로 서는 한 줄 - 앞서 보낸 것이 닿았는지 모른다(`line`). `again` 은 그래도 새것으로 보내는 단추의 글이다 */
+export function Unconfirmed({ line, again, busy, onAgain }) {
+  return (
+    <span role="alert" className="flex items-center gap-2 text-xs text-mut">
+      <span className="min-w-0 flex-1">{line}</span>
+      <Button variant="ghost" size="sm" disabled={busy} onClick={onAgain}>{again}</Button>
+    </span>
+  )
+}
+
 /** `focusKey` 가 참인 값으로 바뀔 때마다 글칸이 포커스를 받는다. `ready` 는 글 말고 갖춰야 할 것이 갖춰졌나다. 보내는 동안(`busy`)은 글을 고칠 수 없다.
  *  `retry` 는 다시 보내도 되는 까닭 한 줄이다(`Retry` 의 툴팁) */
 export default function MessageBox({ label, placeholder, value, onChange, onSend, onFocus, ready = true, busy = false, focusKey = null, retry = '', bar = null, note = null, testId }) {

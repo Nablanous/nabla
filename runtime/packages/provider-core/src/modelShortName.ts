@@ -1,3 +1,5 @@
+import { replaceDelimitedText } from "@nabla-engine/shared/String";
+
 const FAMILY_PREFIXES = ["Claude ", "GPT-", "GPT ", "Gemini ", "Muse ", "Grok "] as const;
 
 // Words that describe a variant within a family rather than name a model. Off the
@@ -61,8 +63,8 @@ function withoutFamily(name: string, nativeFamilies: ReadonlyArray<string>): str
 
 function nonVersionWords(text: string): ReadonlyArray<string> {
   return text
-    .replace(/\(.*?\)/g, " ")
-    .split(/[\s-]+/)
+    .split(/[\r\n\u2028\u2029]/)
+    .flatMap((line) => replaceDelimitedText(line, "(", ")", " ").split(/[\s-]+/))
     .filter((word) => word.length > 0 && !VERSION.test(word));
 }
 

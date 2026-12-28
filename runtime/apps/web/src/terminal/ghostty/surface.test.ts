@@ -467,6 +467,30 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData).not.toHaveBeenCalled();
   });
 
+  it("lets a program copy only while the terminal has the focus, never from its history", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal("navigator", { platform: "Linux x86_64", clipboard: { writeText } });
+    const harness = createHarness();
+    Object.assign(document, { hasFocus: () => true });
+    const surface = await harness.create();
+    const copy = "\x1b]52;c;aGVsbG8=\x07";
+
+    surface.write(copy);
+    surface.focus();
+    surface.resetAndWrite(copy);
+    surface.write("\x1b]52;c;aGVs");
+    surface.resetAndWrite("history");
+    surface.write("bG8=\x07");
+    surface.setVisible(false);
+    surface.write(copy);
+    expect(writeText).not.toHaveBeenCalled();
+
+    surface.setVisible(true);
+    surface.write(copy);
+    expect(writeText.mock.calls).toEqual([["hello"]]);
+    expect(harness.onData).not.toHaveBeenCalled();
+  });
+
   function paste(surface: GhosttyTerminalSurface, text: string) {
     surface.input.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {

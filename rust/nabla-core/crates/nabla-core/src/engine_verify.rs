@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -215,7 +215,7 @@ fn is_reparse(meta: &fs::Metadata) -> bool {
     crate::safepath::is_reparse_point(meta)
 }
 
-fn supports_connect(layer: &Path, doc: &Value) -> bool {
+fn supports_connect(layer: &Path, doc: &Value, files: &BTreeMap<String, String>) -> bool {
     let explicit = doc
         .get("connectProtocolVersion")
         .filter(|v| !v.is_null())
@@ -223,21 +223,17 @@ fn supports_connect(layer: &Path, doc: &Value) -> bool {
     if let Some(explicit) = explicit.filter(|v| !v.is_null()) {
         return explicit.as_i64().is_some_and(|n| n >= 1) && !explicit.is_f64();
     }
-    let dist = layer.join("server/apps/server/dist");
-    let Ok(entries) = fs::read_dir(&dist) else { return false };
-    let mut scripts: Vec<PathBuf> =
-        entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "mjs")).collect();
-    scripts.sort();
+    // 디렉터리를 다시 훑으면 검증 뒤에 들어온 스크립트까지 표지를 줄 수 있다. 검증한 목록에서만 찾는다.
+    let dist = Path::new(BIN_REL).parent();
     let mut remaining: BTreeSet<&[u8]> = D684_MARKERS.into_iter().collect();
-    for script in scripts {
-        let Ok(meta) = fs::symlink_metadata(&script) else { return false };
-        if !meta.is_file() || meta.file_type().is_symlink() {
+    for (rel, digest) in files {
+        let script = Path::new(rel);
+        if script.parent() != dist || script.extension().is_none_or(|x| x != "mjs") {
             continue;
         }
         let mut blob = Vec::new();
-        let Some(name) = script.file_name().and_then(|n| n.to_str()) else { return false };
-        let Ok(mut file) = open_in_layer(layer, &format!("server/apps/server/dist/{name}")) else { return false };
-        if file.read_to_end(&mut blob).is_err() {
+        let Ok(mut file) = open_in_layer(layer, rel) else { return false };
+        if file.read_to_end(&mut blob).is_err() || hex::encode(Sha256::digest(&blob)) != *digest {
             return false;
         }
         remaining.retain(|marker| !blob.windows(marker.len()).any(|w| w == *marker));
@@ -248,15 +244,54 @@ fn supports_connect(layer: &Path, doc: &Value) -> bool {
     false
 }
 
-/// 엔진 층을 믿는 값 `digest` 에 맞대고 매니페스트를 읽는다. `node` 를 주면 그 실행 파일의 해시도 잰다.
-pub fn read_layer(layer: &Path, digest: &str, node: Option<&Path>) -> Result<Layer, LayerError> {
-    let root = fs::symlink_metadata(layer).map_err(|_| LayerError::Damaged)?;
-    if root.file_type().is_symlink() || is_reparse(&root) {
-        return Err(LayerError::Altered);
-    }
-    if !root.is_dir() {
+/// 네이티브 API 의 층과 node 는 로컬 절대 경로다. 경로를 풀기 전에 상위 폴더 조각과 네트워크 이름을 거절한다.
+fn check_local_path(path: &Path) -> Result<(), LayerError> {
+    if !path.is_absolute() || path.file_name().is_none() || path.components().any(|part| part == Component::ParentDir) {
         return Err(LayerError::Damaged);
     }
+    #[cfg(not(windows))]
+    if path.as_os_str().as_encoded_bytes().starts_with(b"//") {
+        return Err(LayerError::Damaged);
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+        let mut parts = path.components();
+        let Some(Component::Prefix(prefix)) = parts.next() else { return Err(LayerError::Damaged) };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return Err(LayerError::Damaged) };
+        // UNC 가 아닌 드라이브 문자에도 공유 폴더를 연결할 수 있다.
+        let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        const DRIVE_REMOTE: u32 = 4;
+        // SAFETY: NUL 로 끝나는 드라이브 뿌리를 넘긴다.
+        if unsafe { GetDriveTypeW(drive.as_ptr()) } == DRIVE_REMOTE {
+            return Err(LayerError::Damaged);
+        }
+        // 뿌리를 풀기 전에 드라이브부터 한 조각씩 검사해 공유 폴더를 가리키는 링크나 접합점을 따라가지 않는다.
+        let mut current = PathBuf::from(prefix.as_os_str());
+        current.push(r"\");
+        for part in parts {
+            let Component::Normal(name) = part else { continue };
+            if crate::safepath::segment_problem(&name.to_string_lossy()).is_some() {
+                return Err(LayerError::Damaged);
+            }
+            current.push(name);
+            if is_reparse(&fs::symlink_metadata(&current).map_err(|_| LayerError::Damaged)?) {
+                return Err(LayerError::Altered);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 엔진 층을 믿는 값 `digest` 에 맞대고 매니페스트를 읽는다. `node` 를 주면 그 실행 파일의 해시도 잰다.
+pub fn read_layer(layer: &Path, digest: &str, node: Option<&Path>) -> Result<Layer, LayerError> {
+    check_local_path(layer)?;
+    if let Some(node) = node {
+        check_local_path(node)?;
+    }
+    // open_in_layer 가 뿌리 자체도 링크나 접합점이 아닌 폴더로만 연다.
     let mut raw = Vec::new();
     open_in_layer(layer, MANIFEST)?.read_to_end(&mut raw).map_err(|_| LayerError::Damaged)?;
     if !is_digest(digest) || hex::encode(Sha256::digest(&raw)) != digest {
@@ -295,7 +330,7 @@ pub fn read_layer(layer: &Path, digest: &str, node: Option<&Path>) -> Result<Lay
         version: shape.version,
         node_version: shape.node_version,
         bin: layer.join(BIN_REL),
-        supports_connect: supports_connect(layer, &doc),
+        supports_connect: supports_connect(layer, &doc, &shape.files),
         verified_layer_node: listed_node.is_some(),
         files: shape.files.len(),
         bytes,
@@ -473,6 +508,29 @@ mod tests {
         assert_eq!(read_layer(f.dir.path(), &f.digest, None).unwrap_err(), LayerError::Altered);
     }
 
+    #[test]
+    fn verification_rejects_network_relative_and_parent_paths() {
+        for input in
+            ["layer", "../layer", "//server/share/engine", r"\\server\share\node.exe", r"\\?\UNC\server\share\engine", r"\\.\pipe\engine"]
+        {
+            assert_eq!(check_local_path(Path::new(input)), Err(LayerError::Damaged), "{input}");
+        }
+        let f = layer_with(&[]);
+        let traversal = f.dir.path().join("server/..");
+        assert_eq!(read_layer(&traversal, &f.digest, None).unwrap_err(), LayerError::Damaged);
+        let node = f.dir.path().join("server/../node.exe");
+        assert_eq!(read_layer(f.dir.path(), &f.digest, Some(&node)).unwrap_err(), LayerError::Damaged);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_local_disk_paths_are_supported() {
+        let f = layer_with(&[]);
+        let root = fs::canonicalize(f.dir.path()).unwrap();
+        let node = fs::canonicalize(&f.node).unwrap();
+        assert!(read_layer(&root, &f.digest, Some(&node)).is_ok());
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn the_layer_root_must_be_a_real_folder() {
@@ -542,6 +600,21 @@ mod tests {
         let all: Vec<u8> = D684_MARKERS.join(&b' ');
         let f = layer_with(&[("server/apps/server/dist/zz.mjs", &all)]);
         assert!(read_layer(f.dir.path(), &f.digest, None).unwrap().supports_connect);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn only_verified_direct_scripts_can_supply_connect_markers() {
+        let all: Vec<u8> = D684_MARKERS.join(&b' ');
+        let f = layer_with(&[("server/apps/server/dist/sub/extra.mjs", &all), ("server/apps/server/dist/notes.txt", &all)]);
+        let root = f.dir.path();
+        let doc: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST)).unwrap()).unwrap();
+        let shape = shape_of(&doc).unwrap();
+        assert!(!read_layer(root, &f.digest, None).unwrap().supports_connect);
+        fs::write(root.join("server/apps/server/dist/extra.mjs"), &all).unwrap();
+        assert!(!supports_connect(root, &doc, &shape.files));
+        fs::write(root.join(BIN_REL), &all).unwrap();
+        assert!(!supports_connect(root, &doc, &shape.files));
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]

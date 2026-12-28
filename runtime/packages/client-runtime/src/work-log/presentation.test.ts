@@ -4,6 +4,7 @@ import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@nabla-engin
 import * as DateTime from "effect/DateTime";
 
 import {
+  liveThoughtLine,
   resolveWorkEntryToolPresentation,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
@@ -35,6 +36,19 @@ function commandItem(
     ...fields,
   };
 }
+
+describe("liveThoughtLine", () => {
+  it("keeps link and image labels in a heading without consuming adjacent text", () => {
+    expect(liveThoughtLine("**[Start](a)![image](b) and [finish](c)**\nNext line")).toBe(
+      "Startimage and finish",
+    );
+  });
+
+  it("preserves the remaining text when a target never closes", () => {
+    const tail = "[partial](".repeat(10_000);
+    expect(liveThoughtLine("[done](a) " + tail)).toBe("done " + tail);
+  });
+});
 
 describe("workEntryIndicatesToolFailure", () => {
   const base = {

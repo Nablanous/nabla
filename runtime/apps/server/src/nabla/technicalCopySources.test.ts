@@ -984,6 +984,10 @@ describe("runtime technical-copy source regression suite (R02/R08/R10/R11)", () 
       expect(redactedBackslash).not.toContain("truncated-backslash-secret");
       expect(redactedBackslash).toContain("[REDACTED]");
 
+      const escapedQuote = redactDiagnosticText("info='folder\\\\name \\'item\\' token=hidden'");
+      expect(escapedQuote).not.toContain("hidden");
+      expect(escapedQuote).toContain("folder\\\\name \\'item\\'");
+
       const redacted = redactProviderFailureText(secretErr.message);
       expect(redacted).not.toContain("secret-token-12345");
       expect(redacted).not.toContain("pass@");
@@ -1631,6 +1635,15 @@ describe("runtime technical-copy source regression suite (R02/R08/R10/R11)", () 
       expect(c3.safeCompleted).toEqual(["Clean after split PEM"]);
     }),
   );
+
+  it("cleans an error with a long row of dots at once", () => {
+    const dots = ".".repeat(50_000);
+    expect(redactDiagnosticText(`${dots} 100%`, 20)).toBe(`${".".repeat(19)}…`);
+    // A name also starts after a dot, and its lead may hold dots and dashes.
+    for (const name of ["req.sid", "...sid", "x.y-auth", "app.session_id", "my.api-key_2"]) {
+      expect(redactDiagnosticText(`${name}=SYNTHETIC_DOTTED_NAME`)).toBe(`${name}=[REDACTED]`);
+    }
+  });
 
   it("keeps short human copy on structured runtime errors while preserving diagnostic fields", () => {
     const scratch = new ScratchUnavailableError({

@@ -1,3 +1,4 @@
+import { replaceDelimitedText } from "./String.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
 
 const FETCHES_BY_STRING = /image-set\(|\bsrc\(/i;
@@ -27,7 +28,7 @@ export function themeCssValueFetches(value: string): boolean {
 
 /** A text check for early feedback. CSS escapes can dodge it; the client check is the guard. */
 export function themeCssLoadsRemoteFiles(css: string): boolean {
-  const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const code = replaceDelimitedText(css, "/*", "*/");
   return /@import/i.test(code) || fetchesByText(code);
 }
 

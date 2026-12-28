@@ -17,6 +17,7 @@ import { ASK_PREFIX } from "../builder/buildItem";
 import type { NablaBuilder } from "../builder/builderHost";
 import { useCapabilityThreadOpen } from "../builder/capabilityScope";
 import { useHostSource } from "../builder/useHostSource";
+import type { NablaComputer } from "../nablaComputers";
 import type { CardAsk } from "./cardAnswers";
 import { cardText } from "./inlineCard.logic";
 import { useInlineCardCopy } from "./inlineCardCopy";
@@ -129,12 +130,15 @@ export function usePartAsks({
   threadId,
   cardId,
   skills,
+  computer = null,
 }: {
   readonly builder: NablaBuilder | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly cardId: string;
   readonly skills: ReadonlyArray<Part>;
+  /** The person's other computer that the chat runs on, which they call by its name. */
+  readonly computer?: NablaComputer | null;
 }): PartAsks {
   const copy = useInlineCardCopy();
   const chat = useAskChat(environmentId, threadId, cardId);
@@ -169,8 +173,8 @@ export function usePartAsks({
       const tool = programs.find((program) => program.id === id);
       return tool?.here === false
         ? button(id, copy.install, copy.installing, [
-            copy.requests.install(tool.name),
-            `${who ? named(who) : "This card"} needs it, and it isn't on this computer yet. Its maker's way to get it: ${tool.get}`,
+            copy.requests.install(tool.name, computer?.name),
+            `${who ? named(who) : "This card"} needs it, and it isn't on this computer${computer ? ` (${computer.name})` : ""} yet. Its maker's way to get it: ${tool.get}`,
             "Run only that install. Leave signing in, keys and payments to me.",
             "The card sees by itself when it is there, so don't show the card again. Say in one sentence how it went.",
           ])

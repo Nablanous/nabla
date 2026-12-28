@@ -1,4 +1,5 @@
 import { runAtomCommand } from "@nabla-engine/client-runtime/state/runtime";
+import type { EnvironmentId } from "@nabla-engine/contracts";
 import type { CapabilityHost } from "@nabla-engine/shared/nablaCapabilityActions";
 import { createMemoryHistory } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -47,7 +48,7 @@ import {
   readNablaPromptDraft,
 } from "../openBuildDraft";
 import { createNablaEnvironmentOpener } from "../openEnvironment";
-import { readEnvironmentRequestId } from "../openEnvironment.logic";
+import { readEnvironmentRequestId, readEnvironmentThreadId } from "../openEnvironment.logic";
 import { createNablaThreadOpener } from "../openThread";
 import { createNablaViewOpener } from "../openView";
 import { createQuickChatStarter } from "../quickChat";
@@ -95,7 +96,8 @@ export interface NativeRuntimeHandle {
   readonly ready: () => Promise<void>;
   /** Forgets the session and signs in again (Retry): one attempt that every caller shares. */
   readonly reconnect: () => Promise<void>;
-  readonly openAgent: (agentId: string) => void;
+  /** Opens an agent of this computer, or of the connected one `environmentId` names (D886). */
+  readonly openAgent: (agentId: string, options?: { readonly environmentId?: string }) => void;
   readonly capabilityActions: (
     scope: Pick<CapabilityHost, "canWrite" | "exposed" | "saveStudio"> & {
       readonly environmentId: string;
@@ -113,8 +115,14 @@ export interface NativeRuntimeHandle {
   readonly openThread: (threadId: string) => void;
   readonly openBotChat: (sessionId: string) => void;
   readonly openView: (view: NablaView) => void;
-  /** Shows a computer's own conversations or projects; never another computer's (D684). */
-  readonly openEnvironment: (environmentId: string, options?: { readonly label?: string }) => void;
+  /**
+   * Shows a computer's own conversations or projects; never another computer's (D684). `threadId`
+   * is a conversation there to open instead of its latest (D885).
+   */
+  readonly openEnvironment: (
+    environmentId: string,
+    options?: { readonly label?: string; readonly threadId?: string },
+  ) => void;
   readonly projectCreated: (created: unknown) => void;
   /** Opens a new draft in one of this computer's projects, adding its folder when the engine has none. */
   readonly openProject: (project: unknown) => void;
@@ -241,12 +249,15 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
     reload: () => router.invalidate(),
   });
 
-  const openAgent = createNablaAgentOpener(router, {
-    waitForAgent: true,
-    focusComposer: () => {
-      if (runtimeMayTakeFocus(document.activeElement)) dispatchSnapShotComposerFocus();
-    },
-  });
+  const agentOpener = (environmentId?: EnvironmentId) =>
+    createNablaAgentOpener(router, {
+      waitForAgent: true,
+      ...(environmentId ? { environmentId } : {}),
+      focusComposer: () => {
+        if (runtimeMayTakeFocus(document.activeElement)) dispatchSnapShotComposerFocus();
+      },
+    });
+  const openAgent = agentOpener();
   const tryAgent = createNablaAgentOpener(router, { waitForAgent: true, fresh: true });
   const openBuildAgent = createNablaBuildDraftOpener(router, {
     focusComposer: () => {
@@ -268,9 +279,13 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
     early: signIn.early,
     ready: signIn.ready,
     reconnect: signIn.reconnect,
-    openAgent: (agentId) => {
+    openAgent: (agentId, options) => {
       const id = boundedId(agentId, MAX_AGENT_ID_LENGTH);
-      if (id !== null) openAgent(id);
+      if (id === null) return;
+      if (options?.environmentId === undefined) return openAgent(id);
+      // An agent of a computer that cannot be told is not looked for on this one.
+      const environmentId = readEnvironmentRequestId(options.environmentId);
+      if (environmentId !== null) agentOpener(environmentId)(id);
     },
     capabilityActions: ({ environmentId, threadId, canWrite, exposed, saveStudio }) => {
       const builder = host.builder;
@@ -317,9 +332,11 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
     openEnvironment: (environmentId, options) => {
       // One the Chat cannot open still shows a page that says so, never this computer's chat.
       const id = readEnvironmentRequestId(environmentId);
+      const threadId = id === null ? null : readEnvironmentThreadId(options?.threadId);
       openEnvironment({
         environmentId: id,
         label: id === null ? null : boundedId(options?.label, MAX_ENVIRONMENT_LABEL_LENGTH),
+        ...(threadId === null ? {} : { threadId }),
       });
     },
     projectCreated: (input) => {

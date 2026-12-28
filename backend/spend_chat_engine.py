@@ -39,7 +39,8 @@ D320(종량 API 비용 문)을 엔진 턴에 한해 고친 결정이 D649 다 �
    그대로다 - 그 턴의 돈은 이 문이 아니라 Del 의 월간 몫이 묶는다(중계의 예약, D673 결정 10). 일일 비용 상한은 Del 을 묶지 않는다(주인 결정 2026-11-05).
    API 키로 도는 하네스(DeepSeek, D880)도 CLI 전송이지만 돈은 사람의 키로 나간다 - 감사 줄은 `metered` 이고 `meteredBy: harness_key` 다(`key_metered`). 그 턴의
    값을 Nabla 는 모른다(하네스가 알리지 않는다). 그래서 키의 주인이 그때 시작한 차례만 지난다(`key_owners_turn` - 4 의 판정표보다 좁다). 다른 에이전트가 낸 차례와
-   사람의 도장을 달고 저절로 오는 차례(예약 · webhook 의 배달, Routine · Task 의 걸음)는 `not_delegatable` 로 거절한다. 답의 꼴은 다른 CLI 와 같다.
+   사람의 도장을 달고 저절로 오는 차례(예약 · webhook 의 배달, Routine · Task 의 걸음)는 `not_delegatable` 로 거절한다. 그 하네스로 지은 특화 에이전트(`nabla-<id>`)도
+   같다: 저장된 위임 스위치가 켜져 있어도 그렇고, 감사 줄도 종량이다. 답의 꼴은 다른 CLI 와 같다.
 """
 from __future__ import annotations
 
@@ -128,6 +129,8 @@ RELAY_METER = "nabla_relay"
 KEY_METER = "harness_key"
 #: 엔진이 예약 작업 · webhook 의 배달에 붙이는 메시지 id 의 앞머리(포크의 `ScheduledTaskService.ts`) - 도장은 그 작업을 만든 사람의 짝이라 이것으로만 알아본다
 SCHEDULED_MESSAGE = "scheduled-task-message:"
+#: 그 하네스의 차례를 키의 주인이 시작하지 않았을 때의 도움말
+OWNERS_ONLY = "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet."
 UNKNOWN_SENDER = "unknown_sender"
 RESERVED_MESSAGE = "This conversation belongs to a Nabla task. Other agents can't send to it."
 UNKNOWN_MESSAGE = "Nabla could not tell who sent this message, so this turn was not started."
@@ -446,10 +449,11 @@ def relay_metered(item: Any, req: dict[str, Any]) -> bool:
 
 
 def nabla_harness(req: dict[str, Any]) -> bool:
-    """이 턴이 Nabla 가 띄우는 하네스의 것인가(D880) - 사람이 엔진에 스스로 더한 ACP 에이전트는 아니다."""
+    """이 턴이 Nabla 가 띄우는 하네스의 것인가(D880) - 기본 에이전트(`hub-*`)이거나 그 하네스로 지은 특화 에이전트(`nabla-*`)다. 사람이 엔진에 스스로 더한 ACP
+    에이전트는 아니다."""
     from backend import chat_engines, harness_acp
 
-    return req["driver"] == harness_acp.DRIVER and req["instanceId"].startswith(chat_engines.HUB_PREFIX)
+    return req["driver"] == harness_acp.DRIVER and req["instanceId"].startswith((chat_engines.HUB_PREFIX, chat_engine.NABLA_INSTANCE_PREFIX))
 
 
 def key_owners_turn(req: dict[str, Any]) -> bool:
@@ -466,7 +470,8 @@ def key_owners_turn(req: dict[str, Any]) -> bool:
 
 
 def key_metered(req: dict[str, Any]) -> bool:
-    """이 턴이 사람의 API 키로 값을 치르는 하네스의 것인가(D880) - 감사 줄의 과금 분류를 정한다. 어느 하네스인지 모르면 종량이다."""
+    """이 턴이 사람의 API 키로 값을 치르는 하네스의 것인가(D880) - 감사 줄의 과금 분류를 정한다. 어느 하네스인지 모르면 종량이다(특화 에이전트의 instance 는 이름만으로
+    모른다 - 지금 그런 에이전트를 지을 수 있는 하네스는 모두 키로 돈다)."""
     from backend import chat_engines
 
     if not nabla_harness(req):
@@ -511,8 +516,7 @@ def decide(req: dict[str, Any], *, door_open: bool = True, seen: Optional[dict[s
         if nabla_harness(req) and not key_owners_turn(req):
             from backend import chat_engines
 
-            return refuse("not_delegatable", f"Only a person can start {chat_engines.persons_only(req['instanceId'], req['driver'])}.",
-                          "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet.")
+            return refuse("not_delegatable", f"Only a person can start {chat_engines.persons_only(req['instanceId'], req['driver'])}.", OWNERS_ONLY)
         return {"decision": "allow", "ticket": _ticket(), "billingClass": billing, "reason": None}
     item = chat_engine.find(agent_id, conn_id=conn_id)
     if item is None:
@@ -523,7 +527,10 @@ def decide(req: dict[str, Any], *, door_open: bool = True, seen: Optional[dict[s
         seen["meteredBy"] = RELAY_METER                         # 감사 줄의 과금 분류만 - 아래 판정은 그대로다
     if item.refusal is not None:
         return refuse(item.refusal["code"], item.refusal["message"])
-    if not item.summary["delegatable"] and not (nabla_person or persons_turn(req)):
+    if nabla_harness(req):
+        if not key_owners_turn(req):
+            return refuse("not_delegatable", f"Only a person can start {item.summary['name']}.", OWNERS_ONLY)
+    elif not item.summary["delegatable"] and not (nabla_person or persons_turn(req)):
         return refuse("not_delegatable", f"Only a person can start {item.summary['name']}.",
                       "Turn on Allow delegation for this agent in Agent Hub to let other agents use it.")
     mode, said = req["runtimeMode"], True

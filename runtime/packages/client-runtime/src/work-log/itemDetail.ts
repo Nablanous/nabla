@@ -72,14 +72,24 @@ export function isJsonToolText(text: string): boolean {
   return documents.length > 1 && documents.every((document) => parseJson(document) !== undefined);
 }
 
-// Strings match whole so numbers inside them are skipped. Scan only parsed JSON: every string closes.
-const JSON_STRING_OR_NUMBER = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-
-/** JSON.parse rounds integers beyond 2^53 and overflows to Infinity, so reformatting would change the value. */
+/** Called only on parsed JSON or JSON lines. Skip string contents, including escaped quotes.
+ * Rounding an unsafe integer or replacing an overflow with null would change the displayed data. */
 function hasLossyJsonNumber(json: string): boolean {
-  for (const [token] of json.matchAll(JSON_STRING_OR_NUMBER)) {
-    if (token.startsWith('"')) continue;
-    const value = Number(token);
+  let quoted = false;
+  for (let i = 0; i < json.length; i++) {
+    const ch = json[i]!;
+    if (ch === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted) {
+      if (ch === "\\") i++;
+      continue;
+    }
+    if (ch !== "-" && (ch < "0" || ch > "9")) continue;
+    const start = i;
+    while (i + 1 < json.length && "0123456789.eE+-".includes(json[i + 1]!)) i++;
+    const value = Number(json.slice(start, i + 1));
     if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
       return true;
     }

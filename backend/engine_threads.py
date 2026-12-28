@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import threading
 import time
 import uuid
@@ -32,7 +33,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
-from backend import agent_faces, atomic_io, chat_engine, filelock, roster, safepath, storage
+from backend import agent_faces, atomic_io, chat_engine, chat_harness_agents, filelock, roster, safepath, storage
 from backend.chat_engine import EngineError
 
 # ── 이름과 상한 ────────────────────────────────────────────────────────────────
@@ -473,8 +474,8 @@ def target_for(agent_id: Any) -> tuple[Optional[Target], Optional[dict[str, str]
         return None, {"code": "unknown_agent", "message": "Nabla has no agent with this id."}
     item = chat_engine.find(agent_id)
     if item is not None:
-        if item.refusal is not None:
-            return None, dict(item.refusal)
+        if (refused := item.refusal or chat_harness_agents.only_person(item.summary)) is not None:
+            return None, dict(refused)
         summary_row = item.summary
         kind = _listed_kind(item)
         return Target(body={"agentId": item.agent_id}, kind=kind, name=summary_row["name"],
@@ -498,14 +499,15 @@ def candidates() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in chat_engine.engine_agents():
         kind = _listed_kind(item)
+        refused = item.refusal or chat_harness_agents.only_person(item.summary)
         rows.append({**{k: item.summary[k] for k in agent_faces.PROFILE if k in item.summary},
                      "id": item.agent_id, "kind": kind, "name": item.summary["name"],
-                     "providerName": chat_engine.BASIC_NAMES.get(item.summary["baseDriver"], item.summary["baseDriver"]),
+                     "providerName": chat_harness_agents.provider_name(item.summary) or None,
                      "accountName": item.account_name or item.summary["name"], "accountVersion": item.summary["accountVersion"],
                      "agentId": item.agent_id, "rosterAgent": item.agent_id if kind == "specialized" else None, "driver": item.summary["baseDriver"],
                      "model": item.summary["model"], "modelLabel": item.summary["modelLabel"], "effort": item.summary["effort"],
                      "runtimeModeCeiling": item.summary["runtimeModeCeiling"],
-                     "refusal": dict(item.refusal) if item.refusal else None, "_target": None if item.refusal else {"agentId": item.agent_id}})
+                     "refusal": dict(refused) if refused else None, "_target": None if refused else {"agentId": item.agent_id}})
     for doc in roster.list_agents():
         if not isinstance(doc, dict) or not isinstance(doc.get("id"), str) or roster.agent_class(doc) != roster.BASE:
             continue
@@ -720,6 +722,11 @@ def check_workspace(workspace: Any) -> dict[str, Any]:
     path = Path(raw)
     if not path.is_absolute():
         raise _invalid("workspace path must be an absolute folder path")
+    if sys.platform == "win32":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(path):
+            raise _invalid("workspace path must be a folder on this computer")
     try:
         resolved = path.resolve()
         usable = resolved.is_dir()
@@ -1421,7 +1428,7 @@ def grant(record: dict[str, Any], step: Optional[dict[str, Any]] = None, *, seen
     try:
         tasks.recheck_connection(task)
     except tasks.TaskError as exc:
-        return _closed(str(exc) or "This task is outside what its connection allows now.")
+        return _closed(exc.detail or "This task is outside what its connection allows now.")
     if turn is not None:
         outside = (task_threads.delegated_outside if delegated else task_threads.turn_outside)(task, turn)
         if outside is not None:

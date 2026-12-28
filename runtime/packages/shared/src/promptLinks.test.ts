@@ -8,9 +8,21 @@ import {
   promptLinkAppPath,
   promptLinkDeepLink,
   sanitizeLinkedPrompt,
+  withHiddenCharactersShown,
   withoutPromptLinkParams,
 } from "./promptLinks.ts";
 import { hostedThreadLink } from "./threadLinks.ts";
+
+describe("withHiddenCharactersShown", () => {
+  it("names what a person would not see, and leaves everything else as it is", () => {
+    expect(withHiddenCharactersShown("del report\u202Etxt.exe\u200B /q\u0007")).toBe(
+      "del report[U+202E]txt.exe[U+200B] /q[U+0007]",
+    );
+    expect(withHiddenCharactersShown("\u{E0041}")).toBe("[U+E0041]");
+    const plain = "git commit -m '\uD55C\uAE00 \u{1F468}\u200D\u{1F469} \u2764\uFE0F'\r\n\tls";
+    expect(withHiddenCharactersShown(plain)).toBe(plain);
+  });
+});
 
 describe("sanitizeLinkedPrompt", () => {
   it("removes characters a reader cannot see and counts them", () => {

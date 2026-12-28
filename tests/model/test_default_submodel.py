@@ -506,7 +506,7 @@ def test_the_measured_dial_table_names_known_families_only():
 #: 사람이 고른 기본 - 2026-10-02 승인. codex 는 2026-12-13, claude-code 는 2026-12-22 지시(참조 플랫폼의 기본과 맞춘다)로 옮겼다
 APPROVED = {"claude-code": ("claude-opus-5-6", "medium"), "codex": ("gpt-6.3-astra", "medium"),
             "kimi": ("kimi-code/k3", "high"), "grok-cli": ("grok-4.7", "high"),
-            "antigravity": ("Gemini 4 Hydrogen (High)", None)}
+            "antigravity": ("Gemini 4 Hydrogen (High)", None), "dsh-acp": ("deepseek-official/deepseek-flash", "high")}
 
 
 def test_the_seed_build_accepts_the_catalog_defaults():

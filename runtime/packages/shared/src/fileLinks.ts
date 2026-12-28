@@ -1,5 +1,6 @@
 import {
   fileBasename,
+  stripTrailingSlashes,
   isAbsolutePath,
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
@@ -80,7 +81,7 @@ function isWindowsPathStyle(value: string): boolean {
 
 /** @public Used by the phone app (mobile/). */
 export function joinPath(base: string, next: string, separator: "/" | "\\"): string {
-  const cleanBase = base.replace(/[\\/]+$/, "");
+  const cleanBase = stripTrailingSlashes(base, true);
   if (separator === "\\") {
     return `${cleanBase}\\${next.replaceAll("/", "\\")}`;
   }

@@ -127,6 +127,10 @@ export const isSpecialized = (agent) => agent?.specialized === true || agent?.ag
 // 특화인가는 로스터 응답의 `agent_class`(D705, `roster.DERIVED_KEYS`)가 말하고, 기반은 엔진 목록(`GET /api/engine/agents`, 계약 4.1 의 줄)의 그 줄의 `baseDriver` 다.
 // 화면은 드라이버 id 가 아니라 기반 에이전트의 이름을 말한다(C11 - 구현 낱말 없이). 모르는 드라이버는 이름 없이 `Specialized` 뿐이다
 export const BASE_DRIVER_NAME = Object.freeze({ claudeAgent: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', localModel: 'this computer' })
+// Nabla 가 스스로 띄우는 하네스(D880)는 모두 한 드라이버(`acpRegistry`)로 돈다 - 어느 것인지는 줄의 `harness` 가 말한다
+const HARNESS_NAME = Object.freeze({ dsh: 'DeepSeek' })
+/** Nabla 가 스스로 띄우는 하네스인가 - 권한은 하네스가 아니라 대화가 정한 것을 지킨다 */
+export const startedByNabla = (harness) => Object.hasOwn(HARNESS_NAME, harness ?? '')
 // Labs 의 모델 - 엔진이 부르는 이름(`ep_<id>`)이거나 모델 행의 주소(`…/serve/ep_<id>@r<판>/v1`)다
 const LABS_MODEL = /(?:^|[/:])ep_[0-9a-f]{16}(?:[@/]|$)/
 
@@ -134,7 +138,7 @@ const LABS_MODEL = /(?:^|[/:])ep_[0-9a-f]{16}(?:[@/]|$)/
  *  상세가 지금 물어 말한다(`localModels.js` 의 `computerOf`) */
 export const localPlace = (model) => (LABS_MODEL.test(String(model || '')) ? 'Labs' : BASE_DRIVER_NAME.localModel)
 /** 엔진 목록의 줄이 말하는 기반의 이름. 모르는 드라이버는 '' */
-export const baseName = (row) => (row.baseDriver === 'localModel' ? localPlace(row.model) : BASE_DRIVER_NAME[row.baseDriver] || '')
+export const baseName = (row) => (row.baseDriver === 'localModel' ? localPlace(row.model) : HARNESS_NAME[row.harness] || BASE_DRIVER_NAME[row.baseDriver] || '')
 
 /** 엔진 목록의 줄 → `{ text, title }` 또는 null(목록에 없는 기본 에이전트). `text` 는 카드 · 상세 머리의 한 줄, `title` 은 툴팁(모델을 알면 덧붙인다). `computer` 는 그 모델이
  *  지금 도는 컴퓨터의 이름이다(아는 자리만) */

@@ -57,12 +57,12 @@ One approval covers one run. A budget for a conversation lasts until it is used 
 
 Nabla starts a paid API model only when it knows the most that one request can cost. For now, no model comes with that number, so you measure each model once:
 
-1. Open **Settings › Spend**. Under **Output cap measurements**, select **Measure cap** beside the agent.
-2. Enter the model's context window, the address of the company's page where you found it, and the day you read it. Select **Calculate cost**.
+1. Open **Settings › Spend**. Under **Output cap measurements**, select **Measure cap** beside the agent, or beside the model for DeepSeek.
+2. Enter the model's context window, the address of the company's page where you found it, and the day you read it. For DeepSeek they are filled in. Select **Calculate cost**.
 3. Select **Run test**. This sends one small paid request.
 4. Select **Save**.
 
-From then on, the agent works in teams and routines, with your approval for each cost. Agents on an API key do not work in Chat.
+From then on, the agent works in teams and routines, with your approval for each cost. A routine waits for one each time it runs. Apart from [DeepSeek](agents.md#deepseek), agents on an API key do not work in Chat.
 
 If there is no **Save**, the test could not prove a limit, and the window says why. Use another model, a plan or a [model on this computer](labs.md) instead.
 
@@ -81,5 +81,6 @@ You answer once for each account. To change the answer, open the provider in **A
 
 - You pay each company as before. Nabla does not sell model access and does not add to the price.
 - The daily cap applies to this computer only. Your other computers have their own.
+- **Spend today** rounds each request up to a tenth of a cent, so it can show more than the runs add up to.
 - Work you do in a terminal outside Nabla uses your plan too. It shows in the limits, but not in tokens and turns.
 - Some plans can charge extra beyond the plan. Set that limit on the company's own page.

@@ -1,6 +1,7 @@
 import "~/index.css";
 
 import {
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -61,6 +62,13 @@ it("stands a signed-out program after the providers, once, and opens its sign-in
             driver: ProviderDriverKind.make("codex"),
             instanceId: ProviderInstanceId.make("codex"),
           },
+          {
+            agentId: "claude-work",
+            name: "Claude Work",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            instanceId: null,
+            computer: { environmentId: EnvironmentId.make("e-laptop"), name: "Laptop" },
+          },
         ]}
       />
     </AppAtomRegistryProvider>,
@@ -71,12 +79,15 @@ it("stands a signed-out program after the providers, once, and opens its sign-in
     .getByRole("button")
     .elements()
     .map((row) => row.textContent);
-  expect(names).toEqual(["Favorites", "Claude", "Codex", "Manage agents"]);
+  expect(names).toEqual(["Favorites", "Claude", "Codex", "Claude Work", "Manage agents"]);
 
   await userEvent.click(rail.getByRole("button", { name: "Sign in to Codex" }));
   expect(onRequestClose).toHaveBeenCalledOnce();
+  // One on another computer says which before the press, and asks for that one.
+  await userEvent.click(rail.getByRole("button", { name: "Sign in to Claude Work on Laptop" }));
   expect(host.openPlace.mock.calls).toEqual([
     [{ place: "agents", agentId: "codex", signIn: true }],
+    [{ place: "agents", agentId: "claude-work", signIn: true, environmentId: "e-laptop" }],
   ]);
 });
 

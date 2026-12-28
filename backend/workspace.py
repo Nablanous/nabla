@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import _winexec
+from backend import _winexec, safepath
 
 
 class WorkspaceError(ValueError):
@@ -74,7 +74,10 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
     # `git` 그대로다: `resolve_exe` 로 바꾸면 `.cmd` shim 이 cmd.exe 를 지난다. 시간 초과 · 다른 OSError 는 그대로 올린다.
     from backend.executor.adapters.cli_common import clean_env
 
-    argv = ["git", "-C", str(path), *own_git(*args), *args]
+    # -C 뒤에는 로컬 절대 경로 한 칸만 둔다. 상대 이름이 - 로 시작해도 옵션으로 읽힐 수 없다.
+    if safepath.network_path(str(path)):
+        raise WorkspaceError("Choose a workspace on this computer")
+    argv = ["git", "-C", str(path.absolute()), *own_git(*args), *args]
 
     def run() -> subprocess.CompletedProcess:
         # env 는 부를 때마다 짓는다 — 다시 읽은 PATH 가 git 과 그 자식에게도 간다
@@ -390,6 +393,8 @@ def check_run_workspace(struct: dict[str, Any], workspace_arg: Optional[str]) ->
     if workspace_arg:
         if policy == "none":
             raise WorkspaceError("This structure does not use a workspace (policy.workspace=none)")
+        if safepath.network_path(workspace_arg):          # 풀기 전에 - 풀기만 해도 Windows 가 그 서버에 로그인을 보낸다(D438)
+            raise WorkspaceError("Network (UNC) and WSL paths are not supported; choose a local folder")
         return validate_workspace_path(workspace_arg)
     if policy == "required":
         raise WorkspaceError("This structure needs a workspace path (policy.workspace=required)")

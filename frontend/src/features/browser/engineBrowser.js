@@ -65,7 +65,7 @@ export function createEngineBrowser() {
     if (typeof event.data !== 'string') {
       const frame = readFrame(event.data)
       const draw = frameListeners.get(frame.tab)
-      if (draw) draw(frame)
+      if (typeof draw === 'function') draw(frame)
       else ackFrame(frame.tab, frame.ack)
       return
     }
@@ -81,8 +81,10 @@ export function createEngineBrowser() {
     } else if (message.event === 'reveal') for (const fn of revealListeners) fn(message.id)
     else if (message.event === 'denied') { denied = true; settle(false) }
     else if (message.event === 'reply') {
-      replies.get(message.id)?.(message.result)
+      if (!Number.isSafeInteger(message.id)) return
+      const reply = replies.get(message.id)
       replies.delete(message.id)
+      if (typeof reply === 'function') reply(message.result)
     }
   }
 
@@ -181,8 +183,11 @@ export function createEngineBrowser() {
     // 사람이 고른 바깥 열기(http(s) 만)
     openOutside: async (id) => {
       const url = rows.find((tab) => tab.id === id)?.url || ''
-      if (!/^https?:\/\//i.test(url)) return { error: 'scheme' }
-      window.open(url, '_blank', 'noopener,noreferrer')
+      if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return { error: 'scheme' }
+      const target = new URL(url)
+      if (target.protocol !== 'https:' && target.protocol !== 'http:') return { error: 'scheme' }
+      if (isAppAddress(target.href)) return { error: 'app' }
+      window.open(target.href, '_blank', 'noopener,noreferrer')
       return { ok: true }
     },
     dialog: (id, answer) => call('dialog', { dialog: id, answer }),

@@ -115,16 +115,13 @@ def test_a_nameless_outcome_reads_as_a_sentence(tmp_path):
 
 
 # ── 측정 창 ──
-def _billing(cls, basis, declared=None):
-    return {"agent_id": "x", "billing": {"class": cls, "basis": basis}, "declared": declared}
-
-
 def test_the_measurement_entry_drops_only_catalog_fields_and_follows_the_agents_model(tmp_path):
     """목록의 행은 카탈로그가 채운 `catalog` · `endpoint` 를 들고 있어 그대로 보내면 연결 시험의 검증이 거절한다 — 그 둘만 뺀다(D526).
     비용 짝의 모델이 채팅과 같아야 측정 행이 그 채팅에 맞으므로, 에이전트가 고른 서브모델이 행의 목록에 있으면 그것을 잰다."""
     row = {"id": "deepseek-api", "interface": "api", "api": {"format": "openai_compat", "model": "deepseek-flash", "api_key_env": "DEEPSEEK_API_KEY"},
            "submodels": ["deepseek-flash", "deepseek-v4-pro"], "catalog": {"combos": {}}, "endpoint": {"base_url": "https://x.invalid"}, "pricing": {"x": 1}}
     cli = {"id": "grok", "interface": "cli", "command": "grok"}
+    ours = {"id": "dsh-acp", "interface": "cli", "command": "dsh", "acp": {"family": "dsh"}, "cli_model": "d/flash", "submodels": ["d/flash", "d/pro"], "catalog": {"combos": {}}}
     agent = {"id": "deepseek-v4-flash", "engine": {"model_id": "deepseek-api", "submodel": "deepseek-flash"}}
     out = _js(tmp_path,
               (MEASURE, "measureEntry", [agent, [cli, row]]),
@@ -135,8 +132,10 @@ def test_the_measurement_entry_drops_only_catalog_fields_and_follows_the_agents_
               (MEASURE, "measureEntry", [None, None]),
               (MEASURE, "measureEntry", [agent, [row], "deepseek-v4-pro-max"]),
               (MEASURE, "measureEntry", [agent, [row], "  "]),
-              (MEASURE, "measurable", [_billing("metered", "api_row")]), (MEASURE, "measurable", [_billing("metered", "unknown")]),
-              (MEASURE, "measurable", [_billing("local", "api_row")]), (MEASURE, "measurable", [None]))
+              (MEASURE, "measurable", [{"agent_id": "x", "measure": [{"model": "d/flash", "name": None, "measured": True}]}]), (MEASURE, "measurable", [{"agent_id": "x", "measure": []}]),
+              (MEASURE, "measurable", [{"agent_id": "x", "billing": {"class": "metered", "basis": "api_row"}}]), (MEASURE, "measurable", [None]),
+              *((MEASURE, "measureEntry", [{"engine": {"model_id": "dsh-acp", **chosen}}, [ours], wanted])
+                for chosen, wanted in (({}, None), ({"submodel": "d/pro"}, None), ({"submodel": "d/pro"}, "d/flash"), ({"submodel": "gone"}, None))))
     assert "catalog" not in out[0] and "endpoint" not in out[0]
     assert out[0]["pricing"] == {"x": 1} and out[0]["api"]["model"] == "deepseek-flash" and out[0]["id"] == "deepseek-api"
     assert out[1]["api"]["model"] == "deepseek-v4-pro" and out[1]["api"]["api_key_env"] == "DEEPSEEK_API_KEY"
@@ -144,7 +143,10 @@ def test_the_measurement_entry_drops_only_catalog_fields_and_follows_the_agents_
     assert out[3:6] == [None, None, None]
     assert out[6]["api"]["model"] == "deepseek-v4-pro-max"                # 거절된 턴의 비용 짝 모델은 행의 목록에 없어도 그대로 잰다(서버가 그 행으로 계산한 이름이다)
     assert out[7]["api"]["model"] == "deepseek-flash"                     # 빈 값은 없는 것과 같다
-    assert out[8:] == [True, False, False, False]                         # 구독 · 로컬 · 모름 행에는 누름 없는 시험도 보내지 않는다(서버가 곧바로 부른다)
+    assert out[8:12] == [True, False, False, False]                       # 서버가 잴 모델을 싣지 않은 행에는 누름 없는 시험도 보내지 않는다(구독 · 로컬이면 서버가 곧바로 부른다)
+    # 제 프로그램으로 도는 에이전트(DeepSeek, D880)의 모델은 `cli_model` 자리에 간다 - 목록이 고른 모델이 에이전트의 것보다 먼저다
+    assert [entry["cli_model"] for entry in out[12:]] == ["d/flash", "d/pro", "d/flash", "d/flash"]
+    assert all("catalog" not in entry and entry["acp"] == {"family": "dsh"} for entry in out[12:])
 
 
 MEASURE_RUNNER = r"""
@@ -153,7 +155,7 @@ const [mod] = process.argv.slice(2)
 const { openMeasurement } = await import(pathToFileURL(mod).href)
 const row = { id: 'chips-api', interface: 'api', submodels: ['chips-1'], catalog: { combos: {} }, api: { format: 'openai_compat', model: 'chips-1' } }
 const agent = { id: 'a', engine: { model_id: 'chips-api', submodel: 'chips-1' } }
-const metered = { agents: [{ agent_id: 'a', billing: { class: 'metered', basis: 'api_row' } }] }
+const metered = { agents: [{ agent_id: 'a', measure: [{ model: 'chips-1', name: null, measured: false }] }] }
 const fake = (agents, first) => {
   const calls = []
   return { calls, api: { spendAgents: async () => agents, rosterAgent: async () => agent, models: async () => [row],
@@ -167,7 +169,7 @@ const out = {}
 { const f = fake(metered, win)
   const r = await openMeasurement({ api: f.api, agentId: 'a', model: 'chips-pro' })
   out.open = { phase: r.phase, posts: f.calls.length, model: f.calls[0].api.model, catalog: 'catalog' in f.calls[0] } }
-{ const f = fake({ agents: [{ agent_id: 'a', billing: { class: 'subscription', basis: 'declared' } }] }, win)
+{ const f = fake({ agents: [{ agent_id: 'a', billing: { class: 'subscription', basis: 'declared' }, measure: [] }] }, win)
   const r = await openMeasurement({ api: f.api, agentId: 'a' })
   out.notMetered = { phase: r.phase, posts: f.calls.length } }
 { const f = fake(metered, { cost: { mode: 'general' } })

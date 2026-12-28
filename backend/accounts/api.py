@@ -1,7 +1,7 @@
 """계정 카탈로그 API. 활성화·등록은 기존 사람 확인 정책을 따른다."""
 from fastapi import APIRouter, HTTPException, Request
 
-from backend.accounts import store
+from backend.accounts import names, store
 
 router = APIRouter()
 
@@ -57,6 +57,24 @@ def account_config_dir(agent_id: str, request: Request, body: dict):
         return agent_catalog.snapshot()
     except (store.DuplicateAccountError, store.AccountVerificationError) as exc:
         raise HTTPException(409, str(exc))
+    except OSError:
+        raise HTTPException(409, "Could not update local account state. Try again.")
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+RENAME_SESSION_ONLY = "Renaming an account needs a signed-in browser session. An API token or a tailnet identity cannot do it"
+
+
+@router.put("/agent-catalog/accounts/{agent_id}/name")
+def account_name(agent_id: str, request: Request, body: dict):
+    """계정에 이름을 붙인다(D884). 사람이 제 계정을 가려보려고 적는 말이라 승인 정책이 Off 여도 **브라우저 세션만** 연다."""
+    from backend import agent_catalog
+    from backend.api_auth import require_session
+    require_session(request, RENAME_SESSION_ONLY)
+    try:
+        names.rename(agent_id, body)
+        return agent_catalog.snapshot()
     except OSError:
         raise HTTPException(409, "Could not update local account state. Try again.")
     except (ValueError, KeyError) as exc:

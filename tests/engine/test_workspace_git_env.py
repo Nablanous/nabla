@@ -269,3 +269,12 @@ def test_a_new_worktree_still_runs_the_persons_own_hooks(tmp_path):
     _plant(ws / ".git" / "hooks", mark)
     workspace.add_worktree(ws, tmp_path / "run", "abc", "node")
     assert "post-checkout" in mark.read_text(encoding="utf-8").split()
+
+
+def test_git_passes_option_like_folder_names_as_one_absolute_argument(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    seen = _capture(monkeypatch, workspace)
+    workspace._git(Path("-work folder"), "status")
+    assert seen["argv"][:3] == ["git", "-C", str(tmp_path / "-work folder")]
+    with pytest.raises(workspace.WorkspaceError):
+        workspace._git(Path("//server/share"), "status")

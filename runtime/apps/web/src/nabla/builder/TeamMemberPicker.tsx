@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../../components/ui/input-group";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { CardFoot } from "../inlineCard/CardFoot";
 import { cardText } from "../inlineCard/inlineCard.logic";
 import { type InlineCardCopy, useInlineCardCopy } from "../inlineCard/inlineCardCopy";
@@ -63,6 +64,7 @@ export function TeamMemberPicker(props: {
   const { input, card, environmentId } = props;
   const copy = useInlineCardCopy();
   const { agents, installed } = useNablaAgentsSnapshot(environmentId);
+  const away = usePrimaryEnvironmentId() !== environmentId;
   const basesSource = useHostSource(card.builder?.bases);
   const modelName = useModelName(environmentId);
   const [query, setQuery] = useState("");
@@ -122,6 +124,7 @@ export function TeamMemberPicker(props: {
           profileIcon={candidate.profileIcon}
           profileColor={candidate.profileColor}
           profileHead={candidate.profileHead}
+          away={away}
           size={32}
         />
       }
@@ -231,13 +234,15 @@ export function TeamMemberPicker(props: {
         ) : null}
         {waiting ? (
           <Note title={copy.leadsOnly(waiting.name)}>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void openInNabla({ place: "agents", agentId: waiting.id })}
-            >
-              {copy.openAgentHub}
-            </Button>
+            {away ? null : (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void openInNabla({ place: "agents", agentId: waiting.id })}
+              >
+                {copy.openAgentHub}
+              </Button>
+            )}
           </Note>
         ) : null}
       </div>

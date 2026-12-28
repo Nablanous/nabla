@@ -689,6 +689,28 @@ def _delete_value(kr, head: str) -> bool:
     return removed
 
 
+# ── 제 이름을 가진 값 — 에이전트의 것도 앱의 것도 아니다 ─────────────────────────────
+# Nabla Connect 의 로그인(`backend.connect_store`)이 쓴다. 허용 목록과 나눠 담는 꼴은 같고, 색인과 에이전트 잠금은 없다 — 이름을 아는
+# 것도 잠그는 것도 부르는 쪽이다. `kr` 은 `open_store` 가 준 것이다.
+
+def open_store():
+    """허용 목록의 OS 키링 — 쓸 수 없으면 `SecureStorageUnavailable`."""
+    return _load_backend()
+
+
+def read_named(kr, name: str) -> Optional[str]:
+    return _read_value(kr, name)
+
+
+def write_named(kr, name: str, value: str) -> None:
+    _check_value(value)
+    _write_value(kr, name, value)
+
+
+def delete_named(kr, name: str) -> bool:
+    return _delete_value(kr, name)
+
+
 # ── 색인 — 이름만 든다 ──────────────────────────────────────────────────────
 
 class _Index(NamedTuple):

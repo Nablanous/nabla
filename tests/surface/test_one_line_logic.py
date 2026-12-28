@@ -1,7 +1,4 @@
-"""Add another account 창의 순수 판정과 한 줄 오류 글 - `frontend/src/lib/addAgentView.js` · `oneLine.js` 를 node 로 불러 잰다(UI5).
-
-두 번째 계정을 들일 수 있는 카탈로그 행만 고르고, 들인 뒤의 한 줄을 정한다. 서버 어휘(`status`)는 그대로 읽는다 - 모르는 상태는 들일 수 없다.
-"""
+"""서버 · 하네스가 준 오류 글의 한 줄 - `frontend/src/lib/oneLine.js` 를 node 로 불러 잰다(UI5)."""
 from __future__ import annotations
 
 import json
@@ -13,9 +10,7 @@ import pytest
 
 from _paths import REPO_ROOT
 
-LIB = REPO_ROOT / "frontend" / "src" / "lib"
-VIEW = LIB / "addAgentView.js"
-ONE_LINE = LIB / "oneLine.js"
+ONE_LINE = REPO_ROOT / "frontend" / "src" / "lib" / "oneLine.js"
 
 RUNNER = r"""
 import { pathToFileURL } from 'node:url'
@@ -50,46 +45,6 @@ def _js(tmp_path, *calls):
     proc = subprocess.run([node, str(runner), str(data)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout)
-
-
-def _row(status, **extra):
-    return {"id": extra.pop("id", status), "name": extra.pop("name", status), "status": status, **extra}
-
-
-# 서버 카탈로그의 다섯 상태 + 모르는 상태 하나 - 서버 순서를 그대로 둔다
-ROWS = [
-    _row("not_found", id="gemini", install="npm i -g gemini"),
-    _row("in_roster", id="claude", account_setup={"env": "CLAUDE_CONFIG_DIR"}, logged_in=True),
-    _row("orca_hosted", id="cursor"),
-    _row("installed_measured", id="codex", account_setup={"env": "CODEX_HOME"}, login="codex login", logged_in=False),
-    _row("installed", id="grok", login="grok login", set_key="grok keys"),
-    _row("brand_new_status", id="odd", account_setup={"env": "ODD_HOME"}),
-]
-
-
-def test_only_rows_that_can_take_a_second_account_are_offered(tmp_path):
-    # account_setup 이 있고 깔렸거나 들인 것 - 서버 순서 그대로. account_setup 이 있어도 안 깔렸거나 모르는 상태면 못 들인다
-    out = _js(tmp_path,
-              (VIEW, "accountRows", [ROWS]),
-              (VIEW, "accountRows", [[_row("not_found", id="codex", account_setup={"env": "CODEX_HOME"})]]))
-    assert [r["id"] for r in out[0]] == ["claude", "codex"]
-    assert out[1] == []
-
-
-def test_missing_or_odd_rows_are_skipped(tmp_path):
-    ok = _row("installed", id="ok", account_setup={"env": "OK_HOME"})
-    out = _js(tmp_path, (VIEW, "accountRows", [None]), (VIEW, "accountRows", [[]]), (VIEW, "accountRows", [[None, 3, "x", ok]]))
-    assert out[0] == [] and out[1] == []
-    assert [r["id"] for r in out[2]] == ["ok"]
-
-
-def test_account_added_line_names_the_account_not_its_id(tmp_path):
-    out = _js(tmp_path,
-              (VIEW, "accountAdded", ["Claude Code · Work"]),
-              (VIEW, "accountAdded", ["  Codex · Home  "]),
-              (VIEW, "accountAdded", [""]),
-              (VIEW, "accountAdded", [None]))
-    assert out == ["Added Claude Code · Work.", "Added Codex · Home.", "Added the account.", "Added the account."]
 
 
 def test_one_line_takes_the_first_line_and_cuts_with_an_ellipsis(tmp_path):

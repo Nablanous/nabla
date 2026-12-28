@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@nabla-engine/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@nabla-engine/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 
 import { toastManager } from "../components/ui/toast";
@@ -23,7 +23,7 @@ import {
   type NablaAgentOpenContext,
   waitForOpenContext,
 } from "./openAgent.logic";
-import { openContextAtom } from "./openAgentContext";
+import { openContextAtom, openContextIn } from "./openAgentContext";
 import { draftSendRuntimeMode, selectDraftAgent } from "./openAgentDraft";
 
 // Nabla can ask before the runtime has signed in and connected, and before the engine has the agent
@@ -34,14 +34,18 @@ const LOAD_TIMEOUT_MS = 45_000;
 const AGENT_WAIT_MS = 20_000;
 
 const loadContext =
-  (waitForAgent: boolean) =>
+  (waitForAgent: boolean, environmentId: EnvironmentId | undefined) =>
   (
     ready: (context: NablaAgentOpenContext) => boolean,
     listed: (context: NablaAgentOpenContext) => boolean,
   ) =>
     waitForOpenContext({
       subscribe: (listener) =>
-        appAtomRegistry.subscribe(openContextAtom, listener, { immediate: true }),
+        appAtomRegistry.subscribe(
+          environmentId ? openContextIn(environmentId) : openContextAtom,
+          listener,
+          { immediate: true },
+        ),
       ready,
       // A listed agent's instance can still be registering; only an unlisted one fails at once.
       ...(waitForAgent ? {} : { keepWaiting: listed }),
@@ -52,25 +56,28 @@ const loadContext =
 /**
  * Opens an agent in the Chat tab (interface 6). `waitForAgent` waits for one the engine has yet to
  * list; without it an unlisted agent fails at once, and a listed one may still be registering.
- * `from` is the chat whose card made the agent, which then opens in that chat's project.
  */
 export function createNablaAgentOpener(
   router: AnyRouter,
   options: {
     readonly waitForAgent: boolean;
     readonly fresh?: boolean;
+    /** The chat whose card made the agent, which opens in that chat's project and computer. */
     readonly from?: ScopedThreadRef;
+    /** The connected computer that has the agent (D886); without either, the primary one. */
+    readonly environmentId?: EnvironmentId;
     readonly focusComposer?: () => void;
   } = {
     waitForAgent: true,
   },
 ): (agentId: string) => void {
   const openNewThread = createNewThreadHandler(router);
+  const elsewhere = options.from?.environmentId ?? options.environmentId;
   let wanted = () => false;
   const open = makeNablaAgentOpener({
-    loadContext: loadContext(options.waitForAgent),
+    loadContext: loadContext(options.waitForAgent, elsewhere),
     defaultProject: () => {
-      const environmentId = appAtomRegistry.get(primaryEnvironmentIdAtom);
+      const environmentId = elsewhere ?? appAtomRegistry.get(primaryEnvironmentIdAtom);
       if (environmentId === null) return null;
       const { projects, lastUsedProjectKey } = engineProjectCandidates(
         readProjects(),

@@ -35,13 +35,22 @@ function isRootPath(value: string): boolean {
   return value === "/" || value === "\\" || /^[a-zA-Z]:[/\\]$/.test(value);
 }
 
+/** Scan just the suffix. A slash run in the middle of an untrusted path must never be rescanned. */
+export function stripTrailingSlashes(value: string, includeBackslash = false): string {
+  let end = value.length;
+  while (end > 0) {
+    const ch = value[end - 1];
+    if (ch !== "/" && !(includeBackslash && ch === "\\")) break;
+    end--;
+  }
+  return value.slice(0, end);
+}
+
 function trimTrailingPathSeparators(value: string): string {
   if (value.length === 0 || isRootPath(value)) {
     return value;
   }
-  const trimmed = value.startsWith("/")
-    ? value.replace(/\/+$/g, "")
-    : value.replace(/[\\/]+$/g, "");
+  const trimmed = stripTrailingSlashes(value, !value.startsWith("/"));
   if (trimmed.length === 0) {
     return value;
   }
@@ -117,7 +126,7 @@ export function stripSlashPrefixedWindowsDrive(path: string): string {
 }
 
 export function fileBasename(path: string): string {
-  const trimmed = path.replace(/[/\\]+$/, "");
+  const trimmed = stripTrailingSlashes(path, true);
   if (trimmed.length === 0) return path;
   const separatorIndex = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   return separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
@@ -134,14 +143,14 @@ export function workspaceRelativeFilePath(
   const normalizedPath = caseInsensitive
     ? stripSlashPrefixedWindowsDrive(path.replaceAll("\\", "/"))
     : path;
-  const normalizedRoot = (
+  const normalizedRoot = stripTrailingSlashes(
     caseInsensitive
       ? stripSlashPrefixedWindowsDrive(workspaceRoot.replaceAll("\\", "/"))
-      : workspaceRoot
-  ).replace(/\/+$/, "");
+      : workspaceRoot,
+  );
   const pathForCompare = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
   const rootForCompare = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
-  if (pathForCompare.replace(/\/+$/, "") === rootForCompare) return ".";
+  if (stripTrailingSlashes(pathForCompare) === rootForCompare) return ".";
   if (!pathForCompare.startsWith(`${rootForCompare}/`)) return null;
   const relativePath = normalizedPath.slice(normalizedRoot.length + 1);
   // `/repo/../x` starts with the root but escapes it; the server rejects that as a workspace path.
@@ -164,7 +173,24 @@ export function isHostPath(value: string): boolean {
 }
 
 // Finder and Explorer copy a path ready for a shell: `'/a b'`, `/a\'s\ b`, or `"C:\a b"`.
-const QUOTED_PATH_AT_END = /(?:'((?:[^']|'\\'')+)'|"([^"]+)")\s*$/;
+function quotedPathAtEnd(value: string) {
+  const text = value.trimEnd();
+  const quote = text.at(-1);
+  if (quote !== "'" && quote !== '"') return null;
+  // Scan back through shell-escaped apostrophes instead of retrying the suffix at each quote.
+  let start = -1;
+  for (let end = text.length - 1; end > 0;) {
+    const at = text.lastIndexOf(quote, end - 1);
+    if (at === -1) break;
+    if (at < text.length - 2) start = at;
+    if (quote !== "'" || !text.endsWith("'\\''", at + 1)) break;
+    end = at - 3;
+  }
+  if (start === -1) return null;
+  const path = text.slice(start + 1, -1);
+  return { start, path: quote === "'" ? path.replaceAll("'\\''", "'") : path };
+}
+
 const SHELL_ESCAPE = /\\([\s'"\\()[\]{}<>|&;$`!*?#~^=])/g;
 
 /**
@@ -177,11 +203,14 @@ export function resolvePastedPath(previous: string, next: string): string {
     : previous.startsWith(next);
   if (isTyping) return next;
 
-  const match = QUOTED_PATH_AT_END.exec(next);
+  const match = quotedPathAtEnd(next);
   // Text before the quote that wasn't in the box is a search, not a folder to paste after.
-  if (match && previous.startsWith(next.slice(0, match.index).trimEnd())) {
-    const quoted = match[1]?.replaceAll("'\\''", "'") ?? match[2] ?? "";
-    if (isHostPath(quoted)) return quoted;
+  if (
+    match &&
+    previous.startsWith(next.slice(0, match.start).trimEnd()) &&
+    isHostPath(match.path)
+  ) {
+    return match.path;
   }
 
   // Without a trailing separator, `/a` then `/a/b` is a longer path, not one pasted after a folder.
@@ -194,7 +223,7 @@ export function resolvePastedPath(previous: string, next: string): string {
 
 export function resolveWorkspaceFilePath(path: string, workspaceRoot: string): string {
   if (isAbsolutePath(path) || path.startsWith("~/") || path.startsWith("~\\")) return path;
-  const base = workspaceRoot.replace(/[/\\]+$/, "");
+  const base = stripTrailingSlashes(workspaceRoot, true);
   return isWindowsAbsolutePath(workspaceRoot)
     ? `${base}\\${path.replaceAll("/", "\\")}`
     : `${base}/${path}`;

@@ -42,6 +42,8 @@ _RE_HEX_32 = re.compile(r"\b[a-fA-F0-9]{32,}\b")
 _RE_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.S)
 # `https://열쇠@…` · `https://아이디:비밀번호@…`. 비밀번호에 든 `/` 도 읽되 `localhost:5173/@vite` 의 문 번호는 비밀번호가 아니다
 _RE_URL_CRED = re.compile(r'''(?i)(https?://)(?:[^\s/?#"'<>]+|[^\s/?#:"'<>\[]+:(?!\d{1,5}(?:[/?#\s"'<>]|$))[^\s@]*)@''')
+# 빈칸 없이 이어진 글에서 마지막 `@` 까지. 위의 꼴은 여기서만 찾는다 - `@` 가 없는 자리에서는 주소마다 이어진 글을 끝까지 다시 읽어 길이의 제곱으로 느려진다
+_RE_NONSPACE = re.compile(r"\S+")
 # 별칭 뒤(`<home>/a/b`)와 `./` · `@/` 뒤는 상대 경로라 남긴다. JSON 에 적힌 글은 줄바꿈이 `\n` 두 글자이고 구분자가 `\\` 둘이다 - 서버 경로(`\\서버\공유`)는 거기서 넷으로 시작한다
 _AFTER_ALIAS = "(?<!<workspace>)(?<!<home>)(?<!<data>)(?<!<scratch>)"
 # 드라이브. 붙어 적힌 것(`-IC:\sdk` · `docC:\x`)도 읽되, 낱말의 끝 글자는 JSON 의 줄바꿈(`See:\n`)과 별칭을 가리키는 주소(`file:///<home>/a`) 앞에서 드라이브가 아니다
@@ -53,7 +55,8 @@ _RE_DRIVE = re.compile(r"([A-Za-z]):/(.+)")
 # 웹 주소, 그리고 이 앱의 대화를 가리키는 주소 하나. 글자가 주소에 흔한 것뿐이라 뒤에 붙은 `,C:\…` · `)/home/…` 는 들지 않는다. 앞에서 가린 자리는 주소의 일부로 읽는다
 _RE_WEB_LINK = re.compile(r"(?i)(?:(?<![a-z0-9])|(?<=\\[nrt]))(?:https?|nabla-engine-thread)://(?:<redacted>@)?(?:\[[0-9a-f:]+\]|[\w.-]+)(?::\d{1,5})?"
                           r"(?:[/?#](?:[\w.~:/?#@$&+%=-]|<(?:redacted(?::\w+)?|workspace|home|data|scratch)>)*)?")
-_RE_HOOK_LINK = re.compile(r"(?i)^(https?://(?:[\w-]+\.)*(?:web)?hooks?\.[\w.-]+(?::\d+)?/).+")
+_RE_HTTP_PATH = re.compile(r"(?i)^(https?://([\w.-]+)(?::\d+)?/).+")
+_RE_HOOK_HOST = re.compile(r"(?i)^(?:[\w-]+\.)*(?:web)?hooks?\.(?=.)")
 _RE_LINK_SECRET = re.compile(r"(?i)((?:key|sig|signature|credential|auth|otp|pin|pass|pwd|passwd|password|secret|token|jwt|hmac|cookie|assertion|invite)(?:=|%(?:25)*3d))[^&#<]+")
 _RE_LINK_WORD = re.compile(r"[A-Za-z0-9_-]{12,}")
 _RE_RUN = re.compile(r"[A-Za-z0-9]+")
@@ -241,11 +244,33 @@ def audit_text(text: str, *, data_root: Path, workspace=None) -> str:
     if "-----BEGIN" in text:
         text = _RE_PEM.sub("<redacted>", text)
     if "@" in text and "://" in text:
-        text = _RE_URL_CRED.sub(r"\1<redacted>@", text)
+        text = hide_url_cred(text)
     # 알려진 별칭 밖의 절대 경로도 가린다. 웹 주소와 상대 경로는 남긴다.
     if "/" in text or "\\" in text:
         text = _hide_paths(text)
     return text
+
+
+def hide_url_cred(text: str) -> str:
+    """웹 주소에 든 열쇠와 비밀번호(`https://아이디:비밀번호@…`)를 가린다."""
+    def hide_run(run: re.Match[str]) -> str:
+        word = run[0]
+        end = word.rfind("@") + 1
+        if not end:
+            return word
+        return _RE_URL_CRED.sub(r"\1<redacted>@", word[:end]) + word[end:]
+
+    return _RE_NONSPACE.sub(hide_run, text) if "@" in text else text
+
+
+def carries_url_cred(text: str) -> bool:
+    if "@" not in text:
+        return False
+    for run in _RE_NONSPACE.finditer(text):
+        end = text.rfind("@", run.start(), run.end()) + 1
+        if end and _RE_URL_CRED.search(text, run.start(), end):
+            return True
+    return False
 
 
 def carries_local_path(text: str) -> bool:
@@ -273,7 +298,10 @@ def _hide_paths(text: str) -> str:
 
 def _shown_link(link: str) -> str:
     """남기는 주소에서 열쇠를 뺀 것. 이름이 열쇠인 칸(`?sig=…`)과 만든 값을 가린다: 주소 자체가 열쇠인 초대 · 재설정 · 공유 링크가 있다."""
-    link = _RE_LINK_SECRET.sub(_keep_prefix, _RE_HOOK_LINK.sub(_keep_prefix, link))
+    path = _RE_HTTP_PATH.match(link)
+    if path and _RE_HOOK_HOST.match(path[2]):
+        link = _keep_prefix(path)
+    link = _RE_LINK_SECRET.sub(_keep_prefix, link)
     return _RE_LINK_WORD.sub(_hide_made, link)
 
 
@@ -292,13 +320,14 @@ def _hide_made(m: re.Match[str]) -> str:
 
 _RE_LINK = re.compile(r"(?i)https?://\S+")
 _SPOKEN = ((_RE_PEM, "<redacted>"), (_RE_BEARER, "Bearer <redacted>"), (_RE_KV_SECRET, _keep_prefix), (_RE_CLI_SECRET, _keep_prefix), (_RE_NCK, "<redacted>"), (_RE_NIV, "<redacted>"),
-           (_RE_NOSTR, "<redacted>"), (_RE_TOKEN_PREFIX, "<redacted>"), (_RE_URL_CRED, r"\1<redacted>@"))
+           (_RE_NOSTR, "<redacted>"), (_RE_TOKEN_PREFIX, "<redacted>"))
 
 
 def spoken_text(text: str) -> str:
     """사람이 팀에게 직접 쓴 글(D780)에서 열쇠 꼴만 가린다. 링크 · 경로 · 커밋 id 는 그 사람이 보이려고 쓴 것이라 그대로 둔다 - `audit_text` 는 경로를 가리고 링크 안의 만든 값도 가린다."""
     for pattern, shown in _SPOKEN:
         text = pattern.sub(shown, text)
+    text = hide_url_cred(text)
     # 이름 모를 열쇠(글자가 섞인 서른두 자 이상)는 링크 밖에서만 가린다 - 문서 링크의 id 가 같은 꼴이다
     out, at = [], 0
     for link in _RE_LINK.finditer(text):

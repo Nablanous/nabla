@@ -22,10 +22,8 @@ const CODEX_MESSAGE = /run tool "([^"]+)"/;
 const APP_WORDS: Readonly<Record<string, string>> = { github: "GitHub" };
 // The tool argument a person reads first, in the order a tool usually names it.
 const MAIN_ARGUMENTS = ["path", "file_path", "url", "query", "command"] as const;
-const DETAIL_MAX = 400;
-// One of Nabla's own tools may keep a whole text, such as a memory note, and the person judges
-// that text, so more of it fits.
-const OWN_DETAIL_MAX = 4_000;
+// The person judges the call by this text: a whole message or note fits in most calls.
+const DETAIL_MAX = 4_000;
 const NAMING_ARGUMENTS: ReadonlyArray<string> = ["title", "name"];
 
 export interface NablaAppToolRequest {
@@ -42,11 +40,13 @@ export interface NablaAppToolRequest {
 
 /** An app id as a person reads it: "google-drive" is "Google Drive", "github" is "GitHub". */
 export function nablaAppName(appId: string): string {
-  return appId
+  const name = appId
     .split("-")
     .filter((word) => word !== "")
     .map((word) => APP_WORDS[word] ?? word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
+  // A card of "Nabla" is one of Nabla's own tools, and says in its first line what that one does.
+  return /^\s*nabla\s*$/iu.test(name) ? `a server named "${appId}"` : name;
 }
 
 function serialize(value: unknown): string {
@@ -57,12 +57,28 @@ function serialize(value: unknown): string {
   }
 }
 
+const shortened = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, Math.max(0, max - 3))}...`;
+
+/** The texts, the long ones cut so that all fit in `max`: a long one never takes another's place. */
+function fitted(texts: ReadonlyArray<string>, max: number): ReadonlyArray<string> {
+  let left = max;
+  let open = texts.length;
+  for (const { length } of texts.toSorted((one, other) => one.length - other.length)) {
+    const share = Math.floor(left / open);
+    if (length > share) return texts.map((text) => shortened(text, share));
+    left -= length;
+    open -= 1;
+  }
+  return texts;
+}
+
 /**
  * What the call acts on, so the ask never shows a bare tool name when the call has arguments:
  * the main argument, then the remaining arguments as JSON (a move's destination, a message's
  * text, an issue's fields). Under approval-required this card is the only guard on the call.
  */
-function argumentSummary(input: unknown): string | undefined {
+function argumentSummary(input: unknown, max: number): string | undefined {
   if (input === undefined || input === null) return undefined;
   if (typeof input !== "object" || Array.isArray(input)) return serialize(input);
   let main: { readonly key: string; readonly value: string } | undefined;
@@ -76,16 +92,19 @@ function argumentSummary(input: unknown): string | undefined {
   const rest = Object.entries(input).filter(
     ([key, value]) => key !== main?.key && value !== undefined,
   );
-  const restText = rest.length === 0 ? undefined : serialize(Object.fromEntries(rest));
-  if (main === undefined) return restText;
-  return restText === undefined ? main.value : `${main.value} ${restText}`;
+  const named = rest.map(([key, value]) => `${serialize(key)}:${serialize(value)}`);
+  const texts = main === undefined ? named : [main.value, ...named];
+  // Beside them stand two braces, the commas between them and a space.
+  const signs = named.length === 0 ? 0 : texts.length + 1;
+  const shown = fitted(texts, max - signs);
+  const [first, others] = main === undefined ? [undefined, shown] : [shown[0], shown.slice(1)];
+  const restText = others.length === 0 ? undefined : `{${others.join(",")}}`;
+  if (first === undefined) return restText;
+  return restText === undefined ? first : `${first} ${restText}`;
 }
 
-const shortened = (text: string, max: number) =>
-  text.length <= max ? text : `${text.slice(0, max - 3)}...`;
-
 function toolRequest(appName: string, action: string, input: unknown): NablaAppToolRequest {
-  const argument = argumentSummary(input);
+  const argument = argumentSummary(input, DETAIL_MAX - action.length - 2);
   const prompt = argument === undefined ? action : `${action}: ${argument}`;
   return { appName, prompt: shortened(prompt, DETAIL_MAX) };
 }
@@ -106,7 +125,8 @@ function ownToolRequest(action: string, input: unknown): NablaAppToolRequest {
     if (isWords(value)) return `${key}: ${value.join(", ")}`;
     return `${key}: ${typeof value === "string" ? value : serialize(value)}`;
   });
-  return { appName: "Nabla", prompt: shortened([action, ...lines].join("\n"), OWN_DETAIL_MAX) };
+  const shown = fitted(lines, DETAIL_MAX - action.length - lines.length);
+  return { appName: "Nabla", prompt: shortened([action, ...shown].join("\n"), DETAIL_MAX) };
 }
 
 function appToolRequest(qualified: string, input: unknown): NablaAppToolRequest | null {

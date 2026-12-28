@@ -69,7 +69,7 @@ async function fakeBrowser(page, rows = []) {
       }),
       navigate: action('navigate', (id, text) => {
         if (text === 'app') return { error: 'app' }
-        if (text.startsWith('javascript:')) return { error: 'scheme' }
+        if (/^\s*javascript:/i.test(text)) return { error: 'scheme' }
         if (text === 'search words') return { error: 'address' }
         // 셸처럼 프로필을 못 열면 친 주소를 칸에 남기고(되살린 칸과 같은 상태) 알림 줄을 단다
         if (browser.profileError) {
@@ -89,7 +89,8 @@ async function fakeBrowser(page, rows = []) {
         browser.push({ tabs: rows })
       }),
       back: action('back'), forward: action('forward'), reload: action('reload'), stop: action('stop'),
-      openOutside: action('openOutside'), overlay: action('overlay'),
+      openOutside: action('openOutside', (id) => (browser.state.tabs.find((webTab) => webTab.id === id)?.url === 'http://nabla.test/' ? { error: 'app' } : null)),
+      overlay: action('overlay'),
       // BT3 — 답한 묻기 · 대화상자는 셸처럼 목록에서 빠진다
       permission: action('permission', (id) => { browser.push({ prompts: browser.state.prompts.filter((row) => row.id !== id) }) }),
       dialog: action('dialog', (id) => { browser.push({ dialogs: browser.state.dialogs.filter((row) => row.id !== id) }) }),
@@ -222,6 +223,14 @@ test('rejects addresses inline and hands the focus back to Chat when the shell r
   // 앱 자기 주소는 웹 칸에 열지 않는다 - Chat pane 이 초점 pane 이 된다(그 pane 에는 막대가 없다)
   await expect(focusBar(page)).toHaveCount(0)
   await expect(chatRegion(page)).toBeVisible()
+  // 막힌 앱 주소가 칸에 남아 있을 때의 바깥 열기도 같다 - 틀린 주소라고 말하지 않는다
+  await page.evaluate(() => { for (const { id } of window.__browser.state.tabs) window.__browser.patch(id, { url: 'http://nabla.test/', state: 'failed', error: { code: -20 } }) })
+  await expect(webAddress(page)).toHaveValue('http://nabla.test/')
+  await page.getByTestId('web-toolbar').getByRole('button', { name: 'More', exact: true }).click()
+  await expect(focusBar(page)).toHaveCount(1)
+  await page.getByRole('menuitem', { name: 'Open in system browser' }).click()
+  await expect(focusBar(page)).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
 test('close waits for the shell and selects right, then left, and the last close takes the pane away', async ({ page }) => {

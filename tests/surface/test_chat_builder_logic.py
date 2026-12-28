@@ -19,7 +19,7 @@ from backend.main import create_app
 from conftest import TEST_API_TOKEN
 
 from _builder_docs import builder_docs
-from _chat_engine_world import engine_connection, skill as write_skill, world
+from _chat_engine_world import deepseek_engine as engine, deepseek_pc, engine_connection, save_deepseek_key as save_key, skill as write_skill, world
 from _m2_helpers import run
 from _optional import has, needs, withheld
 from _paths import REPO_ROOT
@@ -57,10 +57,8 @@ def docs(tmp_path):
     return builder_docs(tmp_path)
 
 
-@pytest.fixture
-def person(tmp_path, monkeypatch):
+def browser():
     """카드를 누른 사람 - 진짜 로그인이 만든 브라우저 세션이다."""
-    world(tmp_path, monkeypatch)
     client = TestClient(create_app(), base_url="http://127.0.0.1:8100", client=("127.0.0.1", 50000))
     store = client.app.state.api_auth
     _, raw = store.login(TEST_API_TOKEN, "pytest human")
@@ -70,6 +68,12 @@ def person(tmp_path, monkeypatch):
         assert got.status_code in status, got.text
         return got.json()
     return send
+
+
+@pytest.fixture
+def person(tmp_path, monkeypatch):
+    world(tmp_path, monkeypatch)
+    return browser()
 
 
 def test_nabla_accepts_everything_the_cards_save(docs, person):
@@ -226,6 +230,47 @@ def test_a_card_makes_an_agent_on_antigravity(docs, person):
         other = docs("agentBody", {**plan, "id": aid, "name": aid}, {**placement, "runtimeMode": "auto-accept-edits" if asks else "approval-required"})
         assert not docs("sameEngineAgent", made, saved, REVIEWER["instructions"], other)
         assert not docs("sameEngineAgent", made, saved, REVIEWER["instructions"], {**body, "model": base["models"][-1]["id"]})
+
+
+def test_a_card_makes_an_agent_on_deepseek(docs, tmp_path, monkeypatch):
+    """DeepSeek 위의 에이전트도 같은 문으로 만들어지고 다시 읽은 줄이 카드의 계획 그대로다(D880). 카드는 기본 모델을 먼저 보이고, 다른 에이전트가 일을 넘길 수 없다는 것을 안다."""
+    pc = deepseek_pc(tmp_path, monkeypatch)
+    engine(monkeypatch, harnesses=True)
+    person = browser()
+
+    def deepseek():
+        listing = person("GET", "/api/engine/agents")
+        rows = person("GET", "/api/registry/roster")
+        status = {row["id"]: person("GET", f"/api/registry/roster/{row['id']}/status") for row in rows if row["harness_id"] == "dsh" and row["agent_class"] == "base"}
+        bases = docs("builderBases", {"roster": rows, "models": person("GET", "/api/registry/models"), "engineAgents": listing["agents"], "statuses": status,
+                                      "installed": listing["installed"], "connectable": listing["connectable"]})
+        [base] = [base for base in bases if base["provider"] == "dsh"]
+        assert base == bases[-1]                                                                    # 맨 앞은 저절로 골라지는 자리다
+        return base
+
+    base = deepseek()
+    assert (base["id"], base["name"], base["driver"], base["kind"], base["ready"], base["connect"], base["personOnly"]) == (
+        "deepseek", "DeepSeek", "acpRegistry", "engine", True, "dsh", True)
+    assert [(model["name"], model["efforts"]) for model in base["models"]] == [(name, ["low", "high", "max"]) for name in ("DeepSeek V4.1 Flash", "DeepSeek V4 Pro")]
+    assert base["supportedRuntimeModes"] == ["approval-required", "auto-accept-edits", "full-access"]
+    plan = {**REVIEWER, "skills": [], "delegatable": False}
+    for number, (choice, mode, ceiling) in enumerate(((base["models"][0], "approval-required", "research"), (base["models"][1], "auto-accept-edits", "edits"))):
+        agent = {**plan, "id": f"finder_{number}", "name": f"Finder {number}"}
+        body = docs("agentBody", agent, {"base": base["id"], "provider": base["provider"], "model": choice["id"], "effort": "max", "runtimeMode": mode})
+        made = person("POST", "/api/engine/agents", body)
+        assert (made["refusal"], made["harness"], made["model"], made["modelLabel"], made["effort"], made["permissionCeiling"]) == (
+            None, "dsh", choice["id"], choice["name"], "max", ceiling)
+        assert docs("sameEngineAgent", made, person("GET", f"/api/registry/roster/{agent['id']}"), plan["instructions"], body)
+    # 다른 에이전트의 일을 맡는 편은 아직 될 수 없다 - 카드가 그런 자리로 고르지 않아도 문이 막는다
+    person("POST", "/api/engine/agents", docs("agentBody", {**plan, "id": "helper", "delegatable": True}, {"base": base["id"], "provider": "dsh", "model": None}), status=(400,))
+
+    # 키가 사라지면 준비되지 않은 자리가 되고, 아직 잇지 않은 PC 에도 그 자리가 이어 주는 길과 함께 있다
+    save_key(pc, "")
+    assert (deepseek()["ready"], deepseek()["connect"]) == (False, "dsh")
+    for aid in ("finder_0", "finder_1", "deepseek"):
+        roster.delete_agent(aid)
+    base = deepseek()
+    assert (base["id"], base["name"], base["ready"], base["connect"], base["personOnly"], len(base["models"])) == ("dsh", "DeepSeek", False, "dsh", True, 2)
 
 
 def test_every_chat_agent_can_read_the_skills_its_builder_tools_name(tmp_path, monkeypatch):

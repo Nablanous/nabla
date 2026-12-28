@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from backend import harness_acp
 from backend.executor.adapters.base import Adapter, AdapterResult
 
 # 키 = 엔트리의 `adapter` (없으면 `command`). 벤더 전용 어댑터는 command 이름을 그대로 쓰고,
@@ -20,6 +21,8 @@ _CLI_ADAPTERS = {
     "grok": "backend.executor.adapters.grok_cli:GrokCLIAdapter",
     "agy": "backend.executor.adapters.antigravity_cli:AntigravityCLIAdapter",
 }
+#: `acp` 가운데 Nabla 가 스스로 띄우는 하네스(D880) - 행이 적는 이름이 아니라 `adapter_target` 이 명령으로 고르므로 위의 표에 없다
+_HARNESS_ACP = "backend.executor.adapters.acp_cli:HarnessAcpAdapter"
 
 # api.format → 어댑터. openai_compat 하나로 DeepSeek/Ollama/Gemini API/OpenAI 커버, anthropic 은 Messages API(S13).
 # 아래 둘은 작업형(D134) — 맡기고 묻고 읽는다. 벤더의 조사 에이전트는 Chat Completions 계층으로 닿지 않는다.
@@ -29,6 +32,14 @@ _API_ADAPTERS = {
     "gemini_interactions": "backend.executor.adapters.research_job:ResearchJobAdapter",
     "openai_responses": "backend.executor.adapters.research_job:ResearchJobAdapter",
 }
+
+
+class NoAdapter(ValueError):
+    """이 엔트리를 돌릴 어댑터가 없다. 까닭 한 줄(`detail`)은 화면에 그대로 낸다."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.detail = message
 
 
 def _load(path: str):
@@ -48,6 +59,8 @@ def adapter_target(model_entry: dict[str, Any]) -> Optional[str]:
     iface = model_entry.get("interface", "cli")
     # 손으로 고친 `models.json` 행의 목록 · 객체 값은 열쇠가 아니다(표에 넣으면 `TypeError` 로 모델 목록 · 로스터 목록 전체가 죽는다)
     if iface == "cli":
+        if harness_acp.of_entry(model_entry) is not None:
+            return _HARNESS_ACP
         key = model_entry.get("adapter") or model_entry.get("command")
         return _CLI_ADAPTERS.get(key) if isinstance(key, str) else None
     if iface == "api":
@@ -66,6 +79,8 @@ def intercepts_all_tools(model_entry: dict[str, Any], permission: str) -> bool:
             "backend.executor.adapters.anthropic_api:AnthropicAdapter",
             "backend.executor.adapters.research_job:ResearchJobAdapter",
         }
+    if harness_acp.of_entry(model_entry) is not None:
+        return False            # 팀의 한 걸음 안에서는 아무것도 묻지 않는다(D880) - 행이 묻는다고 적어도 믿지 않는다
     if model_entry.get("interface", "cli") == "cli" and (model_entry.get("adapter") or model_entry.get("command")) == "acp":
         return ((model_entry.get("acp") or {}).get("asks_all_tools") or {}).get(permission) is True
     if adapter_target(model_entry) == "backend.executor.adapters.claude_cli:ClaudeCLIAdapter":
@@ -181,14 +196,14 @@ def build_adapter(model_entry: dict[str, Any]) -> Adapter:
     if target is not None:
         return _load(target)(model_entry)
     if iface == "cli":
-        raise ValueError(
+        raise NoAdapter(
             f"Unsupported CLI command: {model_entry.get('adapter') or model_entry.get('command')}")
     if iface == "api":
         fmt = (model_entry.get("api") or {}).get("format")
         raise NotImplementedError(f"API adapter not implemented (format: {fmt})")
-    raise ValueError(f"Unknown interface: {iface}")
+    raise NoAdapter(f"Unknown interface: {iface}")
 
 
-__all__ = ["Adapter", "AdapterResult", "adapter_capabilities", "adapter_target", "build_adapter",
+__all__ = ["Adapter", "AdapterResult", "NoAdapter", "adapter_capabilities", "adapter_target", "build_adapter",
            "fanout_controls", "guards_plan", "intercepts_all_tools", "is_long_running", "isolates_home", "passes_slash_commands",
            "permission_enforcement"]

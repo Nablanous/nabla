@@ -3,6 +3,7 @@
 카드는 서버가 화면에서 찾은 승인 페이지(`auth_prompt`)를 단추로 연다. 서버가 이미 허용 목록으로 거른 주소만 오지만 카드가 세션 정보의 같은 목록에 한 번 더 댄다 -
 그 규칙(https · 443 · 정확한 호스트 · 정확한 경로, 사용자 정보 · 조각 · 제어 문자 거절)과, 지금 단계 · 터미널을 펴 둘 단계 · 받은 재료를 합치는 규칙을 표로 잠근다.
 "로그인됐다" 는 실제 상태 조회나 0 으로 끝난 것으로만 말한다 - 주소를 받은 것만으로는 말하지 않는다.
+본인의 다른 컴퓨터에 하는 로그인(D883)의 단계 · 글 · 승인 페이지도 같은 표로 잰다.
 """
 from __future__ import annotations
 
@@ -162,6 +163,58 @@ def test_each_stage_has_one_line_that_names_the_agent_or_the_page_host(tmp_path)
     assert all("state=" not in json.dumps(c) for c in got)                          # 질의 문자열은 글에 싣지 않는다
 
 
+# ── 본인의 다른 컴퓨터에 하는 로그인(D883) ─────────────────────────────────────────────────────────────────
+# 그 컴퓨터가 말한 `stage` 를 이 PC 의 카드와 같은 단계로 읽는다. 됐다는 말은 그 컴퓨터가 확인한 `signed_in` 하나뿐이고, 모르는 말은 아직 시작 전이다.
+AWAY_STAGES = [
+    ({}, "starting"),
+    ({"stage": "starting"}, "starting"),
+    ({"stage": "approve", "prompt": PROMPT}, "approve"),
+    ({"stage": "approve"}, "new-page"),                                                  # 이 앱의 표에 없는 페이지다 - 열 수 있다고 말하지 않는다
+    ({"stage": "approve", "prompt": PROMPT, "codeSent": True}, "checking-sign-in"),
+    ({"stage": "approve", "prompt": PROMPT, "codeSent": True, "timedOut": True}, "check-sign-in"),
+    ({"stage": "approve", "prompt": {**PROMPT, "rejected": True}, "codeSent": True}, "failed"),
+    ({"stage": "checking", "prompt": PROMPT}, "checking-sign-in"),
+    ({"stage": "signed_in"}, "signed-in"),
+    ({"stage": "duplicate"}, "duplicate"),
+    ({"stage": "failed"}, "failed"),
+    ({"stage": "unconfirmed"}, "check-sign-in"),
+    ({"stage": "ended"}, "ended"),
+    ({"stage": "approve", "prompt": PROMPT, "lost": True}, "disconnected"),
+    ({"stage": "starting", "lost": True}, "disconnected"),
+    ({"stage": "signed_in", "lost": True}, "signed-in"),                                 # 끝난 것은 연결이 끊겨도 끝난 것이다
+    ({"stage": "signed-in"}, "starting"), ({"stage": "newer"}, "starting"), ({"stage": "constructor"}, "starting"), ({"stage": None}, "starting"),
+]
+
+
+def test_a_sign_in_on_another_computer_is_done_only_when_that_computer_says_so(tmp_path):
+    assert _js(tmp_path, *[("awayStage", [inp]) for inp, _ in AWAY_STAGES]) == [want for _, want in AWAY_STAGES]
+
+
+def test_a_sign_in_on_another_computer_names_it_at_every_step_before_it_ends(tmp_path):
+    there = {"name": "ChatGPT", "computer": "Laptop"}
+    asks = [("starting", {}), ("approve", {"code": True}), ("approve", {"paste": True, "host": "claude.com"}), ("approve", {"host": "claude.com"}), ("signed-in", {}),
+            ("disconnected", {}), ("ended", {}), ("new-page", {})]
+    got = _js(tmp_path, *[("stageCopy", [stage, {**there, **more}]) for stage, more in asks])
+    assert all("Laptop" in copy["title"] + copy["detail"] for copy in got), got
+    assert got[0]["title"] == "Starting the sign-in to ChatGPT on Laptop…" and got[1] == {"title": "Enter this code in your browser", "detail": "Signs in to ChatGPT on Laptop"}
+    # 그 컴퓨터의 까닭은 다른 컴퓨터의 카드에만 선다 - 이 PC 의 카드는 종료 코드를 옮기지 않는다(D736)
+    away, bare, here = _js(tmp_path, ("stageCopy", ["failed", {**there, "reason": "Sign in on that computer instead"}]), ("stageCopy", ["failed", there]),
+                           ("stageCopy", ["failed", {"name": "ChatGPT", "reason": "exited with code 1"}]))
+    assert away == {"title": "Sign-in didn't finish", "detail": "Sign in on that computer instead"}
+    assert bare == here == {"title": "Sign-in didn't finish", "detail": "The sign-in stopped before it finished."}
+
+
+def test_the_page_beside_the_button_never_shows_what_the_address_carries(tmp_path):
+    got = _js(tmp_path, *[("pageText", [url]) for url in ("https://auth.openai.com/codex/device", "HTTPS://github.com/login/device", PAGE, "https://claude.com/cai/oauth/authorize?", "", None)])
+    assert got == ["auth.openai.com/codex/device", "github.com/login/device", "claude.com", "claude.com", "", ""]
+
+
+def test_a_code_has_four_or_five_letters_after_the_dash(tmp_path):
+    codes = ("CODE-1234", "CODE-12345", "CODE-123456", "CODE-123", "COD-1234", "code-1234", "CODE-1234 x", "CODE 1234", 12345678)
+    got = _js(tmp_path, *[("mergePrompt", [None, {"url": PAGE, "code": code}, PAGES]) for code in codes])
+    assert [entry["code"] for entry in got] == ["CODE-1234", "CODE-12345"] + [None] * 7
+
+
 def test_received_prompts_merge_but_the_first_page_and_the_lists_rules_win(tmp_path):
     other = "https://claude.ai/oauth/authorize?state=other"
     got = _js(tmp_path,
@@ -237,16 +290,17 @@ def test_an_accepted_sign_in_holds_until_a_newer_fresh_read_says_signed_out(tmp_
 
 
 # ── 서버 · 화면 · 데스크톱 셸이 한 입력 표에서 같은 답을 낸다(1차 교차 검토) ───────────────────────────────────────
-# 같은 규칙(`https://<호스트>[:443]<경로>[?<질의>]` 를 글자로 잰다)이 세 곳에 있다: 서버 `agent_login.page_on_list`(벤더 표 `agent_installers.LOGIN_FLOWS`),
-# 화면 `signInCard.allowedPage`(세션 정보가 실어 준 그 벤더의 표), 데스크톱 셸 `desktop/src/agent-signin.js` 의 `signInPage`(셸은 asar 안에서 백엔드 파일을 읽지
-# 않아 모든 벤더의 표를 사본으로 쥔다). 표의 사본과 셋의 답을 여기서 맞춘다 - 어느 한 곳이 느슨해지거나 사본이 낡으면 빨개진다.
+# 같은 규칙(`https://<호스트>[:443]<경로>[?<질의>]` 를 글자로 잰다)이 세 곳에 있다: 서버 `agent_login.page_on_list`(벤더 표 `agent_installers.LOGIN_FLOWS` · `AWAY_LOGINS`),
+# 화면 `signInCard.allowedPage`(세션 정보가 실어 준 그 벤더의 표, 다른 컴퓨터의 로그인은 화면이 쥔 사본 `AWAY_PAGES`), 데스크톱 셸 `desktop/src/agent-signin.js` 의
+# `signInPage`(셸은 asar 안에서 백엔드 파일을 읽지 않아 모든 벤더의 표를 사본으로 쥔다). 표의 사본과 셋의 답을 여기서 맞춘다 - 어느 한 곳이 느슨해지거나 사본이 낡으면 빨개진다.
 SHELL = REPO_ROOT / "desktop" / "src" / "agent-signin.js"
 TAURI_SHELL = REPO_ROOT / "desktop-tauri" / "src-tauri" / "src" / "security.rs"
 CODEX = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=SYNTHETIC&state=SYNTHETIC-STATE"
+CODEX_DEVICE = "https://auth.openai.com/codex/device"
 KIMI = "https://www.kimi.ai/code/authorize_device?user_code=WXYZ-2468"
 AGY = "https://accounts.google.com/o/oauth2/auth?client_id=SYNTHETIC&state=SYNTHETIC-STATE"
 PARITY = [
-    *ALLOWED, CODEX, KIMI, AGY, AGY.replace("accounts.google.com", "accounts.google.com.evil.example"), "https://www.kimi.com/code/authorize_device", "https://github.com/login/device",
+    *ALLOWED, CODEX, CODEX_DEVICE, KIMI, AGY, AGY.replace("accounts.google.com", "accounts.google.com.evil.example"), "https://www.kimi.com/code/authorize_device", "https://github.com/login/device",
     "HTTPS://Claude.COM/cai/oauth/authorize?x=1", "https://claude.com/cai/oauth/authorize", "https://claude.com/cai/oauth/authorize?",
     CODEX.replace("auth.openai.com", "auth.openai.com:443"),
     *REFUSED,
@@ -256,6 +310,7 @@ PARITY = [
     "https://[::1]/cai/oauth/authorize", "https://127.0.0.1/cai/oauth/authorize", PAGE.replace("state=", "st\tate="),
     PAGE.replace("state=", "st\nate="), PAGE.replace("state=", "st\u007fate="), CODEX.replace("auth.openai.com", "auth.openai.com.evil.example"),
     CODEX + "#x", KIMI.replace("www.kimi.ai", "kimi.ai"), [PAGE], {"url": PAGE},
+    CODEX_DEVICE.replace("auth.openai.com", "auth.openai.com.evil.example"), CODEX_DEVICE + "/x", CODEX_DEVICE.replace("auth.", ""), CODEX_DEVICE.replace("https", "http"),
 ]
 
 PARITY_RUNNER = r"""
@@ -269,6 +324,7 @@ const { urls, vendors } = JSON.parse(readFileSync(data_path, 'utf8'))
 const each = (fn) => urls.map((u) => Object.fromEntries(Object.entries(vendors).map(([v, pages]) => [v, fn(u, pages)])))
 process.stdout.write(JSON.stringify({
   pages: shell.SIGN_IN_PAGES,
+  away: card.AWAY_PAGES,
   card: each(card.allowedPage),
   shell: each(shell.signInPage),
   shellAny: urls.map((u) => shell.signInPage(u)),
@@ -278,10 +334,12 @@ process.stdout.write(JSON.stringify({
 
 def test_the_server_the_card_and_the_desktop_shell_answer_one_table_alike(tmp_path):
     from backend import agent_login
-    from backend.agent_installers import LOGIN_FLOWS
+    from backend.agent_installers import AWAY_LOGINS, LOGIN_FLOWS
 
     node = _node()
     vendors = {vendor: [list(page) for page in flow.get("pages") or ()] for vendor, flow in LOGIN_FLOWS.items() if flow.get("pages")}
+    away = {vendor: [list(page) for page in flow["pages"]] for vendor, (_argv, flow) in AWAY_LOGINS.items()}
+    vendors |= {f"away:{vendor}": pages for vendor, pages in away.items()}
     runner = tmp_path / "parity.mjs"
     runner.write_text(PARITY_RUNNER, encoding="utf-8")
     data = tmp_path / "parity.json"
@@ -289,7 +347,8 @@ def test_the_server_the_card_and_the_desktop_shell_answer_one_table_alike(tmp_pa
     proc = subprocess.run([node, str(runner), str(CARD), str(SHELL), str(data)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr[-2000:]
     out = json.loads(proc.stdout)
-    server = [{vendor: agent_login.sign_in_page(vendor, url) for vendor in vendors} for url in PARITY]
+    assert out["away"] == away                                                     # 다른 컴퓨터의 로그인 - 화면의 사본이 서버의 표다
+    server = [{vendor: agent_login.page_on_list(url, pages) for vendor, pages in vendors.items()} for url in PARITY]
     for i, url in enumerate(PARITY):
         assert out["card"][i] == server[i], ("card", url)
         assert out["shell"][i] == server[i], ("shell", url)

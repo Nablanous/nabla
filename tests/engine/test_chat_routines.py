@@ -316,6 +316,18 @@ async def test_run_now_says_why_it_cannot_start_and_works_while_the_routine_is_o
     assert state()['successes'] == 1 and store.definition('tidy-up')['enabled'] is False
 
 
+async def test_run_now_sends_nothing_when_it_is_no_longer_allowed(world):
+    """본인의 다른 컴퓨터가 누른 실행(D886)은 말을 보내기 바로 앞에 한 번 더 묻는다 - 거두어졌으면 대화가 생기지 않고, 다음 실행을 막지도 않는다."""
+    world.routine(on=False)
+
+    def taken_back():
+        raise PermissionError('taken back')
+    with pytest.raises(PermissionError):
+        await world.scheduler.fire('tidy-up', recheck=taken_back)
+    assert world.words() == [] and state()['active'] is None and 'active_chat' not in state() and 'automation.fired' not in [row['event'] for row in events()]
+    assert (await world.scheduler.fire('tidy-up', recheck=lambda: None))['thread_id'] == world.words()[0][0]
+
+
 async def test_a_round_waits_for_an_agent_the_engine_has_not_added_yet(world):
     custom('reviewer')
     chat_engine.set_switches('reviewer', {'enabled': True})

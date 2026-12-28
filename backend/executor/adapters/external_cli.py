@@ -48,6 +48,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from backend import harness_acp
 from backend.chat_replay import REPLAY_KEY
 from backend.executor.adapters.base import (
     DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, has_token_counts, placeholders_in,
@@ -258,6 +259,8 @@ class ExternalCLIAdapter(Adapter):
         if not self.command:
             return AdapterResult(text="", duration=0.0, ok=False,
                                  error="external_cli: no command specified")
+        if why := harness_acp.teams_refusal(self.model_entry):                # 표의 하네스를 표와 다르게 띄우는 행(D880) - 고르는 자리의 판정이 지났어도 띄우지 않는다
+            return AdapterResult(text="", duration=0.0, ok=False, error=why)
 
         # 상속 모드(D111)는 비우면 자기 설정 — 노드가 안 정하면 `model_args` 묶음이 통째로 빠진다
         # (hermes 의 `-m {model}` 처럼). 격리 모드는 카탈로그 `cli_model` 기본 그대로.
@@ -321,7 +324,7 @@ class ExternalCLIAdapter(Adapter):
         from backend import opencode_cli
 
         try:
-            args, env = await opencode_cli.launch_async(args, env)
+            args, env = await opencode_cli.launch_async(args, env, workspace_dir)
         except ValueError as e:
             return AdapterResult(text="", duration=0.0, ok=False, error=str(e))
 

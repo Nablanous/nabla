@@ -344,6 +344,11 @@ describe("thread execution presentation", () => {
     expect(
       deriveThreadActivityRun({ ...starting, providerSessions: [] })?.providerStartingLabel,
     ).toBe("Starting");
+    // The driver that starts DeepSeek runs many programs, and its own name says nothing to a person.
+    const onAcp = { ...session, driver: ProviderDriverKind.make("acpRegistry") };
+    expect(
+      deriveThreadActivityRun({ ...starting, providerSessions: [onAcp] })?.providerStartingLabel,
+    ).toBe("Starting");
     // A Nabla agent keeps its instance when it moves to another CLI, and its former session stays.
     const providerThreadId = ProviderThreadId.make("provider-thread-moved");
     const moved = {

@@ -13,7 +13,7 @@ import { mkdirSync } from 'node:fs'
 import { authHeaders } from './auth.js'
 import { removeSkill, removeTeam } from './cleanup.js'
 import { DEL_PROFILE, DEL_PROMPT_TEXT, OWNER_ONLY, agentPrompt, delFile, openAgents, stubAgentsTab } from './agentsTab.js'
-import { expectRosterLoaded, pickProvider } from './frame.js'
+import { expectRosterLoaded, openAccountActions, pickProvider } from './frame.js'
 
 test.use({ reducedMotion: 'reduce' })
 
@@ -91,11 +91,12 @@ async function openAgent(page, id = AGENT, name = AGENT_NAME) {
   await page.locator(`.agent-card[data-agent-id="${id}"]`).getByRole('button', { name }).click()
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible()
 }
-// 씨앗 로스터의 claude 는 기본 공급자라 Agents 묶음에 서지 않는다(D705) - 그 상세는 Providers 에서 Claude 를 골라 `Agent page` 줄로 연다(D760)
+// 씨앗 로스터의 claude 는 기본 공급자라 Agents 묶음에 서지 않는다(D705) - 그 상세는 Providers 에서 Claude 를 골라 그 계정 줄의 ⋯ 로 연다(D760 · D884)
 async function openProviderPage(page, name = AGENT_NAME) {
   await page.getByTestId('agent-hub-connect-open').click()
-  await pickProvider(page.getByTestId('agent-hub-setup'), 'sub-claude')
-  await page.getByTestId('connect-sub-claude-open').click()
+  const setup = page.getByTestId('agent-hub-setup')
+  await pickProvider(setup, 'sub-claude')
+  await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Open agent page' }).click()
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible()
 }
 async function openDel(page) {

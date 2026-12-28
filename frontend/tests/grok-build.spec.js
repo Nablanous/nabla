@@ -31,7 +31,7 @@ test('someone on the old Cursor CLI is told what it became, sees the official co
   const cursor = setup.getByTestId('connect-sub-cursor')
   await expect(cursor.getByTestId('connect-sub-cursor-now')).toContainText('Cursor is now Grok Build')
   await expect(cursor.getByTestId('connect-sub-cursor-now')).toContainText('Teams on Cursor keep running until you move them.')
-  await expect(cursor.getByTestId('connect-sub-cursor-switch')).toHaveAttribute('aria-checked', 'true')      // 쓰던 에이전트는 그대로다
+  await expect(cursor.getByTestId('connect-account-cursor-switch')).toHaveAttribute('aria-checked', 'true')      // 쓰던 에이전트는 그대로다
 
   await cursor.getByTestId('connect-sub-cursor-switch-to').click()
   const card = cursor.getByTestId('install-card')
@@ -63,9 +63,9 @@ test('someone on the old Cursor CLI is told what it became, sees the official co
   expect(run.versionCalls).toEqual(['grok'])
   await card.getByTestId('install-done').click()
   await expect(cursor.getByTestId('connect-sub-cursor-now')).toContainText('Grok Build is on this computer. Sign in to use it.')
-  await expect(cursor.getByTestId('connect-sub-cursor-switch')).toHaveAttribute('aria-checked', 'true')
+  await expect(cursor.getByTestId('connect-account-cursor-switch')).toHaveAttribute('aria-checked', 'true')
   await cursor.getByTestId('connect-sub-cursor-switch-to').click()
-  await expect(setup.getByTestId('connect-sub-grok-action')).toHaveText('Sign in')
+  await expect(setup.getByTestId('connect-sub-grok-add-account')).toHaveText('Add account')
 })
 
 test('someone signed out of Cursor can sign in from the switch card, except while the command runs', async ({ page }) => {
@@ -77,7 +77,7 @@ test('someone signed out of Cursor can sign in from the switch card, except whil
   const setup = await openSettings(page)
   await pickProvider(setup, 'sub-cursor')
   const cursor = setup.getByTestId('connect-sub-cursor')
-  const signIn = cursor.getByTestId('connect-sub-cursor-action')
+  const signIn = cursor.getByTestId('connect-account-cursor-action')
   await cursor.getByTestId('connect-sub-cursor-switch-to').click()
   await expect(signIn).toHaveText('Sign in')                                       // 카드가 로그인이 먼저라고 말한다 - 그 단추가 곁에 있다
   await cursor.getByTestId('install-run').click()

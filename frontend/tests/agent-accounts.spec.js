@@ -3,7 +3,7 @@ import { openStudioTeam } from './studio.js'
 import { test, expect } from './nablaTest.js'
 import { INSPECTOR } from './selectors.js'
 import { openAgentTeams } from './agentHub.js'
-import { openConnectAdvanced, openConnectAgents, pickTab } from './frame.js'
+import { openAccountForm, openConnectAdvanced, openConnectAgents, pickProvider, pickTab } from './frame.js'
 
 test('two Claude accounts register, select in Build, and have separate Usage cards', async ({ page }) => {
   const docs = [], registrations = [], saves = []
@@ -44,18 +44,18 @@ test('two Claude accounts register, select in Build, and have separate Usage car
     accounts: docs.map((d, i) => ({ id: `claude:agent-${d.id}`, vendor: 'claude', label: d.account.label,
       status: 'ok', default: false, as_of: new Date().toISOString(), windows: [{ id: 'session', label: 'Session', percent: 10 + 60 * i, resets_at: null }] })) } }))
   await page.goto('/')
-  // D670 - 옛 Settings 의 Connections · Agents · Usage accounts · Design assistant 는 Agent Hub › Connect agents 다(계정 메뉴를 거치지 않는다 - D710)
-  await openConnectAdvanced(await openConnectAgents(page))
-  const accounts = page.getByTestId('accounts-claude')
+  // 계정을 더하는 곳은 Agent Hub › Providers 의 그 공급자의 계정 목록이다(D884)
+  const setup = await openConnectAgents(page)
+  await pickProvider(setup, 'sub-claude')
   for (const [id, label] of [['work', 'Work'], ['personal', 'Personal']]) {
-    await accounts.getByRole('button', { name: 'Add account', exact: true }).click()
-    await accounts.getByTestId('account-form-advanced').locator('summary').click()     // 아이디 · 폴더는 Advanced 아래에 있다(D640)
-    await accounts.getByLabel('Account ID', { exact: true }).fill(id)
-    await accounts.getByLabel('Account label', { exact: true }).fill(label)
-    await accounts.getByLabel('Config directory', { exact: true }).fill('/profiles/' + id)
-    await accounts.getByRole('button', { name: 'Register account', exact: true }).click()
-    await expect(accounts.getByTestId('account-' + id)).toContainText(label)
-    await expect(accounts.getByLabel('Account label', { exact: true })).toHaveCount(0)   // 등록이 끝나 폼이 닫혔다 - 그 전에 떠나면 앱이 버릴지 묻는다
+    const form = await openAccountForm(setup, 'claude')
+    await form.getByTestId('account-form-advanced').locator('summary').click()         // 아이디 · 폴더는 Advanced 아래에 있다(D640)
+    await form.getByLabel('Account ID', { exact: true }).fill(id)
+    await form.getByLabel('Account label', { exact: true }).fill(label)
+    await form.getByLabel('Config directory', { exact: true }).fill('/profiles/' + id)
+    await form.getByRole('button', { name: 'Register account', exact: true }).click()
+    await expect(setup.getByTestId('connect-account-' + id).locator('.settings-row-title')).toHaveText(label)
+    await expect(form).toHaveCount(0)                    // 등록이 끝나 폼이 닫혔다 - 그 전에 떠나면 앱이 버릴지 묻는다
   }
   expect(registrations).toEqual([
     { id: 'work', label: 'Work', config_dir: '/profiles/work' },

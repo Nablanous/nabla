@@ -1,6 +1,7 @@
 import {
   defaultInstanceIdForDriver,
   findNablaAgent,
+  isNablaHarness,
   isNablaHubInstanceId,
   isNablaInstanceId,
   isRuntimeModeAbove,
@@ -13,6 +14,8 @@ import {
   type OrchestratorMcpRuntimeMode,
   type OrchestratorMcpTarget,
   type ProviderInstanceId,
+  type ProviderOptionDescriptor,
+  type ProviderOptionSelection,
   type RunId,
   RuntimeMode,
   type ScheduledTask,
@@ -26,7 +29,7 @@ import * as DelegatedTaskModes from "../mcp/delegatedTaskModes.ts";
 import { readThread, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
-import { ownSelection } from "./agentSelection.ts";
+import { isEffortOption, ownSelection } from "./agentSelection.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaTaskThreads from "./NablaTaskThreads.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
@@ -41,21 +44,70 @@ export const inheritedSelection = (
 ): ModelSelection => {
   if (!isNablaInstanceId(selection.instanceId)) return selection;
   const driver = providers.find((provider) => provider.instanceId === selection.instanceId)?.driver;
-  return driver === undefined
+  // A harness has no default instance, and nothing on it takes a child's work: its own name refuses.
+  return driver === undefined || driver === NABLA_HARNESS_DRIVER
     ? selection
     : { ...selection, instanceId: defaultInstanceIdForDriver(driver) };
 };
 
-/** A harness Nabla starts itself (DeepSeek): its turns spend the user's API key, so only the user starts them. */
-const isNablaHarness = (provider: Pick<ServerProvider, "instanceId" | "driver">) =>
-  provider.driver === NABLA_HARNESS_DRIVER && isNablaHubInstanceId(provider.instanceId);
+/** The agents that speak ACP have options of their own, and one may end their questions (`yolo`). */
+const hasOwnOptions = ({ driver }: Pick<ServerProvider, "driver">) =>
+  driver === "acpRegistry" || driver === "antigravity";
+
+/** The options of `model` that an agent caller may choose: of an ACP agent only the effort. */
+export const optionsForAgents = (
+  provider: ServerProvider,
+  model: ServerProvider["models"][number],
+): ReadonlyArray<ProviderOptionDescriptor> =>
+  (model.capabilities?.optionDescriptors ?? []).filter(
+    ({ id }) => !hasOwnOptions(provider) || isEffortOption(provider.models, model.slug, id),
+  );
+
+/**
+ * What an agent caller's selection becomes. An ACP agent's own options are the user's to choose:
+ * what `current` holds for the same agent stays, and any other value is refused.
+ */
+export const selectionForAgents = Effect.fn("NablaDelegation.selectionForAgents")(function* (
+  requested: ModelSelection,
+  current: ModelSelection | undefined,
+  providers?: ReadonlyArray<ServerProvider>,
+): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
+  const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const known =
+    providers ?? (Option.isNone(registry) ? undefined : yield* registry.value.getProviders);
+  const provider = known?.find(({ instanceId }) => instanceId === requested.instanceId);
+  if (provider === undefined || !hasOwnOptions(provider)) return requested;
+  const isEffort = ({ id }: ProviderOptionSelection) =>
+    isEffortOption(provider.models, requested.model, id);
+  const chosen =
+    current?.instanceId === requested.instanceId
+      ? (current.options ?? []).filter((option) => !isEffort(option))
+      : [];
+  const other = (requested.options ?? []).find(
+    (option) =>
+      !isEffort(option) &&
+      !chosen.some(({ id, value }) => id === option.id && value === option.value),
+  );
+  if (other !== undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `Only the user can choose ${other.id} for ${provider.displayName ?? provider.instanceId}. Pass the model and its effort alone.`,
+    });
+  }
+  const options = [...chosen, ...(requested.options ?? []).filter(isEffort)];
+  const { instanceId, model } = requested;
+  return { instanceId, model, ...(options.length === 0 ? {} : { options }) };
+});
+
+const isNablaListed = (instanceId: ProviderInstanceId) =>
+  isNablaHubInstanceId(instanceId) || isNablaInstanceId(instanceId);
 
 const refuseHarness = Effect.fn("NablaDelegation.refuseHarness")(function* (
   instanceId: ProviderInstanceId,
   userOnly: string,
   next = "",
 ) {
-  if (!isNablaHubInstanceId(instanceId)) return;
+  if (!isNablaListed(instanceId)) return;
   const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   if (Option.isNone(registry)) return;
   const harness = (yield* registry.value.getProviders).find(

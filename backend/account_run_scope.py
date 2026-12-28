@@ -1,11 +1,12 @@
-"""계정의 중지·승인 거절은 범위가 확인된 공유 팀 실행에만 허용한다 - 그 실행과 재개 계보가 모두 그 사람이 Workspace 멤버인 조직의 프로젝트에 있어야 한다(D602)."""
+"""계정의 중지·승인 거절은 범위가 확인된 공유 팀 실행에만 허용한다 - 그 실행과 재개 계보가 모두 그 사람이 Workspace 멤버인 조직의 프로젝트에 있어야 한다(D602).
+본인의 다른 컴퓨터는 공유 세션에서 도는 차례만 멈춘다(D885)."""
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import HTTPException
 
-from backend import storage
+from backend import sessions, storage
 from backend.route_capabilities import NOT_ON_SHARED
 
 LINEAGE_MAX = 32
@@ -89,3 +90,14 @@ def require_shared_run(manager, run_id: str | None, auth: dict, store: Any) -> N
         raise HTTPException(403, NOT_ON_SHARED)
     if not _member_scope(auth.get("user_id"), _session_binding(store, auth), folders):
         raise HTTPException(403, NOT_ON_SHARED)
+
+
+def require_shared_turn(manager, run_id: str) -> None:
+    """본인의 다른 컴퓨터 전용 문(D885). 그 컴퓨터의 화면이 멈추는 것은 조직의 공유 세션에서 도는 차례뿐이라, 다른 run 은 없는 것으로 답한다. 이미 끝난 것은
+    부르는 쪽이 답한다. 파일을 읽으므로 작업 스레드에서 부른다."""
+    runner = getattr(manager.handles.get(run_id), "runner", None)
+    if runner is None:
+        return
+    sid = getattr(runner, "chat_session_id", None)
+    if not (isinstance(sid, str) and sessions.valid_sid(sid) and sessions.is_shared(sessions.load_doc(sid))):
+        raise HTTPException(404, "Run not found (already finished, or the server restarted)")

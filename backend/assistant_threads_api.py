@@ -80,7 +80,7 @@ async def open_threads(conn_id: str, auth: Optional[dict[str, Any]], computer: A
         async with asyncio.timeout(pc_home_computers.SEEK_SECONDS):
             return await _answer(conn_id, "thread_list", {"status": None, "limit": str(chat_operate.LIST_MAX)}, computer=computer)
     except tasks.TaskError as exc:
-        return str(exc)
+        return exc.detail
     except TimeoutError:
         return "the computer did not answer in time"
 

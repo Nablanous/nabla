@@ -1,12 +1,13 @@
-// 방 하나의 읽기(D766 · D780) - 바뀔 때까지 기다리며 읽는다. 5초마다 묻던 표를 갈음한다. 내 PC 의 방(`GET /api/projects/{id}/room`)과 팀 방(`team` 슬롯의 useTeamRoom)이 같은 걸음을 쓴다.
+// 방 하나의 읽기(D766 · D780) - 바뀔 때까지 기다리며 읽는다. 5초마다 묻던 표를 갈음한다. 엔진 세션의 방(`GET /api/projects/{id}/room` - 이 PC 나 본인의 다른 컴퓨터의 것)과 팀 방(`team`
+// 슬롯의 useTeamRoom)이 같은 걸음을 쓴다.
 //   · 첫 읽기는 기다리지 않고, 그다음부터는 마지막 답의 `cursor` 를 들고 서버에서 기다린다 - 바뀌면 곧바로 온다.
 //   · 창이 가려지거나 방을 떠나면 기다리던 요청을 끊는다. 다시 보이면 곧바로 새로 읽는다.
 //   · 답은 방마다 이 창의 기억에 남는다 - 방을 오갈 때 마지막 모습이 먼저 서고 새 답이 그 위에 온다. 사람이 바뀌면 지운다(`forgetRooms`).
 //   · 실패는 마지막 모습을 두고 문장을 달며 간격을 늘려 다시 읽는다. 볼 수 없게 됐으면(401 · 403 · 404) 기억까지 지우고 멈춘다.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../../api.js'
 import { isScopedAccessLost, notifyAccessLost } from '../../lib/accessLost.js'
 import { onPageShown, pageHidden } from '../../lib/visiblePoll.js'
+import { hostKey, useHostApi } from './hostApi.js'
 
 const WAIT_MS = 25_000
 const QUIET_MS = 1_000             // 기다리지 않고 돌아온 그대로인 답이 쉬지 않고 돌지 않게
@@ -107,8 +108,9 @@ export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT
 const mine = roomMemory()
 const latest = (before, doc) => (doc.unchanged ? before : doc)
 
-/** `{status: 'loading' | 'ok' | 'error' | 'access_lost', doc, error, refresh}` - `doc` 은 서버의 답 그대로다 */
+/** `{status: 'loading' | 'ok' | 'error' | 'access_lost', doc, error, code, refresh}` - `doc` 은 서버의 답 그대로고 `code` 는 실패의 낱말이다 */
 export function useRoom(projectId, active = true) {
-  const { doc, error, lost, refresh } = useWaitingRead(projectId, active, mine, { read: (options) => api.projectRoom(projectId, options), merge: latest })
-  return { status: lost ? 'access_lost' : doc ? 'ok' : error ? 'error' : 'loading', doc, error, refresh }
+  const host = useHostApi()
+  const { doc, error, code, lost, refresh } = useWaitingRead(hostKey(host, projectId), active, mine, { read: (options) => host.projectRoom(projectId, options), merge: latest })
+  return { status: lost ? 'access_lost' : doc ? 'ok' : error ? 'error' : 'loading', doc, error, code, refresh }
 }

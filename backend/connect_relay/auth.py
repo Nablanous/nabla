@@ -45,6 +45,7 @@ from backend.connect_protocol import (
     engine_account_key,
     generate_ed25519_keypair,
     google_picture,
+    sign_account_role_proof,
     sign_engine_account_proof,
     sign_guest_proof,
     sign_mint_assertion,
@@ -392,6 +393,9 @@ class RelayKeyring:
 
     def sign_guest_proof(self, *, issuer: str, **claims: str) -> str:
         return sign_guest_proof(self.private_key, self.kid, issuer, **claims)
+
+    def sign_account_role_proof(self, *, issuer: str, user_id: str, role: str) -> str:
+        return sign_account_role_proof(self.private_key, self.kid, issuer, user_id=user_id, role=role)
 
     def sign_pc_home_bind_proof(
         self,
@@ -961,6 +965,7 @@ class RelayAuthService:
             "refresh_token": refresh_token,
             "expires_at": expires_at,
             "account": account.profile(token_data.get("user")),
+            **await self._role_answer(account),
         }
 
     async def refresh_tokens(self, *, refresh_token: str) -> dict[str, Any]:
@@ -1034,7 +1039,23 @@ class RelayAuthService:
             "refresh_token": next_refresh,
             "expires_at": self._extract_expires_at(body, access_token),
             "account": account.profile(body.get("user")),
+            **await self._role_answer(account),
         }
+
+    async def _role_answer(self, account: VerifiedAccount) -> dict[str, str]:
+        """What this account is in the service (D882): signed for an admin, empty for everybody else.
+
+        Without an answer from Supabase nothing is said, and the computer keeps what it was told before.
+        """
+        if self.config.auth_mode != "supabase":
+            return {}
+        if account.email not in self.config.admin_emails:
+            return {"role_proof": ""}
+        try:
+            await self.google_identity(account)       # an address alone proves nothing: the Google account behind it must be the verified one
+        except AuthError as exc:
+            return {} if exc.status_code >= 500 else {"role_proof": ""}
+        return {"role_proof": self.keyring.sign_account_role_proof(issuer=self.config.public_url, user_id=account.user_id, role="admin")}
 
     def login_shared_secret(self, *, secret: str, account_id: str | None = None) -> dict[str, Any]:
         if self.config.auth_mode != "shared_secret":

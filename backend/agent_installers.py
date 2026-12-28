@@ -220,11 +220,27 @@ LOGIN_FLOWS = {
     "opencode": {"menu": True},
 }
 
-# 같은 CLI 의 공식 장치 코드 로그인(브라우저가 없는 곳의 길) — Settings › Connections 가 **글로만** 보인다. Nabla 는 이 명령을 실행하지 않는다
-# (로그인 창이 띄우는 것은 위 표뿐이다). 2026-10-23 문서 확인: Codex(learn.chatgpt.com/docs/auth — ChatGPT 보안 설정에서 먼저 켠다) ·
+# 같은 CLI 의 공식 장치 코드 로그인(브라우저가 없는 곳의 길) — Settings › Connections 가 **글로만** 보인다. 이 컴퓨터의 로그인 창이 띄우는 것은 위 표뿐이고,
+# 본인의 다른 기기에서 시작한 로그인만 아래 `AWAY_LOGINS` 를 띄운다(D883). 2026-10-23 문서 확인: Codex(learn.chatgpt.com/docs/auth — ChatGPT 보안 설정에서 먼저 켠다) ·
 # Grok(docs.grok.com/build/cli/reference) · Copilot(위 문서 — 코드는 github.com/login/device 에 넣는다). 값: (명령, 코드를 넣는 주소 또는 None)
 DEVICE_LOGINS = {
     "codex": ("codex login --device-auth", None),
     "grok": ("grok login --device-auth", None),
     "copilot": ("copilot login --device-code", "https://github.com/login/device"),
+}
+
+# 본인의 다른 기기에서 시작한 로그인(D883) — CLI 는 이 컴퓨터에서 돌고 승인은 다른 기기의 브라우저가 한다. 그래서 이 컴퓨터의 브라우저로 돌아와야 끝나는 길은 쓸 수 없다.
+# 값: (고정 argv, 그 명령이 찍는 것 - 위 `LOGIN_FLOWS` 와 같은 꼴). 장치 코드가 있는 CLI 는 그것을, 주소만으로 끝나거나 코드를 붙여 넣는 CLI 는 위 표의 명령을 그대로 쓴다.
+# 표에 없는 CLI(devin 의 브라우저 콜백, hermes · opencode 의 터미널 메뉴)는 그 컴퓨터 앞에서 로그인한다.
+# `code` 가 `"long"` 이면 뒷자리가 넷이나 다섯인 코드다 — codex 는 `XXXX-XXXXX` 를 찍는다. `signs_out` 은 시작하는 순간 지금 로그인을 먼저 끊는 CLI 다(codex 의
+# `logout_with_revoke`) — 끝내지 않으면 로그아웃된 채 남는다. 2026-12-28 문서와 원본 확인: Codex(learn.chatgpt.com/docs/auth,
+# codex-rs/login/src/device_code_auth.rs) · Grok(docs.x.ai/build/cli/reference) · Copilot(docs.github.com 의 CLI command reference)
+AWAY_LOGINS = {
+    "claude": (LOGIN_COMMANDS["claude"][0], LOGIN_FLOWS["claude"]),
+    "codex": (("codex", "login", "--device-auth"), {"pages": (("auth.openai.com", "/codex/device"),), "code": "long", "signs_out": True}),
+    "cursor": (LOGIN_COMMANDS["cursor"][0], LOGIN_FLOWS["cursor"]),
+    "antigravity": (LOGIN_COMMANDS["antigravity"][0], LOGIN_FLOWS["antigravity"]),
+    "kimi": (LOGIN_COMMANDS["kimi"][0], LOGIN_FLOWS["kimi"]),
+    "grok": (("grok", "login", "--device-auth"), LOGIN_FLOWS["grok"]),
+    "copilot": (("copilot", "login", "--device-code"), LOGIN_FLOWS["copilot"]),
 }

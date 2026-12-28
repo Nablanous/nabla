@@ -91,10 +91,8 @@ export function editsOnlyLine(nodes = [], agentBy = {}) {
   return listed && `${listed} use your own settings, so they only edit files`
 }
 
-/** 인스펙터의 세부 모델 후보 — `["agent-default"]` 하나뿐이면(카탈로그의 "에이전트가 스스로 고른다" 표지) 빈 목록. */
-export const submodelChoices = (entry) => {
-  const subs = Array.isArray(entry?.submodels) ? entry.submodels.filter(Boolean) : []
-  return subs.length === 1 && subs[0] === 'agent-default' ? [] : subs
-}
+/** 사람이 고르는 세부 모델 후보. `agent-default` 는 "에이전트가 스스로 고른다" 는 카탈로그의 표지라 고를 모델이 아니다 - 그것은 모델을 고르지 않은 것과 같다 */
+export const submodelChoices = (entry) =>
+  (Array.isArray(entry?.submodels) ? entry.submodels : []).filter((name) => name && name !== 'agent-default')
 
 export const rosterById = (roster = []) => Object.fromEntries((roster || []).map((a) => [a.id, a]))

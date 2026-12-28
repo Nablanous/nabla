@@ -243,6 +243,99 @@ describe("NablaEngineRegistry", () => {
     }),
   );
 
+  it.effect("calls a default instance what its account is called in Nabla", () =>
+    Effect.gen(function* () {
+      const { state, writes, services } = makeHarness();
+      const list = (revision: string, claude: string | null, enabled = true) => {
+        state.answer = {
+          revision,
+          keepAwake: null,
+          engines: [
+            row(claudeAgent, "claudeAgent", enabled, "default", { displayName: claude }),
+            row(codex, "codex", true),
+          ],
+        };
+      };
+      yield* Effect.gen(function* () {
+        const registry = yield* NablaEngineRegistry.make;
+        const claude = Effect.map(instancesNow, (instances) => instances[claudeAgent]);
+        list("e1", null);
+        yield* registry.sync;
+        expect(writes).toEqual([]);
+
+        // The name waits for a turn that runs, and nothing but the name changes.
+        state.running = Option.some(new Set([claudeAgent]));
+        list("e2", "Claude Code (Lab)");
+        yield* registry.sync;
+        expect(writes).toEqual([]);
+        expect((yield* registry.state).pending).toEqual(new Map());
+        state.running = Option.some(new Set());
+        yield* registry.sync;
+        expect(yield* claude).toEqual({
+          ...userInstances[claudeAgent],
+          displayName: "Claude Code (Lab)",
+        });
+        expect(yield* readManifest).toEqual({
+          version: 1,
+          instanceIds: [],
+          names: { [claudeAgent]: "Claude Code (Lab)" },
+        });
+        yield* registry.sync;
+        expect(writes).toHaveLength(1);
+
+        list("e3", "Claude Code (Home)", false);
+        yield* registry.sync;
+        expect(yield* claude).toEqual({
+          ...userInstances[claudeAgent],
+          displayName: "Claude Code (Home)",
+          enabled: false,
+        });
+
+        // The name Nabla gave goes with it. Codex keeps the name the person chose in Chat.
+        list("e4", null);
+        yield* registry.sync;
+        expect(yield* claude).toEqual({ ...userInstances[claudeAgent], enabled: true });
+        expect((yield* instancesNow)[codex]).toEqual(userInstances[codex]);
+        expect(yield* readManifest).toEqual({ version: 1, instanceIds: [] });
+      }).pipe(Effect.provide(services));
+    }),
+  );
+
+  it.effect("leaves a default instance the name the person gave it in Chat since", () =>
+    Effect.gen(function* () {
+      const { state, services } = makeHarness();
+      yield* Effect.gen(function* () {
+        const registry = yield* NablaEngineRegistry.make;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        state.answer = {
+          revision: "e1",
+          keepAwake: null,
+          engines: [
+            row(claudeAgent, "claudeAgent", true, "default", { displayName: "Claude Code (Lab)" }),
+          ],
+        };
+        yield* registry.sync;
+        const mine = {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Mine",
+          config: { binaryPath: "C:/tools/claude.exe" },
+        };
+        yield* settings.updateProviderInstance({
+          operation: "upsert",
+          instanceId: claudeAgent,
+          instance: mine,
+        });
+        state.answer = {
+          revision: "e2",
+          keepAwake: null,
+          engines: [row(claudeAgent, "claudeAgent", true)],
+        };
+        yield* registry.sync;
+        expect((yield* instancesNow)[claudeAgent]).toEqual(mine);
+      }).pipe(Effect.provide(services));
+    }),
+  );
+
   it.effect("keeps second accounts as hub-* instances on their own homes", () =>
     Effect.gen(function* () {
       const { state, services } = makeHarness();

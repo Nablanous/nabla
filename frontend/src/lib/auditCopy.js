@@ -155,6 +155,7 @@ export function actorLabel(item, agentName = () => '') {
   switch (type) {
     case 'agent': return id ? named(id) : 'An agent'
     case 'session': return 'Browser session'
+    case 'device': return cleanText(id, 'Another computer')
     case 'token': return 'API token'
     case 'tailnet': return 'Tailscale'
     case 'connection': return id ? `Connection ${id}` : 'A connection'

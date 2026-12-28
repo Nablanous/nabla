@@ -865,6 +865,94 @@ def test_a_page_opened_without_an_opener_during_a_create_becomes_a_tab(tmp_path,
     run(go())
 
 
+async def failing_creation(engine, browser, attach=()):
+    """답을 기다리던 만들기 하나가 실패로 끝난다. `attach` 의 대상은 그 답보다 먼저 붙는다. (칸, 만들 때 준 주소)"""
+    cdp = browser.cdp
+    cdp.silent.add("Target.createTarget")
+    tab = engine.add_tab()
+    opening = asyncio.ensure_future(engine.navigate(tab, SITE))
+    await settle()
+    url = cdp.sent("Target.createTarget")[-1]["url"]
+    for info in attach:
+        cdp.attach({"type": "page", "url": "", **info(url)}, True)
+    await settle()
+    cdp.held.pop().set_exception(chromium.CdpError("Target.createTarget did not answer"))
+    assert await opening == {"error": "engine", "code": "start"}
+    cdp.silent.clear()
+    await settle()
+    return tab, url
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("told", [True, False])
+def test_a_page_left_by_a_failed_creation_is_closed_and_the_next_one_gets_its_own(tmp_path, monkeypatch, late, told):
+    """답이 실패여도 브라우저는 페이지를 만들었을 수 있다(#367). 답보다 먼저 붙었든 뒤늦게 붙든 닫고 칸으로 들이지 않는다. 붙는 순간에 주소를 비워 보내는
+    브라우저(`told` 가 거짓)에게는 물어본다."""
+    async def go():
+        engine, browser = make_engine(tmp_path, monkeypatch)
+        first = await live_tab(engine, browser)
+        cdp, made = browser.cdp, []
+        cdp.answers["Target.getTargetInfo"] = lambda params: {"targetInfo": {"url": made[0]} if params["targetId"] == "left" else {}}
+
+        def left(url):
+            made[:] = [url]
+            return {"targetId": "left", "url": url if told else ""}
+
+        tab, url = await failing_creation(engine, browser, () if late else (left,))
+        if late:
+            assert cdp.sent("Target.closeTarget") == []
+            cdp.attach({"type": "page", **left(url)}, True)
+            await settle()
+        assert cdp.sent("Target.closeTarget") == [{"targetId": "left"}]
+        assert engine.all_tabs() == [first, tab] and "Sleft" not in engine._by_session
+        assert await engine.reload(tab) == {"ok": True}
+        await settle()
+        assert engine.all_tabs() == [first, tab] and tab.target == "T2" and tab.session == "ST2"
+        assert cdp.sent("Target.createTarget")[-1]["url"] != url and len(cdp.sent("Target.closeTarget")) == 1
+    run(go())
+
+
+def test_a_page_left_while_another_creation_still_waits_is_closed_at_once(tmp_path, monkeypatch):
+    """기다리는 만들기의 페이지는 그대로 맡아 두고, 실패한 만들기의 페이지만 닫는다."""
+    async def go():
+        engine, browser = make_engine(tmp_path, monkeypatch)
+        first = await live_tab(engine, browser)
+        cdp = browser.cdp
+        cdp.silent.add("Target.createTarget")
+        failing, waiting = engine.add_tab(), engine.add_tab()
+        openings = []
+        for tab in (failing, waiting):
+            openings.append(asyncio.ensure_future(engine.navigate(tab, SITE)))
+            await settle()
+        cdp.attach({"targetId": "left", "type": "page", "url": cdp.sent("Target.createTarget")[-2]["url"]}, True)
+        cdp.attach({"targetId": "mine", "type": "page", "url": cdp.sent("Target.createTarget")[-1]["url"]}, True)
+        await settle()
+        cdp.held[0].set_exception(chromium.CdpError("Target.createTarget did not answer"))
+        assert await openings[0] == {"error": "engine", "code": "start"}
+        await settle()
+        assert cdp.sent("Target.closeTarget") == [{"targetId": "left"}] and engine.all_tabs() == [first, failing, waiting]
+        cdp.held[1].set_result({"targetId": "mine"})
+        assert await openings[1] == {"ok": True}
+        await settle()
+        assert engine.all_tabs() == [first, failing, waiting] and (waiting.target, waiting.session) == ("mine", "Smine")
+        assert len(cdp.sent("Target.closeTarget")) == 1
+    run(go())
+
+
+def test_a_window_a_person_opens_around_a_failed_creation_is_not_thrown_away(tmp_path, monkeypatch):
+    """Ctrl 을 누르고 연 링크의 창은 연 칸 표지도 주소도 없이 붙는다(2026-12-29 실측). 만들기가 실패해도 답을 기다리는 사이에 온 창과 그 뒤에 온 창이 모두 깨어나 칸이 된다."""
+    async def go():
+        engine, browser = make_engine(tmp_path, monkeypatch)
+        first = await live_tab(engine, browser)
+        tab, _url = await failing_creation(engine, browser, (lambda url: {"targetId": "during"},))
+        browser.cdp.attach({"targetId": "after", "type": "page", "url": ""}, True)
+        await settle()
+        assert [row.target for row in engine.all_tabs()] == [first.target, None, "during", "after"]
+        assert browser.cdp.sent("Target.closeTarget") == []
+        assert all("Runtime.runIfWaitingForDebugger" in browser.cdp.order(session) for session in ("Sduring", "Safter"))
+    run(go())
+
+
 def test_a_surface_that_missed_the_first_frame_can_ask_again(tmp_path, monkeypatch):
     async def go():
         engine, browser = make_engine(tmp_path, monkeypatch)

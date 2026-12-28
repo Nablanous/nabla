@@ -5430,6 +5430,11 @@ describe("OpenCodeAdapterV2", () => {
     for (const file of [".git/config", "app/.git/hooks/pre-commit", ".GIT/config", ".mcp.json"]) {
       assert.equal(permissionAction(autoAcceptEdits, "edit", file), "ask", file);
     }
+    // Without git, OpenCode names the file from the drive's root, so from above Nabla's own folder.
+    const cwd = "/home/kim/.nabla-runtime/data-0a1b/nabla";
+    const inScratch = openCodePermissionRules({ ...runtimePolicy("auto-accept-edits"), cwd });
+    assert.equal(permissionAction(inScratch, "edit", `${cwd.slice(1)}/src/a.ts`), "allow");
+    assert.equal(permissionAction(inScratch, "edit", `${cwd.slice(1)}/.mcp.json`), "ask");
 
     const fullAccess = openCodePermissionRules(runtimePolicy("full-access"));
     assert.equal(permissionAction(fullAccess, "bash"), "allow");

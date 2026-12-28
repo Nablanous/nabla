@@ -170,7 +170,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   }
   useEffect(() => { if (!active) setReturned(null) }, [active])
   const fold = (section) => ({ columns, onColumns: setColumns, open: unfolded[section], keep: returned, onOpen: (open) => setUnfolded((was) => ({ ...was, [section]: open })) })
-  const sameSelection = (a, b) => (!a && !b) || Boolean(a && b && a.kind === b.kind && (a.id ?? null) === (b.id ?? null))
+  const sameSelection = (a, b) => (!a && !b) || Boolean(a && b && a.kind === b.kind && (a.id ?? null) === (b.id ?? null) && (a.computer ?? null) === (b.computer ?? null))
   // 보기를 떠나는 모든 길(카드 · Back · Providers · Advanced setup · New agent 의 Providers)이 이 한 관문을 지난다.
   const confirmLeave = async (next, { extraDirty = false } = {}) => {
     const same = sameSelection(selection, next)
@@ -230,7 +230,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   useEffect(() => {
     if (!setupRequest || setupRequest === seen.current.setupRequest) return
     seen.current.setupRequest = setupRequest
-    choose({ kind: 'providers', id: setupRequest.id || null })
+    choose({ kind: 'providers', id: setupRequest.id || null, computer: setupRequest.computer || null })
   }, [setupRequest])  // eslint-disable-line react-hooks/exhaustive-deps
   // 홈으로 돌린 신호의 묶음을 보인다 - Agents 는 홈의 맨 위, Agent Teams 는 그 묶음의 머리
   useEffect(() => {
@@ -384,7 +384,6 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
       { id: 'new-team', label: 'New team', testId: 'agents-team-new', onSelect: openNewTeam },
       { id: 'import-team', label: 'Import team…', testId: 'agents-team-import', onSelect: () => importRef.current?.click() },
       { type: 'sep' },
-      { id: 'add-account', label: 'Add another account…', testId: 'agents-add-account', onSelect: actions.addAccount },
       { id: 'hermes', label: 'Import from Hermes…', testId: 'agents-import-hermes', onSelect: () => choose({ kind: 'hermes', id: null }) },
       engineOn && { id: 'registry', label: 'Add from agent registry…', testId: 'agents-add-registry', onSelect: actions.fromRegistry },
       { id: 'advanced', label: 'Advanced agent setup…', testId: 'agents-create', onSelect: () => choose({ kind: 'advanced', id: null }) },
@@ -401,7 +400,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
         onRefreshSetup={actions.refreshSetup}
         onImportHermes={() => choose({ kind: 'hermes', id: null })}
         onOpenAgent={(id) => choose({ kind: 'agent', id })} onOpenEngine={(id) => choose({ kind: 'engine', id })} onOpenPersonal={(id) => choose({ kind: 'personal', id })}
-        onMakeAgent={actions.makeAgent} onOpenLabs={onOpenLabs} initialPane={selection.id} />
+        onMakeAgent={actions.makeAgent} onOpenLabs={onOpenLabs} initialPane={selection.id} computer={selection.computer} />
     } else if (kind === 'advanced') {
       detailView = (
         <div className="flex h-full min-h-0 flex-col" data-testid="agent-hub-advanced-setup">

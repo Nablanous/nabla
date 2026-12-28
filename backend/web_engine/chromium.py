@@ -4,7 +4,8 @@
 Windows 는 fd 번호를 넘길 수 없어 `--remote-debugging-io-pipes=<읽기 핸들>,<쓰기 핸들>` 로 핸들을 알린다(Chrome · Edge 156 실측). 물려줄 핸들은 `handle_list` 로
 그 둘만이다 — 다른 상속 핸들(서버 소켓 · 로그)이 브라우저로 새지 않는다.
 
-파이프가 끊겨도 Chrome 은 스스로 끝나지 않는다(2026-11-03 실측, Edge 는 끝난다). 정상 종료는 `Browser.close`, 서버가 죽는 경우는 `_winjob` 의 kill-on-close Job 이 맡는다.
+파이프가 끊겨도 Chrome 은 스스로 끝나지 않는다(2026-11-03 Windows 실측, Edge 는 끝난다). 정상 종료는 `Browser.close` 다. 서버가 죽는 경우는 Windows 에서만
+`_winjob` 의 kill-on-close Job 이 맡는다. Linux · macOS 에는 그 장치가 없고, 그때 브라우저가 남는지도 재지 못했다(#367).
 """
 from __future__ import annotations
 

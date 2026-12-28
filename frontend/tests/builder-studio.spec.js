@@ -423,7 +423,7 @@ test('Create an agent is two steps: a way card opens its form with Back, and the
   await expect(studio(page)).toHaveCount(0)
   // 만드는 길은 카드 다섯이다 - 맨 앞은 이 PC 의 에이전트(D523). 고른 상태가 없는 단추라 처음부터 폼이 서지 않는다
   const ways = createSurface.getByRole('group', { name: 'How to create the agent' })
-  for (const [way, title] of [['pc', 'Agent on this computer'], ['command', 'Command-line agent'], ['http', 'API model'], ['endpoint', 'Provider endpoint'], ['dsh', 'DeepSeek harness']]) {
+  for (const [way, title] of [['pc', 'Agent on this computer'], ['command', 'Command-line agent'], ['http', 'API model'], ['endpoint', 'Provider endpoint'], ['dsh', 'DeepSeek agent']]) {
     await expect(ways.getByRole('button', { name: title, exact: true })).toBeVisible()
     await expect(createSurface.getByTestId(`create-way-${way}`)).toBeVisible()
   }
@@ -437,12 +437,15 @@ test('Create an agent is two steps: a way card opens its form with Back, and the
   await createSurface.getByTestId('create-back').click()
   await expect(createSurface).toHaveAttribute('data-step', 'way')
   await expect(createSurface.getByTestId('create-way-command')).toBeFocused()
-  // 다른 화면인 길 - DeepSeek harness 는 Studio › Agents 의 만들기로 간다. 하네스는 이미 골랐으므로 고르기를 다시 묻지 않는다(이 PC 에 dsh 가 없으면 폼 대신 까는 자리다).
-  // Close 로 돌아오면 길 고르기가 그대로다
+  // 다른 화면인 길 - DeepSeek 은 Studio › Agents 의 새 에이전트로 간다. 하네스는 이미 골랐으므로 고르기를 다시 묻지 않는다: 이은 PC 면 New agent 창이, 아니면 잇는 창이 선다.
+  // 잇는 창을 닫으면 고르는 화면이 남고, Close 로 돌아오면 길 고르기가 그대로다
   await createSurface.getByTestId('create-way-dsh').click()
   await expect(studio(page)).toHaveAttribute('data-mode', 'agents')
-  await expect(studio(page).locator('[data-testid="agent-editor"][data-harness="dsh"]').or(studio(page).getByTestId('harness-install'))).toBeVisible()
-  await expect(studio(page).getByTestId('harness-picker')).toHaveCount(0)
+  const opened = page.getByTestId('connect-provider').or(page.getByTestId('specialized-agent-form'))
+  await expect(opened).toBeVisible()
+  await opened.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(opened).toHaveCount(0)
+  await expect(studio(page).getByTestId('harness-picker')).toBeVisible()
   await studio(page).getByTestId('studio-close').click()
   await expect(studio(page)).toHaveCount(0)
   await expect(createSurface).toHaveAttribute('data-step', 'way')

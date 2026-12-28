@@ -1145,9 +1145,11 @@ def _create_or_update_hermes_profile(
         cmd = ["hermes", "profile", "create", aid, "--no-alias"]
         desc = spec["description"] or spec["name"]
         if desc:
-            cmd += ["--description", desc]
+            cmd += [f"--description={desc}"] if desc.startswith("-") else ["--description", desc]
         src = st.get("source_profile") or ""
         if src:
+            if not safepath.plain_name(src) or safepath.reserved_device_name(src) or src.startswith("-"):
+                raise ValueError("Invalid Hermes source profile")
             cmd += ["--clone-from", src]
         env = clean_env()
         env.pop("HERMES_YOLO_MODE", None)

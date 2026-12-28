@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from backend import aa_bench, atomic_io, nostr_identity, availability, harness_catalog, model_tasks, profile_sources, read_scope, repository_bundle_store, roster, skill_store, storage
+from backend import aa_bench, atomic_io, nostr_identity, availability, harness_catalog, model_tasks, profile_sources, read_scope, repository_bundle_store, roster, safepath, skill_store, storage
 from backend import model_catalog as model_catalog_mod
 from backend.executor.adapters import adapter_capabilities, adapter_target, fanout_controls, guards_plan, is_long_running, permission_enforcement
 from backend.single import supported_efforts
@@ -377,7 +377,7 @@ _PAREN_PATH_RE = re.compile(
 _INLINE_PATH_RE = re.compile(
     rf"(?<![a-zA-Z0-9_:])(?:[A-Za-z]:[\\/][^\s,;)\"']+|\\\\[^\s,;)\"']+|~[\\/][^\s,;)\"']+|/(?:{_POSIX_DIR_ALT})/[^\s,;)\"']+)"
 )
-_EMAIL_RE = re.compile(r"[^\s()<>@\"']+@[^\s()<>@\"']+\.[A-Za-z0-9-]+")
+_EMAIL_RE = re.compile(r"[^\s()<>@\"']{1,64}@[^\s()<>@\"']+\.[A-Za-z0-9-]+")
 _D171_ID_RE = re.compile(r"^(?:org|ws|usr|hst)_[A-Za-z0-9_-]+$")
 
 
@@ -1378,11 +1378,9 @@ def orchestrator_fit(
 def _read_soul_text(soul_name: Any) -> str | None:
     if not isinstance(soul_name, str) or not soul_name.strip():
         return None
-    souls_root = (storage.registry_dir() / "souls").resolve()
+    candidate = safepath.child(storage.registry_dir() / "souls", soul_name.strip())
     try:
-        candidate = (souls_root / soul_name.strip()).resolve()
-        candidate.relative_to(souls_root)
-        if candidate.is_file():
+        if candidate is not None and candidate.is_file():
             return atomic_io.read_text(candidate)
     except (OSError, ValueError):
         return None

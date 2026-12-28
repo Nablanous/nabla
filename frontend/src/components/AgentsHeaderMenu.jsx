@@ -29,8 +29,9 @@ function sectionsOf(list) {
 
 /** variant — 'primary'(글자 버튼 + 화살표) | 'secondary'(보조 글자 버튼 + 화살표) | 'icon'(`⋯` 아이콘 버튼) | 'caret'(화살표만 든 아이콘 버튼 - 주 동작 곁의 다른 길 메뉴, D747).
  *  label 은 메뉴의 이름이자 트리거의 이름이다. busy 는 트리거에 aria-busy 만 단다. size 'sm' 은 글자 버튼을 작은 단추(`.btn-sm`)로 둔다(입력칸의 줄, D766).
- *  트리거가 지금 값을 보이면 메뉴의 이름은 `menuLabel`, 트리거의 접근 이름은 `aria-label` 로 따로 준다. align — 판을 트리거의 어느 끝에 맞추나(`right` · `left`). */
-export default function AgentsHeaderMenu({ testId, label, items, variant = 'icon', size = 'md', title = undefined, busy = false, disabled = false, align = 'right', menuLabel = label, 'aria-label': triggerLabel = undefined, onOpenChange }) {
+ *  트리거가 지금 값을 보이면 메뉴의 이름은 `menuLabel`, 트리거의 접근 이름은 `aria-label` 로 따로 준다. align — 판을 트리거의 어느 끝에 맞추나(`right` · `left`).
+ *  long — 긴 이름 둘이 한 줄에 서는 메뉴다(조직과 그 컴퓨터, D885): 판이 넓고, 글자 버튼은 선 자리보다 넓어지지 않고 안의 글이 준다. */
+export default function AgentsHeaderMenu({ testId, label, items, variant = 'icon', size = 'md', title = undefined, busy = false, disabled = false, align = 'right', long = false, menuLabel = label, 'aria-label': triggerLabel = undefined, onOpenChange }) {
   const [open, setOpen] = useState(false)
   const [up, setUp] = useState(false)
   const triggerRef = useRef(null)
@@ -81,7 +82,7 @@ export default function AgentsHeaderMenu({ testId, label, items, variant = 'icon
     <div className="relative flex items-center" ref={wrapRef}>
       {variant === 'primary' || variant === 'secondary' ? (
         <button ref={triggerRef} type="button" onClick={() => setOpen(!open)} onKeyDown={onTriggerKey}
-          disabled={disabled} className={`${variant === 'primary' ? 'btn-primary' : 'btn-secondary'}${size === 'sm' ? ' btn-sm' : ''}`} data-testid={testId} title={title} aria-label={triggerLabel} {...aria}>
+          disabled={disabled} className={`${variant === 'primary' ? 'btn-primary' : 'btn-secondary'}${size === 'sm' ? ' btn-sm' : ''}${long ? ' min-w-0' : ''}`} data-testid={testId} title={title} aria-label={triggerLabel} {...aria}>
           {label} <IconChevronDown size={12} />
         </button>
       ) : (
@@ -90,7 +91,7 @@ export default function AgentsHeaderMenu({ testId, label, items, variant = 'icon
       )}
       {open && (
         <div ref={panelRef} id={menuId} role="menu" aria-label={menuLabel} onKeyDown={onPanelKey}
-          className={`menu absolute ${align === 'left' ? 'left-0' : 'right-0'} ${up ? 'bottom-full mb-1' : 'top-full mt-1'} z-dropdown w-60 max-h-[min(24rem,60vh)] overflow-y-auto`}>
+          className={`menu absolute ${align === 'left' ? 'left-0' : 'right-0'} ${up ? 'bottom-full mb-1' : 'top-full mt-1'} z-dropdown ${long ? 'w-72' : 'w-60'} max-h-[min(24rem,60vh)] overflow-y-auto`}>
           {sections.map((section) => (
             <div key={section.id} role={section.label ? 'group' : undefined} aria-label={section.label || undefined}>
               {(section.label || section.sep) && <div aria-hidden="true" className="menu-sep" />}

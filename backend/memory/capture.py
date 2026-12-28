@@ -70,7 +70,7 @@ EMPTY, NOISE, SECRET, INJECTION, DUPLICATE, FULL = "empty", "noise", "secret", "
 READY, SAVED, MERGED = "ready", "saved", "merged"
 
 _WS = re.compile(r"[ \t]+")
-_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_HEADING = re.compile(r"(#{1,6})\s+(.+)")
 _SUMMARY = re.compile(r"(?i)\b(?:summary|tl;?dr|conclusions?|results?|outcome)\b|요약|결론|결과")
 _DECISION_HEAD = re.compile(r"(?i)\bdecisions?\b|결정")
 _DECISION_LINE = re.compile(r"(?i)^\s*(?:[-*•]\s+)?(?:\*\*)?(?:decision|decided|결정(?:\s*사항)?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.+)$")

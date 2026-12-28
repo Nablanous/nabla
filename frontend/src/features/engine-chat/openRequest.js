@@ -58,13 +58,18 @@ const put = (request) => {
   return next
 }
 
-export const requestOpenAgent = (agentId, now = Date.now()) => put({ kind: 'agent', agentId, at: now })
+/** `environmentId` 는 본인의 다른 컴퓨터에 있는 에이전트의 자리다(D886) - 없으면 이 PC 의 에이전트다 */
+export const requestOpenAgent = (agentId, { environmentId } = {}, now = Date.now()) => put({ kind: 'agent', agentId, environmentId, at: now })
 export const requestOpenThread = (threadId, now = Date.now()) => put({ kind: 'thread', threadId, at: now })
 export const requestOpenBotChat = (sessionId, now = Date.now()) => put({ kind: 'bot-chat', sessionId, at: now })
 export const requestOpenView = (view, now = Date.now()) => put({ kind: 'view', view, at: now })
-/** Nabla Connect 로 이은 PC 하나를 Chat 에 보인다(D684) - 이 PC 로 떨어지지 않게 그 PC 의 환경 id 를 끝까지 싣는다. `label` 은 런타임 목록에 이름이 오기 전까지의 이름 */
-export const requestOpenEnvironment = (environmentId, { label } = {}, now = Date.now()) =>
-  put({ kind: 'environment', environmentId, label: typeof label === 'string' ? label : '', at: now })
+/** Nabla Connect 로 이은 PC 하나를 Chat 에 보인다(D684) - 이 PC 로 떨어지지 않게 그 PC 의 환경 id 를 끝까지 싣는다. `label` 은 런타임 목록에 이름이 오기 전까지의 이름,
+ *  `threadId` 는 그 PC 의 대화 하나(D885 - 다른 컴퓨터에 있는 조직의 세션)이다. 없으면 그 PC 의 최근 대화가 열린다 */
+export const requestOpenEnvironment = (environmentId, { label, threadId } = {}, now = Date.now()) =>
+  put({
+    kind: 'environment', environmentId, label: typeof label === 'string' ? label : '',
+    ...(typeof threadId === 'string' && threadId ? { threadId } : {}), at: now,
+  })
 
 function trackDraftRequest(request, timeoutMs) {
   const controller = new AbortController()

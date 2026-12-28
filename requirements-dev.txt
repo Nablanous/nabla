@@ -1,6 +1,6 @@
 -r backend/requirements.txt
-# pytest 9.2 는 State 의 동적 속성을 monkeypatch 뒤에 복원하지 못해 공용 인증 픽스처를 깨뜨린다. 검증된 8.x 를 유지한다.
-pytest>=8.0,<9
+# pytest 9.2 의 State 동적 속성 복원 문제로 상한을 둔다. 보안 수정이 든 9.0.3 부터 9.1.x 까지 쓴다.
+pytest>=9.0.3,<9.2
 pytest-asyncio>=0.23
 # 전체 스위트를 워커 여러 개로 나눠 돌린다(`-n`) - CI 가 한 번에 오래 걸리는 것을 줄이는 도구라 판을 고정한다.
 pytest-xdist==3.8.0

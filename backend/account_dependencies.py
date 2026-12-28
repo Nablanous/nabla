@@ -62,7 +62,7 @@ _log = logging.getLogger("nabla.account_dependencies")
 GROUP_ORDER = ("studio_agents", "teams", "routines", "chat_defaults")
 ACTIONS = frozenset({"rebind", "leave_unbound"})
 VALID_STATUSES = frozenset({"bound", "missing_account", "unbound"})
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _STALE_CONFLICT_MSG = "Some items changed while this window was open. Review the updated list and try again."
 
 
@@ -123,8 +123,9 @@ def _account_display_name(doc: dict[str, Any]) -> str:
 
 
 def _account_label(doc: dict[str, Any]) -> str:
-    acct = doc.get("account") if isinstance(doc.get("account"), dict) else None
-    raw_label = _clean_text(acct.get("label")) if acct else ""
+    from backend.accounts import names
+
+    raw_label = _clean_text(names.given(doc))
     if raw_label and not _EMAIL_RE.search(raw_label):
         return raw_label
     return "Default"

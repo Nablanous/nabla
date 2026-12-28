@@ -1,16 +1,19 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  NablaOverlay,
   ServerSettings,
   ServerSettingsError,
+  ThreadId,
 } from "@nabla-engine/contracts";
 import * as Context from "effect/Context";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
 import type { ProviderCredentialError } from "./errors.ts";
+import { NablaHarnessStartError } from "./failure.ts";
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 
 export interface ProviderHostPaths {
@@ -82,3 +85,33 @@ export class ProviderHost extends Context.Service<
     ) => Effect.Effect<ProviderCredentials>;
   }
 >()("@nabla-engine/provider-core/server/ProviderHost") {}
+
+/** Nabla: what a turn of a specialized agent shows when its setup is gone. Only a new message loads it. */
+export const AGENT_SETUP_NOT_LOADED =
+  "This agent's setup from Nabla is no longer loaded. Send the message again.";
+
+export interface NablaAgentHostShape {
+  /** The overlay of the agent a turn runs as, or undefined for a basic instance. */
+  readonly overlayFor: (input: {
+    readonly threadId: ThreadId | undefined;
+    readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  }) => Effect.Effect<NablaOverlay | undefined, NablaHarnessStartError>;
+}
+
+/**
+ * Nabla: what a provider package needs from the engine to run a specialized agent (interface 9d).
+ * Without the engine's own, no agent starts.
+ */
+export class NablaAgentHost extends Context.Reference<NablaAgentHostShape>(
+  "@nabla-engine/provider-core/server/ProviderHost/NablaAgentHost",
+  {
+    defaultValue: () => ({
+      overlayFor: ({ runtimePolicy }) =>
+        runtimePolicy.agentProfile === undefined
+          ? Effect.undefined
+          : Effect.fail(
+              new NablaHarnessStartError({ reason: AGENT_SETUP_NOT_LOADED, retryable: false }),
+            ),
+    }),
+  },
+) {}

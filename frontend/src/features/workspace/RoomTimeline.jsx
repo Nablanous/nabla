@@ -44,7 +44,8 @@ function Fact({ row, agent, bot }) {
   return row.worktree ? <span className="room-message-meta truncate" title={`Worktree ${row.worktree}`} data-testid="room-message-worktree">{worktreeLabel(row.worktree)}</span> : null
 }
 
-const State = ({ of }) => (SAID.has(of) ? <StateWord tone={STATE_TONE[of]} data-state={of} data-testid="room-state">{STATE_LABEL[of]}</StateWord> : null)
+/** 상태 한 낱말. `still` 은 닿지 못하는 컴퓨터의 마지막 모습이다 - 지금 돈다고 말하지 않는다 */
+const State = ({ of, still }) => (SAID.has(of) && !(still && of === 'working') ? <StateWord tone={STATE_TONE[of]} data-state={of} data-testid="room-state">{STATE_LABEL[of]}</StateWord> : null)
 const When = ({ at }) => (at ? <time className="room-message-time tabular-nums" dateTime={at} title={new Date(at).toLocaleString()}>{clockLabel(at)}</time> : null)
 
 /** 사람이 한 말 하나(D780) - 누를 것이 없어 글을 끌어 고를 수 있다. `cont` 는 앞의 말에 이어서 한 말이라 얼굴 자리에 시각만 선다(포인터가 왔을 때) */
@@ -93,7 +94,7 @@ function DeleteMessage({ row, onDelete, onClose }) {
 }
 
 // 날짜 줄과 함께 새로 짜이는 칸이 아니라 그 안의 값만 받는다 - 바뀌지 않은 세션의 줄은 같은 객체라(모델의 `room`) 다시 그리지 않는다
-const RoomMessage = memo(function RoomMessage({ row, slotKey, gone, face, selected, busy, menuOpen, orgId, projectId, on }) {
+const RoomMessage = memo(function RoomMessage({ row, slotKey, gone, still, face, selected, busy, menuOpen, orgId, projectId, on }) {
   const { ClaimChip } = extensionSlot('team')
   const address = orgId && ClaimChip ? sessionAddress(row) : null
   const can = (a) => !gone && row.actions.includes(a)
@@ -108,7 +109,7 @@ const RoomMessage = memo(function RoomMessage({ row, slotKey, gone, face, select
         <div className="room-message-head">
           <span className="room-message-name" title={(bot && speakerTitle(row.bot)) || undefined}>{bot ? row.bot.name : row.agent.name}</span>
           <Fact row={row} agent={agent} bot={bot} />
-          <span className="room-message-end"><State of={row.state} /><When at={row.lastActivityAt} /></span>
+          <span className="room-message-end"><State of={row.state} still={still} /><When at={row.lastActivityAt} /></span>
         </div>
         <button type="button" className="room-message-title" disabled={gone} data-room-title="" title={row.title}>{row.title}</button>
         {text && <p className="room-message-text" data-testid="room-reply">{text}</p>}
@@ -133,8 +134,8 @@ const RoomMessage = memo(function RoomMessage({ row, slotKey, gone, face, select
  *  `{since, until}` - 그 사이의 첫 메시지 앞에 `New` 줄이 선다. `on` 은 세션의 `{select, reply, open, stop, archive}` 와 말의 `{unsay, resend, discard}`(`unsay` 는 실패하면 던진다)다.
  *  `jumpKey` 가 새 값이 되면 맨 아래로 내려간다(방금 보낸 글이 보이게).
  *  `dropped` 는 사람이 방금 여기서 보관한 세션의 열쇠들이다 - 붙잡은 차례에서도, 다음 읽기가 오기 전에도 빠진다. `older` 는 서버가 다 싣지 못했을 때 맨 위에 서는 한 줄이다.
- *  `children` 은 흐름이 비었을 때 가운데에 선다 */
-export default function RoomTimeline({ label, rows, loading = false, older: olderNote = '', faceOf, selectedKey = null, busy = NONE, dropped = NONE, orgId = null, projectId, news = null, jumpKey = null, on, children = null }) {
+ *  `still` 은 방이 사는 컴퓨터에 닿지 못해 마지막 모습을 보이는 동안이다. `children` 은 흐름이 비었을 때 가운데에 선다 */
+export default function RoomTimeline({ label, rows, loading = false, still = false, older: olderNote = '', faceOf, selectedKey = null, busy = NONE, dropped = NONE, orgId = null, projectId, news = null, jumpKey = null, on, children = null }) {
   const { scroller, flow, away, onScroll, toLatest } = useStick(rows)
   const [held, setHeld] = useState(null)
   const reasons = useRef({ pointer: false, focus: false, menu: false })
@@ -221,7 +222,7 @@ export default function RoomTimeline({ label, rows, loading = false, older: olde
                     {items.map((item) => (item.type !== 'message'
                       ? <li key={item.key} role="separator" className="room-day" data-new={item.type === 'new' || undefined} data-testid={item.type === 'new' ? 'room-new' : 'room-day'}>{item.label}</li>
                       : item.row.source === 'said' ? <SaidMessage key={item.key} row={item.row} cont={item.cont} on={calls} />
-                      : <RoomMessage key={item.key} row={item.row} slotKey={item.key} gone={item.gone} face={faceOf(item.row)} selected={selectedKey === item.key} busy={busy.includes(item.row.id)}
+                      : <RoomMessage key={item.key} row={item.row} slotKey={item.key} gone={item.gone} still={still} face={faceOf(item.row)} selected={selectedKey === item.key} busy={busy.includes(item.row.id)}
                         menuOpen={menu.buttonProps(null, item.key)['aria-expanded'] === true} orgId={orgId} projectId={projectId} on={calls} />))}
                   </ol>
                 </>

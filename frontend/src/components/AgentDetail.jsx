@@ -17,13 +17,13 @@ import ActivityIndicator from './ActivityIndicator.jsx'
 import { useAsk } from './AskBox.jsx'
 import Notice from './Notice.jsx'
 import { IconChevronDown, IconChevronRight, IconTrash } from './icons.jsx'
-import { WORD_DOT_TONE, agentBlurb, agentOuterName, runsOnEndpointKey, specializedLine, statusWord } from '../lib/agentCard.js'
+import { WORD_DOT_TONE, agentBlurb, agentOuterName, runsOnEndpointKey, specializedLine, startedByNabla, statusWord } from '../lib/agentCard.js'
 import { outerLabel } from '../lib/privateText.js'
 import { effortName } from '../lib/chatStatus.js'
-import { billingMark, effortVendorDefault, isReviewDisabled } from '../lib/models.js'
+import { billingMark, isReviewDisabled } from '../lib/models.js'
 import CatalogFacts from './CatalogFacts.jsx'
-import { CLI_OWN, apiModelRow, modelChoices, setAgentModel, setApiModel } from '../lib/agentModel.js'
-import { catalogDefault, ownLabel, pickerEfforts, resolvedDefault } from '../lib/chatModel.js'
+import { CLI_OWN, apiModelRow, followsCli, modelChoices, runningEffort, setAgentModel, setApiModel, shownModel } from '../lib/agentModel.js'
+import { ownLabel, pickerEfforts, resolvedDefault } from '../lib/chatModel.js'
 import { submodelChoices } from '../lib/nodeFamily.js'
 import { friendlyModelLabel, displayName, USAGE_LIMITED_LABEL_EN, extractUsageLimit, fmtResetTime, relTime } from '../lib/format.js'
 import { Button } from './ui/index.js'
@@ -153,7 +153,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const appsOn = useFeature('mcp')
   const { row: chatRow, listing: chatListing } = useChatEngine(agent.id)
   const chatSettling = useEngineSettling(chatRow?.engine)
-  const { row: engineRow, agents: engineAgents, chat: chatEntry } = useAgentEngine(agent.id, agent, chatRow)
+  const { row: engineRow, agents: engineAgents, chat: chatEntry, delegates } = useAgentEngine(agent.id, agent, chatRow)
   const entry = (models || []).find((m) => m.id === agent.engine?.model_id) || null
   const onLocal = engineRow ? engineRow.baseDriver === 'localModel' : onLocalModel(agent, entry)      // 로컬 모델로 도는 에이전트다(D768)
   const local = useLocalModels(onLocal)
@@ -205,12 +205,12 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
 
   const e = agent.engine || {}
   const c = agent.capabilities || {}
+  const isDsh = agent.runtime === 'dsh'
   const unenforced = c.permission === 'unenforced' && !onLocal          // 로컬 모델은 Nabla 가 준 도구만 쓴다
   const h = agent.harness || {}
   const p = agent.provenance || {}
   const rawName = displayName(agent.name) || agent.id
   const name = agentOuterName(rawName, displayName(agent.id) || agent.id)
-  const isDsh = agent.runtime === 'dsh'
   const keyName = agent.auth?.api_key_env || e.api_key_env || null
   const word = statusWord(status)
   const ul = extractUsageLimit(probe?.res, status?.email) || extractUsageLimit(status) || extractUsageLimit(agent, status?.email)
@@ -280,7 +280,6 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const defaultsAgent = hasSavedDefaults ? { ...agent, engine: defaultsEngine, harness: defaultsHarness } : agent
   const apiRow = onLocal ? null : apiModelRow(agent, entry, models)      // API 에이전트의 모델을 고르는 행 - 제 행의 모델이 모두 끝났으면 다른 행이다
   const choices = apiRow ? submodelChoices(apiRow) : modelChoices(agent, entry)
-  const [catalogSub] = catalogDefault(entry)
   const mode = agent.effective_harness_mode
   const resolvedModel = resolvedDefault(entry, defaultsAgent, { mode })
   const effortLevels = pickerEfforts(entry, resolvedModel.submodel, mode, defaultsHarness.effort)
@@ -400,20 +399,11 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
     const row = apiRow && choices.includes(s) ? apiRow : entry
     return friendlyModelLabel(row, s) + (billingMark(row, s) ? ` · ${billingMark(row, s)}` : '')
   }
-  const selectedModelValue = defaultsEngine.submodel
-    ? defaultsEngine.submodel
-    : defaultsEngine.model_source === 'cli'
-      ? CLI_OWN
-      : resolvedModel.submodel || catalogSub || choices[0] || ''
+  const selectedModelValue = shownModel(entry, defaultsEngine, resolvedModel, choices)
   const unlisted = selectedModelValue !== CLI_OWN && !choices.includes(selectedModelValue) ? selectedModelValue : ''      // 끝나서 목록에서 빠진 모델도 지금 값으로 보인다
   const modelOptions = [...(unlisted ? [unlisted] : []), ...choices]
-  const vendorDefaultEffort = effortVendorDefault(entry)
-  const fallbackEffort = resolvedModel.effort
-    || (vendorDefaultEffort && effortLevels.includes(vendorDefaultEffort) ? vendorDefaultEffort : '')
-    || effortLevels[0]
-    || ''
-  const ownEffort = Boolean(apiRow) || (defaultsEngine.model_source === 'cli' && !defaultsHarness.effort)       // 고르지 않으면 그 모델(CLI)의 설정이 정한다
-  const selectedEffortValue = defaultsHarness.effort || (ownEffort ? '' : fallbackEffort)
+  const ownEffort = Boolean(apiRow) || (selectedModelValue === CLI_OWN && !defaultsHarness.effort)       // 고르지 않으면 그 모델(CLI)의 설정이 정한다
+  const selectedEffortValue = defaultsHarness.effort || (ownEffort ? '' : runningEffort(entry, resolvedModel, effortLevels))
   const effortOptions = [
     ...(defaultsHarness.effort && !effortLevels.includes(defaultsHarness.effort) ? [defaultsHarness.effort] : []),
     ...effortLevels,
@@ -587,7 +577,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
                 disabled={busy || builtin} onChange={(ev) => pickModel(ev.target.value)}
                 title={builtin ? 'Built-in agent — not editable here' : undefined} data-testid="agent-default-model">
                 {modelOptions.map((s) => <option key={s} value={s}>{subLabel(s)}</option>)}
-                {!apiRow && <option value={CLI_OWN}>{ownLabel(entry)}</option>}
+                {!apiRow && followsCli(entry) && <option value={CLI_OWN}>{ownLabel(entry)}</option>}
               </select>
             </div>}
             {choices.length > 0 && (effortLevels.length > 0 || defaultsHarness.effort) && (
@@ -627,7 +617,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
 
         {engineRow && (
           <section className="settings-group" aria-label="Chat and permissions" data-testid="agent-engine">
-            <AgentEngine key={`engine:${agent.id}`} row={engineRow} saidAbove={modelEnded} />
+            <AgentEngine key={`engine:${agent.id}`} row={engineRow} saidAbove={modelEnded} delegates={delegates} />
           </section>
         )}
 
@@ -672,7 +662,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
                 <Row k="Usage" warn={Boolean(ul)} testId="agent-usage" v={usageValue} />
                 {keyShown && <Row k="API key" warn={status?.key !== 'present'} testId="agent-key-state" v={keyState}
                   action={keyName ? <button type="button" className="btn-secondary btn-sm" onClick={() => setFix('key')}>{status?.key === 'present' ? 'Replace' : 'Add key'}</button> : null} />}
-                <CatalogFacts entry={entry} submodel={defaultsEngine.submodel} Row={Row} />
+                <CatalogFacts entry={entry} submodel={defaultsEngine.submodel} onYourKey={startedByNabla(agent.harness_id)} Row={Row} />
                 {canProbe(agent) && (
                   <Row k="Last test" testId="agent-last-test" v={<ProbeAge lastProbe={status?.last_probe || agent.last_probe} />} />
                 )}
@@ -705,7 +695,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
                     </span>} />
                 )}
                 <Row k="Command" mono v={e.command ? [e.command, ...(e.args || [])].join(' ') : null} />
-                <Row k="Headless argv" mono v={!canProbe(agent) ? 'Not applicable — HTTP endpoint' : headlessArgs?.length ? headlessArgs.join(' ') + (e.headless?.measured_on ? ` · measured ${e.headless.measured_on}` : '') : 'not measured — press Test connection'} />
+                <Row k="Headless argv" mono v={startedByNabla(agent.harness_id) ? null : !canProbe(agent) ? 'Not applicable — HTTP endpoint' : headlessArgs?.length ? headlessArgs.join(' ') + (e.headless?.measured_on ? ` · measured ${e.headless.measured_on}` : '') : 'not measured — press Test connection'} />
                 <Row k="Streaming" v={e.stream?.format ? `${e.stream.format} · previous measurement, not checked by Test` : (headlessArgs?.length ? 'not measured' : null)} />
                 <Row k="Resume" mono v={e.resume?.args ? e.resume.args.join(' ') : (headlessArgs?.length ? (e.resume === null ? 'no' : 'not measured') : null)} />
                 <Row k="Endpoint" mono v={e.base_url} />

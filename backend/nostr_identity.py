@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import app_secrets, atomic_io, design_assistant, nostr_codec, safepath
+from backend import api_errors, app_secrets, atomic_io, design_assistant, nostr_codec, safepath
 from backend.agent_ids import LEGACY_NAMES
 
 SCHEMA = 1
@@ -394,6 +394,12 @@ def _current_subjects() -> list[Subject]:
     return out
 
 
+def _item_failure(exc: IdentityError) -> str:
+    """일괄 작업은 개별 신원과 키 저장소의 정해진 사유만 응답에 싣는다."""
+    return api_errors.known_detail(exc, NOT_FOUND, NO_IDENTITY, ALREADY, UNAVAILABLE, BUSY, UNREADABLE, UNSAVED,
+                                   KEY_MISSING, KEY_MISMATCH, KEY_MOVED, fallback="Nabla couldn't update this identity.")
+
+
 def create_missing() -> dict[str, Any]:
     """신원 없는 대상 전부를 앞당겨 만든다 — 대상마다 `created` · `failed`(까닭). 키링을 쓸 수 없으면 아무것도 하지 않고 503."""
     if not app_secrets.available():
@@ -406,7 +412,7 @@ def create_missing() -> dict[str, Any]:
                 continue
             view = ensure(subj, check=False, by="session", recreate=True)
         except IdentityError as exc:
-            results.append({"kind": subj.kind, "id": subj.id, "result": "failed", "reason": str(exc)})
+            results.append({"kind": subj.kind, "id": subj.id, "result": "failed", "reason": _item_failure(exc)})
             continue
         ok = view["state"] == "ready"
         results.append({"kind": subj.kind, "id": subj.id, "result": "created" if ok else "failed",
@@ -547,7 +553,7 @@ def export_all(passphrase: Any, *, log_n: Any = None) -> dict[str, Any]:
         try:
             rec = _read(subj)
         except IdentityError as exc:
-            skipped.append({"kind": subj.kind, "id": subj.id, "reason": str(exc)})
+            skipped.append({"kind": subj.kind, "id": subj.id, "reason": _item_failure(exc)})
             continue
         if rec is not None and rec["state"] != "deleted":
             candidates.append(subj)
@@ -558,7 +564,7 @@ def export_all(passphrase: Any, *, log_n: Any = None) -> dict[str, Any]:
         try:
             item = export_backup(subj, passphrase, log_n=strength)
         except IdentityError as exc:
-            skipped.append({"kind": subj.kind, "id": subj.id, "reason": str(exc)})
+            skipped.append({"kind": subj.kind, "id": subj.id, "reason": _item_failure(exc)})
             continue
         identities.append({"subject": {"kind": subj.kind, "id": subj.id}, "npub": item["npub"], "ncryptsec": item["ncryptsec"]})
     return {"format": BACKUP_FORMAT, "created_at": _now(), "log_n": strength, "identities": identities, "skipped": skipped}
@@ -645,7 +651,7 @@ def _restore_one(subj: Subject, text: Any, claimed: Any, passphrase: str) -> dic
     try:
         secret, key_security = nostr_codec.decrypt_secret(text, passphrase)    # 무거운 scrypt 는 잠금 밖에서
     except nostr_codec.CodecError as exc:
-        return failed(str(exc))
+        return failed(api_errors.known_detail(exc, nostr_codec.BAD_PASSPHRASE, nostr_codec.TOO_STRONG, fallback=nostr_codec.BAD_BACKUP))
     pubkey = nostr_codec.public_key(secret)
     if claimed is not None:
         try:
@@ -678,7 +684,7 @@ def _restore_one(subj: Subject, text: Any, claimed: Any, passphrase: str) -> dic
     except TimeoutError:
         return failed(BUSY)
     except IdentityError as exc:
-        return failed(str(exc))
+        return failed(_item_failure(exc))
     except OSError:
         return failed(UNSAVED)
     _audit("identity.restore", outcome, subj, rec)

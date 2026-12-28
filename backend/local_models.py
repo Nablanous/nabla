@@ -482,6 +482,15 @@ def enrich_ollama_details(
     return out
 
 
+def _probe_failure(exc: Exception) -> str:
+    """요청 주소나 응답 원문 없이 모델 목록을 읽지 못한 단계를 알린다."""
+    if isinstance(exc, httpx.TimeoutException):
+        return "The local model server didn't respond in time."
+    if isinstance(exc, httpx.ConnectError):
+        return "Nabla couldn't connect to the local model server."
+    return "Nabla couldn't read the list of local models."
+
+
 def probe_ollama_models(
     base_url: str = DEFAULT_OLLAMA_ROOT,
     *,
@@ -542,7 +551,7 @@ def probe_ollama_models(
                 ))
             return True, models, None
     except (httpx.HTTPError, ValueError) as exc:
-        return False, [], str(exc)
+        return False, [], _probe_failure(exc)
 
 
 def probe_openai_compat_models(
@@ -569,7 +578,7 @@ def probe_openai_compat_models(
                 return False, [], f"api {resp.status_code}"
             obj = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
-        return False, [], str(exc)
+        return False, [], _probe_failure(exc)
     if require_openai_list_shape:
         # 포트 :8000 은 Nabla 백엔드와 겹친다 — OpenAI 목록 모양(`object == "list"` + `data: [...]`)만 vLLM 으로 인정한다.
         if not isinstance(obj, dict) or obj.get("object") != "list" or not isinstance(obj.get("data"), list):
@@ -714,12 +723,12 @@ def _probe_labs_raw(
             if resp.status_code != 200:
                 return False, True, [], f"Labs returned HTTP {resp.status_code}"
             raw = resp.content
-    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-        return False, False, [], str(exc)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        return False, False, [], LABS_OFF
     except httpx.TimeoutException:
         return False, True, [], LABS_TIMEOUT
-    except httpx.HTTPError as exc:
-        return False, True, [], f"Labs publish read failed: {exc}"
+    except httpx.HTTPError:
+        return False, True, [], LABS_UNREADABLE
     rows = parse_labs_endpoints_payload(raw, origin=origin)
     if rows is None:
         return False, True, [], LABS_UNREADABLE
@@ -892,10 +901,8 @@ def installed_model_check(
     if not target or not is_loopback_url(raw_url):
         return None, "", None
     if weights_digest and (endpoint := labs_endpoint_of(raw_url)):
-        try:
-            return True, "", find_model(f"labs:{endpoint}", weights_digest=weights_digest, labs_url=raw_url, timeout=timeout, transport=transport)
-        except LocalModelError as exc:
-            return False, str(exc), None
+        result = lookup_model(f"labs:{endpoint}", weights_digest=weights_digest, labs_url=raw_url, timeout=timeout, transport=transport)
+        return (False, result, None) if isinstance(result, str) else (True, "", result)
     labs_url = is_labs_endpoint_url(raw_url)
     ok, models, err = list_models_for_endpoint(raw_url, timeout=timeout, transport=transport, show_only=target)
     if not ok:
@@ -941,21 +948,21 @@ def refusal_of(row: dict[str, Any]) -> str:
     return str(reasons[0].get("detail") or "Labs refused this model.")
 
 
-def find_model(
+def lookup_model(
     ref: str,
     *,
     weights_digest: Optional[str] = None,
     labs_url: str = DEFAULT_LABS_ROOT,
     timeout: float = 5.0,
     transport: Optional[httpx.BaseTransport] = None,
-) -> dict[str, Any]:
-    """저장한 이름(`MODEL_REF`)의 모델을 그 서버에 지금 물어 찾는다. 없으면 까닭을 말하고, 다른 서버나 다른 모델로 넘어가지 않는다.
+) -> dict[str, Any] | str:
+    """저장한 이름(`MODEL_REF`)의 모델을 그 서버에 지금 물어 찾는다. 없으면 거절 문장을 돌려주고, 다른 서버나 다른 모델로 넘어가지 않는다.
 
     Labs 의 판은 엔진이나 문맥 크기만 바뀌어도 오른다. endpoint 와 가중치가 같으면 같은 모델이므로 새 판을 그대로 쓰고, 가중치가 다르면
     사람이 다시 고른다. 판정(D720)은 부를 때마다 다시 한다. 서빙 주소를 저장한 쪽은 그 주소를 `labs_url` 로 주어 같은 Labs 에 묻는다."""
     match = MODEL_REF.fullmatch(str(ref or ""))
     if match is None:
-        raise LocalModelError("Name a local model, such as ollama:qwen3:4b.")
+        return "Name a local model, such as ollama:qwen3:4b."
     kind, name = match.groups()
     if kind == "labs":
         name = name.partition("@")[0]               # Chat 의 이름 `labs:ep_<id>@r<판>` 도 같은 모델이다
@@ -972,14 +979,30 @@ def find_model(
             if ok:
                 break
     if not ok:
-        raise LocalModelError(error if error in (LABS_UNREADABLE, LABS_TIMEOUT) else LABS_OFF if kind == "labs"
-                              else f"{label} isn't running. Start it and try again.")
+        if error in (LABS_UNREADABLE, LABS_TIMEOUT):
+            return error
+        return LABS_OFF if kind == "labs" else f"{label} isn't running. Start it and try again."
     row = next((r for r in rows if (r.get("endpoint_id") == name if kind == "labs"
                                     else _match_model_name(name, str(r.get("id") or ""), ollama=kind == "ollama"))), None)
     if row is None:
-        raise LocalModelError(LABS_OFF if kind == "labs" else f"This model is no longer in {label}. Choose another one.")
+        return LABS_OFF if kind == "labs" else f"This model is no longer in {label}. Choose another one."
     if not labs_row_connectable(row):
-        raise LocalModelError(refusal_of(row))
+        return refusal_of(row)
     if weights_digest and row.get("weights_digest") != weights_digest:
-        raise LocalModelError("This model was replaced in Labs. Choose it again.")
+        return "This model was replaced in Labs. Choose it again."
     return row
+
+
+def find_model(
+    ref: str,
+    *,
+    weights_digest: Optional[str] = None,
+    labs_url: str = DEFAULT_LABS_ROOT,
+    timeout: float = 5.0,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> dict[str, Any]:
+    """모델이 꼭 필요한 실행 경로에서는 거절을 LocalModelError 로 알린다."""
+    result = lookup_model(ref, weights_digest=weights_digest, labs_url=labs_url, timeout=timeout, transport=transport)
+    if isinstance(result, str):
+        raise LocalModelError(result)
+    return result

@@ -22,7 +22,14 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { cn } from "../../lib/utils";
 import { AgentFace } from "../AgentFace";
 import type { NablaApp } from "../connectApps/appConnections";
-import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
+import { CardFoot } from "../inlineCard/CardFoot";
+import { CardPlace } from "../inlineCard/CardPlace";
+import { type InlineCardCopy, useInlineCardCopy } from "../inlineCard/inlineCardCopy";
+import type { InlineCardLook } from "../inlineCard/NablaInlineCard";
+import type { NablaComputer } from "../nablaComputers";
+import { openInNabla } from "../nablaOpen";
+import { NablaApprovalActions } from "../ui";
+import type { AgentPlacementBlocked } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
 
 // Each part holds one look and no build logic.
@@ -33,21 +40,44 @@ export function BuildFrame(props: {
   readonly label?: string;
   /** The line with the answers (`CardFoot`), where the card has any. */
   readonly foot?: ReactNode;
+  /** Opens the card again (`BuildCardState.reopen`), which stands where the answers did. */
+  readonly reopen?: (() => void) | undefined;
+  /** Where it saves or runs, when that is the person's other computer. */
+  readonly place?: string | null | undefined;
   readonly children: ReactNode;
 }) {
+  const copy = useInlineCardCopy();
+  const foot = props.reopen ? (
+    <CardFoot
+      key="again"
+      answers={
+        <NablaApprovalActions settled approve={{ label: copy.reopen, onClick: props.reopen }} />
+      }
+    />
+  ) : (
+    props.foot
+  );
   return (
     <div
       data-nabla-build={props.tool}
       {...(props.label === undefined ? {} : { role: "group", "aria-label": props.label })}
       className="@container flex min-w-0 flex-col rounded-lg border border-border bg-card"
     >
-      <div className={cn("flex min-w-0 flex-col gap-3 p-5", props.foot && "pb-3")}>
+      <div className={cn("flex min-w-0 flex-col gap-3 p-5", foot && "pb-3")}>
         {props.children}
+        {props.place ? <CardPlace>{props.place}</CardPlace> : null}
       </div>
-      {props.foot}
+      {foot}
     </div>
   );
 }
+
+/** Where a card's parts are saved: `made` are the saved ones, null while the person decides. */
+export const placeOf = (
+  copy: InlineCardCopy,
+  { name }: NablaComputer,
+  made: ReadonlySet<string> | null,
+) => (made === null ? copy.savesOn(name) : made.size > 0 ? copy.on(name) : null);
 
 /**
  * What an agent comes with, a line each (`NablaCardItem`), in the columns the card has room for: the
@@ -355,9 +385,12 @@ export function BuilderAgentIcon(props: {
   readonly agentId: string;
   readonly name: string;
   readonly driver?: string | null;
+  readonly harness?: string | null | undefined;
   readonly profileIcon?: string | null | undefined;
   readonly profileColor?: string | null | undefined;
   readonly profileHead?: string | null | undefined;
+  /** On the person's other computer, so its id says nothing about an agent of this one. */
+  readonly away?: boolean;
   readonly size: number;
 }) {
   return (
@@ -366,9 +399,11 @@ export function BuilderAgentIcon(props: {
         agentId: props.agentId,
         name: props.name,
         driverKind: props.driver ? ProviderDriverKind.make(props.driver) : null,
+        harness: props.harness ?? null,
         profileIcon: props.profileIcon ?? null,
         profileColor: props.profileColor ?? null,
         profileHead: props.profileHead ?? null,
+        away: props.away === true,
       }}
       size={props.size}
     />
@@ -436,4 +471,55 @@ export function BuildTexts({ texts }: { readonly texts: ReadonlyArray<BuildText>
       </DialogPopup>
     </Dialog>
   );
+}
+
+/** Opens Nabla's window that signs an agent of the person's other computer in (Nabla D883). */
+export const signInThere = (
+  { environmentId }: NablaComputer,
+  agentId: string,
+  onSignedIn: (() => void) | undefined,
+) => void openInNabla({ place: "agents", agentId, signIn: true, environmentId }, onSignedIn);
+
+/**
+ * Why a new agent can't run yet, and the press that puts it right: Nabla's window for a provider it
+ * connects from here, else Agent Hub. A reason the person can't change has no press. On another
+ * `computer` of the person's, Nabla can sign in to an account, and the rest is done there.
+ */
+export function blockedLook(
+  copy: InlineCardCopy,
+  builder: NablaBuilder | null,
+  blocked: AgentPlacementBlocked,
+  computer: NablaComputer | null,
+): Pick<InlineCardLook, "note" | "fix"> {
+  const { action, connect, reason, signIn } = blocked;
+  if (action === undefined) return { note: copy.blocked(blocked) };
+  if (computer !== null) {
+    const note = copy.blockedThere(blocked, computer.name);
+    if (signIn === undefined) return { note };
+    return {
+      note,
+      fix: {
+        label: copy.signIn,
+        onClick: () => signInThere(computer, signIn, builder?.bases.retry),
+      },
+    };
+  }
+  const note = copy.blocked(blocked);
+  const openHub = () => void openInNabla({ place: "agents" });
+  const run = builder?.connect?.run;
+  return {
+    note,
+    fix: {
+      label:
+        reason === "not_signed_in"
+          ? copy.signIn
+          : reason === "not_connected" || reason === "no_base"
+            ? copy.connect
+            : copy.openAgentHub,
+      onClick:
+        connect === undefined || run === undefined
+          ? openHub
+          : () => void run(connect.id).catch(openHub),
+    },
+  };
 }

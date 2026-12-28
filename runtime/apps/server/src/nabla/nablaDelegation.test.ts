@@ -63,6 +63,7 @@ const claudeAgent = ProviderInstanceId.make("claudeAgent");
 const codexInstance = ProviderInstanceId.make("codex");
 const reviewerId = NablaInstanceId.make("nabla-code_reviewer");
 const deepseekId = ProviderInstanceId.make("hub-deepseek");
+const hunterId = NablaInstanceId.make("nabla-bug_hunter");
 const helperId = NablaInstanceId.make("nabla-helper");
 const writerId = NablaInstanceId.make("nabla-writer");
 
@@ -100,6 +101,15 @@ const writer = agent({
   runtimeModeCeiling: "auto-accept-edits",
 });
 
+// An agent on DeepSeek. Nabla lists none as taking work; the engine holds that by itself.
+const hunter = agent({
+  agentId: "bug_hunter",
+  instanceId: hunterId,
+  name: "Bug hunter",
+  baseDriver: NABLA_HARNESS_DRIVER,
+  delegatable: true,
+});
+
 const provider = (instanceId: ProviderInstanceId, driver: ProviderDriverKind): ServerProvider => ({
   instanceId,
   driver,
@@ -129,7 +139,40 @@ const providers = [
     ...provider(deepseekId, ProviderDriverKind.make(NABLA_HARNESS_DRIVER)),
     displayName: "DeepSeek",
   },
+  {
+    ...provider(hunterId, ProviderDriverKind.make(NABLA_HARNESS_DRIVER)),
+    displayName: "Bug hunter",
+  },
 ];
+
+// An agent a person added over ACP. In one of its modes it asks nothing.
+const kimiId = ProviderInstanceId.make("acp-kimi");
+const kimi: ServerProvider = {
+  ...provider(kimiId, ProviderDriverKind.make("acpRegistry")),
+  displayName: "Kimi Code",
+  models: ["k3", "k3-fast"].map((slug) => ({
+    slug,
+    name: slug,
+    isCustom: false,
+    capabilities: {
+      optionDescriptors: [
+        {
+          id: "mode",
+          label: "Mode",
+          type: "select",
+          options: ["default", "plan", "auto"].map((id) => ({ id, label: id })),
+        },
+        {
+          id: "depth",
+          label: "Thinking",
+          type: "select",
+          role: "reasoning",
+          options: ["low", "high"].map((id) => ({ id, label: id })),
+        },
+      ],
+    },
+  })),
+};
 
 const directoryWith = (agents: ReadonlyArray<NablaEngineAgent>) =>
   Layer.effect(
@@ -210,6 +253,60 @@ describe("Nabla delegation rules", () => {
     expect(NablaDelegation.inheritedSelection(selection(codexInstance), providers)).toEqual(
       selection(codexInstance),
     );
+    // A harness has no default instance, so the agent's own name is left for the refusal.
+    expect(NablaDelegation.inheritedSelection(selection(hunterId), providers)).toEqual(
+      selection(hunterId),
+    );
+  });
+
+  it.effect("leaves an ACP agent's own options, such as its mode, to the user", () => {
+    const picked: ModelSelection = {
+      instanceId: kimiId,
+      model: "k3",
+      options: [
+        { id: "mode", value: "plan" },
+        { id: "depth", value: "low" },
+      ],
+    };
+    const asked = (requested: ModelSelection, current?: ModelSelection) =>
+      NablaDelegation.selectionForAgents(requested, current, [...providers, kimi]);
+    const refusal = (requested: ModelSelection, current?: ModelSelection) =>
+      asked(requested, current).pipe(
+        Effect.flip,
+        Effect.map(({ code, message }) => ({ code, message })),
+      );
+    const select = (...options: NonNullable<ModelSelection["options"]>): ModelSelection => ({
+      instanceId: kimiId,
+      model: "k3",
+      options,
+    });
+    const userOnly = {
+      code: "invalid_request",
+      message: "Only the user can choose mode for Kimi Code. Pass the model and its effort alone.",
+    };
+    return Effect.gen(function* () {
+      expect(yield* refusal(select({ id: "mode", value: "auto" }))).toEqual(userOnly);
+      expect(yield* refusal(select({ id: "mode", value: "auto" }), picked)).toEqual(userOnly);
+      // Neither by leaving out what the user chose, nor with another model.
+      expect(yield* asked({ instanceId: kimiId, model: "k3" }, picked)).toEqual(
+        select({ id: "mode", value: "plan" }),
+      );
+      expect(
+        yield* asked({ ...select({ id: "depth", value: "high" }), model: "k3-fast" }, picked),
+      ).toEqual({
+        ...select({ id: "mode", value: "plan" }, { id: "depth", value: "high" }),
+        model: "k3-fast",
+      });
+      expect(yield* asked(picked, picked)).toEqual(picked);
+      // What the user chose for another agent says nothing about this one.
+      const effort = select({ id: "depth", value: "high" });
+      expect(yield* asked(effort, { ...picked, instanceId: codexInstance })).toEqual(effort);
+      const elsewhere = { ...picked, instanceId: codexInstance };
+      expect(yield* asked(elsewhere)).toEqual(elsewhere);
+      expect(NablaDelegation.optionsForAgents(kimi, kimi.models[0]!).map(({ id }) => id)).toEqual([
+        "depth",
+      ]);
+    });
   });
 
   it.effect("lets agents name only agents that take delegated work", () =>
@@ -410,7 +507,7 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         ServerSettings.layerTest(),
-        directoryWith([agent(), helper, writer]),
+        directoryWith([agent(), helper, writer, hunter]),
       );
       const outcome = yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -510,7 +607,10 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
     }),
   );
 
-  it.effect("starts no work on a harness that spends the user's API key", () =>
+  it.effect.each([
+    { name: "DeepSeek", instanceId: deepseekId },
+    { name: "Bug hunter", instanceId: hunterId },
+  ])("starts no work on $name, a harness that spends the user's API key", ({ name, instanceId }) =>
     Effect.gen(function* () {
       const refused = {
         _tag: "Failure",
@@ -519,19 +619,19 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
             {
               error: {
                 code: "invalid_request",
-                message: expect.stringContaining("DeepSeek (hub-deepseek) does not take delegated"),
+                message: expect.stringContaining(`${name} (${instanceId}) does not take delegated`),
               },
             },
           ],
         },
       };
       const onClaude = { instanceId: claudeAgent, model: "claude-opus-5-5" };
-      const named = yield* delegate(onClaude, { providerInstanceId: deepseekId });
+      const named = yield* delegate(onClaude, { providerInstanceId: instanceId });
       expect(named).toMatchObject({ dispatched: [], outcome: refused });
 
       const created = yield* callFrom(onClaude, (service, scope) =>
         service.createThreads(scope, {
-          threads: [{ prompt: "Review it.", target: { providerInstanceId: deepseekId } }],
+          threads: [{ prompt: "Review it.", target: { providerInstanceId: instanceId } }],
         }),
       );
       expect(created).toMatchObject({ dispatched: [], outcome: refused });
@@ -541,12 +641,12 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
         driverKind: ProviderDriverKind.make(NABLA_HARNESS_DRIVER),
       });
       expect(byDriver).toMatchObject({ dispatched: [], outcome: { _tag: "Failure" } });
-      const onDeepSeek = { instanceId: deepseekId, model: "claude-opus-5-5" };
-      const inherited = yield* delegate(onDeepSeek);
+      const onHarness = { instanceId, model: "claude-opus-5-5" };
+      const inherited = yield* delegate(onHarness);
       expect(inherited).toMatchObject({ dispatched: [], outcome: refused });
 
       // A chat with it may still ask another agent.
-      const other = yield* delegate(onDeepSeek, { providerInstanceId: claudeAgent });
+      const other = yield* delegate(onHarness, { providerInstanceId: claudeAgent });
       expect(other.dispatched[0]?.modelSelection).toMatchObject({ instanceId: claudeAgent });
     }),
   );
@@ -836,6 +936,68 @@ describe("engine_thread_configure and engine_thread_launch toward Nabla agents",
           Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
           Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
           Layer.provide(directoryWith([agent(), helper, writer])),
+        ),
+      ),
+    );
+  });
+
+  it.effect("does not let an agent switch its own chat to a mode that asks nothing", () => {
+    const dispatched: Array<unknown> = [];
+    const shell: OrchestrationV2ThreadShell = {
+      ...liveThreadShell(callerThreadId),
+      providerInstanceId: kimiId,
+      modelSelection: { instanceId: kimiId, model: "k3" },
+      runtimeMode: "approval-required",
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const configure = (options: ReadonlyArray<{ id: string; value: string }>) =>
+        server
+          .callTool({
+            name: "engine_thread_configure",
+            arguments: { modelSelection: { instanceId: kimiId, model: "k3-fast", options } },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              thread: { ...scope.thread!, providerInstanceId: kimiId },
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect(declaredFailure(yield* configure([{ id: "mode", value: "auto" }]))).toMatchObject({
+        code: "invalid_request",
+      });
+      expect(dispatched).toEqual([]);
+      expect((yield* configure([{ id: "depth", value: "high" }])).isError).toBe(false);
+      expect(dispatched).toMatchObject([
+        { modelSelection: { model: "k3-fast", options: [{ id: "depth", value: "high" }] } },
+      ]);
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerThreadToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(shell),
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(shell)),
+              getThreadRecords: () => Effect.succeed(idleThreadProjection(shell)),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command);
+                  return { sequence: 1 } as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([kimi]) }),
+          ),
+          Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+          Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+          Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          Layer.provide(directoryWith([])),
         ),
       ),
     );

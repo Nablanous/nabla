@@ -22,6 +22,8 @@ export interface InlineCardHandlers {
   /** The card's action while pending, and Retry once it failed. */
   readonly onAction?: (() => void) | undefined;
   readonly onDismiss?: (() => void) | undefined;
+  /** Opens a card again that a later message closed. Nothing else can be pressed until then. */
+  readonly onReopen?: (() => void) | undefined;
   readonly onTry?: (() => void) | undefined;
   readonly onSignIn?: (() => void) | undefined;
   /** Skips what is left of a running action. */
@@ -69,6 +71,8 @@ export interface CardAnswers {
   readonly state: CardState | null;
   /** The main one first. */
   readonly buttons: ReadonlyArray<CardButton>;
+  /** The card waits for no decision, so its main button is as quiet as any other. */
+  readonly settled?: boolean;
   /** Puts the card away: cancels it, or skips what is left of it. */
   readonly dismiss?: CardButton | undefined;
   /** Leaves a part out of a plan, or puts back one that is left out. */
@@ -131,6 +135,13 @@ export function cardAnswers({
 
   if (unconfirmed) {
     return { state: { is: "unconfirmed", word: copy.unconfirmed }, buttons: reply };
+  }
+  if (on.onReopen && (status === "pending" || status === "failed")) {
+    return {
+      state: status === "failed" ? { is: "failed", word: copy.failed, spoken: true } : null,
+      buttons: button(copy.reopen, on.onReopen),
+      settled: true,
+    };
   }
   if (status === "declined") {
     return {

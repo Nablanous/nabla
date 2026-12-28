@@ -297,6 +297,31 @@ it("cannot switch a failed dismissal to an approval", async () => {
   expect(h.post.mock.calls.map(([, request]) => request.action)).toEqual(["dismiss", "dismiss"]);
 });
 
+it("says why another computer of the person's wasn't reached, and nothing else it is told", async () => {
+  const off = "That computer is off or not connected";
+  const fixed = "Couldn't complete this action.";
+  const shut = (cause: unknown) =>
+    Object.assign(new Error("Couldn't apply it", { cause }), { unreached: true });
+  for (const [failure, line] of [
+    [shut(off), off],
+    [shut("See https://example.invalid/log"), fixed],
+    [shut("password: hunter"), fixed],
+    [shut("x".repeat(161)), fixed],
+    [shut({ detail: off }), fixed],
+    // That computer heard it, and its own words may hold more than a card should show.
+    [new Error("Couldn't apply it", { cause: off }), fixed],
+    [{ cause: off, unreached: true }, fixed],
+  ] as const) {
+    const h = setup();
+    const card = h.actions.proposal(decision("skill"));
+    h.post.mockRejectedValueOnce(failure);
+    expect(await card.approve()).toMatchObject({ status: "failed", error_message: line });
+    // Nothing was decided there, so the same approval can be sent again.
+    expect((await card.approve()).status).toBe("succeeded");
+    expect(h.post.mock.calls[1]).toEqual(h.post.mock.calls[0]);
+  }
+});
+
 it("persists one dismissal for an item and never applies it afterwards", async () => {
   const h = setup();
   const card = h.actions.proposal(decision("skill"));

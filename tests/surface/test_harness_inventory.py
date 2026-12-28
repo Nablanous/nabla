@@ -291,7 +291,8 @@ def test_url_targets_keep_only_scheme_host_and_port(url, shown):
 def test_reasons_mask_tokens_and_cut_urls_to_their_origin():
     text = f"\x1b[31mfailed\x1b[0m Authorization: Bearer {SECRET} at https://h.example/{SECRET}?api_key={SECRET}"
     out = safe.reason(text)
-    assert SECRET not in out and out.startswith("failed Authorization: Bearer ***") and "https://h.example" in out
+    assert SECRET not in out
+    assert out == "failed Authorization: Bearer *** at https://h.example"
 
 
 #: 옛 메일 꼴(`\b[\w.+-]+@…`)이 뒤쪽만 가리거나 아예 못 가리던 주소 - RFC 5322 atext · 따옴표 로컬 부분 · 대괄호 주소 · 결합 문자가 든 국제화 도메인

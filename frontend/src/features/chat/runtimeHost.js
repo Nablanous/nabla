@@ -42,6 +42,7 @@ const projects = store(null)
 const orgs = store(null)
 const orgMessages = store(null)
 const botChats = store([])
+const computers = store([], (a, b) => JSON.stringify(a) === JSON.stringify(b))
 const titlebar = store(NO_TITLEBAR, sameTitlebar)
 
 const paintedTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
@@ -71,16 +72,25 @@ const badges = {
 
 // 런타임의 `/nabla/*` 페이지와 옆 칸에 놓을 Nabla 의 보기 - RuntimeChat 이 처음 읽힐 때 채운다(`provideRuntimeViews`). 런타임은 그릴 때마다 읽는다
 const views = { inbox: null, tasks: null, team: null, botChat: null, agentIcon: null, agentMark: null, teamIcon: null, teamRun: null, threadRequests: null }
-// 채팅 안의 빌더 카드가 읽고 저장하는 길 - RuntimeChat 이 놓는다(`provideRuntimeBuilder`)
+// 채팅 안의 빌더 카드가 읽고 저장하는 길 - RuntimeChat 이 놓는다(`provideRuntimeBuilder`). `builderThere(deviceId)` 는 본인의 다른 컴퓨터에서 도는 대화의 것이다(D886)
 let builder = null
+let builderThere = null
+let devices = new Map()                                  // 엔진의 id -> Connect 의 기기 - 그 컴퓨터로 가는 길은 Nabla 만 안다
 // 채팅에서 부탁한 팀 실행을 대화의 카드가 따라가는 길(D790) - RuntimeChat 이 놓는다(`provideRuntimeTeamRuns`)
 let teamRuns = null
-// 채팅에서 저장한 Routine 을 대화의 카드가 따라가고 켜는 길 - RuntimeChat 이 놓는다(`provideRuntimeRoutines`)
+// 채팅에서 저장한 Routine 을 대화의 카드가 따라가고 켜는 길 - RuntimeChat 이 놓는다(`provideRuntimeRoutines`). `routinesThere(deviceId)` 는 본인의 다른 컴퓨터의 것이다(D886)
 let routines = null
+let routinesThere = null
 // 런타임이 청한 자리를 셸의 입구보다 먼저 받는 손잡이 - Chat 칸이 Sources 줄의 Create project 창을 그 칸 위에 연다(D697)
 let placeHandler = null
 // 이 문서가 데스크톱의 작은 창인가(D841) - 런타임이 대화 목록과 제 머리를 그리지 않고, 다른 대화의 알림과 에이전트의 브라우저는 본 창에 맡긴다
 let quick = false
+
+/** 그 대화가 도는 컴퓨터로 가는 길 - 이 앱이 닿을 수 있는 본인의 컴퓨터가 아니면 null */
+function wayTo(environmentId, there) {
+  const deviceId = devices.get(environmentId)
+  return (deviceId && there?.(deviceId)) || null
+}
 
 const host = Object.freeze({
   theme,
@@ -90,15 +100,18 @@ const host = Object.freeze({
   orgs,
   orgMessages,
   botChats,
+  computers,
   titlebar,
   views,
   get builder() { return builder },
+  builderFor: (environmentId) => wayTo(environmentId, builderThere),
   get teamRuns() { return teamRuns },
   get routines() { return routines },
+  routinesFor: (environmentId) => wayTo(environmentId, routinesThere),
   get quick() { return quick },
   openPlace: (place, onRecovered) => {
     const checked = readOpenMessage({ ...place, type: 'nabla:open' }, SECTION_IDS)
-    if (!checked) return false
+    if (!checked || (checked.environmentId && !computers.current().some((one) => one.environmentId === checked.environmentId))) return false
     if (placeHandler?.(checked)) return true
     return openPlace(checked, onRecovered)
   },
@@ -111,9 +124,10 @@ export function provideRuntimeViews(next) {
   Object.assign(views, next)
 }
 
-/** 빌더 카드의 길(chatBuilder.js)을 놓는다 */
-export function provideRuntimeBuilder(next) {
+/** 빌더 카드의 길(chatBuilder.js)과 다른 컴퓨터의 것(awayBuilder.js)을 놓는다 */
+export function provideRuntimeBuilder(next, there = null) {
   builder = next
+  builderThere = there
 }
 
 /** 팀 실행 카드의 길(teamRuns.js)을 놓는다 */
@@ -121,9 +135,10 @@ export function provideRuntimeTeamRuns(next) {
   teamRuns = next
 }
 
-/** Routine 카드의 길(routineCards.js)을 놓는다 */
-export function provideRuntimeRoutines(next) {
+/** Routine 카드의 길(routineCards.js)과 다른 컴퓨터의 것(awayRoutines.js)을 놓는다 */
+export function provideRuntimeRoutines(next, there = null) {
   routines = next
+  routinesThere = there
 }
 
 /** 셸의 입구보다 먼저 자리를 받는 함수(참을 돌려주면 받았다)를 건다 - 걷는 함수를 돌려준다 */
@@ -143,6 +158,13 @@ export const setRuntimeProjectSources = (state) => projectSources.set(state)
 export const setRuntimeProjects = (rows) => projects.set(rows ?? null)
 export const setRuntimeOrgs = (payload) => orgs.set(payload ?? null)
 export const setRuntimeOrgMessages = (payload) => orgMessages.set(payload ?? null)
+/** 본인의 다른 컴퓨터 `[{ environmentId, deviceId, name, connected }]` - Chat 이 그 컴퓨터의 로그인을 청하고(D883) 거기서 도는 대화의 카드를 누를 수 있다(D886). 런타임에는 이름과 엔진의 id 만 준다 */
+export function setRuntimeComputers(rows) {
+  // 데이터 폴더를 옮긴 컴퓨터 둘은 같은 엔진 id 를 말한다 - 지금 이어진 것이 하나뿐이면 그것이고, 아니면 어느 쪽인지 알 수 없어 둘 다 뺀다
+  const known = rows.filter((row) => rows.every((other) => other === row || other.environmentId !== row.environmentId || (row.connected && !other.connected)))
+  devices = new Map(known.map(({ environmentId, deviceId }) => [environmentId, deviceId]))
+  computers.set(known.map(({ environmentId, name }) => ({ environmentId, name })))
+}
 export const setRuntimeBotChats = (payload) => botChats.set(Array.isArray(payload) ? payload : [])
 export const setRuntimeTitlebar = (next) => titlebar.set(next?.active ? { active: true, insetRight: next.insetRight, height: next.height } : NO_TITLEBAR)
 

@@ -343,6 +343,31 @@ test.describe('account menu', () => {
     expect(api.calls.filter((call) => call === 'GET /api/plan').length).toBe(asked)     // 계정 세션은 묻지 않는다
   })
 
+  // D882 - 등급(Free · Pro · Enterprise)과 관리자(Admin)가 저마다의 이름으로 서고, 로그인 · 로그아웃을 메뉴를 다시 열지 않아도 따른다
+  test('the line under the name tells the plans and the admin apart, and follows a sign-in', async ({ page }) => {
+    const plan = (tier, role = 'user') => ({ tier, role, state: tier === 'free' ? 'none' : 'valid', expires_at: null, seats: null, license_id: null, used_seats: 0 })
+    let answer = plan('enterprise')
+    await stubApi(page, {
+      'GET /api/auth/status': json({ authenticated: true, via: 'session', sign_in: ['google'], person: { id: 'usr_owner', name: 'Pat Owner', access_role: 'owner' } }),
+      'GET /api/registry/roster': json([]),
+      'GET /api/registry/models': json([]),
+      'GET /api/platform-agents': json({ agents: [{ id: 'del', name: 'Del', available: true }] }),
+      'GET /api/projects': json([]),
+      'GET /api/plan': () => json(answer),
+    })
+    await openApp(page)
+    const line = (await openMenu(page)).getByTestId('account-plan')
+    await expect(line).toHaveText('Enterprise')
+    const follow = async (next, name) => {
+      answer = next
+      await page.evaluate(() => window.dispatchEvent(new Event('nabla:connect-auth-changed')))
+      await expect(line).toHaveText(name)
+    }
+    await follow(plan('enterprise', 'admin'), 'Admin')
+    await follow(plan('free'), 'Free')
+    await follow(plan('pro'), 'Pro')
+  })
+
   test('the plan is read before the menu opens, so the menu opens at its full height and does not move', async ({ page }) => {
     const isPlan = (response) => new URL(response.url()).pathname === '/api/plan'
     const plan = page.waitForResponse(isPlan)

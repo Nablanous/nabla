@@ -3345,7 +3345,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           toolAsk("per_plain", "tinpot-stock_list", { resources: ["*"], metadata: { input: {} } }),
           toolAsk("per_long", "tinpot-stock_note", {
             resources: ["*"],
-            metadata: { input: { text: "x".repeat(900) } },
+            metadata: { input: { text: "x".repeat(9_000) } },
           }),
           toolAsk("per_engine", "nabla-engine-thread_opencode2-adapter_create_issue", {
             resources: ["*"],
@@ -3391,7 +3391,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         tool,
       ]);
       assert.deepEqual(words("per_plain"), ["permission", "Tinpot Stock", "list", tool]);
-      assert.equal(String(words("per_long")?.[2]).length, 400);
+      assert.equal(String(words("per_long")?.[2]).length, 4_000);
       assert.deepEqual(words("per_engine"), [
         "permission",
         "Nabla",

@@ -11,7 +11,19 @@ import {
 } from "./devinAcp.ts";
 import { deepSeekSandboxMode, isDeepSeekHarness, makeDeepSeekFlavor } from "./deepseekAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
-import { harnessExitCause, isNablaHarness, nablaHarnessFlavor } from "./nablaHarness.ts";
+import {
+  askingAgent,
+  carryNablaAgent,
+  harnessExitCause,
+  isNablaHarness,
+  loadNablaAgent,
+  makeAskingFlavor,
+  nablaAgentOnlyReads,
+  nablaHarnessFlavor,
+  offeredModes,
+  startAsking,
+  withNablaAgentTools,
+} from "./nablaHarness.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import {
@@ -141,14 +153,6 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
   });
 }
 
-/** Nabla: Grok Build, from the registry or as a command of the person's own. */
-export const isGrokBuild = (settings: AcpRegistrySettings): boolean =>
-  settings.source === "local"
-    ? [settings.commandPath, ...settings.commandArgs].some((word) =>
-        /(?:^|[\\/])grok(?:-native)?(?:\.(?:exe|cmd|js))?(?:@[\w.-]+)?$/iu.test(word),
-      )
-    : settings.agentId === "grok-build";
-
 /**
  * Nabla: Grok opens a session in the person's own "always approve" or "auto", which leave nothing
  * to Nabla, and offers no mode to switch. Told this, it asks as it does by default. Full access
@@ -161,11 +165,13 @@ export const grokSessionMeta =
       ? { yoloMode: false, autoMode: false }
       : undefined;
 
-function makeAcpRegistryRuntime(
+const makeAcpRegistryRuntime = Effect.fnUntraced(function* (
   options: AcpRegistryAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
   host: ProviderHost.ProviderHost["Service"],
 ) {
+  const agents = yield* ProviderHost.NablaAgentHost;
+  const files = { fileSystem: yield* FileSystem.FileSystem, path: yield* Path.Path };
   return (
     input: AcpAdapterV2RuntimeInput,
   ): Effect.Effect<
@@ -174,13 +180,20 @@ function makeAcpRegistryRuntime(
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   > =>
     Effect.gen(function* () {
+      const { processEnvironment: given, ...sessionInput } = input;
+      // Nabla: the specialized agent this turn runs as, whose tools join the engine's (interface 9d).
+      const agent = yield* loadNablaAgent(agents, options.settings, input);
+      const agentServers = agent === undefined ? [] : AcpSessionRuntime.overlayMcpServers(agent);
+      const runtimeInput = AcpSessionRuntime.withOverlayServers(sessionInput, agentServers);
       // Nabla: dsh reads its sandbox from the environment once, when it starts, and with it where
       // Chat keeps the files a person attached, which it may read without a question.
-      const { processEnvironment: given, ...runtimeInput } = input;
       const processEnvironment = isDeepSeekHarness(options.settings)
         ? {
             ...given,
-            DSH_PERMISSION_MODE: deepSeekSandboxMode(input.runtimePolicy),
+            DSH_PERMISSION_MODE:
+              agent !== undefined && nablaAgentOnlyReads(agent)
+                ? "read-only"
+                : deepSeekSandboxMode(input.runtimePolicy),
             DSH_NABLA_ATTACHMENTS: host.paths.attachmentsDir,
           }
         : given;
@@ -195,17 +208,23 @@ function makeAcpRegistryRuntime(
               }),
           ),
         );
+      const spawn =
+        agent === undefined ? resolved.spawn : yield* carryNablaAgent(files, resolved.spawn, agent);
+      const launch =
+        processEnvironment === undefined
+          ? spawn
+          : { ...spawn, env: { ...spawn.env, ...processEnvironment } };
+      // Nabla: below full access Gemini CLI, Grok Build and Kimi Code start so that they ask (D881).
+      const asking = acpPolicyAsks(input.runtimePolicy) ? askingAgent(options.settings) : undefined;
+      const { withSessions, ...start } =
+        asking === undefined
+          ? { spawn: launch, withSessions: undefined }
+          : yield* startAsking(asking, launch, host.paths.stateDir, files);
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           sessionMeta: grokSessionMeta(input.runtimePolicy),
           ...runtimeInput,
-          spawn:
-            processEnvironment === undefined
-              ? resolved.spawn
-              : {
-                  ...resolved.spawn,
-                  env: { ...resolved.spawn.env, ...processEnvironment },
-                },
+          ...start,
           ...(options.settings.authMethodId ? { authMethodId: options.settings.authMethodId } : {}),
           ...(isNablaHarness(options.settings) ? { exitCause: harnessExitCause } : {}),
           customModels: readCustomModelEntries(options.settings.customModels).map(
@@ -213,11 +232,14 @@ function makeAcpRegistryRuntime(
           ),
         }),
       );
-      return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+      const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
         Effect.provide(context),
       );
+      return isDeepSeekHarness(options.settings)
+        ? withNablaAgentTools(runtime, agentServers, host.connectedTools)
+        : (withSessions?.(runtime) ?? runtime);
     });
-}
+});
 
 export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(function* (
   options: AcpRegistryAdapterV2Options,
@@ -263,6 +285,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
       }
     : options;
   const copilotRouting = isCopilot ? makeCopilotSubagentRouting() : undefined;
+  const asking = askingAgent(options.settings);
   // Copilot CLI 1.0.105 rejects stdio MCP servers from the client, and Command Code cannot
   // start the stdio bridge on Windows (it spawns MCP commands through cmd.exe, which splits
   // the unquoted "Nabla (Beta).exe" path). Both take Nabla's MCP endpoint over ACP HTTP.
@@ -289,10 +312,6 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         : isOpenCode
           ? { extractElicitationForm: extractOpenCodeElicitationForm }
           : {}),
-    // Nabla: only a session that opens again learns that it has to ask now.
-    ...(isGrokBuild(options.settings)
-      ? { runtimeKeyForPolicy: (policy) => (acpPolicyAsks(policy) ? "asks" : "full-access") }
-      : {}),
     // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
     ...(registryAgentId === "glm-acp-agent" ? { reportsPerTurnPromptUsage: true } : {}),
     ...(registryAgentId === "mistral-vibe"
@@ -332,10 +351,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           // session/new reports a built-in default, not the model Copilot runs (github/copilot-cli#5363).
           alwaysSetModel: true,
         }),
+    ...(asking === undefined ? {} : makeAskingFlavor(asking, host.connectedTools)),
     ...(isNablaHarness(options.settings) ? nablaHarnessFlavor : {}),
     ...(isDeepSeekHarness(options.settings) ? makeDeepSeekFlavor(host.connectedTools) : {}),
     mcpOverHttp: useHttpMcpServers,
-    makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog, host),
+    makeRuntime:
+      options.makeRuntime ?? (yield* makeAcpRegistryRuntime(runtimeOptions, catalog, host)),
     ...(runtimeCoordinator === undefined
       ? {}
       : {
@@ -373,7 +394,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                 onSessionConfigurationUpdate: (configOptions, modeState, modelState) =>
                   runtimeCoordinator.publishLiveConfiguration(
                     options.instanceId,
-                    normalizeAcpRegistryLiveConfiguration(configOptions, modeState, modelState),
+                    normalizeAcpRegistryLiveConfiguration(
+                      configOptions,
+                      modeState,
+                      modelState,
+                      offeredModes(options.settings),
+                    ),
                   ),
               }),
           onUrlElicitation: ({ elicitationId, url, message }) => {

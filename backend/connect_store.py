@@ -10,11 +10,14 @@ best-effort private ACL on Windows):
   - ``client_dpop_key.json`` (``0600``): persistent Client EC P-256 (``ES256``) DPoP
     keypair + RFC 7638 ``client_jkt``.
   - Auth tokens (``access_token``, ``refresh_token``, ``expires_at``, ``account``,
-    ``auth_mode``, ``relay_url``): stored in OS ``keyring`` (service ``"nabla-connect"``,
-    username ``<relay_host>``) unless ``NABLA_CONNECT_KEYRING=off``,
-    ``PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring``, running under pytest
-    without explicit opt-in, or keyring raises/uses a fail backend, in which case
-    they are stored in ``auth.json`` (``0600``). Raw tokens are never logged.
+    ``auth_mode``, ``relay_url``) and named secrets: stored in the system's key store,
+    in parts (``backend.app_secrets``: Windows takes 2,560 bytes an entry and a sign-in
+    is longer), under ``nabla-connect:<folder>:<name>``. ``auth.json`` (``0600``) has them
+    only when there is no such store, it does not take them, ``NABLA_CONNECT_KEYRING=off``,
+    ``PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring``, or under pytest without
+    explicit opt-in. Raw tokens are never logged.
+  - ``account_role.json`` (``0600``): what the relay said the signed-in account is in
+    the service (D882). Not a secret of the keyring: it is signed, and too long for it.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from urllib.parse import urlsplit
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
-from backend import atomic_io, connect_protocol as cp, storage
+from backend import app_secrets, atomic_io, connect_protocol as cp, storage
 
 _log = logging.getLogger("nabla.connect.store")
 
@@ -43,6 +46,7 @@ DEFAULT_RELAY_URL = "https://connect.nablanous.com"
 KEYRING_SERVICE = "nabla-connect"
 KEYRING_ENV = "NABLA_CONNECT_KEYRING"
 RELAY_URL_ENV = "NABLA_CONNECT_RELAY_URL"
+ACCOUNT_ROLE_FILE = "account_role.json"
 
 _ALLOWED_SETTING_KEYS = frozenset(
     {
@@ -292,22 +296,13 @@ def account_profile(data: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _usable_keyring():
+    """The system's key store, or None: then the secrets of this computer stay in the ``0600`` file."""
     if not _keyring_enabled():
         return None
     try:
-        import keyring
-    except Exception:  # noqa: BLE001
+        return app_secrets.open_store()
+    except Exception:  # noqa: BLE001 - none here, or only one that writes plain text
         return None
-    try:
-        backend = keyring.get_keyring()
-    except Exception:  # noqa: BLE001
-        return None
-    backend_name = f"{type(backend).__module__}.{type(backend).__name__}".lower()
-    if "fail" in backend_name or "null" in backend_name:
-        return None
-    if getattr(backend, "priority", 1) <= 0:
-        return None
-    return keyring
 
 
 class ConnectStore:
@@ -321,6 +316,8 @@ class ConnectStore:
         self.device_key_path = self.connect_dir / "device_key.json"
         self.dpop_key_path = self.connect_dir / "client_dpop_key.json"
         self.auth_file_path = self.connect_dir / "auth.json"
+        self.role_path = self.connect_dir / ACCOUNT_ROLE_FILE
+        self._folder_id = app_secrets.root_id(self.connect_dir)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             str(self.db_path),
@@ -527,6 +524,56 @@ class ConnectStore:
         atomic_io.write_json(self.auth_file_path, dict(doc), mode=0o600)
         _chmod_private(self.auth_file_path, 0o600)
 
+    # What reached the key store leaves auth.json, so an entry that is still in the file is the newest one and is read first.
+
+    def _entry(self, name: str) -> str:
+        """The name in the key store. Each data folder has its own: two Nablas that renew one sign-in would sign each other out."""
+        return f"{KEYRING_SERVICE}:{self._folder_id}:{name}"
+
+    def _keep(self, name: str, value: str, in_file: Mapping[str, Any]) -> None:
+        stored, kr = self._read_auth_file(), _usable_keyring()
+        if kr is not None:
+            try:
+                app_secrets.write_named(kr, self._entry(name), value)
+                if stored.pop(name, None) is not None:
+                    self._write_auth_file(stored)
+                self._drop_shared(kr, name)
+                return
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("connect_store: keyring write failed (%s); falling back to auth.json", type(exc).__name__)
+        self._write_auth_file({**stored, name: dict(in_file)})
+
+    def _kept(self, name: str) -> str | None:
+        """What the key store has under this name: in this folder's entry, else in the one that all folders shared before 0.7.7."""
+        kr = _usable_keyring()
+        if kr is None:
+            return None
+        for read in (lambda: app_secrets.read_named(kr, self._entry(name)), lambda: kr.get_password(KEYRING_SERVICE, name)):
+            try:
+                if value := read():
+                    return value
+            except Exception:  # noqa: BLE001 - a store that cannot be read is like one without the entry
+                pass
+        return None
+
+    def _forget(self, name: str) -> None:
+        stored, kr = self._read_auth_file(), _usable_keyring()
+        if kr is not None:
+            try:
+                app_secrets.delete_named(kr, self._entry(name))
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("connect_store: could not remove an entry from the keyring (%s)", type(exc).__name__)
+            self._drop_shared(kr, name)
+        if stored.pop(name, None) is not None:
+            self._write_auth_file(stored)
+
+    @staticmethod
+    def _drop_shared(kr: Any, name: str) -> None:
+        try:
+            kr.delete_password(KEYRING_SERVICE, name)
+        except Exception:  # noqa: BLE001 - there is none
+            pass
+
     def save_auth(self, relay_url: str, data: Mapping[str, Any]) -> None:
         """Persist auth credentials for ``relay_url`` without logging secrets."""
         norm_url = normalize_relay_url(relay_url)
@@ -539,23 +586,8 @@ class ConnectStore:
             "auth_mode": str(data.get("auth_mode") or "supabase"),
             "relay_url": norm_url,
         }
-        serialized = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
         with self._lock:
-            kr = _usable_keyring()
-            if kr is not None:
-                try:
-                    kr.set_password(KEYRING_SERVICE, user, serialized)
-                    # Remove stale file fallback entry for this relay host if any.
-                    existing = self._read_auth_file()
-                    if user in existing:
-                        existing.pop(user, None)
-                        self._write_auth_file(existing)
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("connect_store: keyring write failed (%s); falling back to auth.json", type(exc).__name__)
-            existing = self._read_auth_file()
-            existing[user] = record
-            self._write_auth_file(existing)
+            self._keep(user, json.dumps(record, separators=(",", ":"), ensure_ascii=False), record)
 
     def load_auth(self, relay_url: str) -> dict[str, Any] | None:
         """Load persisted auth credentials for ``relay_url`` (returns None if signed out)."""
@@ -567,6 +599,11 @@ class ConnectStore:
         legacy_user = _legacy_relay_keyring_username(norm_url)
 
         def _matches_relay(parsed: Any) -> dict[str, Any] | None:
+            if isinstance(parsed, str):
+                try:
+                    parsed = json.loads(parsed)
+                except ValueError:
+                    return None
             if not isinstance(parsed, dict) or not parsed.get("access_token"):
                 return None
             stored_url = parsed.get("relay_url")
@@ -580,60 +617,35 @@ class ConnectStore:
             return dict(parsed)
 
         with self._lock:
-            kr = _usable_keyring()
-            if kr is not None:
-                for candidate_user in (user, legacy_user):
-                    try:
-                        raw = kr.get_password(KEYRING_SERVICE, candidate_user)
-                        if raw:
-                            matched = _matches_relay(json.loads(raw))
-                            if matched is not None:
-                                return matched
-                    except Exception:  # noqa: BLE001
-                        pass
-            existing = self._read_auth_file()
-            for candidate_user in (user, legacy_user):
-                matched = _matches_relay(existing.get(candidate_user))
+            stored = self._read_auth_file()
+            for look in (lambda: stored.get(user), lambda: self._kept(user), lambda: self._kept(legacy_user), lambda: stored.get(legacy_user)):
+                matched = _matches_relay(look())
                 if matched is not None:
                     return matched
             return None
 
+    def save_role_proof(self, proof: str) -> None:
+        """Keep what the relay said the signed-in account is in the service (D882). Empty: it has no role there."""
+        with self._lock:
+            atomic_io.write_json(self.role_path, {"proof": proof}, mode=0o600)
+            _chmod_private(self.role_path, 0o600)
+
+    def role_known(self) -> bool:
+        return self.role_path.exists()
+
     def put_secret(self, name: str, value: str) -> None:
         """이름 붙은 비밀 하나(D780 - 들어간 팀의 세션). 계정 자격과 같은 곳에 둔다: OS 키링, 없으면 `0600` 파일."""
         with self._lock:
-            kr, stored = _usable_keyring(), self._read_auth_file()
-            if kr is not None:
-                try:
-                    kr.set_password(KEYRING_SERVICE, name, value)
-                    if stored.pop(name, None) is not None:
-                        self._write_auth_file(stored)
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("connect_store: keyring write failed (%s); falling back to auth.json", type(exc).__name__)
-            self._write_auth_file({**stored, name: {"secret": value}})
+            self._keep(name, value, {"secret": value})
 
     def get_secret(self, name: str) -> str | None:
         with self._lock:
-            kr = _usable_keyring()
-            if kr is not None:
-                try:
-                    if found := kr.get_password(KEYRING_SERVICE, name):
-                        return found
-                except Exception:  # noqa: BLE001 - 키링을 못 읽으면 파일을 본다
-                    pass
             entry = self._read_auth_file().get(name)
-            return entry.get("secret") if isinstance(entry, dict) else None
+            return (entry.get("secret") if isinstance(entry, dict) else None) or self._kept(name)
 
     def drop_secret(self, name: str) -> None:
         with self._lock:
-            kr, stored = _usable_keyring(), self._read_auth_file()
-            if kr is not None:
-                try:
-                    kr.delete_password(KEYRING_SERVICE, name)
-                except Exception:  # noqa: BLE001 - 없는 항목이면 지울 것도 없다
-                    pass
-            if stored.pop(name, None) is not None:
-                self._write_auth_file(stored)
+            self._forget(name)
 
     def clear_auth(self, relay_url: str) -> None:
         """Delete stored auth credentials for ``relay_url`` from both keyring and auth.json."""
@@ -644,12 +656,10 @@ class ConnectStore:
         user = _relay_keyring_username(norm_url)
         legacy_user = _legacy_relay_keyring_username(norm_url)
         with self._lock:
+            atomic_io.unlink(self.role_path, missing_ok=True)
+            self._forget(user)
             kr = _usable_keyring()
             if kr is not None:
-                try:
-                    kr.delete_password(KEYRING_SERVICE, user)
-                except Exception:  # noqa: BLE001
-                    pass
                 try:
                     raw_legacy = kr.get_password(KEYRING_SERVICE, legacy_user)
                     if raw_legacy:
@@ -659,15 +669,9 @@ class ConnectStore:
                 except Exception:  # noqa: BLE001
                     pass
             existing = self._read_auth_file()
-            changed = False
-            if user in existing:
-                existing.pop(user, None)
-                changed = True
             legacy_entry = existing.get(legacy_user)
             if isinstance(legacy_entry, dict) and legacy_entry.get("relay_url") == norm_url:
                 existing.pop(legacy_user, None)
-                changed = True
-            if changed:
                 self._write_auth_file(existing)
 
     # ── Atomic JTI Replay Cache ───────────────────────────────────────────────

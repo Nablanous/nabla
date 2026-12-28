@@ -78,6 +78,11 @@ import {
 } from "@nabla-engine/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@nabla-engine/provider-core/server/instanceEnvironment";
 import * as AntigravityAgentRuntimes from "../../nabla/antigravityAgentRuntimes.ts";
+import {
+  antigravityTooOldToAsk,
+  prepareAntigravityAskHook,
+  type AntigravityQuestions,
+} from "../../nabla/antigravityApproval.ts";
 import * as AntigravityCliSignIn from "../../nabla/antigravityCliSignIn.ts";
 import { withInstanceIdentity } from "@nabla-engine/provider-core/server/instanceIdentity";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
@@ -230,7 +235,7 @@ export const AntigravityDriver: ProviderDriver<
         readonly advertiseTerminalAuth?: boolean;
       },
     ): Effect.fn.Return<
-      AcpSessionRuntime.AcpSessionRuntime["Service"],
+      AcpSessionRuntime.AcpSessionRuntime["Service"] & AntigravityQuestions,
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
     > {
@@ -313,6 +318,27 @@ export const AntigravityDriver: ProviderDriver<
               auth: { ...runtimeInput.clientCapabilities?.auth, terminal: true },
             }
           : runtimeInput.clientCapabilities;
+      const spawn = buildAntigravityAcpSpawnInput({
+        installation: executable,
+        profile,
+        cwd: input.cwd,
+        baseEnv:
+          sessionEnvironment === undefined
+            ? processEnvironment
+            : { ...processEnvironment, ...sessionEnvironment },
+        auth,
+        runtimeTempDirectory,
+      });
+      // Nabla: the CLI asks before every tool that matters because of this hook (Nabla D881).
+      const unheard =
+        executable.harnessPath === null
+          ? yield* prepareAntigravityAskHook(profile, spawn.env).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.provideService(SecureRandom.SecureRandom, random),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            )
+          : undefined;
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         // Only the agy CLI says whether it is signed in without being told the method first.
@@ -324,23 +350,14 @@ export const AntigravityDriver: ProviderDriver<
         runtimeVersion: executable.version,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
-        spawn: buildAntigravityAcpSpawnInput({
-          installation: executable,
-          profile,
-          cwd: input.cwd,
-          baseEnv:
-            sessionEnvironment === undefined
-              ? processEnvironment
-              : { ...processEnvironment, ...sessionEnvironment },
-          auth,
-          runtimeTempDirectory,
-        }),
+        spawn,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       return {
         ...runtime,
         ...(executable.harnessPath === null
           ? { setMode: (modeId: string) => runtime.setMode(antigravityCliSessionMode(modeId)) }
           : {}),
+        cannotAsk: ({ agentInfo }) => antigravityTooOldToAsk(agentInfo?.version) ?? unheard,
         start: () =>
           runtime
             .start()

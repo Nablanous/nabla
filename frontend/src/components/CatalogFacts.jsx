@@ -3,8 +3,8 @@
 // Artificial Analysis 의 참고 가격 · 어긋남(`referencePriceFacts`)은 공식 단가 줄과 따로 그리고 언제나 출처 링크를 단다.
 import { catalogFacts, referencePriceFacts } from '../lib/models.js'
 
-export default function CatalogFacts({ entry, submodel, Row }) {
-  const f = catalogFacts(entry, submodel)
+export default function CatalogFacts({ entry, submodel, onYourKey = false, Row }) {
+  const f = catalogFacts(entry, submodel, { onYourKey })
   if (!f) return null
   const billing = f.billing && (
     <span className="inline-flex items-center gap-1.5 flex-wrap" data-testid="catalog-billing">

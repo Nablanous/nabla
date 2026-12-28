@@ -7,7 +7,7 @@ import { railItem } from './frame.js'
 import { CATALOG, ROSTER, stubConnect } from './settingsConnectFixtures.js'
 import { stubSetup } from './setup-terminal.js'
 
-const FOUND = { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat_only', agentId: null, connected: false }
+const FOUND = { id: 'dsh', name: 'DeepSeek', also: ['DeepSeek Harness'], worksIn: 'chat', personOnly: true, agentId: null, connected: false }
 
 /** Chat 을 연 그 PC - 켜지면 서버가 이어졌다고 답하고 엔진이 그것을 시작한다. `refusal` 이 있으면 켜져도 그 까닭으로 아직 아니라고 하고, `start` 는 엔진이 시작해 본 결과다 */
 async function chat(page, facts) {
@@ -45,8 +45,9 @@ async function press(page, name = 'DeepSeek') {
     const source = connect.look(provider)
     await source.refresh()
     window.connectAnswer = undefined
-    void connect.run(provider).then((id) => { window.connectAnswer = { id } })
-    return source.current().data.step
+    const { step, command } = source.current().data
+    void connect.run(provider, command).then((id) => { window.connectAnswer = { id } })
+    return step
   }, name)
   return { step, box: page.getByTestId('connect-provider'), answer: () => page.evaluate(() => window.connectAnswer) }
 }
@@ -82,6 +83,24 @@ test('a key saved before is not asked for again', async ({ page }) => {
   expect(world.writes.filter((w) => w.path === '/api/settings/api-keys')).toEqual([])
 })
 
+test('DeepSeek whose program is gone is installed again and needs nothing else', async ({ page }) => {
+  const world = await chat(page, { added: true, keySaved: true })
+  const program = (here) => {
+    world.pc.installed = here
+    world.state.statuses.deepseek.installed = here
+    world.refusal = here ? null : { code: 'not_installed', message: "Install this agent's CLI before using it in Chat." }
+  }
+  program(false)
+  const { step, box, answer } = await press(page)
+  expect(step).toBe('install')
+  await expect(box.getByTestId('install-card')).toBeVisible()
+  program(true)
+  await installed(world)
+  await expect.poll(answer).toEqual({ id: 'deepseek' })
+  await expect(box).toHaveCount(0)
+  expect(world.writes).toEqual([])
+})
+
 test('a command that is not the one the person saw waits for them', async ({ page }) => {
   const world = await chat(page)
   await page.evaluate(() => { void window.__fakeRuntime.host().builder.connect.look('DeepSeek').refresh() })
@@ -90,11 +109,25 @@ test('a command that is not the one the person saw waits for them', async ({ pag
     offer: { harness_id: 'dsh', name: 'DeepSeek', install: command } } }))
   await expect.poll(() => page.evaluate(() => window.__fakeRuntime.host().builder.connect.look('DeepSeek').current().data?.command)).toBe(INSTALL)
   command = 'npm install -g @deepseek-ai/dsh@next'
-  await page.evaluate(() => { void window.__fakeRuntime.host().builder.connect.run('DeepSeek') })
+  await page.evaluate((seen) => { void window.__fakeRuntime.host().builder.connect.run('DeepSeek', seen) }, INSTALL)
   const card = page.getByTestId('connect-provider').getByTestId('install-card')
   await expect(card.getByTestId('install-command')).toContainText(command)
+  await expect(card.getByTestId('install-command')).toBeVisible()
   await expect(card.getByTestId('install-run')).toBeVisible()
   expect(world.setup.opened).toEqual([])
+})
+
+test('a card that did not show the command opens the window on it, and the install waits for the person', async ({ page }) => {
+  const world = await chat(page)
+  await page.evaluate(() => { void window.__fakeRuntime.host().builder.connect.run('dsh').then((id) => { window.connectAnswer = { id } }) })      // 새 에이전트의 카드(`Connect DeepSeek first`)
+  const box = page.getByTestId('connect-provider')
+  await expect(box.getByTestId('install-command')).toContainText(INSTALL)
+  await expect(box.getByTestId('install-command')).toBeVisible()                      // 접혀 있으면 사람이 읽지 않고 누른다
+  expect(world.setup.opened).toEqual([])
+  await box.getByTestId('install-run').click()
+  await installed(world)
+  await saveKey(box)
+  await expect.poll(() => page.evaluate(() => window.connectAnswer)).toEqual({ id: 'deepseek' })
 })
 
 test('closing the window keeps what was done, and the next press goes on from there', async ({ page }) => {

@@ -55,8 +55,8 @@ const SLOTS = Object.freeze({
     // 방의 조각(D766 · D780) - `MemberRoom`(멤버의 방, Workspace.jsx - `{ project, joined, active, enter, news, onBack, backLabel }`) · `RoomPeople`(함께 보는 사람의 칸, Room.jsx -
     // `{ people, active, onClose }`) · `SharedSessionPanel`(공유 세션의 칸, Room.jsx - `{ sid, you, faceOf(row), active, onSummary(detail), onGone(), onClose() }`)
     MemberRoom: null, RoomPeople: null, SharedSessionPanel: null,
-    // 다른 사람이 들어왔다 - 앞사람이 읽은 것과 못 보낸 말을 잊는다(Workspace.jsx)
-    forget: () => {},
+    // 다른 사람이 들어왔다 - 앞사람이 읽은 것과 못 보낸 말을 잊는다(Workspace.jsx). `forgetKept` 는 이 PC 의 주인이 이 브라우저에 남긴 것까지 지운다(App.jsx)
+    forget: () => {}, forgetKept: () => {},
     // Chat 의 런타임 호스트에 확장이 놓을 값(D675 · D677) - `useRuntimeOrgs({active, setOrgs, setOrgMessages})` 는 훅이다(features/chat/RuntimeChat.jsx 가 부른다).
     // 기본값은 훅을 부르지 않고 아무것도 놓지 않는다. 놓는 길은 코어가 준 두 함수뿐이다
     useRuntimeOrgs: () => {},
@@ -65,7 +65,7 @@ const SLOTS = Object.freeze({
     // 멀티플레이의 자리(D676 - 멀티플레이 명세 5.1). 코어는 있을 때만 그리고, 없으면(공개판 · 그 단위가 아직 없다) 그 자리의 마크업이 전과 같다.
     // `inbox`(Inbox 의 Messages to allow 구역, tabs/Inbox.jsx - `{ useRows(active) → {rows, error, loaded}, Section({ rows, error, onOpenChat }),
     //   useCount(active) → 수 }`, 수는 레일의 Inbox 알약에 더한다 App.jsx) ·
-    // `SessionMessages`(세션 칸의 메시지 줄과 허락 칸, features/workspace/SessionPanel.jsx - `{ orgId, projectId, address, session }`) ·
+    // `SessionMessages`(세션 칸의 메시지 줄과 허락 칸, features/workspace/SessionPanel.jsx - `{ orgId, projectId, address, session, active, still }`) ·
     // `TaskBoard`(조직 프로젝트의 Tasks 보기 - 코어의 ProjectTasks 를 갈음한다, Room.jsx - `{ model, project, placeId, active, onOpenThread(threadId),
     //   onOpenShared(sid), onNewSession() }`) ·
     // `ClaimChip`(흐름의 메시지에 서는 클레임 칩, RoomTimeline.jsx - `{ orgId, projectId, address, row }`) ·

@@ -10,14 +10,17 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import _winexec, projects, safepath, storage
+from backend import _winexec, api_errors, projects, safepath, storage
 from backend.workspace import GIT_MISSING, find_git
+
+_log = logging.getLogger("nabla.folders")
 
 
 class FolderError(ValueError):
@@ -52,6 +55,11 @@ def _resolve(raw: Optional[str]) -> Path:
     if raw and _is_network_path(str(raw)):
         raise FolderError("Network (UNC) paths are not supported — pick a folder on this machine")
     p = Path(str(raw).strip()).expanduser() if raw and str(raw).strip() else Path.home()
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(p):
+            raise FolderError("Network (UNC) paths are not supported — pick a folder on this machine")
     try:
         p = p.resolve(strict=False)
     except (OSError, RuntimeError):
@@ -151,10 +159,14 @@ def git_init(p: Path) -> Optional[str]:
     try:
         r = subprocess.run([git, "init", "-q"], cwd=str(p), capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=30, env=clean_env(), creationflags=_winexec.NO_WINDOW)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return f"git init failed — {e}"
+    except subprocess.TimeoutExpired:
+        return "Git took too long to initialize this folder."
+    except OSError as e:
+        _log.warning("git init did not start (%s): %s", type(e).__name__, api_errors.redact_log_text(str(e)))
+        return "Nabla couldn't start Git in this folder."
     if r.returncode != 0:
-        return (r.stderr or r.stdout).strip()[:200] or f"git init exited {r.returncode}"
+        _log.warning("git init failed (exit %s): %s", r.returncode, api_errors.redact_log_text((r.stderr or r.stdout).strip()))
+        return "Git couldn't initialize this folder. Check its permissions and Git settings."
     return None
 
 
@@ -172,7 +184,8 @@ def create_dir(parent_raw: str, name: str, *, init_git: bool = True) -> dict[str
     except PermissionError:
         raise FolderError(f"Permission denied: {dest}")
     except OSError as e:
-        raise FolderError(f"Could not create folder — {e}")
+        _log.warning("could not create a folder (%s): %s", type(e).__name__, api_errors.redact_log_text(str(e)))
+        raise FolderError("Could not create this folder. Check its name and the available space.") from None
     warning = git_init(dest) if init_git else None
     out: dict[str, Any] = {"name": n, "path": str(dest), "is_git": _is_git(dest)}
     if warning:

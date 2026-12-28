@@ -30,7 +30,13 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
 import { isDeepSeekHarness } from "./deepseekAcp.ts";
-import { harnessStartError, isNablaHarness } from "./nablaHarness.ts";
+import {
+  askingAgent,
+  harnessStartError,
+  isNablaHarness,
+  NablaSharedProbes,
+  sharedProbeKey,
+} from "./nablaHarness.ts";
 import type { ProviderTextGeneration } from "@nabla-engine/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@nabla-engine/provider-core/server/errors";
 import { makeManagedServerProvider } from "@nabla-engine/provider-core/server/managedProvider";
@@ -303,6 +309,11 @@ function baseSnapshot(
       ? nablaHarnessIconUrl(input.settings.harness)
       : (resolveOfficialAcpRegistryIconUrl(input.probe?.probe.icon) ??
         officialAcpRegistryIconUrlForAgentId(input.settings.agentId));
+  // Nabla: only an agent that Nabla makes ask can say so. Without a word, its last answer counts.
+  const asksFirst =
+    isNablaHarness(input.settings) || askingAgent(input.settings) !== undefined
+      ? input.probe?.asksFirst
+      : false;
   return {
     instanceId: input.instanceId,
     driver: DRIVER_KIND,
@@ -313,6 +324,7 @@ function baseSnapshot(
     supportsTextGeneration: false,
     // Nabla: no Auto, as nothing here reviews what an agent asks. Such a chat runs in Supervised.
     supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+    ...(asksFirst === undefined ? {} : { asksFirst }),
     enabled: input.settings.enabled,
     installed: input.installed,
     version: input.version,
@@ -770,12 +782,24 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ),
       Effect.flatMap(withLiveRuntimeState),
     );
+    // Nabla: the agents that Nabla starts the same way have the same models, so one check tells all.
+    const sharedProbes = yield* NablaSharedProbes;
+    const sharedKey = sharedProbeKey(effectiveConfig, environment);
+    const forgetSharedProbe =
+      sharedKey === undefined ? Effect.void : sharedProbes.forget(sharedKey);
     const enrichProvider = checkAcpRegistryProviderStatus(
       {
         ...readinessInput,
         cwd: host.paths.cwd,
       },
-      probeAcpRegistryConfiguration,
+      (probeInput) => {
+        const check = probeAcpRegistryConfiguration(probeInput);
+        return sharedKey === undefined
+          ? check
+          : sharedProbes
+              .read(sharedKey, check)
+              .pipe(Effect.map((read) => ({ ...read, probe: { ...read.probe, instanceId } })));
+      },
     ).pipe(
       Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -791,7 +815,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const invalidateEnrichmentCache = Ref.update(enrichmentCache, (current) => ({
       generation: current.generation + 1,
       entry: null,
-    }));
+    })).pipe(Effect.andThen(forgetSharedProbe));
     const enrichProviderCached = Effect.fn("AcpRegistryDriver.enrichProviderCached")(function* (
       baseSnapshot: ServerProvider,
     ) {

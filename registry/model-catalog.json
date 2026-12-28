@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "efforts": [
     "none",
     "minimal",
@@ -100,6 +100,43 @@
         "https://api-docs.deepseek.com/quick_start/pricing"
       ],
       "verified": "2026-10-20"
+    },
+    "deepseek-harness": {
+      "label": "DeepSeek API (DeepSeek Harness)",
+      "vendor": "deepseek",
+      "protocol": "native",
+      "base_url": null,
+      "api_key_env": null,
+      "auth_type": "api_key",
+      "metered": true,
+      "unattended_ok": true,
+      "image_tokens": 1024,
+      "peak": {
+        "multiplier": 2.0,
+        "utc_windows": [
+          [
+            "01:00",
+            "04:00"
+          ],
+          [
+            "06:00",
+            "10:00"
+          ]
+        ],
+        "weekdays": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/pricing",
+        "https://api-docs.deepseek.com/guides/anthropic_api",
+        "https://api-docs.deepseek.com/guides/vision"
+      ],
+      "verified": "2026-12-28"
     },
     "anthropic-subscription": {
       "label": "Claude subscription (Claude Code sign-in)",
@@ -457,15 +494,15 @@
       "label": "DeepSeek Harness",
       "command": "dsh",
       "endpoints": [
-        "agent-managed"
+        "deepseek-harness"
       ],
       "rows": {
-        "dsh-acp": "agent-managed"
+        "dsh-acp": "deepseek-harness"
       },
       "sources": [
         "https://github.com/deepseek-ai/deepseek-harness"
       ],
-      "verified": "2026-12-27"
+      "verified": "2026-12-28"
     },
     "opencode": {
       "label": "opencode",
@@ -3284,17 +3321,59 @@
     },
     {
       "harness": "dsh",
-      "endpoint": "agent-managed",
-      "model": "agent-default",
+      "endpoint": "deepseek-harness",
+      "model": "deepseek-official/deepseek-flash",
+      "rows": [
+        "dsh-acp"
+      ],
+      "label": "DeepSeek V4.1 Flash",
       "status": "active",
-      "efforts": null,
-      "price": null,
-      "unverified": [
-        "context",
-        "efforts",
-        "price",
-        "thinking"
-      ]
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "context": 1048576,
+      "price": {
+        "input": 0.15,
+        "cached_input": 0.003,
+        "output": 0.6
+      },
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/pricing",
+        "https://github.com/deepseek-ai/deepseek-harness"
+      ],
+      "verified": "2026-12-28"
+    },
+    {
+      "harness": "dsh",
+      "endpoint": "deepseek-harness",
+      "model": "deepseek-official/deepseek-v4-pro",
+      "rows": [
+        "dsh-acp"
+      ],
+      "label": "DeepSeek V4 Pro",
+      "status": "active",
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_default": "high",
+      "thinking": true,
+      "context": 1048576,
+      "price": {
+        "input": 0.66,
+        "cached_input": 0.022,
+        "output": 1.98
+      },
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/pricing",
+        "https://github.com/deepseek-ai/deepseek-harness"
+      ],
+      "verified": "2026-12-28"
     },
     {
       "harness": "hermes",

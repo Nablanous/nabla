@@ -26,6 +26,14 @@ const advertisedModel = (models: Models, model: string) =>
 export const defaultModel = (models: Models) =>
   (models.find((model) => model.isLegacy !== true) ?? models[0])?.slug ?? null;
 
+/** Whether an option of `model` says how hard it thinks. */
+export const isEffortOption = (models: Models, model: string, id: string): boolean =>
+  REASONING_OPTION_IDS.has(id) ||
+  (advertisedModel(models, model)?.capabilities?.optionDescriptors ?? []).some(
+    (descriptor) =>
+      descriptor.id === id && descriptor.type === "select" && descriptor.role === "reasoning",
+  );
+
 /** The effort as the option `model` has for it; undefined where the model offers no such level. */
 export const effortOptions = (
   models: Models,

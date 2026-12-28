@@ -5,14 +5,18 @@
 """
 from __future__ import annotations
 
+import json
 import socket
 from pathlib import Path
 from typing import Any
 
-from backend import agent_status, atomic_io, chat_engine, connection_keys, roster, skill_store, storage, tasks
+from backend import (agent_status, atomic_io, chat_engine, chat_engines, connection_keys, engine_threads, harness_acp, harness_catalog, roster, skill_store,
+                     storage, tasks)
 from backend import connection_capabilities as groups                # 연결 능력 표는 코어다(D663)
 
-from _agent_specs import make_world
+from _agent_specs import base_doc, make_world
+from _fake_harness import install, on_path
+from _paths import REPO_ROOT
 
 SKILL_BODY = "# Skill: {title}\n\n## 수행할 업무\n\n일.\n\n## 작업 절차\n\n1. 한다.\n\n## 검증 기준\n\n- 확인.\n"
 
@@ -135,3 +139,54 @@ def fake_openai_key() -> str:
 
 def fake_connection_key() -> str:
     return connection_keys.PREFIX + "Z9_" * 14 + "a"
+
+
+REAL_AUTH, REAL_INSTALLATION = agent_status.auth_status, agent_status.installation      # 세계가 봉인하기 전의 제품 함수
+DEEPSEEK_KEY = "sk-test-NOT-A-REAL-KEY-" + "71aa"
+
+
+def repo_row(file: str, key: str | None, hid: str) -> dict:
+    doc = json.loads((REPO_ROOT / "registry" / file).read_text(encoding="utf-8"))
+    return next(row for row in (doc[key] if key else doc) if row["id"] == hid)
+
+
+def deepseek_pc(tmp_path: Path, monkeypatch) -> Path:
+    """DeepSeek(D880)이 깔리고 키가 있고 켜진 PC - 위의 세계에 저장소의 진짜 `dsh` 행 둘을 더한 것이다. 설치본은 가짜 npm 패키지이고 키는 지어낸 글이다. 엔진 · dsh · Node 는
+    뜨지 않는다. 시험은 여기서 하나씩 뺀다."""
+    root = world(tmp_path, monkeypatch)
+    monkeypatch.setattr(engine_threads, "_call", engine_down)
+    models = storage.registry_dir() / "models.json"
+    models.write_text(json.dumps([*json.loads(models.read_text(encoding="utf-8")), repo_row("models.json", None, "dsh-acp")]), encoding="utf-8")
+    table = storage.registry_dir() / harness_catalog.CATALOG_FILE
+    rows = json.loads(table.read_text(encoding="utf-8"))["harnesses"]
+    table.write_text(json.dumps({"harnesses": [*rows, repo_row("harnesses.json", "harnesses", "dsh")]}), encoding="utf-8")
+    command = install(tmp_path / "npm")
+    on_path(monkeypatch, dsh=command, node=str(tmp_path / "node"))
+    monkeypatch.setattr(harness_acp, "engine_node", lambda: None)
+    monkeypatch.setattr(harness_acp, "_node_version", lambda node, environ=None: (26, 13, 1))
+    ours = ("deepseek", "dsh-acp")                                          # 그 등록과, 에이전트 없이 묻는 모델 행
+    monkeypatch.setattr(agent_status, "installation", lambda doc, **kwargs: REAL_INSTALLATION(doc, **kwargs) if doc["id"] in ours else (True, None))
+    monkeypatch.setattr(agent_status, "auth_status", lambda doc, *args, **kwargs: REAL_AUTH(doc, *args, **kwargs) if doc["id"] in ours
+                        else agent_status.AuthEvidence(agent_status.AuthStatus("unknown", "none")))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    save_deepseek_key(root)
+    roster.save_agent(base_doc("deepseek", "dsh-acp", name="DeepSeek"))
+    return root
+
+
+def engine_down(method, path, **kwargs):
+    raise chat_engine.EngineError(503, "engine_unreachable", engine_threads.ENGINE_DOWN)
+
+
+def save_deepseek_key(root: Path, value: str | None = DEEPSEEK_KEY) -> None:
+    (root / ".env").write_text(f"DEEPSEEK_API_KEY={value}\n" if value else "", encoding="utf-8")
+
+
+def deepseek_engine(monkeypatch, *, harnesses: bool, instances=()) -> dict[str, Any]:
+    """그 엔진이 답하는 목록(계약 6c) - `harnesses` 가 거짓이면 D880 앞의 엔진이다."""
+    doc = {"drivers": [{"driver": d, "displayName": d, "defaultInstanceId": None if d == "acpRegistry" else d, "secondAccounts": False,
+                        **({"harnesses": True} if harnesses and d == "acpRegistry" else {})} for d in (*chat_engines.DEFAULT_DRIVERS, "acpRegistry")],
+           "instances": list(instances), "keepAwake": True, "runningKnown": True, "appliedRevision": "r1"}
+    monkeypatch.setattr(engine_threads, "_call", lambda method, path, **kwargs: doc)
+    chat_engines.read_engine()
+    return doc

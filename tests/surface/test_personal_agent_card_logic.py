@@ -208,6 +208,8 @@ BOT_SERVICES = LIB / "botServices.js"
 CONNECT = REPO_ROOT / "frontend" / "src" / "features" / "agent-hub" / "connect" / "connectModel.js"
 # connectModel 이 Other providers 의 판정에 부른다(D705) - 사본에도 같은 자리에 둔다
 CHAT_ENGINES = REPO_ROOT / "frontend" / "src" / "features" / "agent-hub" / "chatEngines.js"
+# 계정 줄의 명령(D884)이 계정마다의 환경 변수 이름을 여기서 읽는다
+ACCOUNT_DRAFT = REPO_ROOT / "frontend" / "src" / "features" / "accounts" / "accountDraft.js"
 BOT_IDS = ["grok-bot", "muse", "claude-duet", "dot", "gemini"]            # Settings 의 순서 - Agent Hub(CLOUD_IDS)와 다르다(Settings 는 muse 가 dot 앞이다)
 
 
@@ -232,7 +234,7 @@ def test_both_bot_tables_take_their_shared_values_from_one_module(tmp_path):
     # 값이 같은 것만으로는 한 벌인지 모른다 - 공유 모듈을 바꾼 사본을 불러 두 표가 함께 바뀌는지 본다. 한쪽 표가 값을 다시 적고 있으면 그 표만 옛 값이다
     copy = tmp_path / "src"
     shutil.copytree(LIB, copy / "lib")
-    for model in (SERVICES, CONNECT, CHAT_ENGINES):
+    for model in (SERVICES, CONNECT, CHAT_ENGINES, ACCOUNT_DRAFT):
         target = copy / model.relative_to(REPO_ROOT / "frontend" / "src")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(model, target)

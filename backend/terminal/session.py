@@ -46,9 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from backend import api_errors
-
-from backend import atomic_io, hostpath, safepath
+from backend import api_errors, atomic_io, hostpath, safepath
 
 log = logging.getLogger("nabla.terminal")
 
@@ -241,6 +239,35 @@ def _spawn(argv: list[str], cwd: str, env: dict[str, str], cols: int, rows: int)
     return (_WinPty if IS_WINDOWS else _PosixPty)(argv, cwd, env, cols, rows)
 
 
+def _started(argv: list[str]) -> list[str]:
+    """이 인자로 실제로 뜨는 명령 - 찾은 실행 파일과 편 shim 이다. 펴지 못해 인자가 잘릴 shim 이면 `SessionError` 다.
+
+    Windows 의 npm `.cmd` shim(codex·grok·opencode)은 cmd.exe 를 거치고, cmd.exe 는 줄바꿈 인자를 첫 줄에서 자른다 —
+    실팀 3회차(2026-09-07)에서 codex 가 프롬프트의 첫 줄 `## 역할 (Role)` 만 받았다. headless 어댑터와 같은 규칙으로
+    `[node, 스크립트, …]` 로 편다(`_winexec.resolve`). 못 펴는 shim 에 줄바꿈 인자를 넣는 것은 조용한 잘림이라 거절한다."""
+    resolved = [hostpath.resolve_exe(argv[0]), *argv[1:]]
+    try:
+        from backend import _winexec
+
+        return _winexec.resolve(resolved)
+    except ImportError:
+        return resolved
+    except Exception as e:  # noqa: BLE001 — UnsafeShimError: 잘릴 인자를 그대로 보내지 않는다
+        log.warning("terminal launch rejected (%s): %s", type(e).__name__, api_errors.redact_log_text(str(e)))
+        raise SessionError("Could not start terminal.") from e
+
+
+def command_line_problem(argv: list[str]) -> Optional[str]:
+    """이 인자가 터미널의 명령줄에 들어가지 않으면 그 까닭, 들어가면 None. 실제로 뜨는 명령으로 재고, 터미널이 프로그램 뒤에 하나 더 넣는 빈칸을
+    남긴다(pywinpty 3.1.2, 2026-12-29 실측 - 32,765자는 뜨고 32,766자는 못 뜬다). 펴지 못하는 shim 은 길이의 문제가 아니라 None 이다."""
+    from backend import _winexec
+
+    try:
+        return _winexec.command_line_problem(_started(argv), spare=1)
+    except SessionError:
+        return None
+
+
 # ── 세션 ──────────────────────────────────────────────────────────────
 class TerminalSession:
     """살아 있는 유사 터미널 하나.
@@ -270,20 +297,7 @@ class TerminalSession:
         # 러너(`PtySession`)는 id 를 **띄우기 전에** 정해 넘긴다(S9) — 훅 argv 와 `NABLA_TERMINAL_ID` 가 같은 id 를
         # 들어야 하기 때문이다. 사람이 연 세션은 여기서 만든다.
         self.id = str(session_id) if session_id else uuid.uuid4().hex[:12]
-        resolved = [hostpath.resolve_exe(argv[0]), *argv[1:]]
-        # Windows 의 npm `.cmd` shim(codex·grok·opencode)은 cmd.exe 를 거치고, cmd.exe 는 줄바꿈 인자를 첫 줄에서 자른다 —
-        # 실팀 3회차(2026-09-07)에서 codex 가 프롬프트의 첫 줄 `## 역할 (Role)` 만 받았다. headless 어댑터와 같은 규칙으로
-        # `[node, 스크립트, …]` 로 편다(`_winexec.resolve`). 못 펴는 shim 에 줄바꿈 인자를 넣는 것은 조용한 잘림이라 거절한다.
-        try:
-            from backend import _winexec
-
-            resolved = _winexec.resolve(resolved)
-        except ImportError:
-            pass
-        except Exception as e:  # noqa: BLE001 — UnsafeShimError: 잘릴 인자를 그대로 보내지 않는다
-            log.warning("terminal launch rejected for %r: %s", argv[0], api_errors.redact_log_text(str(e)))
-            raise SessionError("Could not start terminal.") from e
-        self.argv = resolved
+        self.argv = _started(argv)
         self.cwd = Path(cwd)
         # 이 세션이 만든 스크래치 cwd 면 닫힐 때 지운다(`open_session(cwd=None)`). 호출자가 준 cwd(사용자 폴더·러너의
         # 노드 스크래치)는 절대 지우지 않는다.
@@ -342,6 +356,8 @@ class TerminalSession:
         self._on_login_finished = on_login_finished if self.login else None
         self.auth_prompt: Optional[dict[str, Any]] = None
         self.sign_in: Optional[dict[str, Any]] = dict(sign_in) if self.login and sign_in else None
+        # 보는 사람 없이 살 수 있는 초 - 본인의 다른 기기가 보는 로그인(D883)은 붙어 있지 않고 되묻기만 해서 더 길다(`away_sign_ins`)
+        self.login_detach_ttl = LOGIN_DETACH_TTL
         # 이 세션을 연 **연결**의 id(D491) - 연결 열쇠 · MCP 가 연 터미널의 표지다. 사람이 연 세션 · 러너의 PTY · 로그인은 None 이다. 두 가지에 쓴다: (1) 연결은 자기가 연 세션만 보고
         # 만진다(`terminal/api.py` 의 소유 검사 - 다른 세션은 없는 세션과 같은 404) (2) 화면이 "이 터미널은 어느 연결이 열었나" 를 사람에게 보인다(사이드바 Terminals).
         self.opened_by: Optional[str] = str(opened_by) if opened_by else None
@@ -395,10 +411,10 @@ class TerminalSession:
         try:
             self._pty = _spawn(self.argv, str(self.cwd), self.env, self.cols, self.rows)
         except FileNotFoundError as e:
-            log.warning("terminal executable not found (%s): %s", self.argv[0], api_errors.redact_log_text(str(e)))
+            log.warning("terminal executable not found: %s", api_errors.redact_log_text(str(e)))
             raise SessionError("Command not found.") from e
         except Exception as e:                  # noqa: BLE001 — 벤더 예외가 제각각이다
-            log.warning("could not start terminal %s (%s): %s", self.id, self.argv[0], api_errors.redact_log_text(str(e)))
+            log.warning("could not start terminal %s (%s): %s", self.id, type(e).__name__, api_errors.redact_log_text(str(e)))
             raise SessionError("Could not start terminal. Try again.") from e
         # Windows: TUI 를 세션 단위 Job 에 넣는다(V2-E-15, E-4 의 PTY 쪽). ConPTY 의 terminate 는 TUI 하나만 끝내서, 에이전트가
         # 창 없이 띄운 자손(개발 서버·도구)이 정지·타임아웃 뒤에도 살아 워크스페이스를 만졌다(2차 감사 v2_pty_tree). 콘솔을
@@ -1048,7 +1064,7 @@ class _Registry:
                 gone = now - s.exited_at >= LOGIN_EXIT_KEEP
             else:
                 # 살아 있거나, 읽기 스레드가 끝 시각을 적기 직전의 틈 — 뷰어 없는 시간으로 잰다.
-                gone = s.subscribers == 0 and now - s.detached_at >= LOGIN_DETACH_TTL
+                gone = s.subscribers == 0 and now - s.detached_at >= getattr(s, "login_detach_ttl", LOGIN_DETACH_TTL)
             if gone:
                 hits.append(sid)
         for sid in hits:
@@ -1130,11 +1146,14 @@ def _remove_scratch(path: Optional[Path]) -> None:
     import shutil
 
     try:
-        root = Path(hostpath.scratch_root()).resolve()
-        target = Path(path).resolve()
-    except OSError:
-        return
-    if root not in target.parents:
+        root = Path(hostpath.scratch_root())
+        # 호출자가 고른 폴더나 다른 세션을 가리키는 링크는 지우지 않는다.
+        if path.parent != root or not re.fullmatch(r"nabla-term-[0-9a-f]{8}", path.name):
+            return
+        target = safepath.child_entry(root, path.name)
+        if target is None or hostpath._is_link(target) or not safepath.inside(root, target):
+            return
+    except (OSError, RuntimeError, ValueError):
         return
     for _ in range(SCRATCH_REMOVE_TRIES):
         shutil.rmtree(target, ignore_errors=True)

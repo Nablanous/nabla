@@ -231,7 +231,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
         const modelSelection =
-          input.modelSelection ??
+          (input.modelSelection === undefined || replaying
+            ? input.modelSelection
+            : yield* NablaDelegation.selectionForAgents(
+                input.modelSelection,
+                caller?.modelSelection,
+              )) ??
           launchedModel ??
           // Nabla: a launch from an agent's thread inherits its base instance, not the agent.
           (yield* NablaDelegation.inheritedLaunchSelection(caller?.modelSelection)) ??

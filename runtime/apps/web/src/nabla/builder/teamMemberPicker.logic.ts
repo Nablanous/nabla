@@ -33,7 +33,8 @@ export const choicePickKey = (label: string) => `${CHOICE_PREFIX}${label}`;
  */
 function partFor(agent: NablaEngineAgent): "member" | "lead" | null {
   const { refusal } = agent;
-  if (agent.builtIn) return null;
+  // In Chat only a person starts an agent on a coding agent that Nabla runs, such as DeepSeek.
+  if (agent.builtIn || agent.harness) return null;
   if (refusal !== null) {
     // `disabled` while its Use in chat is on means that the agent itself is off.
     const off = refusal.code === "disabled" && agent.enabled;
@@ -76,7 +77,7 @@ export function buildTeamPickerCandidates(
   }
 
   for (const agent of installed) {
-    // An agent that Chat runs through its harness takes no work in a team yet.
+    // An agent that Chat runs through its harness takes no work from a lead yet.
     if (agent.driver === NABLA_HARNESS_DRIVER) continue;
     // A sign-in that Nabla is still checking settles by itself.
     const refused = agent.refusal !== null && agent.refusal.code !== "account_unverified";
@@ -94,7 +95,8 @@ export function buildTeamPickerCandidates(
   }
 
   for (const base of bases ?? []) {
-    if (base.kind === "api" || !base.ready || base.disabled === true || seen.has(base.id)) continue;
+    if (base.kind === "api" || base.personOnly === true) continue;
+    if (!base.ready || base.disabled === true || seen.has(base.id)) continue;
     seen.add(base.id);
     out.push({
       id: base.id,

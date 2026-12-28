@@ -568,13 +568,14 @@ def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def command_line_problem(args: list[str]) -> str | None:
-    """이 argv 가 Windows 명령줄 한도를 넘으면 사람이 읽을 사유(무엇이 몇 자인지), 아니면 None. POSIX 는 None."""
+def command_line_problem(args: list[str], *, spare: int = 0) -> str | None:
+    """이 argv 가 Windows 명령줄 한도를 넘으면 사람이 읽을 사유(무엇이 몇 자인지), 아니면 None. POSIX 는 None.
+    `spare` 는 띄우는 쪽이 이 argv 밖에 더 넣는 글자 수다(가짜 터미널의 빈칸 하나)."""
     if not WINDOWS or not args:
         return None
     total = _utf16_len(subprocess.list2cmdline(args))
     via_cmd = Path(args[0]).suffix.lower() in _SHIM_SUFFIXES
-    limit = CMD_EXE_MAX if via_cmd else CMDLINE_MAX
+    limit = (CMD_EXE_MAX if via_cmd else CMDLINE_MAX) - spare
     if total <= limit:
         return None
     longest = max(range(len(args)), key=lambda i: len(args[i]))

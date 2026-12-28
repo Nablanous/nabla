@@ -22,7 +22,7 @@ export function announceConnectAuth() {
 // 얻으면 30초에 한 번까지 다시 읽는다(다른 창 · relay 쪽에서 바뀐 로그인)
 const RETRY_MS = [5_000, 30_000, 120_000]
 const FOCUS_READ_MS = 30_000
-const shared = { value: undefined, subs: new Set(), watch: null, retry: null, tries: 0, lastRead: 0 }
+const shared = { value: undefined, subs: new Set(), told: new Set(), watch: null, retry: null, tries: 0, lastRead: 0 }
 
 function publish(value) {
   shared.value = value
@@ -35,6 +35,13 @@ function publish(value) {
     shared.tries = 0
   }
   for (const take of shared.subs) take(value)
+  for (const take of shared.told) take(value)
+}
+
+/** 어느 자리의 읽기로든 그 계정을 알게 될 때마다 부른다(못 읽었으면 null) - 스스로 읽지는 않는다. 그 계정의 것을 이 브라우저에 남긴 기능이 지울 때를 안다(D885) */
+export function onConnectAccount(fn) {
+  shared.told.add(fn)
+  return () => shared.told.delete(fn)
 }
 
 function readShared() {
@@ -64,7 +71,7 @@ function subscribe(take) {
   }
 }
 
-/** 그 계정 줄을 읽는다(`enabled` 일 때만) - undefined(아직) · null(없음 · 못 읽음) · `{ signedIn, email, tier, picture }`. 처음 그릴 때는 이 페이지가 마지막으로 읽은 값이고,
+/** 그 계정 줄을 읽는다(`enabled` 일 때만) - undefined(아직) · null(없음 · 못 읽음) · `{ signedIn, id, email, tier, picture }`. 처음 그릴 때는 이 페이지가 마지막으로 읽은 값이고,
  *  붙을 때 · 로그인 · 로그아웃 알림 · `readAgain` 이 바뀔 때(계정 메뉴를 열 때) 다시 읽는다 - 다시 읽는 동안은 앞의 값을 그대로 둔다(위 `shared`) */
 export function useConnectAccount(enabled, readAgain = null) {
   const [account, setAccount] = useState(() => (enabled ? shared.value : undefined))

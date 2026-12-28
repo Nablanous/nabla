@@ -13,6 +13,7 @@ import asyncio
 import heapq
 import itertools
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -812,3 +813,42 @@ def test_the_terminal_unwraps_npm_cmd_shims_like_the_adapters_do(tmp_path, monke
     monkeypatch.setattr(_winexec, "resolve", refuse)
     with pytest.raises(term.SessionError):
         term.TerminalSession(["codex", "a\nb"], cwd=tmp_path)
+
+
+def test_the_length_of_a_terminal_command_is_measured_as_it_starts(tmp_path, monkeypatch):
+    """찾은 실행 파일과 편 shim 으로 재고, 터미널이 더 넣는 빈칸 하나를 남긴다. 펼 수 없는 shim 은 길이의 문제가 아니다 - 그 까닭은 띄울 때 말한다."""
+    from backend import _winexec, hostpath
+
+    monkeypatch.setattr(_winexec, "WINDOWS", True)
+    monkeypatch.setattr(hostpath, "resolve_exe", lambda name: "C:/somewhere/" + name + ".exe")
+    head = len("C:/somewhere/a.exe ")
+    assert term.command_line_problem(["a", "x" * (_winexec.CMDLINE_MAX - head - 1)]) is None
+    assert "limit 32,765" in term.command_line_problem(["a", "x" * (_winexec.CMDLINE_MAX - head)])
+    monkeypatch.setattr(hostpath, "resolve_exe", lambda name: str(tmp_path / (name + ".cmd")))      # 없는 shim 이라 펼 수 없다
+    assert term.command_line_problem(["a", "one line\nanother " + "x" * 40_000]) is None
+    assert "through cmd.exe" in term.command_line_problem(["a", "x" * 9_000])
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows command line limit")
+def test_the_measured_limit_is_the_one_the_real_terminal_has(tmp_path):
+    """판정이 통과시키는 가장 긴 명령은 실제로 뜨고, 한 글자 더 긴 것은 터미널이 띄우지 못한다."""
+    from backend import _winexec
+
+    head = [sys._base_executable, "-c", "pass"]                                 # 가상 환경의 python.exe 는 더 긴 명령으로 한 번 더 띄운다
+    room = _winexec.CMDLINE_MAX - len(subprocess.list2cmdline(head)) - 1
+    longest = next(n for n in range(room, 0, -1) if term.command_line_problem([*head, "x" * n]) is None)
+    session = term.TerminalSession([*head, "x" * longest], cwd=tmp_path).start()
+    session._reader.join(10)
+    session.close(wait=True)
+    assert session.exitstatus == 0
+    with pytest.raises(term.SessionError):
+        term.TerminalSession([*head, "x" * (longest + 1)], cwd=tmp_path).start()
+
+
+def test_prompt_is_always_data_even_when_it_looks_like_a_cli_flag():
+    assert inject.launch_argv(ROW_ARGV, "--help", yolo=False) == ["a", "--", "--help"]
+    assert inject.launch_argv(ROW_FLAG, "- item", yolo=False) == ["b", "--prompt=- item"]
+    assert inject.launch_argv(ROW_SEP, "--", yolo=False) == ["c", "--", "--"]
+    assert inject.launch_argv(ROW_TYPE, "--help", yolo=False) == ["d"]
+    with pytest.raises(ValueError):
+        inject.launch_argv(ROW_ARGV, "bad\0text")

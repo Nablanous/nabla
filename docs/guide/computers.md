@@ -19,12 +19,28 @@ You can also do this on the first page that Nabla shows after you install it, wi
 ## Work on the other computer
 
 - In a new chat, you see the name of a computer below the message box. Select it to choose where the chat runs.
-- One list has the chats of all connected computers.
+- One list has the chats of all connected computers. Each row names its computer.
 - A chat uses the agents, folders, sign-ins and plans of the computer it runs on.
+- When an agent there suggests a new agent, a team or a routine, press its card right here. The card shows which computer it saves or runs on. Approving a cost and connecting an app stay at that computer, and the card says so.
+- **Sign in to an account there.** In **Agent Hub**, open **Providers** and pick the computer beside the title. Then select **Sign in** beside the account. The app signs in on that computer, so your login never leaves it.
+- **Make an agent there.** In **Agent Hub**, select **New agent** and pick the computer beside the title. You choose from the providers and models that computer has. Add skills and apps on that computer afterwards.
 
-This works for Chat. Agent Hub, Workspace, Routines and Settings always show the computer in front of you.
+The last three need the newest Nabla on both computers. If the other one is older, Nabla says so.
+
+Your own projects in Workspace, Routines and Settings always show the computer in front of you.
 
 Your agents here can also hand work to agents on the other computer. Turn on **Allow agent delegation** beside that computer under **Your devices**. Nabla asks on the other computer first.
+
+## Open an organization from another computer
+
+An [organization](people.md) lives on the computer where you made it. Your other computers show it too: open the menu at the top of the **Workspace** list. The name of its computer stands beside it.
+
+You see the same rooms, sessions and tasks there, and you can write, start agents and stop them. The agents run on the computer the organization lives on, so that computer must be on, with Nabla open. **Open in Chat** opens the conversation on that computer.
+
+- **Invite people, change a role, a setting or the projects** on the computer the organization lives on.
+- **Organizations on *Laptop*…** in the menu means that this computer is not connected to *Laptop* yet. Select it, then **Connect**. The first time, someone at that computer approves it.
+- You see only the organizations of computers that use the same Nabla account. They leave the menu when you sign out.
+- Your own computers do not count as people, so this needs no invitation and no extra seat.
 
 ## Decide what can connect
 

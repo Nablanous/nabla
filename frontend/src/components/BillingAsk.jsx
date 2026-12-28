@@ -42,8 +42,8 @@ export default function BillingAsk({ ask, agent = null, lead = null, onAnswered 
   )
 }
 
-/** 앱 하나의 화면에 서는 설정 줄 - 벤더가 답한 앱에는 서지 않고, 사람이 답한 뒤에는 그 답을 바꾸는 자리다. */
-export function BillingRow({ agentId }) {
+/** 앱 하나의 화면에 서는 설정 줄 - 벤더가 답한 앱에는 서지 않고, 사람이 답한 뒤에는 그 답을 바꾸는 자리다. `framed` 가 거짓이면 이미 묶음 안(계정의 줄)이라 제 틀을 두지 않는다. */
+export function BillingRow({ agentId, framed = true }) {
   const [row, setRow] = useState(null)
   const [error, setError] = useState(null)
   useEffect(() => {
@@ -63,9 +63,9 @@ export function BillingRow({ agentId }) {
     } catch (e) { setError(said(e)) }
   }
   return (
-    <div className="settings-group">
+    <div className={framed ? 'settings-group' : undefined}>
       <div className="settings-row flex-wrap" data-testid="billing-row" data-agent={agentId}>
-        <span className="settings-row-title">{QUESTION}</span>
+        <span className={framed ? 'settings-row-title' : 'settings-row-desc mt-0'}>{QUESTION}</span>
         <SegTabs size="sm" label={QUESTION} options={ANSWERS} onChange={answer} value={basis === 'unknown' ? null : billing === 'metered' ? 'metered' : 'subscription'} />
       </div>
       <StudioError error={error} />

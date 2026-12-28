@@ -11,6 +11,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { type AcpError, AcpRequestError } from "@nabla-engine/effect-acp/errors";
 
+import { isAntigravityAskHook } from "../nabla/antigravityApproval.ts";
 import { applyAntigravityAcpModelSelection } from "../provider/acp/AntigravityAcpSupport.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
 import {
@@ -82,7 +83,8 @@ export const isAntigravityTextGenerationAvailable = Effect.fn(
     // CLI 1.5.8 writes a 0-byte mcp_config.json before any server exists.
     const empty = yield* fs.readFileString(configurationPath).pipe(
       Effect.flatMap((text) =>
-        text.trim().length === 0
+        // Nabla: its own hook runs nothing but a question, which a helper refuses.
+        text.trim().length === 0 || isAntigravityAskHook(text)
           ? Effect.succeed(true)
           : decodeConfiguration(text).pipe(
               Effect.flatMap((configuration) =>

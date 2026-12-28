@@ -95,6 +95,7 @@ import {
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import {
+  acpApprovalOptions,
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
@@ -114,6 +115,8 @@ import {
   ACP_EMPTY_OPTION_VALUE,
   ACP_SESSION_MODE_OPTION_ID,
   flattenSelectChoices,
+  isAcpAskingModeId,
+  isAcpPlanModeId,
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
@@ -241,6 +244,13 @@ export interface AcpApprovalDescription {
   readonly requestKind?: ProviderRequestKind;
   readonly appName?: string;
   readonly cwd?: string;
+}
+
+/** Nabla: an answer for the whole chat to what an agent asks about every time. */
+export interface AcpChatAnswer {
+  /** What it answers: every request of the chat with the same name here. */
+  readonly covers: string;
+  readonly label: string;
 }
 
 export interface AcpAdapterV2UserInputRequest {
@@ -476,6 +486,11 @@ export interface AcpAdapterV2Flavor {
    * Under a policy ceiling, a mode the user picks that this does not place under it is not applied.
    */
   readonly runtimeModeForSessionMode?: (modeId: string) => RuntimeMode | undefined;
+  /**
+   * Nabla: in its other modes the agent answers its own questions. Where the chat's access asks,
+   * such a mode is not applied, whoever picked it: the agent's model can change its own chat.
+   */
+  readonly asksInDefaultModeOnly?: boolean;
   readonly clientFileSystem?: {
     readonly readTextFile: (
       request: EffectAcpSchema.ReadTextFileRequest,
@@ -511,10 +526,13 @@ export interface AcpAdapterV2Flavor {
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
   /**
-   * Nabla: a command this agent asks about every time, without an answer that lasts. The session
-   * then holds "all commands in this chat" itself, until the chat's access changes.
+   * Nabla: the lasting answer to a request, where this agent keeps none. The card offers it, and
+   * the session holds it itself until the chat's access changes.
    */
-  readonly asksEveryTime?: (request: EffectAcpSchema.RequestPermissionRequest) => boolean;
+  readonly chatAnswer?: (
+    request: EffectAcpSchema.RequestPermissionRequest,
+    workspace: string | null,
+  ) => AcpChatAnswer | undefined;
   /** Options Nabla may answer with; the rest (e.g. Devin's bypass-permissions plan exit) are never sent. */
   readonly answerablePermissionOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
@@ -1469,12 +1487,6 @@ function completedAtForStatus(status: ProjectedToolStatus, now: DateTime.Utc): D
   return status === "completed" || status === "failed" || status === "interrupted" ? now : null;
 }
 
-// Copilot advertises URL ids such as `https://agentclientprotocol.com/protocol/session-modes#plan`.
-function isAcpPlanModeId(id: string): boolean {
-  const name = id.slice(id.lastIndexOf("#") + 1);
-  return name === "plan" || name === "architect";
-}
-
 function selectPermissionOptionId(
   request: EffectAcpSchema.RequestPermissionRequest,
   decision: Exclude<ProviderApprovalDecision, "cancel">,
@@ -1827,8 +1839,8 @@ type PendingRuntimeRequest = {
   | {
       readonly type: "approval";
       readonly decision: Deferred.Deferred<ProviderApprovalDecision>;
-      /** Nabla: see `AcpAdapterV2Flavor.asksEveryTime`. */
-      readonly asksEveryTime: boolean;
+      /** Nabla: what `AcpAdapterV2Flavor.chatAnswer` would cover. */
+      readonly covered: string | undefined;
     }
   | {
       readonly type: "user_input";
@@ -2116,8 +2128,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         // Client terminals run with server privileges; apply turn policy and prior user approvals.
         const clientPolicyGrants = makeAcpClientPolicyGrants();
-        // Nabla: see `asksEveryTime`.
-        let everyCommandAllowed = false;
+        // Nabla: what the person allowed for the whole chat; see `chatAnswer`.
+        const allowedForChat = new Set<string>();
+        const chatAnswer = (request: EffectAcpSchema.RequestPermissionRequest) =>
+          flavor.chatAnswer?.(request, latestRuntimePolicy.cwd);
+        const offeredAnswers = (request: EffectAcpSchema.RequestPermissionRequest) => {
+          const options = flavor.approvalOptions?.(request);
+          const lasting = chatAnswer(request);
+          if (lasting === undefined) return options;
+          return [
+            ...(options ?? acpApprovalOptions(request.options)).filter(
+              ({ decision }) => decision !== "acceptForSession",
+            ),
+            { decision: "acceptForSession" as const, label: lasting.label },
+          ];
+        };
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
           input.runtimePolicy;
         // The policy the agent process was built from; see `runtimeKeyForPolicy`.
@@ -6229,7 +6254,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.tools.get(params.toolCall.toolCallId)?.data,
             ) ??
             {};
-          const approvalOptions = flavor.approvalOptions?.(params);
+          const approvalOptions = offeredAnswers(params);
           const nativeRequestId = params.toolCall.toolCallId;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
             driver,
@@ -6316,7 +6341,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               requestId,
               transportRequestId,
               decision,
-              asksEveryTime: flavor.asksEveryTime?.(params) === true,
+              covered: chatAnswer(params)?.covers,
               runtimeRequest,
               node,
               turnItem,
@@ -6590,11 +6615,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
         });
 
-        // Nabla: "all commands in this chat" also answers the commands that already wait beside it.
-        const allowWaitingCommands = Effect.fnUntraced(function* () {
+        // Nabla: an answer for the whole chat also closes the requests that already wait beside it.
+        const allowWaiting = Effect.fnUntraced(function* (covered: string) {
           const now = yield* DateTime.now;
           for (const request of (yield* Ref.get(pendingRuntimeRequests)).values()) {
-            if (request.type !== "approval" || !request.asksEveryTime) continue;
+            if (request.type !== "approval" || request.covered !== covered) continue;
             if (!(yield* Deferred.succeed(request.decision, "accept"))) continue;
             yield* emitProviderEvent({
               type: "runtime_request.updated",
@@ -7222,7 +7247,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ? params
                   : { ...params, options: flavor.answerablePermissionOptions(params) };
               const announced = trackedTurn?.tools.get(nativeParams.toolCall.toolCallId)?.data;
-              const asksEveryTime = flavor.asksEveryTime?.(params) === true;
+              const covered = chatAnswer(params)?.covers;
               const dispositionFor = (
                 policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
                 request: EffectAcpSchema.RequestPermissionRequest = params,
@@ -7230,7 +7255,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 const disposition =
                   flavor.permissionDisposition?.(policy, request) ??
                   acpPermissionDisposition(policy, request, announced);
-                return disposition === "ask" && asksEveryTime && everyCommandAllowed
+                return disposition === "ask" && covered !== undefined && allowedForChat.has(covered)
                   ? "allow"
                   : disposition;
               };
@@ -7330,16 +7355,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // A card that never offered "this session" (Kiro's, whose
               // allow_always saves a workspace rule) cannot be answered with
               // it by a stale client or a hand-made respond call.
-              const offeredOptions = flavor.approvalOptions?.(params);
+              const offeredOptions = offeredAnswers(params);
               const decision =
                 answered === "acceptForSession" &&
                 offeredOptions !== undefined &&
                 !offeredOptions.some((option) => option.decision === "acceptForSession")
                   ? "accept"
                   : answered;
-              if (asksEveryTime && decision === "acceptForSession") {
-                everyCommandAllowed = true;
-                yield* runRuntimeCallbackAtGeneration(handlerGeneration, allowWaitingCommands());
+              const keptHere = covered !== undefined && decision === "acceptForSession";
+              if (keptHere) {
+                allowedForChat.add(covered);
+                yield* runRuntimeCallbackAtGeneration(handlerGeneration, allowWaiting(covered));
               }
               if (decision === "accept" || decision === "acceptForSession") {
                 clientPolicyGrants.recordApproval({
@@ -7352,7 +7378,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 if (decision === "cancel") {
                   return { outcome: { outcome: "cancelled" } } as const;
                 }
-                const optionId = selectPermissionOptionId(answerableParams, decision);
+                const optionId = selectPermissionOptionId(
+                  answerableParams,
+                  keptHere ? "accept" : decision,
+                );
                 return optionId === undefined
                   ? ({ outcome: { outcome: "cancelled" } } as const)
                   : ({ outcome: { outcome: "selected", optionId } } as const);
@@ -8066,6 +8095,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 : undefined;
             return granted !== undefined && !isRuntimeModeAbove(granted, ceiling);
           };
+          const keepsAsking = (selection: { readonly id: string; readonly value: unknown }) =>
+            flavor.asksInDefaultModeOnly !== true ||
+            !acpPolicyAsks(runtimePolicy) ||
+            !isModeChoice(selection.id) ||
+            (typeof selection.value === "string" && isAcpAskingModeId(selection.value));
           const explicitSelections = modelSelection.options ?? [];
           const implicitSelections = unsetOptionDefaults.filter(
             (implicit) => !explicitSelections.some((selection) => selection.id === implicit.id),
@@ -8073,7 +8107,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const optionSelections = [...explicitSelections, ...implicitSelections].flatMap(
             (selection) => {
               if (flavor.ownedModelOptionIds?.includes(selection.id) === true) return [];
-              if (!withinCeiling(selection)) return [];
+              if (!withinCeiling(selection) || !keepsAsking(selection)) return [];
               return [
                 selection.value === ACP_EMPTY_OPTION_VALUE
                   ? { ...selection, value: "" }
@@ -8147,20 +8181,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (policyMode !== undefined) {
             yield* runtime.setMode(policyMode);
           }
-          // Nabla: an agent starts in the mode of its own settings, which may ask nothing (Kimi's and
-          // Gemini CLI's `yolo`). Where this access asks, so does the agent, unless the chat picked one.
-          const startMode = (yield* runtime.getModeState)?.currentModeId;
-          if (
-            policyMode === undefined &&
-            startMode !== undefined &&
-            startMode !== "default" &&
-            !isAcpPlanModeId(startMode) &&
-            acpPolicyAsks(runtimePolicy) &&
-            !optionSelections.some((selection) => isModeChoice(selection.id)) &&
-            (yield* runtime.getModeState)?.availableModes.some(({ id }) => id === "default")
-          ) {
-            yield* runtime.setMode("default");
-          }
           const modeState = yield* runtime.getModeState;
           if (
             modeSelection !== undefined &&
@@ -8169,6 +8189,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             modeState.currentModeId !== modeSelection.value
           ) {
             yield* runtime.setMode(modeSelection.value);
+          }
+          // Nabla: an agent starts in the mode of its own settings, which may ask nothing (Kimi's and
+          // Gemini CLI's `yolo`). Where this access asks, so does the agent, unless the chat picked
+          // the very mode it is in: a pick it does not offer (a project turns Gemini's plan off) left
+          // it where it was.
+          const modeOption = (yield* runtime.getConfigOptions).find(
+            (option) => option.type === "select" && option.category === "mode",
+          );
+          const modeNow =
+            modeOption?.type === "select"
+              ? modeOption.currentValue
+              : (yield* runtime.getModeState)?.currentModeId;
+          if (
+            policyMode === undefined &&
+            modeNow !== undefined &&
+            !isAcpAskingModeId(modeNow) &&
+            acpPolicyAsks(runtimePolicy) &&
+            !optionSelections.some(({ id, value }) => isModeChoice(id) && value === modeNow) &&
+            modeState?.availableModes.some(({ id }) => id === "default") === true
+          ) {
+            yield* runtime.setMode("default");
           }
           const effectiveModeState = yield* runtime.getModeState;
           const effectiveConfigOptions = yield* runtime.getConfigOptions;
@@ -8973,7 +9014,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               turnInput.runtimePolicy.runtimeMode !== latestRuntimePolicy.runtimeMode ||
               turnInput.runtimePolicy.interactionMode !== latestRuntimePolicy.interactionMode
             ) {
-              everyCommandAllowed = false;
+              allowedForChat.clear();
             }
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;

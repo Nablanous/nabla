@@ -22,6 +22,13 @@
   },
   {
     "method": "PUT",
+    "path": "/api/agent-catalog/accounts/{agent_id}/name",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
     "path": "/api/agent-catalog/default",
     "guards": []
   },
@@ -369,6 +376,81 @@
     ]
   },
   {
+    "method": "POST",
+    "path": "/api/chat-cards/capability",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/crew",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/evals",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/evals/attach",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/routines/{ident}/on",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/routines/{ident}/run",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/run/resume",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/run/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/run/use",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/swarm",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/teams",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/teams/check",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/test",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/test-plan",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/tools",
+    "guards": []
+  },
+  {
     "method": "DELETE",
     "path": "/api/chat/sessions/{sid}",
     "guards": []
@@ -413,6 +495,34 @@
     "method": "POST",
     "path": "/api/chat/sessions/{sid}/takeover",
     "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/computers/{device_id}/api/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/computers/{device_id}/api/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/computers/{device_id}/api/{path:path}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/computers/{device_id}/api/{path:path}",
+    "guards": [
+      "session"
+    ]
   },
   {
     "method": "POST",
@@ -1448,6 +1558,16 @@
   },
   {
     "method": "POST",
+    "path": "/api/new-agents",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/new-agents/check",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/notifications/channels",
     "guards": [
       "human"
@@ -1864,6 +1984,21 @@
   {
     "method": "POST",
     "path": "/api/projects/{project_id}/sessions/{thread_id}/stop",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/provider-sign-ins",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/provider-sign-ins/{attempt}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/provider-sign-ins/{attempt}/code",
     "guards": []
   },
   {

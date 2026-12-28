@@ -134,7 +134,7 @@ def put_api_keys(body: ApiKeysBody, request: Request):
 def _put_secure_key(body: ApiKeysBody, request: Request):
     from fastapi.responses import JSONResponse
 
-    from backend import api_auth, audit, provider_keys, settings_connect
+    from backend import api_auth, api_errors, audit, provider_keys, settings_connect
 
     if body.store != "keyring":
         raise HTTPException(400, settings_connect.BAD_STORE)
@@ -168,7 +168,10 @@ def _put_secure_key(body: ApiKeysBody, request: Request):
         audit.record("api_key_saved" if saving else "api_key_removed",
                      f"API key saved in secure storage: {name}" if saving else f"API key removed: {name}", actor=actor)
     if left is not None:
-        return JSONResponse({"detail": str(left), "code": left.CODE}, status_code=left.status, headers={"Cache-Control": "no-store"})
+        detail = api_errors.known_detail(left, settings_connect.OLD_COPY_LEFT, settings_connect.OLD_COPY_UNREAD, settings_connect.OLD_SECURE_COPY,
+                                         settings_connect.REMOVED_COPY_LEFT, settings_connect.REMOVED_COPY_UNREAD,
+                                         fallback="Check for an older copy of this key and remove it by hand.")
+        return JSONResponse({"detail": detail, "code": left.CODE}, status_code=left.status, headers={"Cache-Control": "no-store"})
     return JSONResponse({"ok": True, "changed": [name] if changed else [], "keys": api_keys.list_keys(),
                          "secure_storage": provider_keys.status()}, headers={"Cache-Control": "no-store"})
 

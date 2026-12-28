@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from dataclasses import replace
 
 import pytest
 
 from _optional import needs_seed_roster
 from _paths import REPO_ROOT
-from backend import agent_catalog, agent_setup, grok_build, harness_catalog, harness_probe, repository_edit, roster, storage
+from backend import agent_catalog, agent_setup, grok_build, harness_acp, harness_catalog, harness_probe, repository_edit, roster, storage
 from backend.agent_installers import CATALOG, SWITCH_COMMANDS
 
 OLD, NEW = "grok 1.0.116 (d45bc0d81417)\n", "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]\n"
@@ -271,8 +272,8 @@ def test_only_the_two_old_clis_have_something_to_switch_to(pc):
 # ── 어디서 도는가 ─────────────────────────────────────────────────────────
 def test_every_row_says_where_it_works_and_only_startable_ones_do(pc):
     reach = harness_catalog.works_in_table()
-    assert {h for h, where in reach.items() if where == "chat"} == {"claude", "codex", "antigravity", "opencode"}
-    assert {h for h, where in reach.items() if where == harness_catalog.CHAT_ONLY} == {"dsh"}             # 팀에서는 아직 막혀 있다(D880)
+    assert {h for h, where in reach.items() if where == "chat"} == {"claude", "codex", "antigravity", "opencode", "dsh"}
+    assert harness_catalog.CHAT_ONLY not in reach.values()
     assert {h for h, where in reach.items() if where == "teams"} == {"grok", "kimi", "hermes", "cursor"}
     assert {"copilot", "devin", "gemini", "droid", "pi", "amp", "kiro"} <= {h for h, where in reach.items() if where == "terminal"}
     assert {r["id"] for r in harness_catalog.rows()} - set(reach) == {"claude-agent-teams"}               # 띄우는 선언이 없다
@@ -280,6 +281,11 @@ def test_every_row_says_where_it_works_and_only_startable_ones_do(pc):
     installed, available = _rows()
     assert (installed["grok"]["works_in"], installed["devin"]["works_in"]) == ("teams", "terminal")
     assert (available["claude"]["works_in"], available["amp"]["works_in"]) == ("chat", "terminal")
+
+
+def test_a_harness_nabla_cannot_hold_in_a_team_works_in_chat_only(pc, monkeypatch):
+    monkeypatch.setitem(harness_acp.HARNESSES, "dsh", replace(harness_acp.HARNESSES["dsh"], team=None))
+    assert harness_catalog.works_in_table()["dsh"] == harness_catalog.CHAT_ONLY
 
 
 def test_an_agent_measured_on_this_computer_no_longer_needs_a_terminal(pc):

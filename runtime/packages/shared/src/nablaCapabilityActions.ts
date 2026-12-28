@@ -10,6 +10,7 @@ import {
   NablaSkillSaveResponse,
   NablaToolSaveResponse,
   isNablaCapabilityText,
+  isNablaLabelText,
   type NablaCapabilityActionCard,
   type NablaCapabilityActionStatus,
   type OrchestrationV2TurnItem,
@@ -77,6 +78,19 @@ function validate(input: unknown) {
 
 type Outcome = { readonly status: NablaCapabilityActionStatus; readonly result?: Receipt };
 
+const FAILED = "Couldn't complete this action.";
+/**
+ * Why Nabla on the chat's computer never heard of an approval, as Nabla says it in one line for the
+ * person (Nabla D886). A card shows no other error: its body may hold more than it should.
+ */
+const unreachedLine = (error: unknown) => {
+  if (!(error instanceof Error) || !("unreached" in error) || typeof error.cause !== "string") {
+    return FAILED;
+  }
+  const line = error.cause.trim();
+  return line !== "" && isNablaLabelText(line, 160) && isNablaCapabilityText(line) ? line : FAILED;
+};
+
 // 실행은 검토한 입력을 닫아 둔 함수로만 한다. 화면에서 받은 카드나 주소로 실행할 수 없다.
 export function bindCapabilityAction(
   host: Pick<CapabilityHost, "canWrite" | "openAgent">,
@@ -93,7 +107,7 @@ export function bindCapabilityAction(
   let declining = false;
   let stop: (() => void) | undefined;
   const subscribers = new Set<() => void>();
-  function publish({ status, result }: Outcome) {
+  function publish({ status, result }: Outcome, failure = FAILED) {
     if (status !== "running") {
       stop?.();
       stop = undefined;
@@ -102,7 +116,7 @@ export function bindCapabilityAction(
       ...base,
       status,
       ...(result ? { result } : {}),
-      ...(status === "failed" ? { error_message: "Couldn't complete this action." } : {}),
+      ...(status === "failed" ? { error_message: failure } : {}),
     });
     approvedLaunch = card.result?.launch?.agentId;
     Object.freeze(card);
@@ -146,7 +160,7 @@ export function bindCapabilityAction(
     };
     pending = Promise.resolve()
       .then(run)
-      .catch(() => publish({ status: "failed" }))
+      .catch((error: unknown) => publish({ status: "failed" }, unreachedLine(error)))
       .finally(() => {
         pending = undefined;
       });

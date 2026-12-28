@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 
@@ -406,6 +407,30 @@ def test_adopt_all_brings_in_everything_that_is_not_in_the_roster_yet(reg):
     # Orca 가 있어야 뜨는 것과 이미 있는 것은 건너뛴다 — 실패가 아니다
     assert {s["id"] for s in out["skipped"]} == {"teams"}
     assert out["errors"] == []
+
+
+def test_an_expected_refusal_stays_quiet_on_the_screen(reg):
+    """띄우는 선언이 없는 행(dsh)은 앱을 열 때마다 · Rescan 마다 같은 말을 한다 - 화면은 그 문장으로 가려 오류를 띄우지 않는다(`agentsCopy.js`)."""
+    from _paths import REPO_ROOT
+
+    source = (REPO_ROOT / "frontend" / "src" / "lib" / "agentsCopy.js").read_text(encoding="utf-8")
+    expected = re.search(r"EXPECTED_ADOPT_ERROR = '([^']+)'", source).group(1)
+    quiet = {"id": "quiet", "name": "Quiet", "detect": "ghostly", "launch": [], "inject": "argv", "orca_hosted": False, "headless": None, "measured": False}
+    (reg / hc.CATALOG_FILE).write_text(json.dumps({"harnesses": [quiet]}), encoding="utf-8")
+    out = hc.adopt_all()
+    assert out["added"] == [] and [e["id"] for e in out["errors"]] == ["quiet"]
+    assert expected in out["errors"][0]["error"]
+
+
+def test_an_unexpected_failure_keeps_its_reason_in_the_log(reg, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise ValueError("private storage diagnostic")
+
+    monkeypatch.setattr(roster, "save_agent", broken)
+    with caplog.at_level("WARNING"):
+        errors = hc.adopt_all()["errors"]
+    assert len(errors) == 3 and {e["error"] for e in errors} == {"Check the installation and try adding this agent manually."}
+    assert "private storage diagnostic" in caplog.text
 
 
 def test_adopt_all_skips_what_is_already_there(reg):

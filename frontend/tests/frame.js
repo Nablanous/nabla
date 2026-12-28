@@ -310,6 +310,23 @@ export async function pickProvider(setup, id) {
   return setup.getByTestId('connect-detail')
 }
 
+/** Providers 의 계정 목록(D884)에서 계정 하나의 ⋯ 을 연다 - 로그인 · 이름 바꾸기 · Chat settings · 에이전트 상세 · 떼기가 그 안에 있다. `id` 는 에이전트 id 다. 열린 메뉴를 돌려준다 */
+export async function openAccountActions(setup, id) {
+  await setup.getByTestId(`connect-account-${id}`).getByRole('button', { name: /^More actions for / }).click()
+  const menu = setup.page().getByRole('menu')
+  await expect(menu).toBeVisible()
+  return menu
+}
+
+/** Providers 의 계정 목록 끝에 선 Add account 옆의 ⋯ 에서 이름 · 폴더를 고르는 폼을 연다(D884) - Add account 는 묻지 않고 곧바로 들인다. `sub` 는 구독 줄의 id 다. 그 폼을 돌려준다 */
+export async function openAccountForm(setup, sub) {
+  await setup.getByTestId(`connect-sub-${sub}-accounts`).getByRole('button', { name: /^More ways to add / }).click()
+  await setup.page().getByRole('menuitem', { name: 'Add account with a custom folder…' }).click()
+  const form = setup.getByTestId(`connect-sub-${sub}-account-form`)
+  await expect(form).toBeVisible()
+  return form
+}
+
 /**
  * Providers 의 Advanced 칸(D769 - 왼쪽 목록 아래의 줄이다)을 열어 돌려준다. 이 PC 에 깔린 도구 · 계정 등록 · 사용량 계정이 여기 선다. 처음 열 때 서고,
  * 그 뒤에는 다른 것을 보는 동안에도 숨은 채 남는다(쓰던 폼이 남는다). 같은 상세 칸을 쓰므로 공급자의 상세와 함께 보이지 않는다.

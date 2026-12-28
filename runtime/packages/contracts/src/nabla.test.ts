@@ -403,6 +403,28 @@ describe("Nabla contract", () => {
     }
   });
 
+  it("keeps how an agent's coding agent starts, and the row of one it cannot read", () => {
+    const decodeOne = (row: unknown) => decodeAgents({ revision: "r7", agents: [row] }).agents[0];
+    expect(decodeOne(agent)).not.toHaveProperty("harness");
+    expect(decodeOne(agent)).not.toHaveProperty("launch");
+    const onDeepSeek = {
+      ...agent,
+      baseDriver: "acpRegistry",
+      harness: "dsh",
+      launch: { command: "C:/nabla/python.exe", args: ["-I", "launch.py", "dsh"] },
+    };
+    expect(decodeOne(onDeepSeek)).toMatchObject({
+      harness: "dsh",
+      launch: onDeepSeek.launch,
+    });
+    for (const harness of ["", "Not An Id", 7, null]) {
+      expect(decodeOne({ ...onDeepSeek, harness })?.harness).toBeNull();
+    }
+    for (const launch of ["dsh", { command: "" }, { command: "dsh", args: "-I" }, null]) {
+      expect(decodeOne({ ...onDeepSeek, launch })?.launch).toBeNull();
+    }
+  });
+
   it("only upgrades the named fields of old MCP calls and gives new fields precedence", () => {
     expect(
       teamToolArguments("nabla_routine_create", {

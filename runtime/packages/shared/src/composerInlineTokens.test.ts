@@ -84,7 +84,7 @@ describe("collectComposerInlineTokens", () => {
     ).toEqual([]);
   });
 
-  it.each(["@expo/ui", "@jane/foo.js", "@scope/pkg/sub/path"])(
+  it.each(["@expo/ui", "@jane/foo.js", "@scope/pkg/sub/path", "@scope/pkg//dir///file/"])(
     "keeps scoped package reference %s as plain text",
     (reference) => {
       expect(collectComposerInlineTokens(`Install ${reference} next`)).toEqual([]);

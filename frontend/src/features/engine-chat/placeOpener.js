@@ -17,7 +17,7 @@ export const setChatShown = (shown) => {
   if (chatShown === next) return
   chatShown = next
   // 터미널에서 직접 로그인한 경우에도 Chat으로 돌아오면 원래 계정만 한 번 다시 확인한다.
-  if (chatShown && recovery) confirmAgentLogin(recovery.agentId)
+  if (chatShown && recovery) confirmAgentLogin(recovery.agentId, recovery.environmentId)
   for (const fn of shownListeners) fn(chatShown)
 }
 export const chatShownNow = () => chatShown
@@ -34,12 +34,13 @@ export function openPlace(place, onRecovered) {
   if (!opener) return false
   const recovering = place.place === 'agents' && !!place.agentId && typeof onRecovered === 'function'
   if (opener(place, recovering) === false) return false
-  if (recovering) recovery = { agentId: place.agentId, onRecovered }
+  if (recovering) recovery = { agentId: place.agentId, environmentId: place.environmentId ?? null, onRecovered }
   return true
 }
 
-export function confirmAgentLogin(agentId) {
-  if (!recovery || recovery.agentId !== agentId) return
+/** 그 계정의 로그인이 끝났다 - `environmentId` 는 본인의 다른 컴퓨터의 것일 때 그 엔진이다(D883) */
+export function confirmAgentLogin(agentId, environmentId = null) {
+  if (!recovery || recovery.agentId !== agentId || recovery.environmentId !== environmentId) return
   const { onRecovered } = recovery
   recovery = null
   onRecovered()

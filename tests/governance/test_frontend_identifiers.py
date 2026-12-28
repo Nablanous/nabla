@@ -55,6 +55,7 @@ GLOBALS = sorted({
     "Response",   # Fetch API 의 답 — api.js 가 이 PC 의 멤버에게 닫힌 길(lib/routeGate.js)에 서버의 403 과 같은 꼴의 답을 짓는다
     "SyntaxError",   # 읽지 못한 답의 오류 — api.js 가 이것도 사람이 읽는 문장으로 바꾼다
     "TextDecoderStream",   # 흘러오는 답을 글자로 푼다 — Labs 의 Try it 이 모델의 답을 오는 대로 보인다
+    "atob",   # base64 를 푼다 — lib/terminalCopy.js 가 터미널 속 프로그램이 복사한 글(OSC 52)을 읽는다
 })
 
 SCANNER = r"""

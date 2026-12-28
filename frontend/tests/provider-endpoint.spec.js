@@ -183,6 +183,7 @@ test.describe('provider endpoint form (stubbed server)', () => {
     await expect.poll(() => calls.posts.length).toBe(2)
     expect(calls.posts[1].base_url).toBe('https://gw2.example.com/anthropic')
     await expect(panel.locator('[data-testid^="endpoint-row-my-gateway"]')).toHaveCount(1)       // 두 줄이 되지 않는다
+    await expect(panel.getByTestId('ep-label')).toHaveValue('')                                 // 답이 오면 폼이 비워진다 - 그 전에 쓴 글은 함께 지워진다
     // 내장 id 는 여전히 못 쓴다
     await fillBasics(panel, { label: 'DeepSeek API', url: 'https://gw3.example.com/anthropic' })
     await panel.getByTestId('ep-id').fill('deepseek-anthropic')

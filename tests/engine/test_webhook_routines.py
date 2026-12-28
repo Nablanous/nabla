@@ -10,13 +10,15 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from _engine_fake import engine_world, nabla_door
-from backend import atomic_io
+from backend import atomic_io, filelock
 from backend.automations import authoring, schedule, store, webhook
 from backend.automations.scheduler import Scheduler
 from backend.connect_hooks import HookRequest
@@ -103,6 +105,24 @@ async def test_a_request_starts_a_round_with_its_values_and_the_next_one_waits(w
     assert [row['thread_id'] for row in reversed(rows)] == world.threads() and store.state('triage')['daily']['count'] == 2
     fired = [row for row in store.read(store.path('state', 'triage', 'events.json')) if row['event'] == 'automation.fired']
     assert [row['webhook'] for row in fired] == [row['id'] for row in reversed(rows)]
+
+
+async def test_a_request_waits_out_a_late_look_at_the_round_before_it(world):
+    """끝난 회차를 뒤늦게 살피는 쪽이 잠금을 잠깐 쥐고 있어도, 다음 요청은 1분을 미루지 않고 이어서 돈다."""
+    world.routine()
+    await world.send({'title': 'Login fails'})
+    held = threading.Event()
+
+    def look():
+        with filelock.exclusive(store.path('state', 'triage', 'run.lock'), timeout=1):
+            held.set()
+            time.sleep(0.2)
+
+    looking = asyncio.create_task(asyncio.to_thread(look))
+    assert await asyncio.to_thread(held.wait, 5)
+    await world.tick()
+    await looking
+    assert len(world.words()) == 1 and outcomes() == [('started', None, 1)]
 
 
 async def test_a_request_that_could_not_run_keeps_the_sentence_that_says_why(world, monkeypatch):

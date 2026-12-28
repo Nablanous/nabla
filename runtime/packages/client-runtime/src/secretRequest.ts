@@ -26,13 +26,20 @@ export const SECRET_REQUEST_DEFAULT_PLACEHOLDER = "Paste the secret";
 // Backticks, <angle brackets> and markdown link targets (balanced parentheses allowed) keep their
 // exact text; a bare link drops trailing sentence punctuation.
 const REASON_LINK =
-  /`(https?:\/\/[^`\s]+)`|<(https?:\/\/[^>\s]+)>|\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)|(https?:\/\/[^\s<>"'`[\]]+)/giu;
+  /`(https?:\/\/[^`\s]+)`|<(https?:\/\/[^<>\s]+)>|\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)\)|(https?:\/\/[^\s<>"'`[\]]+)/giu;
 /** Drops trailing sentence punctuation; a `)` stays when the link opened a matching `(`. */
 function trimPunctuation(link: string): string {
   let end = link.length;
+  let balance = 0;
+  for (const ch of link) {
+    if (ch === "(") balance++;
+    if (ch === ")") balance--;
+  }
   while (end > 0 && ".,;:!?)".includes(link[end - 1]!)) {
-    const kept = link.slice(0, end);
-    if (link[end - 1] === ")" && kept.split("(").length > kept.split(")").length - 1) break;
+    if (link[end - 1] === ")") {
+      if (balance >= 0) break;
+      balance++;
+    }
     end -= 1;
   }
   return link.slice(0, end);

@@ -122,8 +122,8 @@ def status() -> dict[str, Any]:
     `backend` 는 MK2 의 `backend_name()`(`windows` · `macos` · `secret_service`, 시험의 가짜는 `hermetic`)이다."""
     try:
         module, _scope = _secrets()
-    except Unavailable as exc:
-        return {"available": False, "backend": None, "reason": str(exc)}
+    except Unavailable:
+        return {"available": False, "backend": None, "reason": NOT_READY}
     name = None
     try:
         name = module.backend_name()

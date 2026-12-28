@@ -70,6 +70,9 @@ _CATEGORY_TEXT = {"delete": "deletion", "external_send": "external sending", "pa
 _AUDIT_ACTOR = {"type": "system", "id": "notifications"}
 
 
+CONFIG_UNREADABLE = "config/notifications.json could not be read — fix or remove it"
+
+
 class ConfigError(ValueError):
     """정의 파일을 못 읽는다 — 쓰기는 거절하고, 보내기는 빈 정의로 본다."""
 
@@ -277,13 +280,13 @@ def load() -> dict[str, Any]:
     except FileNotFoundError:
         return _clean({})
     except (OSError, UnicodeDecodeError):
-        raise ConfigError("config/notifications.json could not be read — fix or remove it") from None
+        raise ConfigError(CONFIG_UNREADABLE) from None
     try:
         raw = json.loads(text)
     except ValueError:
-        raise ConfigError("config/notifications.json could not be read — fix or remove it") from None
+        raise ConfigError(CONFIG_UNREADABLE) from None
     if not isinstance(raw, dict):
-        raise ConfigError("config/notifications.json could not be read — fix or remove it")
+        raise ConfigError(CONFIG_UNREADABLE)
     return _clean(raw)
 
 
@@ -618,8 +621,8 @@ def view() -> dict[str, Any]:
     warning = None
     try:
         doc = load()
-    except ConfigError as exc:
-        doc, warning = _clean({}), str(exc)
+    except ConfigError:
+        doc, warning = _clean({}), CONFIG_UNREADABLE
     state = load_state()
     used: dict[str, dict[str, list[str]]] = {cid: {target: [] for target in EVENTS} for cid in doc["channels"]}
     for target, rows in doc["subscriptions"].items():

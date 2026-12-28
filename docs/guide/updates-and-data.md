@@ -36,9 +36,9 @@ Your work stays on this computer, outside the folder Nabla is installed in, so a
 | `%APPDATA%\Nabla` | the window's own settings |
 | `%LOCALAPPDATA%\nabla-updater` | downloaded updates |
 
-API keys and app sign-ins that you saved in Nabla are not in these folders. They are in Windows Credential Manager. Some secrets are still there, such as the sign-ins of a few agents and the addresses of your Slack channels, so do not share these folders.
+API keys, app sign-ins and the sign-in of your Nabla Account are not in these folders. They are in Windows Credential Manager. Some secrets are still there, such as the sign-ins of a few agents and the addresses of your Slack channels, so do not share these folders.
 
-If you copy `Nabla\data` to another computer, your keys do not come with it. Save them again there.
+If you copy `Nabla\data` to another computer, your keys and sign-ins do not come with it. Save the keys and sign in again there.
 
 ## Uninstall
 
@@ -51,7 +51,7 @@ This removes the app and its shortcuts and nothing else. If you install Nabla ag
 
 Do this only when you are sure, because it cannot be undone.
 
-1. In Nabla, open **Settings › API keys** and choose **Remove key** in the **⋯** menu of each saved key. What you leave there stays in Windows Credential Manager.
+1. In Nabla, open **Settings › API keys** and choose **Remove key** in the **⋯** menu of each saved key. If you are signed in to your Nabla Account, sign out too. What you leave there stays in Windows Credential Manager.
 2. Copy the work you want to keep to another place. The next steps also delete the work in these folders:
    - `%LOCALAPPDATA%\Nabla\data\managed-projects` has the projects you started empty in Workspace. Your first project is usually one of them.
    - `%LOCALAPPDATA%\Nabla\engine\nabla` has the files of chats without a project.

@@ -194,6 +194,8 @@ class RelayConfig:
     # Access & entitlement controls
     require_entitlement: bool = False
     allowed_emails: tuple[str, ...] = ()
+    # The people who run this service. Their computers are told so with a signed answer; the addresses never leave the server
+    admin_emails: tuple[str, ...] = ()
 
     # Trusted Remote MCP PC Home discovery/bind controls (D756)
     trusted_mcp_issuers: tuple[str, ...] = _DEFAULT_TRUSTED_MCP_ISSUERS
@@ -295,6 +297,7 @@ class RelayConfig:
             shared_secret=source.get("NABLA_CONNECT_SHARED_SECRET", ""),
             require_entitlement=_parse_bool(source.get("NABLA_CONNECT_REQUIRE_ENTITLEMENT"), default=False),
             allowed_emails=_parse_csv_emails(source.get("NABLA_CONNECT_ALLOWED_EMAILS")),
+            admin_emails=_parse_csv_emails(source.get("NABLA_CONNECT_ADMIN_EMAILS")),
             trusted_mcp_issuers=_parse_csv_mcp_issuers(source.get("NABLA_CONNECT_TRUSTED_MCP_ISSUERS")),
             trusted_google_client_ids=_parse_csv_google_client_ids(source.get("NABLA_CONNECT_GOOGLE_CLIENT_IDS")),
             trusted_mcp_keys=_parse_mcp_key_pins(source.get("NABLA_CONNECT_TRUSTED_MCP_KEYS")),

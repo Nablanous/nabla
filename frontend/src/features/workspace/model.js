@@ -6,7 +6,7 @@
 //   can      - 무엇을 할 수 있나. 코어는 `addProject`(등록부를 읽을 수 있을 때)뿐이고 조직의 일은 모두 아니다
 //   projects - 등록부(useLiveProjects 의 `{available, loaded, projects, error, denied}`)와 방마다의 세션 수 `sessions`(`{state, projects: {id: counts}}` 또는 null -
 //              사이드바의 점과 굵은 이름이 읽는다)
-//   room     - 훅 `room(projectId, active)` → `{status, engine, rows, reports, truncated, error, refresh}`(D766 - `reports` 는 맡은 개인 에이전트의 마지막 보고들, D813) - 방 하나의 세션을 한 번에 읽고 바뀔 때만 다시 받는다. 줄은 Session(platform.md 2.1)이다
+//   room     - 훅 `room(projectId, active)` → `{status, engine, rows, reports, truncated, error, code, refresh}`(D766 - `reports` 는 맡은 개인 에이전트의 마지막 보고들, D813) - 방 하나의 세션을 한 번에 읽고 바뀔 때만 다시 받는다. 줄은 Session(platform.md 2.1)이다
 //   sessions - 훅 `sessions(projectId, active)` → `{status, state, message, rows, archived, truncated, error, retry, refresh}` - 보관한 세션까지 담는다(보관함이 읽는다).
 //              줄의 `actions` 는 모델이 정한다(코어 - engineSession). 세션 칸이 다시 읽은 껍데기는 `toSession(row)` 로 같은 판정을 지난다
 //   overview · activity - 훅 `overview(projectId, active)` · `activity(projectId, active)` - 활동 칸의 쓰임 한 줄과 기록
@@ -21,6 +21,7 @@ import { isAccessLostError, isScopedAccessLost, notifyAccessLost } from '../../l
 import { extensionSlot } from '../../lib/extensions.js'
 import { useLiveProjects } from '../../lib/liveData.js'
 import { engineSession, engineSessions, uncertainDelivery } from '../../lib/projectSessions.js'
+import { hostKey, useHostApi } from './hostApi.js'
 import { useRoom } from './useRoom.js'
 import { useWorkspacePlaces } from './useWorkspacePlaces.js'
 
@@ -50,7 +51,7 @@ export function useSessionRequest() {
       reset()
       return receipt
     } catch (error) {
-      setPendingKey(uncertainDelivery(error) ? key : null)
+      setPendingKey(uncertainDelivery(error, !!retry) ? key : null)
       throw error
     }
   }
@@ -97,16 +98,17 @@ export function usePolled(key, read, active, every, accessLost = isAccessLostErr
   return [mine, () => setAttempt((n) => n + 1)]
 }
 
-/** 방 하나의 엔진 세션(D766) - 줄은 Session 이다 */
+/** 방 하나의 엔진 세션(D766) - 줄은 Session 이다. 아래의 읽기들은 그 방이 사는 컴퓨터에 묻는다(`useHostApi`) */
 export function useProjectRoom(projectId, active = true) {
-  const { status, doc, error, refresh } = useRoom(projectId, active)
-  return useMemo(() => ({ status, engine: doc?.engine || null, rows: engineSessions(doc?.sessions), reports: doc?.reports || NO_ROWS, truncated: doc?.engine?.truncated === true, error, refresh }),
-    [status, doc, error, refresh])
+  const { status, doc, error, code, refresh } = useRoom(projectId, active)
+  return useMemo(() => ({ status, engine: doc?.engine || null, rows: engineSessions(doc?.sessions), reports: doc?.reports || NO_ROWS, truncated: doc?.engine?.truncated === true, error, code, refresh }),
+    [status, doc, error, code, refresh])
 }
 
 /** 한 프로젝트의 엔진 세션 - 보이는 동안 5초마다. 줄은 Session 이다(동작은 코어의 판정). 보관한 세션과 쓰임까지 읽으므로 그것을 보일 때만 부른다(방은 `useProjectRoom`) */
 export function useProjectSessions(projectId, active = true) {
-  const [state, retry] = usePolled(projectId, () => api.projectSessions(projectId), active, SESSIONS_POLL_MS, isScopedAccessLost)
+  const host = useHostApi()
+  const [state, retry] = usePolled(hostKey(host, projectId), () => host.projectSessions(projectId), active, SESSIONS_POLL_MS, isScopedAccessLost)
   const doc = state.doc
   const status = state.accessLost ? 'access_lost' : doc ? 'ok' : state.error ? 'error' : 'loading'
   const rows = useMemo(() => (Array.isArray(doc?.rows) ? engineSessions(doc.rows) : NO_ROWS), [doc])
@@ -117,23 +119,26 @@ export function useProjectSessions(projectId, active = true) {
   }
 }
 
-/** 프로젝트마다 도는 · 기다리는 세션 수 - `{state, projects: {id: {working, waiting, total, lastActivityAt}}}`. 첫 답이 오기 전에만 null 이다(라우트가 없거나 읽지 못하면 빈 수다) */
-export function useSessionCounts(active = true) {
-  const [state] = usePolled('counts', () => api.projectSessionCounts().catch((e) => (e?.status === 404 ? NO_COUNTS : Promise.reject(e))), active, COUNTS_POLL_MS)
+/** 프로젝트마다 도는 · 기다리는 세션 수 - `{state, projects: {id: {working, waiting, total, lastActivityAt}}}`. 첫 답이 오기 전에만 null 이다(라우트가 없거나 읽지 못하면 빈 수다).
+ *  `host` 는 셀 컴퓨터다(방 목록은 방 밖에 있어 부르는 쪽이 준다) */
+export function useSessionCounts(active = true, host = api) {
+  const [state] = usePolled(hostKey(host, 'counts'), () => host.projectSessionCounts().catch((e) => (e?.status === 404 ? NO_COUNTS : Promise.reject(e))), active, COUNTS_POLL_MS)
   return state.doc || (state.error ? NO_COUNTS : null)
 }
 
 /** 프로젝트의 쓰임(활동 칸의 한 줄) - 보이는 동안 15초마다 */
 export function useProjectOverview(projectId, active = true) {
-  const [state, retry] = usePolled(projectId, () => api.projectOverview(projectId), active, SLOW_POLL_MS)
+  const host = useHostApi()
+  const [state, retry] = usePolled(hostKey(host, projectId), () => host.projectOverview(projectId), active, SLOW_POLL_MS)
   return { doc: state.doc, error: state.error, refreshError: state.doc ? state.error : '', accessLost: state.accessLost === true, retry }
 }
 
-/** Activity - 이 프로젝트의 기록과 공통 Tasks 계약의 이 프로젝트 일. 보이는 동안 15초마다.
+/** Activity - 이 프로젝트의 기록과 공통 Tasks 계약의 이 프로젝트 일(본인의 다른 컴퓨터는 그 계약을 열지 않아 기록만이다). 보이는 동안 15초마다.
  *  실패를 빈 배열로 삼키지 않고 `error` · `tasksError` · `refreshError` 로 그대로 드러낸다. */
 export function useProjectActivity(projectId, active = true) {
-  const [log, retryLog] = usePolled(projectId, () => api.projectActivity(projectId), active, SLOW_POLL_MS)
-  const [tasks, retryTasks] = usePolled(projectId, () => api.taskBoard({ project: projectId, limit: 100 }), active, SLOW_POLL_MS)
+  const host = useHostApi()
+  const [log, retryLog] = usePolled(hostKey(host, projectId), () => host.projectActivity(projectId), active, SLOW_POLL_MS)
+  const [tasks, retryTasks] = usePolled(hostKey(host, projectId), () => host.taskBoard({ project: projectId, limit: 100 }), active && !!host.taskBoard, SLOW_POLL_MS)
   const retry = useCallback(() => { retryLog(); retryTasks() }, [retryLog, retryTasks])
   const accessLost = log.accessLost === true || tasks.accessLost === true
   const combinedError = log.error || tasks.error || ''
@@ -152,13 +157,15 @@ export function useProjectActivity(projectId, active = true) {
   }
 }
 
-const act = Object.freeze({
-  stop: (projectId, threadId) => api.stopProjectSession(projectId, threadId, requestKey()),
-  archive: (projectId, threadId) => api.archiveProjectSession(projectId, threadId, true, requestKey()),
-  restore: (projectId, threadId) => api.archiveProjectSession(projectId, threadId, false, requestKey()),
-  message: (projectId, threadId, text, key) => api.messageProjectSession(projectId, threadId, text, key),
-  createSession: (projectId, body, key) => api.createProjectSession(projectId, { ...body, requestKey: key }),
+/** 엔진 세션의 동작 한 벌 - `host` 는 그 세션이 사는 컴퓨터다(`api` 또는 `computerApi`) */
+export const sessionActs = (host) => ({
+  stop: (projectId, threadId) => host.stopProjectSession(projectId, threadId, requestKey()),
+  archive: (projectId, threadId) => host.archiveProjectSession(projectId, threadId, true, requestKey()),
+  restore: (projectId, threadId) => host.archiveProjectSession(projectId, threadId, false, requestKey()),
+  message: (projectId, threadId, text, key) => host.messageProjectSession(projectId, threadId, text, key),
+  createSession: (projectId, body, key) => host.createProjectSession(projectId, { ...body, requestKey: key }),
 })
+const act = Object.freeze(sessionActs(api))
 
 /** 코어의 모델 - 한 사람 설치. `listing` 은 왼쪽 목록이 보이는가(세션 수를 읽는다), `onPlaceGone(name)` 은 고른 조직이 사라졌을 때(전환기의 알림),
  *  `initialPlace` 는 처음 고를 자리(조직을 아는 모델이 이 브라우저에 기억한 값을 준다). 조직을 아는 모델(`team` 슬롯)은 이 모델 위에 조직의 칸을 얹는다 - 갈래를 따로 두지 않는다 */

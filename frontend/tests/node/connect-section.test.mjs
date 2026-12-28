@@ -126,6 +126,9 @@ before(async () => {
     platform: 'browser',
     jsx: 'automatic',
     nodePaths: [path.join(FRONTEND_DIR, 'node_modules')],
+    // The extension table (lib/extensions.js) is empty here, as in the open edition: the plan beside the account is the one the relay sent
+    define: { 'import.meta.glob': 'emptyGlob' },
+    banner: { js: 'const emptyGlob = () => ({});' },
     plugins: [fakeNativeRuntime],
   })
   bundleCode = built.outputFiles[0].text
@@ -848,7 +851,7 @@ describe("ConnectSection and Chat's device pairing", () => {
       await h.page.getByTestId('connect-sign-in').click()
       assert.equal(await revealAccountEmail(h.page, 'demo@example.test'), 'demo@example.test')
       assert.equal(await h.page.evaluate(() => window.__focusRequests), 1)
-      assert.equal(await h.page.getByTestId('connect-account-tier').textContent(), 'pro')
+      assert.equal(await h.page.getByTestId('connect-account-tier').textContent(), 'Pro')
       const opened = await h.page.evaluate(() => window.__OPENED_URLS__)
       assert.equal(opened.length, 1)
       assert.match(opened[0], /^https:\/\/connect\.nablanous\.com\/v1\/auth\/authorize/)
@@ -2072,7 +2075,7 @@ describe("ConnectSection and Chat's device pairing", () => {
       assert.equal(await diag.getAttribute('data-diagnostic-code'), 'probe_failed')
       const text = await h.page.getByTestId('connect-direct-endpoints').textContent()
       assert.match(text, /HTTPS check failed/)
-      assert.ok(!text.includes('mode2-serve.tailnet.ts.net'))
+      assert.doesNotMatch(text, /mode2-serve\.tailnet\.ts\.net/i)
     } finally {
       await h.close()
     }
@@ -2169,7 +2172,7 @@ describe("ConnectSection and Chat's device pairing", () => {
         assert.match(await h.page.getByTestId('connect-direct-diagnostic-reason').textContent(), c.reasonRe)
         assert.match(await h.page.getByTestId('connect-direct-diagnostic-action').textContent(), c.actionRe)
         assert.equal(await h.page.getByTestId('connect-pairing-link-create').isDisabled(), true)
-        assert.ok(!(await diag.textContent()).includes('hidden-unusable.tailnet.ts.net'))
+        assert.doesNotMatch(await diag.textContent(), /hidden-unusable\.tailnet\.ts\.net/i)
       } finally {
         await h.close()
       }

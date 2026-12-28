@@ -208,16 +208,21 @@ export function sentLine(receipt) {
   return 'Sent.'
 }
 
-/** 네트워크 단절 · 읽지 못한 답 · 시간 초과 · 서버 오류는 저장 여부를 모른다. 명시적 거절에는 재시도 키를 남기지 않는다. */
-export function uncertainDelivery(error) {
+// 본인의 다른 컴퓨터가 부탁을 받기 전에 끝난 실패(backend/connect_own.py) - 이번에 보낸 것은 아무 일도 하지 않았다
+const NOT_DELIVERED = new Set(['computer_offline', 'unreachable', 'not_connected', 'update_needed', 'remote_access_needed', 'client_not_approved', 'busy'])
+
+/** 네트워크 단절 · 읽지 못한 답 · 시간 초과 · 서버 오류는 저장 여부를 모른다. 명시적 거절에는 재시도 키를 남기지 않는다.
+ *  `before` 는 같은 키로 앞서 보낸 것의 답을 모르는가다 - 이번 것이 닿지도 않았으면 앞의 것은 여전히 모른다 */
+export function uncertainDelivery(error, before = false) {
+  if (NOT_DELIVERED.has(error?.code)) return before
   const status = error?.status
   return !status || status === 408 || status >= 500
 }
 
-/** Chat 이 없는 까닭 한 마디 - 서 있거나 읽기가 실패한 것뿐이면 '' */
-export function engineOut(state) {
-  if (state === 'off') return 'Chat is not set up on this computer'
-  if (state === 'unreachable') return "Chat isn't running"
+/** Chat 이 없는 까닭 한 마디 - 서 있거나 읽기가 실패한 것뿐이면 ''. `computer` 는 그 Chat 이 본인의 다른 컴퓨터의 것일 때 그 이름이다 */
+export function engineOut(state, computer = '') {
+  if (state === 'off') return `Chat is not set up on ${computer || 'this computer'}`
+  if (state === 'unreachable') return computer ? `Chat isn't running on ${computer}` : "Chat isn't running"
   return ''
 }
 

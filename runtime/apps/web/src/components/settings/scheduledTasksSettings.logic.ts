@@ -1,4 +1,8 @@
-import { isListedThreadLineage, isWebhookDedupeTemplate } from "@nabla-engine/contracts";
+import {
+  isListedThreadLineage,
+  isNablaHarness,
+  isWebhookDedupeTemplate,
+} from "@nabla-engine/contracts";
 import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
@@ -386,6 +390,16 @@ export function scheduledTaskDestinationThreads(
     )
     .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
+
+/**
+ * Nabla: whom a schedule can start. A harness Nabla starts itself answers a person alone, so it is
+ * listed only for a chat it is bound to, whose own model the locked picker shows.
+ */
+export const scheduledTaskInstances = (
+  entries: readonly ProviderInstanceEntry[],
+  boundToChat: boolean,
+): readonly ProviderInstanceEntry[] =>
+  boundToChat ? entries : entries.filter(({ snapshot }) => !isNablaHarness(snapshot));
 
 export function scheduledTaskDefaultModel(
   settings: ServerSettings,

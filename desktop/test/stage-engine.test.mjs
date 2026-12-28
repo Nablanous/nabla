@@ -10,9 +10,10 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
-  ENGINE_MANIFEST, ENGINE_PLATFORM, ENGINE_REPOSITORY_PENDING, ENGINE_REQUIRED_FILES, checkEnginePin, checkLocalEngineDir, checkNodeSpec, checkRuntimeSourceArchive, commandLine, downloadPath,
+  ENGINE_MANIFEST, ENGINE_PLATFORM, ENGINE_REPOSITORY_PENDING, ENGINE_REQUIRED_FILES, RUNTIME_WEB_INSTALL, capture, checkEnginePin, checkLocalEngineDir, checkNodeSpec,
+  checkRuntimeSourceArchive, commandLine, downloadPath,
   downloadVerified, engineBakeEnv, engineCloneUrl, engineHealthProblems, engineKey, engineManifestProblems, engineRepositoryPending, engineStateProblems,
-  engineWorkProblem, ensureEngineClone, findPnpm, gitLongPathsEnv, hashTree, inspectRuntimeTar, isCloneUrl, normalizeEngineBasePath, pinOnForkMain, prependPath, resolveLocalEnginePin,
+  engineWorkProblem, ensureEngineClone, findNpm, findPnpm, gitLongPathsEnv, hashTree, inspectRuntimeTar, isCloneUrl, normalizeEngineBasePath, pinOnForkMain, prependPath, resolveLocalEnginePin, run,
 } from '../scripts/lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -171,8 +172,26 @@ test('pnpm is found as an executable or a cmd shim, and a shim runs through cmd.
   assert.deepEqual(commandLine('C:\\tools\\pnpm.exe', ['--version']), { cmd: 'C:\\tools\\pnpm.exe', args: ['--version'], opts: {} })
   const shim = commandLine('C:\\tools\\pnpm.cmd', ['install', '--frozen-lockfile'])
   // `/s` 는 첫 따옴표와 마지막 따옴표를 걷는다 — 줄 전체를 한 겹 더 싸야 경로의 따옴표가 남는다(node 의 shell: true 와 같은 꼴)
-  assert.deepEqual(shim.args, ['/d', '/s', '/c', '""C:\\tools\\pnpm.cmd" install --frozen-lockfile"'])
+  assert.deepEqual(shim.args, ['/d', '/v:off', '/s', '/c', '""C:\\tools\\pnpm.cmd" install --frozen-lockfile"'])
   assert.deepEqual(shim.opts, { windowsVerbatimArguments: true })
+})
+
+test('build commands always pass paths as literal arguments', () => {
+  const file = path.resolve('a & b', 'a file (1).json')
+  const args = ['-p', 'process.argv[1]', file]
+  const opts = { shell: true, encoding: 'utf8', stdio: 'pipe' }
+  assert.equal(run(process.execPath, args, opts).stdout.trim(), file)
+  assert.equal(capture(process.execPath, args, opts).trim(), file)
+})
+
+test('npm comes from PATH and cmd shims only take fixed build arguments', (t) => {
+  const dir = tree(t, { 'npm.cmd': '', npm: '' })
+  assert.equal(findNpm({ Path: dir }, 'win32'), path.join(dir, 'npm.cmd'))
+  assert.equal(findNpm({ PATH: dir }, 'linux'), path.join(dir, 'npm'))
+  assert.doesNotThrow(() => commandLine('pnpm.cmd', RUNTIME_WEB_INSTALL))
+  assert.throws(() => commandLine('npm.cmd', ['ci', 'a&b']), /unsafe/)
+  assert.throws(() => commandLine('C:\\%tools%\\npm.cmd', ['run', 'build']), /unsafe/)
+  assert.throws(() => commandLine('a"b.cmd', ['ci']), /unsafe/)
 })
 
 test('a cmd shim in a folder whose name has a space runs with its arguments', { skip: process.platform === 'win32' ? false : 'runs cmd.exe' }, () => {

@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterable
 
 import yaml
 
-from backend import harness_inventory, opencode_cli, roster
+from backend import api_errors, harness_inventory, opencode_cli, roster
 from backend.accounts import store as accounts
 from backend.harness_instructions import NETWORK, _remote, _shown
 from backend.harness_inventory import agy, claude, codex, droid, gemini, grok, hermes, kimi, opencode, pi, prime_agent
@@ -26,6 +26,11 @@ _LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+ -]*")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PERMISSION_ACTIONS = ("allow", "ask", "deny")
 _LINK = "Nabla skipped a linked settings file."
+_TOO_LARGE = "This settings file is too large to read."
+_ALIASES = "Nabla skips settings files that use YAML aliases."
+_NO_SETTINGS = "This settings file has no top-level settings object."
+_NOT_REGULAR = "Nabla skipped a path that is not a regular settings file."
+_CHANGED = "The settings file changed before Nabla could read it."
 
 
 class _Skipped(Exception):
@@ -45,7 +50,7 @@ def _regular(info: os.stat_result) -> None:
     if info.st_nlink > 1 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise _Skipped(_LINK)
     if not stat.S_ISREG(info.st_mode):
-        raise _Skipped("Nabla skipped a path that is not a regular settings file.")
+        raise _Skipped(_NOT_REGULAR)
 
 
 def _file_info(path: Path) -> os.stat_result | None:
@@ -62,22 +67,22 @@ def _file_info(path: Path) -> os.stat_result | None:
 
 def _read_text(path: Path, info: os.stat_result, *, limit: int = MAX_BYTES) -> str:
     if info.st_size > limit:
-        raise _Unreadable("This settings file is too large to read.")
+        raise _Unreadable(_TOO_LARGE)
     _local(path)
     with path.open("rb") as file:
         opened = os.fstat(file.fileno())
         _regular(opened)
         if not os.path.samestat(info, opened):
-            raise _Skipped("The settings file changed before Nabla could read it.")
+            raise _Skipped(_CHANGED)
         raw = file.read(limit + 1)
     if len(raw) > limit:
-        raise _Unreadable("This settings file is too large to read.")
+        raise _Unreadable(_TOO_LARGE)
     return raw.decode("utf-8-sig")
 
 
 def _yaml(text: str) -> Any:
     if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(text, Loader=yaml.SafeLoader)):
-        raise _Unreadable("Nabla skips settings files that use YAML aliases.")
+        raise _Unreadable(_ALIASES)
     return yaml.safe_load(text)
 
 
@@ -386,7 +391,7 @@ def view(agent_id: str) -> dict[str, Any]:
             body["exists"] = True
             data = _PARSE[harness.format](_read_text(candidate, info))
             if not isinstance(data, dict):
-                raise _Unreadable("This settings file has no top-level settings object.")
+                raise _Unreadable(_NO_SETTINGS)
             harness.summarize(data, candidate, items)
             if harness_inventory.is_specialized(doc):
                 items.rows[:] = [row for row in items.rows if row["key"] not in _ACCOUNT_TOOLS]
@@ -394,9 +399,9 @@ def view(agent_id: str) -> dict[str, Any]:
         else:
             body.update(source=_shown(path, ctx.home), exists=False, note="No user settings file found.")
     except _Skipped as exc:
-        body.update(exists=None, note=str(exc))
+        body.update(exists=None, note=api_errors.known_detail(exc, NETWORK, _LINK, _NOT_REGULAR, _CHANGED, fallback="Nabla skipped this settings file."))
     except _Unreadable as exc:
-        body["error"] = str(exc)
+        body["error"] = api_errors.known_detail(exc, _TOO_LARGE, _ALIASES, _NO_SETTINGS, fallback="Nabla couldn't read this settings file.")
     except InventoryError:
         body["error"] = "Nabla couldn't determine this agent's settings location."
     except OSError:

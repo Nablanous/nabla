@@ -20,6 +20,7 @@ import {
   useLocalStorage,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useChatActions } from "../inlineCard/chatActions";
 import type { InlineCardText } from "../inlineCard/CardName";
 import { CANCELLED_REPLY, cardText, replyShown, type Shown } from "../inlineCard/inlineCard.logic";
@@ -36,7 +37,7 @@ import { plannedWorkflow, saveTeam } from "./capabilityActions";
 import type { NablaBuilder, SavedBuild } from "./builderHost";
 import { BuilderAgentIcon, BuildFrame, Note } from "./parts";
 import { FlowPicture, LeadPicture } from "./TeamPicture";
-import type { BuildCardState } from "./useBuildCard";
+import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 import { useModelName } from "./useModelName";
 
@@ -50,6 +51,7 @@ interface CardProps<Input> {
 export function useAgentLooks(environmentId: EnvironmentId) {
   const { agents, installed } = useNablaAgentsSnapshot(environmentId);
   const modelName = useModelName(environmentId);
+  const away = usePrimaryEnvironmentId() !== environmentId;
   return (id: string) => {
     const agent = agents.find((candidate) => candidate.agentId === id);
     const base = installed.find((candidate) => candidate.agentId === id);
@@ -64,7 +66,9 @@ export function useAgentLooks(environmentId: EnvironmentId) {
           agentId={id}
           name={name}
           driver={driver}
+          harness={agent?.harness}
           {...nablaAgentLook(agent)}
+          away={away}
           size={size}
         />
       ),
@@ -332,7 +336,7 @@ export function StructureCard({
     "nabla:inline-card:structure:v1:" +
     JSON.stringify([environmentId, item.threadId, item.id, team?.id, flow?.id]);
   const [stored, store] = useLocalStorage(storageKey, NO_DECISIONS, StructureDecisions);
-  const { builder, cancelledReply } = card;
+  const { builder, cancelledReply, computer } = card;
   // oxlint-disable-next-line engine/no-unreasoned-state-sync -- 닫힌 탭의 저장 결과를 잠금 해제 뒤 서버와 대조한다.
   useEffect(() => {
     if (!stored.working) return;
@@ -441,9 +445,20 @@ export function StructureCard({
                 ? [{ title: problem.title, text: problem.detail }, ...part.details]
                 : part.details,
               note: !card.builder && canChoose ? copy.notHere : undefined,
+              computer: computer?.name,
+              // Whether that computer heard of it is for the person to know, not for the plan.
+              reason:
+                computer === null || problem === null
+                  ? undefined
+                  : problem.unreached
+                    ? problem.detail
+                    : problem.detail === ""
+                      ? problem.title
+                      : undefined,
             }}
             onAction={canChoose && card.builder ? () => decide(part, "create") : undefined}
             onDismiss={canChoose && !checking ? () => decide(part, "cancel") : undefined}
+            onReopen={busy ? undefined : card.reopen}
             onTry={
               key === "team" && card.builder
                 ? () => openAgent(savedTeamAgentId(display.id))
@@ -461,33 +476,43 @@ export function StructureCard({
 
 /** What was built, as Nabla has it now: who is in the team, on which models, and its workflow. */
 export function SummaryCard({ input, card, environmentId }: CardProps<NablaBuildSummaryInput>) {
-  const source = card.builder?.saved(input);
+  const copy = useInlineCardCopy();
+  const { builder, computer } = card;
+  const source = builder?.saved(input);
   const saved = useHostSource(source);
-  if (saved === null) return <Note title="Open on this chat's computer" />;
+  if (saved === null) return <Note title={copy.notHere} />;
   if (saved.phase === "failed") {
-    return <NablaErrorState title="Couldn't load the team" onRetry={source?.retry} />;
+    return (
+      <NablaErrorState
+        title={reasonOf(saved.error) || "Couldn't load the team"}
+        onRetry={source?.retry}
+      />
+    );
   }
   if (saved.data === null) return <Skeleton shape="card" className="h-40" aria-label="Loading" />;
   const { team, workflow } = saved.data;
   if (team === undefined) return <Note title="Team deleted" />;
   return (
-    <BuildFrame tool="nabla_build_summary">
+    <BuildFrame tool="nabla_build_summary" place={computer && copy.on(computer.name)}>
       <div className="flex min-w-0 items-center gap-2">
         <p className="min-w-0 flex-1 truncate text-base font-medium text-foreground">{team.name}</p>
-        <Button
-          size="sm"
-          variant="outline"
-          className="-mr-3"
-          onClick={() =>
-            openInNabla(
-              workflow === undefined
-                ? { place: "teams", teamId: team.id }
-                : { place: "studio", teamId: workflow.id },
-            )
-          }
-        >
-          <span className="text-sm">Open</span>
-        </Button>
+        {/* Nabla opens only this computer's teams. */}
+        {computer === null ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="-mr-3"
+            onClick={() =>
+              openInNabla(
+                workflow === undefined
+                  ? { place: "teams", teamId: team.id }
+                  : { place: "studio", teamId: workflow.id },
+              )
+            }
+          >
+            <span className="text-sm">Open</span>
+          </Button>
+        ) : null}
       </div>
       {team.lead === null ? (
         <Workflow environmentId={environmentId} steps={team.nodes} />

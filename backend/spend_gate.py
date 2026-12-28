@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, NoReturn, Optional
 from urllib.parse import urlsplit
 
-from backend import filelock, model_catalog, pricing, spend_ledger, storage, swarm
+from backend import filelock, harness_acp, model_catalog, pricing, spend_ledger, storage, swarm
 
 # ── 어휘 ────────────────────────────────────────────────────────────────
 SUBSCRIPTION, METERED, LOCAL = "subscription", "metered", "local"
@@ -39,11 +39,13 @@ SCOPES = ("task", "nebula_session", "chat_session", "run", "node_chat", "diagnos
 STATES = ("pending", "approved", "denied", "withdrawn", "expired", "exhausted", "settled")
 OPEN_STATES = ("pending", "approved")
 
-#: 상한 증거의 (a) — 유료 요청을 nabla 가 직접 보내는 프로세스 안 HTTP 어댑터이고 그 모든 전송 자리가 `spend_guard` 를 지난다.
-#: 벤더 CLI(claude · codex · kimi · grok · agy · external · acp, dsh 포함)는 내부 요청 · 자식 호출을 가로채지 못해 종량 · 모름이면 아니다.
+#: 상한 증거의 (a) — 유료 요청을 nabla 가 직접 보내는 어댑터이고 그 모든 전송 자리가 `spend_guard` 를 지난다.
+#: 벤더 CLI(claude · codex · kimi · grok · agy · external · acp)는 내부 요청 · 자식 호출을 가로채지 못해 종량 · 모름이면 아니다.
+#: 표의 하네스(`harness_acp` 의 DeepSeek, D880)는 다르다: 키를 받지 않고, 하위 에이전트의 것까지 모든 요청을 nabla 의 중계(`MessagesRelay`)가 대신 보낸다.
 #: 작업형 조사 API(`research_job`)도 아니다. 새 어댑터를 더하려면 그 어댑터의 모든 전송 자리가 훅을 지난다는 시험이 먼저다.
 HOOKED_ADAPTERS = ("backend.executor.adapters.openai_compat:OpenAICompatAdapter",
-                   "backend.executor.adapters.anthropic_api:AnthropicAdapter")
+                   "backend.executor.adapters.anthropic_api:AnthropicAdapter",
+                   "backend.executor.adapters.acp_cli:HarnessAcpAdapter")
 #: 출력 상한에 도달해 끝났다는 끝 사유(OpenAI 호환 `length`, Anthropic `max_tokens`) — 측정이 바라는 응답이다
 CAP_STOPS = ("length", "max_tokens")
 #: 호출에 싣는 출력 상한 칸의 기본 이름 — 엔트리의 `api.output_cap_field` 가 바꾼다(증거 행이 같은 이름으로 쟀을 때만 쓴다)
@@ -301,14 +303,13 @@ def save_bound(row: dict[str, Any]) -> bool:
 
 
 def cap_field_of(entry: Optional[dict[str, Any]]) -> str:
-    api = (entry or {}).get("api") if isinstance((entry or {}).get("api"), dict) else {}
+    api = harness_acp.api_of(entry)
     return str(api.get("output_cap_field") or DEFAULT_CAP_FIELD.get(api.get("format"), "max_tokens"))
 
 
 def output_cap_of(entry: Optional[dict[str, Any]]) -> int:
     """훅이 있을 때 요청에 싣는 출력 상한(토큰) — 엔트리의 `api.max_tokens` 가 이기고, 없으면 기본이다."""
-    api = (entry or {}).get("api") if isinstance((entry or {}).get("api"), dict) else {}
-    value = api.get("max_tokens")
+    value = harness_acp.api_of(entry).get("max_tokens")
     return int(value) if _positive_int(value) else DEFAULT_OUTPUT_CAP
 
 
@@ -552,6 +553,11 @@ def _spare_seats(nodes: list[dict[str, Any]], closed: set[str]) -> set[str]:
     return out
 
 
+def task_kind_of(entry: Optional[dict[str, Any]], node: dict[str, Any]) -> str:
+    """견적이 읽는 일의 종류. 표의 하네스(DeepSeek, D880)는 한 걸음에 요청을 여러 번 보내며 파일을 읽고 고친다 - 노드가 종류를 적지 않았으면 한 번 묻고 답하는 일로 보지 않는다."""
+    return str(node.get("task_kind") or ("general" if harness_acp.of_entry(entry) is None else "agentic"))
+
+
 def plan_items(nodes: list[dict[str, Any]], models: list[dict[str, Any]], *, cached_only: bool = False) -> list[dict[str, Any]]:
     """평탄한 구조의 노드 → 이 실행이 부를 수 있는 짝의 목록(역할: `start` 노드 자신 · `pool` 풀 담당과 비워 두고 시작할 스웜 일꾼 · `fallback` 폴백). 같은 짝은 한 번(앞선 역할이 이긴다).
 
@@ -567,7 +573,7 @@ def plan_items(nodes: list[dict[str, Any]], models: list[dict[str, Any]], *, cac
     calls = swarm.calls_each(nodes)                       # 스웜의 일꾼(D765)은 한 번이 아니라 맡은 조각마다 돈다
 
     def cost(entry: dict[str, Any], pair: dict[str, Any], node: dict[str, Any]) -> Optional[dict[str, Any]]:
-        got = estimate(entry, pair, task_kind=str(node.get("task_kind") or "general"))
+        got = estimate(entry, pair, task_kind=task_kind_of(entry, node))
         times = calls.get(str(node.get("id") or ""), 1)
         return got if got is None or times == 1 else {**got, "usd_milli": int(got["usd_milli"]) * times}
 
@@ -597,7 +603,7 @@ def plan_items(nodes: list[dict[str, Any]], models: list[dict[str, Any]], *, cac
                         old["estimate"]["peak_applied"] = bool(old["estimate"].get("peak_applied")) or bool(more.get("peak_applied"))
                     old["nodes"] = int(old.get("nodes") or 1) + 1
                 continue
-            item: dict[str, Any] = {"pair": pair, "role": role, "node": str(node.get("id") or ""), "task_kind": str(node.get("task_kind") or "general"),
+            item: dict[str, Any] = {"pair": pair, "role": role, "node": str(node.get("id") or ""), "task_kind": task_kind_of(entry, node),
                                     **judged(entry, pair), "entry_id": entry.get("id")}
             if item["class"] == METERED:
                 item["estimate"] = cost(entry, pair, node)
@@ -881,10 +887,11 @@ class SpendError(Exception):
 
     def __init__(self, status: int, code: str, message: str, /, **payload: Any):
         super().__init__(message)
+        self.detail = message
         self.status, self.code, self.payload = status, code, payload
 
     def body(self) -> dict[str, Any]:
-        return {"detail": str(self), "code": self.code, **self.payload}
+        return {**self.payload, "detail": self.detail, "code": self.code}
 
 
 def refusal(http: int, code: str, message: str, /, **payload: Any) -> Exception:
@@ -1564,8 +1571,9 @@ def node_chat_door(*, run_id: str, node_id: str, spec: dict[str, Any], entry: di
         return {"action": "refused", "code": COST_BOUND_UNAVAILABLE, "status": 422,
                 "message": f"Nabla cannot cap what this chat would spend ({bound['reason']}). {bound['fix']}",
                 "payload": {"reason": bound["reason"], "fix": bound["fix"], "pair": pair}}
-    item = {"pair": pair, "role": "start", "node": node_id, "task_kind": "general", "class": METERED, "basis": cls["basis"],
-            "entry_id": entry.get("id"), "bound": bound, "estimate": estimate(entry, pair, task_kind="general")}
+    kind = task_kind_of(entry, {})
+    item = {"pair": pair, "role": "start", "node": node_id, "task_kind": kind, "class": METERED, "basis": cls["basis"],
+            "entry_id": entry.get("id"), "bound": bound, "estimate": estimate(entry, pair, task_kind=kind)}
     key = f"{run_id}:{node_id}"
     fingerprint = fingerprint_of([item], "node_chat", key)
     approval = _find_approval("node_chat", key, "", fingerprint)

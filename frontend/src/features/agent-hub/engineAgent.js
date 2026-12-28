@@ -12,10 +12,13 @@ import { submodelChoices } from '../../lib/nodeFamily.js'
 import { CHAT_PERMISSIONS } from '../../lib/routinesCopy.js'
 
 const ANTIGRAVITY = 'antigravity'
-// 기반이 될 수 있는 하네스 표의 행 id(서버 `backend/chat_engine.py` 의 `DRIVERS` · `HARNESS_BASE_DRIVERS`)
-export const BASE_HARNESSES = ['claude', 'codex', ANTIGRAVITY]
-// 채팅 엔진이 기본 instance 로 돌릴 수 있는 하네스 id(서버 `backend/chat_engines.py` 의 기본 드라이버)
-export const CHAT_ENGINE_HARNESSES = ['claude', 'codex', 'opencode', 'antigravity', 'agy']
+const DEEPSEEK = 'dsh'
+// 기반이 될 수 있는 하네스 표의 행 id(서버 `backend/chat_engine.py` 의 `DRIVERS` · `HARNESS_BASE_DRIVERS`, `backend/chat_harness_agents.py` 의 하네스)
+export const BASE_HARNESSES = ['claude', 'codex', ANTIGRAVITY, DEEPSEEK]
+// 사람이 고르지 않으면 맨 앞의 기반이 골라진다 - 앱도 읽기 전용 권한도 없는 Antigravity(D847)와 쓴 만큼 사람의 키로 값을 치르는 DeepSeek(D880)은 그 자리에 서지 않게 뒤에 둔다
+const LAST = [ANTIGRAVITY, DEEPSEEK]
+// 채팅 엔진이 기본 instance 로 돌릴 수 있는 하네스 id(서버 `backend/chat_engines.py` 의 기본 드라이버와 Nabla 가 띄우는 하네스)
+export const CHAT_ENGINE_HARNESSES = ['claude', 'codex', 'opencode', 'antigravity', 'agy', DEEPSEEK]
 // System prompt(soul) 상한 - 계약 4.2 의 soul 상한이고 에이전트 상세의 System prompt 칸(서버 `agent_prompts`)과 같은 8,000자다
 export const SOUL_LIMIT = 8000
 // 이름 · 설명 상한 - 만들기 라우트(`backend/chat_engine.py` 의 `create_agent`)가 재는 값과 같다(이름 한 줄 80자, 설명 한 줄 300자)
@@ -85,7 +88,7 @@ export function eligibilityLines(row) {
 // 서버가 글을 주지 않았을 때의 까닭 - 구현 낱말 없이 짧게
 const FALLBACK = {
   isolated_harness: 'Runs isolated, so the chat cannot use it',
-  unsupported_base: 'The chat runs agents built on Claude Code, Codex or Antigravity',
+  unsupported_base: 'The chat runs agents built on Claude Code, Codex, Antigravity or DeepSeek',
   disabled: 'This agent is turned off',
 }
 
@@ -148,20 +151,24 @@ export const basicInChat = (roster, chatRow = null) =>
 /** 스위치 하나가 막혔는가 - 끄기는 늘 된다(서버는 끄기를 거절하지 않는다). 켜기는 스위치로 풀 수 없는 까닭(`refusalOf` 의 `blocking`)이 있으면 막힌다 */
 export const switchLocked = (refusal, on) => Boolean(refusal?.blocking) && on !== true
 
-/** 새 에이전트의 기반 후보 - 이 PC 의 켜진 기본 에이전트(D173 계정 포함), 로스터 순서이고 앱도 읽기 전용 권한도 없는 Antigravity 가 마지막이다(D847). 엔진 목록에 실린 줄(특화)과
- *  설치가 안 됐다고 잰 것은 뺀다 */
+/** 새 에이전트의 기반 후보 - 이 PC 의 켜진 기본 에이전트(D173 계정 포함), 로스터 순서이고 `LAST` 의 둘이 마지막이다. 엔진 목록에 실린 줄(특화)과 설치가 안 됐다고 잰 것은 뺀다 */
 export function baseAgentChoices(roster, engineAgents = [], statuses = {}) {
   const special = new Set((Array.isArray(engineAgents) ? engineAgents : []).filter(isObj).map((a) => a.agentId))
   return (Array.isArray(roster) ? roster : []).filter((a) => isObj(a) && typeof a.id === 'string' && a.runtime === 'cli'
     && BASE_HARNESSES.includes(a.harness_id) && a.enabled !== false && !special.has(a.id) && statuses?.[a.id]?.installed !== false)
-    .sort((a, b) => (a.harness_id === ANTIGRAVITY) - (b.harness_id === ANTIGRAVITY))
+    .sort((a, b) => LAST.indexOf(a.harness_id) - LAST.indexOf(b.harness_id))
 }
+
+/** Chat 에서 사람만 일을 시킬 수 있는 하네스인가(엔진 목록의 `connectable` 이 말한다) - 그것으로 지은 에이전트에는 다른 에이전트와 Chat 의 팀장이 일을 넘기지 못한다(D880) */
+export const personOnly = (connectable, harness) => connectable.some((row) => row.id === harness && row.personOnly === true)
 
 /** 기반이 준비됐는가 - 막힌 것(설치 안 됨 · 로그아웃)이 없으면 고를 수 있다. 상태를 아직 모르면 고를 수 있다(서버가 쓸 때 다시 잰다) */
 export const readyBase = (status) => status?.installed !== false && status?.logged_in !== false && status?.uniqueness_verified !== false && !status?.duplicate_of
 
 /** 공급자 이름 뒤의 상태 낱말 - 손볼 것이 있을 때만 붙는다(준비된 공급자는 이름뿐이다) */
 export const stateWord = (status) => { const s = statusWord(status); return s.tone === 'ok' ? '' : s.word }
+/** 본인의 다른 컴퓨터의 공급자 이름 뒤의 낱말(D886) - 그 컴퓨터는 로그인이 풀렸는지만 말한다. DeepSeek 은 로그인이 아니라 키다 */
+export const wordThere = (base, status) => (status?.logged_in !== false ? '' : base.harness_id === DEEPSEEK ? 'Key missing' : 'Signed out')
 export const baseLabel = (b, word) => (word ? `${displayName(b.name) || b.id} · ${word}` : displayName(b.name) || b.id)
 
 /** 에이전트가 도는 계정과 옮길 수 있는 계정(D848) `[{ id, label, ready }]` - 지금 것이 맨 앞이다. 옮길 수 없는 편(내장 · 이 PC 의 모델 · Studio 가 지은 편, 서버

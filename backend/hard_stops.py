@@ -25,7 +25,7 @@ from backend import hard_stop_surface as surface
 # 인증 · 권한 검사 이름(2). 직접 가드와 가드 모듈, 다른 파일에서 부르는 권한 문 - 조직 관리자 · owner · 계정 로그인 · LAN 거절 ·
 # 터미널 로그인 · 읽기 범위 · 실행 중 허락 묻기 · Del 의 owner 문(#429). 정의 파일은 대부분 auth 경로이고, 이 이름은 다른 파일의 호출 ·
 # 바꿔 끼우기를 잡는다. 검사가 아닌 동작 이름(앱 공장 · CLI 입구 · 라우트 처리기 · 시험 픽스처)은 두지 않는다(D610)
-AUTH_NAMES = frozenset({"require_human", "require_session", "HumanRequired", "ApiAuth", "BrowserGuard",
+AUTH_NAMES = frozenset({"require_human", "require_session", "own_device", "HumanRequired", "ApiAuth", "BrowserGuard",
                         "api_auth", "http_guard", "approval_policy", "nabla_auth", "_check_profile_audience",
                         "backend.tenancy_orgs_api.require_organization_admin",
                         "backend.people_api.require_local_owner", "backend.people_api.who_is_here",
@@ -47,7 +47,9 @@ AUTH_NAMES = frozenset({"require_human", "require_session", "HumanRequired", "Ap
                         # 조직 라우트의 문(D676 - 멀티플레이) - 계정 세션의 멤버십 · 주인의 관리 문을 한 곳에서 잰다. 뒤 단위의 라우트가 모두 부른다
                         "backend.people_org_context.access",
                         # 기억을 쓰는 사람(D785) - 어느 자격이 이 설치의 주인이고 누가 화면 앞의 사람인가. 팀 기억의 라우트도 부른다
-                        "backend.memory.api.owner_caller"})
+                        "backend.memory.api.owner_caller",
+                        # 본인의 다른 컴퓨터가 누르는 카드의 길(D886)마다 먼저 부르는 둘 - 누가 부탁하는가와, 쓰기 바로 앞에서 아직 승인돼 있는가
+                        "backend.away_door.asked_here", "backend.away_door.let_in"})
 # 비용 문(3). 문 자신, 문이 걸렸는지 읽는 칸(`app.state.run_admission` · 실행기의 `SPEND_BOUNDARY` · 모듈마다 문을 꽂는 `COST_DOOR`),
 # 면제 선언(`spends_money`), 호출별 예약(`_reserve` · `_spend_guard`), Pro 라이선스 문. 기존 호출 · 선언을 없애거나 바꿀 때만 승인이고
 # 문을 새로 부르는 기능(새 Task 길 · 새 라우트)은 맑다. 보호 경로 모듈의 칸(임베딩의 `CLOSE_PAID_PROVIDERS` 등)은 다른 파일의 쓰기를 따로 막는다
@@ -121,6 +123,9 @@ PROTECTED_PATHS = {
              "backend/memory/locks.py",
              # 초대 링크로 다른 PC 에서 들어오는 사람(D780): 봉투와 두 끝 · 들이는 쪽 · 들어간 쪽
              "backend/connect_guest.py", "backend/people_guests.py", "backend/people_joined.py",
+             # 본인의 다른 컴퓨터가 이 앱에 부탁하는 문(D883): 틀과 두 끝 · 부탁받는 쪽 · 보는 쪽 · 로그인 · 대화에 선 카드(D886)
+             "backend/connect_own.py", "backend/own_computers.py", "backend/computers_api.py", "backend/away_sign_ins.py", "backend/away_door.py", "backend/away_agents.py",
+             "backend/away_cards.py", "backend/away_runs.py",
              # 바깥 서비스의 요청이 로그인 없이 들어오는 문(D824): 주소의 토큰과 받는 쪽
              "backend/connect_hooks.py", "backend/automations/webhook.py",
              # Nabla Connect (D684): 원격 터널 프로토콜 · 키 저장소 · 호스트/클라이언트 터널 · API · 자가 호스팅 릴레이

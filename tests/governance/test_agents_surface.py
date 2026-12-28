@@ -9,7 +9,7 @@ ROOT = REPO_ROOT
 
 def test_agent_creation_forms_live_in_components_studio_and_open_from_agent_hub():
     forbidden = ('ExternalAgentForm', 'HarnessAgentForm', 'DshAgentForm')
-    for rel in ('frontend/src/components/AddAgentPanel.jsx', 'frontend/src/tabs/Agents.jsx'):
+    for rel in ('frontend/src/features/agent-hub/connect/ConnectSettings.jsx', 'frontend/src/tabs/Agents.jsx'):
         path = ROOT / rel
         imports = re.findall(r'^import .*$', path.read_text(encoding='utf-8'), re.M)
         assert not any(name in line for line in imports for name in forbidden), path
@@ -18,10 +18,12 @@ def test_agent_creation_forms_live_in_components_studio_and_open_from_agent_hub(
     create_imports = re.findall(r'^import .*$', create_agent, re.M)
     for required in ('ExternalAgentForm', 'EndpointPanel'):
         assert any(required in line for line in create_imports), required
-    # DeepSeek harness 카드는 폼을 들지 않는다 - Studio › Agents 의 그 하네스 폼으로 보낸다
+    # DeepSeek 카드는 폼을 들지 않는다 - Studio › Agents 의 새 에이전트로 보내고, 거기서는 다른 공급자처럼 New agent 창이 짓는다(D880)
     assert not any('Harness' in line for line in create_imports), create_imports
     hub = (ROOT / 'frontend/src/features/agent-hub/AgentHub.jsx').read_text(encoding='utf-8')
     assert re.search(r"onOpenHarness=\{[^}]*onOpenStudio\('agents', \{ kind: 'new', harness: 'dsh' \}\)", hub)
+    maker = (ROOT / 'frontend/src/features/studio/HarnessPicker.jsx').read_text(encoding='utf-8')
+    assert re.search(r"^import NewAgentDialog from '\.\./agent-hub/NewAgentDialog\.jsx'$", maker, re.M) and 'DshAgentForm.jsx' not in maker
 
 
 def test_agent_cards_do_not_render_status_dots():

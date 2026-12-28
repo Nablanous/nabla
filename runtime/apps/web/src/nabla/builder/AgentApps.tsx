@@ -23,6 +23,8 @@ import type { AgentReview } from "./useBuildCard";
  */
 export function AgentItems(props: {
   readonly builder: NablaBuilder | null;
+  /** The agent is for the person's other computer. */
+  readonly away: boolean;
   /** The agent's own action, which saves every part it keeps. */
   readonly parent: NablaCapabilityAction;
   readonly items: ReadonlyArray<NablaProposalItem>;
@@ -75,10 +77,10 @@ export function AgentItems(props: {
         const install = asks.install(item, agent.name);
         const row = ((): { shown: Shown; handlers?: InlineCardHandlers } => {
           if (unusable) {
-            return {
-              shown: { status: "pending" },
-              handlers: { ask: asks.replace(item, agent, problem, !registered) },
-            };
+            // An app of the other computer is for the person to connect there, not for the chat.
+            const theirs = props.away && app !== null;
+            const ask = theirs ? undefined : asks.replace(item, agent, problem, !registered);
+            return { shown: { status: "pending" }, handlers: { ask } };
           }
           if (unconfirmed) return { shown: { status: "pending" } };
           if (registered) {
@@ -183,6 +185,7 @@ export function AgentItems(props: {
                 unusable || (registered && row.shown.status === "failed")
                   ? cardText(row.shown.error_message ?? problem, "")
                   : undefined,
+              away: props.away,
               shared: true,
               choosing: props.choosing,
               unconfirmed,

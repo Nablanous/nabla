@@ -156,6 +156,11 @@ def isolation_env(family: str | None, *, home: Path | None = None,
     elif family == "agy":
         set_shell_home(env, (home or isolated_antigravity_home()).resolve())
         agy_env(env)
+    elif family == "dsh":
+        # 설정과 로그인과 켜 둔 플러그인이 모두 이 폴더에 산다(D880). 사람의 것에서 잇는 것은 없다 - 키는 Nabla 의 중계가 쥔다. 부르는 쪽이 그 호출만의 새 폴더를 준다
+        shell = isolated_empty_home("dsh").resolve()
+        env["DSH_HOME"], env["DSH_AGENTS_HOME"] = str(home), str(shell / ".agents")
+        set_shell_home(env, shell)
     if empty_home:
         # Kimi ACP는 --skills-dir를 읽지 않아 HOME 기준 탐색을 별도로 막는다.
         set_shell_home(env, isolated_empty_home(family or "acp"))
@@ -693,7 +698,7 @@ def _long(path: Path) -> Path:
     return Path(_LONG + text) if sys.platform == "win32" and not text.startswith("\\\\") else Path(text)
 
 
-def _erase(path: Path) -> bool:
+def erase(path: Path) -> bool:
     """파일이나 폴더 하나를 지운다. 링크는 링크만 지우고, 읽기 전용 표시는 벗긴다(Windows 는 그런 파일을 지우지 못한다). 남은 것이 없거나 빈 폴더뿐이면 True."""
     def again(function: Callable[..., Any], name: str, _: object) -> None:
         os.chmod(name, stat.S_IRWXU)
@@ -727,7 +732,7 @@ def _grok_folder(name: str) -> Path:
 def _drop_leftovers(entries: Iterable[Path]) -> None:
     """앞서 돈 노드가 남긴 것을 지운다 - 우리가 만든 폴더라도 노드가 파일을 만들어 두면 다음 노드부터 그것이 지시나 허락이 된다. 지우지 못하면 시작하지 않는다."""
     for entry in entries:
-        if not _erase(entry):
+        if not erase(entry):
             raise grok_settings.Unreadable(f"Grok Build was not started: {str(entry).removeprefix(_LONG)} was left by an earlier run and could not be removed."
                                            " Delete it and try again.")
 
@@ -757,7 +762,7 @@ def _clean_grok_home(home: Path) -> None:
     _drop_leftovers(known)
     for entry in found:
         if entry not in known:
-            _erase(entry)                                   # 모르는 이름 - 새 판의 상태일 수도 있어, 도는 CLI 가 쥐고 있어 못 지우면 둔다
+            erase(entry)                                    # 모르는 이름 - 새 판의 상태일 수도 있어, 도는 CLI 가 쥐고 있어 못 지우면 둔다
     _drop_leftovers(_saved_approvals(home / "sessions"))
 
 
@@ -955,6 +960,13 @@ def isolated_grok_shell_home() -> Path:
     # 호출부터 그게 '개인 컨텍스트'가 된다 — 호출마다 확인해서 없앤다(claude 의 stale 처리와 동일).
     _drop_leftovers([home / name for name in _SHELL_HOME_CONTEXT])
     return home
+
+
+def kept_sessions(family: str, instance: str | None) -> Path:
+    """한 노드의 대화가 다음 걸음까지 남는 폴더 - 그 하네스의 홈은 걸음마다 새로 만들고 대화만 남긴다(D880). 앞 걸음이 홈에 적은 설정이 다음 걸음을 바꾸지 못한다."""
+    folder = cli_home_root() / f"{family}-sessions{_safe_instance(instance)}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder.resolve()
 
 
 def isolated_empty_home(name: str = "acp") -> Path:

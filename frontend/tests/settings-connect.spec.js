@@ -37,12 +37,12 @@ test('connected providers are listed with one short status, the rest wait behind
   await expect(list).not.toContainText('demo@example.com')
   // 첫 줄이 골라진 채 열리고, 가린 메일은 상세에만 있다
   await expect(section.getByTestId('connect-pick-sub-claude')).toHaveAttribute('aria-current', 'true')
-  await expect(section.getByTestId('connect-sub-claude-switch')).toHaveAttribute('aria-checked', 'true')
-  const signedIn = section.getByTestId('connect-sub-claude-meta')
+  await expect(section.getByTestId('connect-account-claude-switch')).toHaveAttribute('aria-checked', 'true')
+  const signedIn = section.getByTestId('connect-account-claude-meta')
   await expect(signedIn).toContainText('Signed in as')
   await expect(signedIn).not.toContainText('demo@example.com')
   await pickProvider(section, 'sub-chatgpt')
-  await expect(section.getByTestId('connect-sub-chatgpt-action')).toHaveText('Sign in')
+  await expect(section.getByTestId('connect-account-codex-action')).toHaveText('Sign in')
   await expect(section.getByTestId('connect-sub-claude')).toHaveCount(0)            // 상세는 한 번에 하나다
   await pickProvider(section, 'bot-dot')
   await expect(section.getByTestId('connect-bot-dot-meta')).toHaveText('Sign-in is set up on this computer')
@@ -76,7 +76,7 @@ test('a browser sign-in opens inline and updates the provider row', async ({ pag
   const term = await stubLoginTerminal(page)
   const dialog = await openSettings(page)
   await pickProvider(dialog, 'sub-chatgpt')
-  await dialog.getByTestId('connect-sub-chatgpt-action').click()
+  await dialog.getByTestId('connect-account-codex-action').click()
   const card = dialog.getByTestId('sign-in-card')
   await expect(card).toBeVisible()
   await expect(dialog.getByTestId('connect-pick-sub-chatgpt')).toContainText('Signing in')
@@ -85,7 +85,7 @@ test('a browser sign-in opens inline and updates the provider row', async ({ pag
   await expect.poll(() => term.sockets).toBe(1)
   state.statuses.codex = { ...STATUSES.codex, logged_in: true, email: 'new@example.com' }
   term.exit(0)
-  const status = dialog.getByTestId('connect-sub-chatgpt-meta')
+  const status = dialog.getByTestId('connect-account-codex-meta')
   await expect(status).toContainText('Signed in as', { timeout: 10_000 })
   await status.getByRole('button', { name: 'Show email' }).click()
   await expect(status).toContainText('new@example.com')
@@ -98,7 +98,7 @@ test('a running sign-in survives a look at another provider, and a half-typed ke
   const term = await stubLoginTerminal(page)
   const dialog = await openSettings(page)
   await pickProvider(dialog, 'sub-chatgpt')
-  await dialog.getByTestId('connect-sub-chatgpt-action').click()
+  await dialog.getByTestId('connect-account-codex-action').click()
   await expect.poll(() => term.sockets).toBe(1)
   await pickProvider(dialog, 'sub-claude')
   await expect(dialog.getByTestId('sign-in-card')).toBeHidden()
@@ -161,13 +161,13 @@ test('a tool that is not installed starts at the install step with the official 
   expect(JSON.stringify(sent)).not.toContain('npm install')                      // 명령 글은 서버의 고정 표에서 온다
 })
 
-test('a tool installed but not yet in Nabla is added with the existing catalog switch', async ({ page }) => {
+test('Add account on a tool installed but not yet in Nabla uses the existing catalog switch', async ({ page }) => {
   const { writes } = await stubConnect(page, {
     onWrite: ({ method, path }) => (method === 'PUT' && path === '/api/agent-catalog/kimi/enabled' ? { json: { installed: [], available: [] } } : null),
   })
   const dialog = await openSettings(page)
   await pickProvider(dialog, 'sub-kimi')
-  await dialog.getByTestId('connect-sub-kimi-action').click()
+  await dialog.getByTestId('connect-sub-kimi-add-account').click()
   await expect.poll(() => writes.find((w) => w.path === '/api/agent-catalog/kimi/enabled')?.body).toEqual({ distro: null, enabled: true })
 })
 

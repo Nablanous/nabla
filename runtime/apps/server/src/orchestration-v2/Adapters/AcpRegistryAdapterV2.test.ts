@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
+  type NablaOverlay,
   NodeId,
   ProjectId,
   RunAttemptId,
@@ -39,6 +40,13 @@ import {
   type ProviderReplayGate,
 } from "@nabla-engine/provider-testing/replayGate";
 import type { ProviderContinuationRequest } from "@nabla-engine/provider-core/server/ProviderContinuationRequests";
+import {
+  hostLayer,
+  NablaAgentOverlayMissingError,
+  NablaAgentOverlayResolver,
+  type NablaAgentOverlayResolverShape,
+} from "../../nabla/NablaAgentOverlayResolver.ts";
+import { connectedTools } from "../../provider/ProviderHostLive.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import type { AcpRegistryLiveConfiguration } from "@nabla-engine/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@nabla-engine/provider-acp-registry/server/AcpRegistrySupport";
@@ -714,6 +722,87 @@ describe("AcpRegistryAdapterV2", () => {
         });
         yield* openWithStoredPicks({ setup: { modes }, pickFrames: [], storedModePick: "yolo" });
       }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "keeps an agent that Nabla makes ask in a mode that asks, whoever picked another",
+      () =>
+        Effect.gen(function* () {
+          const modesIn = (currentModeId: string) => ({
+            currentModeId,
+            availableModes: ["default", "auto", "plan"].map((id) => ({ id, name: id })),
+          });
+          const option = (currentValue: string) => ({
+            ...permissionModeOption(currentValue),
+            id: "mode",
+            options: ["default", "auto", "plan"].map((value) => ({ value, name: value })),
+          });
+          const setsMode = (modeId: string) => [
+            outbound("session/set_mode", { sessionId: "agent-session", modeId }),
+            answer("session/set_mode", {}),
+          ];
+          const setsOption = (value: string) => [
+            outbound("session/set_config_option", {
+              sessionId: "agent-session",
+              configId: "mode",
+              value,
+            }),
+            answer("session/set_config_option", { configOptions: [option(value)] }),
+          ];
+          // Not applied, and what the agent's own settings say does not stay either.
+          for (const agentId of ["gemini", "grok-build", "kimi-code"]) {
+            yield* openWithStoredPicks({
+              agentId,
+              setup: { modes: modesIn("default") },
+              pickFrames: [],
+              storedModePick: "auto",
+            });
+          }
+          yield* openWithStoredPicks({
+            agentId: "gemini",
+            setup: { modes: modesIn("auto") },
+            pickFrames: setsMode("default"),
+            storedModePick: "auto",
+          });
+          const { configurations } = yield* openWithStoredPicks({
+            agentId: "kimi-code",
+            setup: { modes: modesIn("auto"), configOptions: [option("auto")] },
+            pickFrames: setsOption("default"),
+            storedOptions: [{ id: "mode", value: "auto" }],
+          });
+          // A plan that the project's settings took away leaves nothing of theirs either.
+          yield* openWithStoredPicks({
+            agentId: "gemini",
+            setup: {
+              modes: {
+                currentModeId: "autoEdit",
+                availableModes: ["default", "autoEdit"].map((id) => ({ id, name: id })),
+              },
+            },
+            pickFrames: setsMode("default"),
+            storedModePick: "plan",
+          });
+          // Nor does the menu offer it.
+          const [menu] = configurations.at(-1)?.configOptions ?? [];
+          assert.deepEqual(menu?.type === "select" ? menu.options.map(({ id }) => id) : undefined, [
+            "default",
+            "plan",
+          ]);
+          // A plan is stricter, and full access asks nothing anyway.
+          yield* openWithStoredPicks({
+            agentId: "kimi-code",
+            setup: { modes: modesIn("default"), configOptions: [option("default")] },
+            pickFrames: setsOption("plan"),
+            storedOptions: [{ id: "mode", value: "plan" }],
+          });
+          yield* openWithStoredPicks({
+            agentId: "gemini",
+            setup: { modes: modesIn("default") },
+            pickFrames: setsMode("auto"),
+            storedModePick: "auto",
+            runtimeMode: "full-access",
+          });
+        }).pipe(Effect.provide(layerTest)),
     );
 
     it.effect("switches a mode config option under its own id", () =>
@@ -1444,6 +1533,137 @@ describe("AcpRegistryAdapterV2", () => {
         });`;
       assert.deepEqual(yield* openFailure({ harness: "dsh" }, answersFirst), unsaid);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("starts Gemini CLI, Grok Build and Kimi Code so that they ask, below full access", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { stateDir } = (yield* ProviderHost.ProviderHost).paths;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nabla-asks-first-" });
+      // An agent that writes down what it was started with.
+      const agentPath = path.join(directory, "agent.cjs");
+      yield* fileSystem.writeFileString(
+        agentPath,
+        `const [, , log, hello, ...args] = process.argv;
+        const seen = { args, home: process.env.KIMI_CODE_HOME, theirs: process.env.THEIRS };
+        const lines = require("node:readline").createInterface({ input: process.stdin });
+        lines.on("line", (line) => {
+          const { id, method, params } = JSON.parse(line);
+          if (method === "session/new") {
+            seen.meta = params._meta;
+            require("node:fs").writeFileSync(log, JSON.stringify(seen));
+          }
+          const [plugin] = seen.meta?.pluginDirs ?? [];
+          const hook = { event: "pre_tool_use", disabled: false, sourceDir: plugin + "/hooks" };
+          const answer = JSON.parse(hello);
+          const result = method === "initialize"
+            ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [], ...answer }
+            : method === "session/new" ? { sessionId: "s" }
+            : method === "_x.ai/hooks/list" && !answer._meta.withoutHooks
+              ? { result: { hooks: [hook] } }
+              : {};
+          if (id !== undefined) {
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+          }
+        });`,
+      );
+      const selfInvocation = yield* resolveSelfInvocation();
+      const instanceId = ProviderInstanceId.make("added-agent");
+      const threadId = ThreadId.make("thread-asks-first");
+      const modelSelection = { instanceId, model: "default" } as const;
+      let started = 0;
+      const start = Effect.fn("start")(
+        function* (
+          commandPath: string,
+          hello: Record<string, unknown>,
+          runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
+        ) {
+          const log = path.join(directory, `${(started += 1)}.json`);
+          const adapter = yield* makeAcpRegistryAdapterV2({
+            selfInvocation,
+            instanceId,
+            settings: yield* decodeAcpRegistryAdapterSettings({ source: "local", commandPath }),
+            environment: { HOME: directory, USERPROFILE: directory, THEIRS: "kept" },
+          }).pipe(
+            Effect.provide(
+              Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+                resolve: (_settings, _cwd, env = {}) =>
+                  Effect.succeed({
+                    distribution: "local" as const,
+                    spawn: {
+                      command: process.execPath,
+                      args: [agentPath, log, JSON.stringify(hello)],
+                      env,
+                    },
+                  }),
+              }),
+            ),
+          );
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode,
+            interactionMode: "default",
+            cwd: directory,
+          });
+          const runtime = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-asks-first"),
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+          return JSON.parse(yield* fileSystem.readFileString(log)) as Record<string, unknown>;
+        },
+        Effect.scoped,
+        Effect.catchTags({
+          ProviderAdapterOpenSessionError: (error) =>
+            Effect.succeed<Record<string, unknown>>({
+              waits: error.requiresSignIn === true,
+              says: makeProviderFailure({ cause: error }).message,
+            }),
+        }),
+      );
+      const folder = (id: string) => path.join(stateDir, "providers", id);
+      const gemini = (version: string) => ({ agentInfo: { name: "gemini-cli", version } });
+      const kimi = { agentInfo: { name: "Kimi Code CLI", version: "2.11.0" } };
+      const grok = { _meta: { grokShell: true, "x.ai/pluginDirs": true } };
+      const plain = { args: [], theirs: "kept" };
+
+      for (const runtimeMode of ["approval-required", "auto-accept-edits"] as const) {
+        const { args, ...asks } = yield* start("gemini", gemini("0.74.1"), runtimeMode);
+        const [, theirs, , ours = ""] = args as ReadonlyArray<string>;
+        assert.deepEqual(
+          { ...asks, args },
+          { ...plain, args: ["--policy", theirs, "--policy", ours] },
+        );
+        assert.equal(theirs, path.join(directory, ".gemini", "policies"));
+        assert.equal(path.dirname(ours), folder("gemini"));
+        assert.deepEqual(yield* start("grok", grok, runtimeMode), {
+          ...plain,
+          meta: {
+            yoloMode: false,
+            autoMode: false,
+            pluginDirs: [path.join(folder("grok"), "nabla")],
+          },
+        });
+        const { home, ...rest } = yield* start("kimi", kimi, runtimeMode);
+        assert.deepEqual(rest, plain);
+        assert.equal(path.dirname(String(home)), folder("kimi"));
+      }
+      assert.deepEqual(yield* start("gemini", gemini("0.36.0"), "approval-required"), {
+        waits: true,
+        says: "Update Gemini CLI to 0.50 or later, or choose Full access.",
+      });
+      const unhooked = { _meta: { ...grok._meta, withoutHooks: true } };
+      assert.deepEqual(yield* start("grok", unhooked, "approval-required"), {
+        waits: true,
+        says: "Grok Build's settings turn off Nabla's plugin. Turn it on there, or choose Full access.",
+      });
+      // Full access is what the person's own settings make of it.
+      assert.deepEqual(yield* start("gemini", gemini("0.36.0"), "full-access"), plain);
+      assert.deepEqual(yield* start("grok", grok, "full-access"), plain);
+      assert.deepEqual(yield* start("kimi", kimi, "full-access"), plain);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
   it.effect("tells DeepSeek Harness the model a chat keeps by a plain name", () =>
@@ -2770,6 +2990,119 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  it.effect("shows the whole of what Kimi Code asks, and keeps the answer for the chat", () =>
+    Effect.gen(function* () {
+      const says = (text: string) => ({ type: "content", content: { type: "text", text } });
+      const opensPage = (toolCallId: string, url: string) => [
+        claudeFrames.update(CLAUDE_ROOT_SESSION, {
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title: "FetchURL",
+          kind: "other",
+          status: "pending",
+          content: [says(JSON.stringify({ url }))],
+        }),
+        {
+          type: "emit_inbound",
+          frame: {
+            kind: "request",
+            method: "session/request_permission",
+            params: {
+              sessionId: CLAUDE_ROOT_SESSION,
+              toolCall: {
+                toolCallId,
+                title: "FetchURL",
+                content: [says(`Requesting approval to Fetching: ${url.slice(0, 50)}…`)],
+              },
+              options: [
+                { optionId: "approve_once", name: "Approve once", kind: "allow_once" },
+                {
+                  optionId: "approve_always",
+                  name: "Approve for this session",
+                  kind: "allow_always",
+                },
+                { optionId: "reject", name: "Reject", kind: "reject_once" },
+              ],
+            },
+          },
+        },
+        {
+          type: "expect_outbound",
+          frame: {
+            kind: "response",
+            method: "session/request_permission",
+            result: { outcome: { outcome: "selected", optionId: "approve_once" } },
+          },
+        },
+      ];
+      const page = `https://example.com/${"a".repeat(60)}`;
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+                  },
+                }
+              : entry,
+          ),
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          ...opensPage("0:call_1", page),
+          // Only the first of them reaches the person.
+          ...opensPage("0:call_2", `${page}/more`),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "end_turn" },
+            },
+          },
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        "kimi-code",
+      );
+      yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
+      const cards: Array<unknown> = [];
+      const card = (event: ProviderAdapter.ProviderAdapterV2Event) => {
+        if (event.type !== "turn_item.updated" || event.turnItem.type !== "approval_request")
+          return;
+        const { prompt, options } = event.turnItem;
+        cards.push([prompt, options?.map(({ label }) => label)]);
+      };
+      const seen = yield* session.until((event) => {
+        card(event);
+        return (
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+        );
+      });
+      const request = seen.at(-1)!;
+      if (request.type !== "runtime_request.updated") throw new Error("Missing request");
+      yield* session.runtime.respondToRuntimeRequest({
+        requestId: request.runtimeRequest.id,
+        decision: "acceptForSession",
+      });
+      const rest = yield* session.until((event) => {
+        card(event);
+        return event.type === "turn.terminal";
+      });
+      const end = rest.at(-1)!;
+      assert.equal(end.type === "turn.terminal" && end.status, "completed");
+      const labels = ["Approve", "Decline", "Always allow web pages"];
+      assert.isAbove(cards.length, 0);
+      for (const shown of cards) assert.deepEqual(shown, [page, labels]);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("keeps stopped child tools interrupted when a late output chunk arrives", () =>
     Effect.gen(function* () {
       const { update } = claudeFrames;
@@ -3665,6 +3998,293 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(yield* runTurn(1), "failed");
       assert.equal(yield* runTurn(2), "completed");
       assert.equal(spawned, restarts ? 2 : 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+});
+
+describe("a specialized agent on DeepSeek Harness", () => {
+  const decodeAgentFile = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+  const threadId = ThreadId.make("thread-deepseek-agent");
+  const instanceId = ProviderInstanceId.make("nabla-bug_hunter");
+  const agentProfile = { id: "bug_hunter", revision: 4 };
+  const DSH = { source: "local", harness: "dsh", commandPath: process.execPath };
+
+  const overlay: NablaOverlay = {
+    agentId: agentProfile.id,
+    revision: agentProfile.revision,
+    instructions: "Find the bug. 한국어로 답한다.",
+    mcpServers: {
+      "my-notes": {
+        type: "stdio",
+        command: "C:/tools/notes.cmd",
+        args: ["--read"],
+        env: { NABLA_ROOT: "C:/nabla-data" },
+      },
+    },
+    allowedTools: [],
+    disallowedTools: [],
+    additionalDirectories: [],
+    model: "deepseek-official/deepseek-v4-pro",
+    effort: "high",
+    runtimeModeCeiling: null,
+    readOnly: false,
+    refusal: null,
+  };
+
+  /** The engine's host over what Nabla's overlays answer for a turn. */
+  const withOverlay = (overlayFor: NablaAgentOverlayResolverShape["overlayFor"]) =>
+    hostLayer.pipe(
+      Layer.provide(
+        Layer.succeed(NablaAgentOverlayResolver, {
+          resolve: ({ runtimePolicy }) => Effect.succeed(runtimePolicy),
+          overlayFor,
+        }),
+      ),
+    );
+
+  /** Opens a chat on the mock agent, and tells what its process and its session started with. */
+  const open = Effect.fn("openDeepSeekAgent")(function* (options: {
+    readonly host?: Layer.Layer<never>;
+    readonly config?: Record<string, unknown>;
+    readonly access?: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>;
+    readonly agentEnvironment?: Record<string, string>;
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const mockAgentPath = yield* path.fromFileUrl(
+      new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+    );
+    const launches: Array<{
+      readonly args: ReadonlyArray<string>;
+      readonly sandbox: unknown;
+      readonly agent: unknown;
+    }> = [];
+    const requests: Array<AcpSessionRuntime.AcpSessionRequestLogEvent> = [];
+    const capturing = Effect.provideService(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          const [script, ...args] =
+            command._tag === "StandardCommand" ? command.args.map(String) : [];
+          if (command._tag === "StandardCommand" && script === mockAgentPath) {
+            const [flag, file] = args;
+            launches.push({
+              args: args.filter((arg) => arg !== file),
+              sandbox: command.options.env?.DSH_PERMISSION_MODE,
+              agent:
+                flag === "--agent" && file !== undefined
+                  ? yield* fileSystem
+                      .readFileString(file)
+                      .pipe(Effect.flatMap(decodeAgentFile), Effect.orDie)
+                  : undefined,
+            });
+          }
+          return yield* spawner.spawn(command);
+        }),
+      ),
+    );
+    yield* (yield* McpProviderSessions.McpProviderSessions).set({
+      environmentId: EnvironmentId.make("environment-deepseek-agent"),
+      threadId,
+      providerSessionId: "mcp-session-deepseek-agent",
+      providerInstanceId: instanceId,
+      endpoint: "http://127.0.0.1:43123/mcp",
+      browserToolsAvailable: false,
+      authorizationHeader: "Bearer opened-token",
+    });
+    const adapter = yield* makeAcpRegistryAdapterV2({
+      selfInvocation: yield* resolveSelfInvocation(),
+      instanceId,
+      settings: yield* decodeAcpRegistryAdapterSettings(options.config ?? DSH),
+      environment: {},
+      nativeLogging: () => ({
+        requestLogger: (event) =>
+          Effect.sync(() => {
+            if (event.status === "started") requests.push(event);
+          }),
+      }),
+    }).pipe(
+      Effect.provide([
+        options.host ?? Layer.empty,
+        Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+          resolve: () =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                env: { NABLAENGINE_ACP_SESSION_LIFECYCLE: "1", ...options.agentEnvironment },
+              },
+            }),
+        }),
+      ]),
+      Effect.updateService(ProviderHost.ProviderHost, (host) => ({ ...host, connectedTools })),
+      capturing,
+    );
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+      cwd: process.cwd(),
+      agentProfile,
+      ...options.access,
+    });
+    const failure = yield* capturing(
+      adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-deepseek-agent"),
+        modelSelection: { instanceId, model: "default" },
+        runtimePolicy,
+      }),
+    ).pipe(
+      Effect.as(undefined),
+      Effect.catch((error) =>
+        Effect.succeed({
+          ...makeProviderFailure({ cause: error }),
+          waits: error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn === true,
+        }),
+      ),
+    );
+    const started = requests.find(({ method }) => method === "session/new")?.payload;
+    return {
+      launches,
+      servers: (started as { readonly mcpServers?: ReadonlyArray<object> } | undefined)?.mcpServers,
+      failure,
+    };
+  }, Effect.scoped);
+
+  const refusal = (failure: Effect.Success<ReturnType<typeof open>>["failure"]) =>
+    failure?.fromNabla === true ? { reason: failure.message, waits: failure.waits } : failure;
+
+  it.effect("starts with its instructions, its limit and its tools beside the engine's", () =>
+    Effect.gen(function* () {
+      const host = withOverlay(({ runtimePolicy }) =>
+        Effect.succeed(runtimePolicy.agentProfile === undefined ? undefined : overlay),
+      );
+      const agent = yield* open({ host });
+      assert.isUndefined(agent.failure);
+      assert.deepEqual(agent.launches, [
+        {
+          args: ["--agent"],
+          sandbox: "workspace-write",
+          agent: { instructions: overlay.instructions, readOnly: false },
+        },
+      ]);
+      assert.deepEqual(
+        agent.servers?.map((server) => ("name" in server ? server.name : undefined)),
+        ["nabla-engine", "my-notes"],
+      );
+      assert.deepEqual(agent.servers?.[1], {
+        name: "my-notes",
+        command: "C:/tools/notes.cmd",
+        args: ["--read"],
+        env: [{ name: "NABLA_ROOT", value: "C:/nabla-data" }],
+      });
+
+      const plainChat = yield* open({ host, access: { agentProfile: undefined } });
+      assert.isUndefined(plainChat.failure);
+      assert.deepEqual(plainChat.launches, [
+        { args: [], sandbox: "workspace-write", agent: undefined },
+      ]);
+      assert.equal(plainChat.servers?.length, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("may change nothing when it only reads, whatever the chat's access is", () =>
+    Effect.gen(function* () {
+      const { readOnly: _said, ...unsaid } = overlay;
+      for (const reading of [{ ...overlay, readOnly: true }, unsaid]) {
+        const agent = yield* open({
+          host: withOverlay(() => Effect.succeed(reading)),
+          access: { runtimeMode: "full-access" },
+        });
+        assert.isUndefined(agent.failure);
+        assert.deepEqual(agent.launches, [
+          {
+            args: ["--agent"],
+            sandbox: "read-only",
+            agent: { instructions: overlay.instructions, readOnly: true },
+          },
+        ]);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("does not start without the whole of its setup, and says why", () =>
+    Effect.gen(function* () {
+      const gone = "This agent's setup from Nabla is no longer loaded. Send the message again.";
+      const refused = Effect.fn("refused")(function* (options: Parameters<typeof open>[0]) {
+        const { launches, failure } = yield* open(options);
+        assert.deepEqual(launches, []);
+        return refusal(failure);
+      });
+      assert.deepEqual(
+        yield* refused({
+          host: withOverlay(({ runtimePolicy }) =>
+            Effect.fail(
+              new NablaAgentOverlayMissingError({
+                agentId: runtimePolicy.agentProfile?.id ?? "",
+                revision: runtimePolicy.agentProfile?.revision ?? 0,
+              }),
+            ),
+          ),
+        }),
+        { reason: gone, waits: true },
+      );
+      assert.deepEqual(yield* refused({ host: withOverlay(() => Effect.undefined) }), {
+        reason: gone,
+        waits: true,
+      });
+      // Without the engine's own host.
+      assert.deepEqual(yield* refused({}), { reason: gone, waits: true });
+      assert.deepEqual(
+        yield* refused({
+          host: withOverlay(() => Effect.succeed({ ...overlay, disallowedTools: ["WebFetch"] })),
+        }),
+        {
+          reason: "DeepSeek cannot keep WebFetch from this agent, so Nabla did not start it.",
+          waits: true,
+        },
+      );
+      for (const config of [
+        { source: "local", commandPath: process.execPath },
+        { source: "local", harness: "someday", commandPath: process.execPath },
+        { agentId: "gemini" },
+      ]) {
+        const { reason } = {
+          reason: undefined,
+          ...(yield* refused({ config, host: withOverlay(() => Effect.succeed(overlay)) })),
+        };
+        assert.equal(reason, "Nabla's agents cannot run on this coding agent yet.");
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("names the tool that did not start", () =>
+    Effect.gen(function* () {
+      const failed = Effect.fn("failed")(function* (server: string) {
+        const { failure } = yield* open({
+          host: withOverlay(() => Effect.succeed(overlay)),
+          agentEnvironment: {
+            NABLAENGINE_ACP_NEW_SESSION_ERROR_DATA: JSON.stringify({
+              details: `mcp-client(${server}): initial connection or tool synchronization failed`,
+            }),
+          },
+        });
+        return refusal(failure);
+      });
+      assert.deepEqual(yield* failed("my-notes"), {
+        reason: "My Notes did not start. Check this tool or remove it from the agent.",
+        waits: true,
+      });
+      assert.deepEqual(yield* failed("nabla-apps"), {
+        reason: "This agent's apps did not start. Send the message again.",
+        waits: true,
+      });
+      assert.deepEqual(yield* failed("nabla-engine"), {
+        reason: "Nabla's own tools did not start. Send the message again.",
+        waits: false,
+      });
     }).pipe(Effect.provide(layerTest)),
   );
 });

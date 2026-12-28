@@ -843,6 +843,67 @@ describe("NablaAgentRegistry", () => {
     }),
   );
 
+  it.effect("registers an agent on DeepSeek as Nabla's launcher, and tells no client of it", () =>
+    Effect.gen(function* () {
+      const acpRegistry = ProviderDriverKind.make("acpRegistry");
+      const launch = { command: "C:/nabla/python.exe", args: ["-I", "launch.py", "dsh"] };
+      const { state, services } = yield* makeHarness({
+        ...userInstances,
+        // What a person set up for an ACP agent of their own stays there.
+        [ProviderInstanceId.make("acpRegistry")]: {
+          driver: acpRegistry,
+          environment: [{ name: "DEEPSEEK_API_KEY", value: ENV_SECRET, sensitive: true }],
+          config: { source: "local", commandPath: "C:/tools/other.exe", customModels: ["mine"] },
+        },
+      });
+      yield* Effect.gen(function* () {
+        const onDeepSeek = (agentId: string, overrides: Partial<NablaEngineAgent> = {}) =>
+          agent({
+            agentId,
+            instanceId: NablaInstanceId.make(`nabla-${agentId}`),
+            name: agentId,
+            accentColor: null,
+            baseDriver: "acpRegistry",
+            homePath: null,
+            model: "deepseek-official/deepseek-v4-pro",
+            allowedModels: ["deepseek-official/deepseek-v4-pro"],
+            harness: "dsh",
+            launch,
+            ...overrides,
+          });
+        state.answer = {
+          revision: "r1",
+          agents: [
+            onDeepSeek("bug_hunter"),
+            onDeepSeek("no_launch", { launch: null }),
+            onDeepSeek("no_harness", { harness: null }),
+          ],
+          installed: [],
+        };
+        yield* (yield* NablaAgentRegistry.make).sync;
+        const instances = (yield* (yield* ServerSettings.ServerSettingsService).getSettings)
+          .providerInstances;
+        expect(instances[ProviderInstanceId.make("nabla-bug_hunter")]).toEqual({
+          driver: "acpRegistry",
+          displayName: "bug_hunter",
+          enabled: true,
+          config: {
+            source: "local",
+            harness: "dsh",
+            commandPath: launch.command,
+            commandArgs: launch.args,
+          },
+        });
+        expect(Object.keys(instances).filter((id) => id.startsWith("nabla-"))).toEqual([
+          "nabla-bug_hunter",
+        ]);
+        const shown = Option.getOrThrow(yield* Stream.runHead(NablaAgentRegistry.subscribeAgents));
+        expect(shown.agents[0]).toMatchObject({ agentId: "bug_hunter", harness: "dsh" });
+        expect(JSON.stringify(shown)).not.toContain("launch.py");
+      }).pipe(Effect.provide(services));
+    }),
+  );
+
   it.effect("polls at start and on every interval, and never when Nabla is not configured", () =>
     Effect.gen(function* () {
       const configured = yield* makeHarness();

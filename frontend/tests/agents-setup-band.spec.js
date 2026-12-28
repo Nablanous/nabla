@@ -4,7 +4,6 @@
 // 자동 등록은 앱이 열릴 때 한 번이다(auto-register.spec.js 가 잰다, D110 · D498). Rescan 은 사람이 누를 때만 adopt-all 을 한 번 더 부른다.
 // dsh 의 설치 카드는 agent-setup.spec.js, 도는 시험 · 시험 중에 떠난 상세는 user-findings.spec.js, 상태를 fresh 로 읽는 때는 agent-cards-clean.spec.js 가 잰다.
 import { test, expect } from './nablaTest.js'
-import { openAddAgent } from './addAgent.js'
 import { backToHub, openAgentCard } from './agentHub.js'
 import { stubPictures } from './agentHubFixtures.js'
 import { openAdvanced, openAgents, stubAgentsTab } from './agentsTab.js'
@@ -37,11 +36,11 @@ const PROBED = { ok: true, headless: { args: ['-p', '{prompt}'] }, stream: null,
 
 // 돌려주는 world 는 요청마다 다시 읽으므로 테스트가 도중에 바꿔도 된다.
 //   roster — 로스터 · setup — Setup 응답(null 이면 500) · probe — Test 의 답 · adopt — adopt-all 의 차례별 응답(본문 또는 {status, json}. 비면 NOTHING)
-//   holdAdopt · holdScan — 약속을 두면 adopt-all · 스캔이 그 약속이 풀릴 때까지 답하지 않는다. 요청이 들어온 그 순간의 값을 보므로 약속을 걸기 전에 들어온 요청은 붙들지 않는다
+//   holdAdopt · holdRoster — 약속을 두면 adopt-all · 로스터가 그 약속이 풀릴 때까지 답하지 않는다. 요청이 들어온 그 순간의 값을 보므로 약속을 걸기 전에 들어온 요청은 붙들지 않는다
 // adopt-all 이 들인 편(added)은 서버처럼 로스터에 얹는다. 화면이 보낸 요청은 차례대로 world.log 에, adopt-all 의 본문은 world.adopts 에, 시험한 편은 world.probes 에 적는다.
 // engine — 채팅 엔진이 구성된 판이다. 그 만들기 문의 답이 가질 id 가 `engine.agentId` 이고, 로스터에 얹는 일은 시험이 정한다
 async function stubBand(page, { roster = [HEADLESS], setup = SETUP, statuses = {}, probe = PROBED, holdAdopt = null, engine = null } = {}) {
-  const world = { roster, setup, probe, adopt: [], holdAdopt, holdScan: null, log: [], adopts: [], probes: [], engine: null }
+  const world = { roster, setup, probe, adopt: [], holdAdopt, holdRoster: null, log: [], adopts: [], probes: [], engine: null }
   await stubAgentsTab(page, { roster, statuses, models: [{ id: 'claude-code', interface: 'cli', available: true, submodels: [], efforts: [], retiring: {} }] })
   await stubPictures(page, {})                                  // 로스터와 한 묶음으로 읽는다 - 진짜 서버가 바쁘면 로스터까지 늦는다
   if (engine) {
@@ -49,7 +48,10 @@ async function stubBand(page, { roster = [HEADLESS], setup = SETUP, statuses = {
     world.engine = await stubEngineAgents(page, { created: engine })
   }
   page.on('request', (request) => { world.log.push(`${request.method()} ${new URL(request.url()).pathname}`) })
-  await page.route('**/api/registry/roster', (route) => route.fulfill({ json: world.roster }))
+  await page.route('**/api/registry/roster', async (route) => {
+    if (world.holdRoster) await world.holdRoster
+    return route.fulfill({ json: world.roster })
+  })
   await page.route('**/api/registry/roster/adopt-all', async (route) => {
     world.adopts.push(route.request().postDataJSON())
     if (world.holdAdopt) await world.holdAdopt
@@ -57,10 +59,6 @@ async function stubBand(page, { roster = [HEADLESS], setup = SETUP, statuses = {
     if (answer.status) return route.fulfill(answer)
     world.roster = [...world.roster, ...answer.added]
     return route.fulfill({ json: answer })
-  })
-  await page.route('**/api/registry/roster/scan*', async (route) => {
-    if (world.holdScan) await world.holdScan
-    return route.fulfill({ json: [] })
   })
   await page.route('**/api/registry/setup', (route) => (world.setup
     ? route.fulfill({ json: world.setup }) : route.fulfill({ status: 500, json: { detail: 'setup is down in this fixture' } })))
@@ -97,22 +95,21 @@ async function openHome(page, options) {
 // 화면이 이미 보낸 요청이 모두 스텁에 닿았다 - 같은 화면이 뒤에 보낸 요청이 돌아왔으면 앞의 것도 닿았다. "보내지 않았다" 를 기다림 없이 잰다
 const flushed = (page) => page.evaluate(() => fetch('/api/runs/active').then((res) => res.text()))
 
-// Rescan 뒤의 요청 차례(설계 §5.2) — 등록 → 로스터 → 스캔 → Setup(두 스윕이 겹치지 않게 스캔 뒤에). 차례마다 앞 요청 뒤에서 찾으므로 그 사이에 끼어든 다른 읽기는 건너뛴다.
+// Rescan 뒤의 요청 차례(설계 §5.2) — 등록 → 로스터 → Setup(들인 것을 읽은 뒤에 막힌 것을 다시 본다). 차례마다 앞 요청 뒤에서 찾으므로 그 사이에 끼어든 다른 읽기는 건너뛴다.
 // 못 찾은 차례와 그 뒤 차례는 -1 이다
 function rescanSteps(log) {
   const at = (entry, after) => (after < 0 ? -1 : log.findIndex((e, i) => i > after && e === entry))
   const adopt = log.indexOf('POST /api/registry/roster/adopt-all')
   const roster = at('GET /api/registry/roster', adopt)
-  const scan = at('GET /api/registry/roster/scan', roster)
-  const setup = at('GET /api/registry/setup', scan)
-  return { adopt, roster, scan, setup }
+  const setup = at('GET /api/registry/setup', roster)
+  return { adopt, roster, setup }
 }
-// 넷이 차례대로 있으면 'ok', 아니면 본 차례
+// 셋이 차례대로 있으면 'ok', 아니면 본 차례
 const rescanOrder = (log) => (rescanSteps(log).setup >= 0 ? 'ok' : log.join(' · '))
 
 // ── 머리의 ⋯ ─────────────────────────────────────────────────────────────
 
-test('the header ⋯ holds the seven ways that have no button of their own; the keyboard walks it, and Esc or an outside click closes it', async ({ page }) => {
+test('the header ⋯ holds the six ways that have no button of their own; the keyboard walks it, and Esc or an outside click closes it', async ({ page }) => {
   await openHome(page, { engine: {} })
   const dots = more(page)
   await expect(dots).toHaveAccessibleName('More actions')
@@ -128,8 +125,7 @@ test('the header ⋯ holds the seven ways that have no button of their own; the 
   const menu = page.getByRole('menu')
   const items = menu.getByRole('menuitem')
   await expect(dots).toHaveAttribute('aria-expanded', 'true')
-  await expect(items).toHaveText(['New team', 'Import team…', 'Add another account…', 'Import from Hermes…', 'Add from agent registry…', 'Advanced agent setup…',
-    'Rescan this computer'])
+  await expect(items).toHaveText(['New team', 'Import team…', 'Import from Hermes…', 'Add from agent registry…', 'Advanced agent setup…', 'Rescan this computer'])
   await expect(items.first()).toBeFocused()                               // 열리면 첫 항목에 포커스
   await page.keyboard.press('ArrowDown')
   await expect(items.nth(1)).toBeFocused()
@@ -161,20 +157,6 @@ test('the header ⋯ holds the seven ways that have no button of their own; the 
   await expect(items.filter({ hasText: 'Test connection' })).toHaveCount(1)
   await expect(page.getByTestId('setup-rescan')).toHaveCount(0)
   await expect(dots).toHaveAttribute('aria-expanded', 'false')
-})
-
-// ── Add another account 창 ───────────────────────────────────────────────
-
-test('Add another account opens its window; while it is open the only Rescan is the window\'s own, and Esc gives the focus back to the ⋯', async ({ page }) => {
-  await openHome(page)
-  const panel = await openAddAgent(page, 'account')
-  await expect(panel.getByRole('button', { name: 'Rescan', exact: true })).toBeVisible()
-  await expect(page.getByTestId('setup-rescan')).toHaveCount(0)             // 메뉴는 닫혀 있다 - 같은 이름이 둘이 아니다
-  await expect(page.getByRole('button', { name: 'Rescan' })).toHaveCount(1)
-  await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
-  await expect(more(page)).toBeFocused()                                    // 창이 닫히면 연 단추로 돌아온다
-  await expectRescanReady(page)
 })
 
 // ── Setup 띠: 막힌 것만 ──────────────────────────────────────────────────
@@ -474,29 +456,29 @@ for (const [what, setup] of [['the Setup read working', SETUP], ['the Setup read
 }
 
 // 빈 로스터(첫 실행)의 Rescan — 위 시험은 카드가 하나 있어 카드 상태가 들어온 뒤의 다시 읽기([statuses] 효과)가 Setup 을 따로 읽으므로, rescan() 이 Setup 을 안 읽거나
-// 스캔보다 먼저 읽어도 차례가 맞아 보인다. 카드가 없으면 막힌 것을 새로 고치는 것은 rescan() 의 loadSetup() 하나다(설계 §5.2 "로스터가 비어도 명시적으로" — 앱을 켠 채 깐 git 이
-// 보이는 길). 스캔과 Setup 을 한꺼번에 내보내면 들어온 차례만 보는 rescanOrder 가 놓치므로, Rescan 의 스캔을 붙들어 둔 동안 Setup 읽기가 나가지 않는지 따로 본다.
+// 로스터보다 먼저 읽어도 차례가 맞아 보인다. 카드가 없으면 막힌 것을 새로 고치는 것은 rescan() 의 loadSetup() 하나다(설계 §5.2 "로스터가 비어도 명시적으로" — 앱을 켠 채 깐 git 이
+// 보이는 길). 로스터와 Setup 을 한꺼번에 내보내면 들어온 차례만 보는 rescanOrder 가 놓치므로, Rescan 의 로스터를 붙들어 둔 동안 Setup 읽기가 나가지 않는지 따로 본다.
 // 사람이 이 일을 보는 자리는 Providers 의 띠다(그 머리의 다시 찾기)
-test('Rescan with an empty roster reads the setup again after the scan, so git installed meanwhile clears its warning', async ({ page }) => {
+test('Rescan with an empty roster reads the setup again after the roster, so git installed meanwhile clears its warning', async ({ page }) => {
   const world = await openHome(page, { roster: [], setup: { ...SETUP, git: GIT_MISSING } })
   await openProviders(page)
   const [rescan, blocked] = [page.getByTestId('setup-rescan'), page.getByTestId('setup-git')]
   await expect(blocked).toBeVisible()                          // 진입의 Setup 읽기가 들어왔다
-  let releaseScan
-  world.holdScan = new Promise((resolve) => { releaseScan = resolve })
+  let releaseRoster
+  world.holdRoster = new Promise((resolve) => { releaseRoster = resolve })
   const from = world.log.length
   await rescan.click()
-  // Rescan 의 스캔(등록 · 로스터 뒤의 것)이 들어와 붙들렸다
-  await expect.poll(() => rescanSteps(world.log.slice(from)).scan).toBeGreaterThanOrEqual(0)
+  // Rescan 의 로스터 읽기(등록 뒤의 것)가 들어와 붙들렸다
+  await expect.poll(() => rescanSteps(world.log.slice(from)).roster).toBeGreaterThanOrEqual(0)
   world.setup = SETUP                                          // 그사이 git 을 깔았다 — 여기까지 나간 Setup 읽기는 모두 옛 값을 받았다
-  await flushed(page)                                          // 스캔과 함께(또는 먼저) 떠난 Setup 읽기가 있었다면 이미 닿았다
+  await flushed(page)                                          // 로스터와 함께(또는 먼저) 떠난 Setup 읽기가 있었다면 이미 닿았다
   const sinceRescan = world.log.slice(from)
   expect(sinceRescan.slice(rescanSteps(sinceRescan).adopt)).not.toContain('GET /api/registry/setup')
   await expect(page.getByTestId('setup-checked')).toHaveText('Checking…')
   await expect(rescan).toBeDisabled()
   await expect(blocked).toBeVisible()
 
-  releaseScan()
+  releaseRoster()
   await expect(blocked).toHaveCount(0)
   await expect(page.getByTestId('setup-band')).toHaveCount(0)
   await expect(page.getByTestId('toast').locator('.notice-title')).toHaveText('Nothing new on this computer')
@@ -635,11 +617,16 @@ test('a freshly created agent opens its page, is announced once, and its card on
 test('a created agent the roster does not list rings nothing, and is not announced when it turns up much later', async ({ page }) => {
   const world = await openHome(page, { roster: [CLAUDE, HEADLESS], statuses: { 'claude-code': READY, 'band-headless': READY, 'release-notes': READY }, engine: { agentId: 'release-notes' } })
   await pauseClock(page)
-  const from = world.log.length
+  const answered = []
+  page.on('requestfinished', (request) => { answered.push(`${request.method()} ${new URL(request.url()).pathname}`) })
   await createAgent(page, 'Release notes')
-  // 만들기의 끝맺음은 목록을 다 읽은 뒤에 온다 - 스캔을 보내고 같은 자리에서 알린다. 그때부터 15초가 새 일이다
-  await expect.poll(() => { const log = world.log.slice(from); return log.lastIndexOf('GET /api/registry/roster/scan') - log.indexOf('POST /api/engine/agents') },
-    { timeout: 20_000 }).toBeGreaterThan(0)
+  // 만들기의 끝맺음은 로스터와 엔진 목록을 다시 읽은 바로 뒤에 온다. 그때부터 15초가 새 일이다.
+  // 엔진 목록은 만들기의 답 뒤에 두 번 읽는다 - 폼이 한 번, 그 뒤에 끝맺음이 로스터와 함께 한 번이다. 앞의 것만 보고 시계를 돌리면 끝맺음이 그 뒤에 와 새 일이 된다
+  await expect.poll(() => {
+    const from = answered.indexOf('POST /api/engine/agents')
+    const since = from < 0 ? [] : answered.slice(from + 1)
+    return since.includes('GET /api/registry/roster') && since.filter((read) => read === 'GET /api/engine/agents').length >= 2
+  }, { timeout: 20_000 }).toBe(true)
   await flushed(page)
   await expect(page.getByTestId('agent-hub-overview')).toBeVisible()          // 열 상세가 없다 - 홈에 남는다
   await expect(ringed(page)).toHaveCount(0)

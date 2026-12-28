@@ -2,6 +2,7 @@ import { EnvironmentId, NablaRoutineId, ProviderInstanceId } from "@nabla-engine
 import * as Schema from "effect/Schema";
 import { isNablaEmbedded } from "./nablaEmbedded";
 import { readNablaHost } from "./native/host";
+import { readEnvironmentRequestId } from "./openEnvironment.logic";
 
 /**
  * `nabla:open` (interface 6, "Open a Nabla place"): the one request the runtime makes of Nabla.
@@ -52,6 +53,8 @@ export type NablaOpenRequest =
       readonly signIn?: true;
       /** Only with `agentId`: the person pressed Update, so that agent's update opens with it. */
       readonly update?: true;
+      /** Only with `signIn`: `agentId` is an agent of this other computer of the person's. */
+      readonly environmentId?: string;
     }
   | { readonly place: "teams"; readonly teamId?: string }
   | { readonly place: "usage" }
@@ -103,10 +106,9 @@ interface RecoveryAgent {
   readonly instanceId: string | null;
 }
 
-// 계정의 실제 연결은 엔진이 받은 목록이 정한다. 이름이나 instanceId 접두사로 추측하지 않는다.
+// 계정의 실제 연결은 엔진이 받은 목록이 정한다. 이름이나 instanceId 접두사로 추측하지 않는다. `list` 는 그 계정이 있는 컴퓨터의 것이다.
 export function providerRecoveryAgents(
-  target: { readonly environmentId: string; readonly instanceId: string },
-  primaryEnvironmentId: string | null,
+  instanceId: string,
   driver: string,
   list: {
     readonly installed: ReadonlyArray<RecoveryAgent & { readonly driver: string | null }>;
@@ -115,13 +117,12 @@ export function providerRecoveryAgents(
     >;
   },
 ): ReadonlyArray<RecoveryAgent> {
-  if (target.environmentId !== primaryEnvironmentId) return [];
   return [
     ...list.installed.filter((agent) => agent.driver === driver),
     ...list.agents.filter(
       (agent) => agent.kind !== "team" && agent.kind !== "squad" && agent.baseDriver === driver,
     ),
-  ].filter((agent) => agent.instanceId === target.instanceId && NABLA_AGENT_ID.test(agent.agentId));
+  ].filter((agent) => agent.instanceId === instanceId && NABLA_AGENT_ID.test(agent.agentId));
 }
 
 const OPTIONAL_KEY: Record<NablaOpenRequest["place"], string | null> = {
@@ -149,8 +150,8 @@ const isValidRequestId = (value: unknown): value is string =>
 /**
  * The message when it is exactly one the contract allows, else null: `type`, a `place`, at most
  * that place's one optional field with a value from its closed list, `signIn` or `update` with an
- * `agentId`, and `source` and `requestId` with `create-project`. The engine checks what it sends
- * with this, and the contract asks the shell to check the same.
+ * `agentId`, `environmentId` with `signIn`, and `source` and `requestId` with `create-project`. The
+ * engine checks what it sends with this, and the contract asks the shell to check the same.
  */
 export function readNablaOpenMessage(data: unknown): NablaOpenMessage | null {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
@@ -175,6 +176,7 @@ export function readNablaOpenMessage(data: unknown): NablaOpenMessage | null {
       : OPTIONAL_KEY[place];
   const isCreateProject = place === "workspace" && record.action === "create-project";
   const isOneAgent = place === "agents" && Object.hasOwn(record, "agentId");
+  const isSignIn = isOneAgent && Object.hasOwn(record, "signIn");
   const sourceKey = isCreateProject ? SOURCE_KEY : null;
   const requestIdKey = isCreateProject ? REQUEST_ID_KEY : null;
   for (const key of Object.keys(record)) {
@@ -183,6 +185,7 @@ export function readNablaOpenMessage(data: unknown): NablaOpenMessage | null {
       key !== "place" &&
       key !== optionalKey &&
       !(isOneAgent && (key === "signIn" || key === "update")) &&
+      !(isSignIn && key === "environmentId") &&
       key !== sourceKey &&
       key !== requestIdKey
     ) {
@@ -205,12 +208,16 @@ export function readNablaOpenMessage(data: unknown): NablaOpenMessage | null {
       if ((signIn && update) || typeof value !== "string" || !NABLA_AGENT_ID.test(value)) {
         return null;
       }
+      const away = Object.hasOwn(record, "environmentId");
+      const environmentId = readEnvironmentRequestId(record.environmentId);
+      if (away && (environmentId === null || environmentId !== record.environmentId)) return null;
       return {
         type: "nabla:open",
         place,
         agentId: value,
         ...(signIn ? { signIn: true } : {}),
         ...(update ? { update: true } : {}),
+        ...(away && environmentId !== null ? { environmentId } : {}),
       };
     }
     case "runs":

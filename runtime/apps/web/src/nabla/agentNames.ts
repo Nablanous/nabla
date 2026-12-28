@@ -10,6 +10,7 @@ import {
   findNablaAgent,
   isNablaInstanceId,
   isNablaTeam,
+  NABLA_HARNESS_DRIVER,
   ProviderDriverKind,
   type ModelSelection,
   type NablaEngineAgent,
@@ -33,6 +34,7 @@ const AGENT_BASE_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "antigravity",
   "localModel",
+  NABLA_HARNESS_DRIVER,
 ]);
 
 /** The face Nabla picked for an agent, null for one with a photo. Any name may be new to this build. */
@@ -48,6 +50,8 @@ export interface NablaAgentIdentity extends NablaAgentLook {
   readonly name: string;
   /** Its harness. Null when neither the instance nor the agent list names the base: no logo shows. */
   readonly driverKind: ProviderDriverKind | null;
+  /** The coding agent behind `NABLA_HARNESS_DRIVER`, by its id in Nabla's catalog, for its logo. */
+  readonly harness?: string | null;
   /** A team shows its agents' faces in one picture, and Del has a mark of its own. */
   readonly kind: "agent" | "team" | "del";
   /** A team's id in Nabla, which its picture is drawn from. */
@@ -119,6 +123,7 @@ export function nablaAgentIdentity(
     driverKind:
       entry?.driverKind ??
       (base !== null && AGENT_BASE_DRIVERS.has(base) ? ProviderDriverKind.make(base) : null),
+    ...(agent?.harness ? { harness: agent.harness } : {}),
     kind: isNablaDelAgent(instanceId, agent) ? "del" : team ? "team" : "agent",
     ...(team && agent.teamId ? { teamId: agent.teamId } : {}),
     ...nablaAgentLook(agent),

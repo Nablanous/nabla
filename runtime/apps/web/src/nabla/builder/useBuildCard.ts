@@ -16,13 +16,14 @@ import { use } from "react";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
-import { readNablaHost } from "../native/host";
+import type { NablaComputer } from "../nablaComputers";
 import { answerTo, outcomeText, replyPrefix } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
+import { buildToolOf } from "./buildItem";
+import { useChatNabla } from "./chatNabla";
 import type { SwarmEdits } from "./swarmCard.logic";
 
 export interface AgentReview {
@@ -50,8 +51,12 @@ export interface BuildCardState {
   readonly cancelledReply: string | undefined;
   /** Whether the card still waits for the person, and this person may answer it here. */
   readonly open: boolean;
-  /** Nabla, when it can build for this chat: the chat runs on this computer, inside Nabla. */
+  /** Opens a plan again that a later message closed, where it can be pressed. */
+  readonly reopen: (() => void) | undefined;
+  /** Nabla, when it can build for this chat: on this computer, or on another one it can ask. */
   readonly builder: NablaBuilder | null;
+  /** The person's other computer that the chat runs on and `builder` saves to. Null for this one. */
+  readonly computer: NablaComputer | null;
   /** Whether what the person approved is being saved. */
   readonly busy: boolean;
   readonly problem: BuildProblem | null;
@@ -76,9 +81,11 @@ export interface BuildCardState {
 }
 
 /** What went wrong: one line for the person, then the whole reason. */
-interface BuildProblem {
+export interface BuildProblem {
   readonly title: string;
   readonly detail: string;
+  /** Nabla on the chat's computer wasn't reached. `detail` says why, in one line for the person. */
+  readonly unreached?: boolean;
   /** The reply that wasn't sent; otherwise a save failed. */
   readonly unsent?: string;
 }
@@ -94,6 +101,8 @@ interface CardProgress {
   /** The reply on its way into the chat. */
   readonly sending: string | null;
   readonly accepted?: MessageId;
+  /** The message after which the person opened the card again. A later one closes it once more. */
+  readonly reopenedAfter?: MessageId;
   readonly problem: BuildProblem | null;
   readonly saved: ReadonlySet<string>;
 }
@@ -114,6 +123,17 @@ const cardProgressAtom = Atom.family((_itemId: string) =>
   Atom.make(UNTOUCHED).pipe(Atom.keepAlive),
 );
 
+/** The full reason a request gave, in words the person can read; empty when it gave none. */
+export const reasonOf = (error: unknown) =>
+  error instanceof Error && typeof error.cause === "string" ? error.cause : "";
+
+/** Nabla on the chat's computer never heard of the press, so nothing there happened. */
+export const isUnreached = (error: unknown) => error instanceof Error && "unreached" in error;
+
+/** A problem in one line. Only the person can do something about a computer that wasn't reached. */
+export const problemLine = ({ title, detail, unreached }: BuildProblem) =>
+  unreached ? `${title}: ${detail}` : title;
+
 const asError = (problem: unknown) =>
   problem instanceof Error && problem.message.length > 0
     ? problem
@@ -123,9 +143,9 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
   const ctx = use(TimelineRowCtx);
   const environmentId = ctx.activeThreadEnvironmentId;
   const threadRef = scopeThreadRef(environmentId, row.item.threadId);
-  const answered = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(threadRef), (rows) =>
-    answerTo(rows, row),
-  );
+  const rowsAtom = environmentThreadDetails.visibleTurnItemsAtom(threadRef);
+  const answered = useAtomValue(rowsAtom, (rows) => answerTo(rows, row).reply);
+  const closedBy = useAtomValue(rowsAtom, (rows) => answerTo(rows, row).closedBy);
   // The timeline leaves out a message that waits for the agent to finish.
   const queued = useAtomValue(
     environmentThreadDetails.queueWorkflowAtom(threadRef),
@@ -142,14 +162,23 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
     const last = value?.projection.runs.findLast((run) => run.userMessageId.startsWith(prefix));
     return last?.status === "cancelled" ? last.userMessageId : undefined;
   });
-  const primary = useAtomValue(primaryEnvironmentIdAtom);
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
 
   const progressAtom = cardProgressAtom(
     JSON.stringify([environmentId, row.item.threadId, row.item.id]),
   );
-  const { picked, edits, saving, sending, accepted, problem, saved, reviews, activePart } =
-    useAtomValue(progressAtom);
+  const {
+    picked,
+    edits,
+    saving,
+    sending,
+    accepted,
+    reopenedAfter,
+    problem,
+    saved,
+    reviews,
+    activePart,
+  } = useAtomValue(progressAtom);
   const progress = () => appAtomRegistry.get(progressAtom);
   const update = (change: Partial<CardProgress>) =>
     appAtomRegistry.set(progressAtom, { ...progress(), ...change });
@@ -197,20 +226,27 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
 
   const reply = answered ?? queued ?? sending;
   const unsent = problem?.unsent;
+  const { builder, computer } = useChatNabla(environmentId);
+  const waits =
+    (accepted === undefined || accepted === cancelledReply) &&
+    reply === null &&
+    thread !== undefined &&
+    !thread.delegatedFrom &&
+    !thread.linkOrigin &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    row.visibility === "local" &&
+    ctx.canOperateThread;
+  const closed = closedBy !== undefined && closedBy !== reopenedAfter;
+  // A question was answered by the message that closed it, so only a plan opens again.
+  const reopens =
+    waits && closed && builder !== null && buildToolOf(row.item) !== "nabla_build_ask";
   return {
     reply,
     cancelledReply,
-    open:
-      answered === undefined &&
-      (accepted === undefined || accepted === cancelledReply) &&
-      reply === null &&
-      thread !== undefined &&
-      !thread.delegatedFrom &&
-      !thread.linkOrigin &&
-      thread.lineage.relationshipToParent !== "subagent" &&
-      row.visibility === "local" &&
-      ctx.canOperateThread,
-    builder: environmentId === primary ? (readNablaHost()?.builder ?? null) : null,
+    open: waits && !closed,
+    reopen: reopens ? () => update({ reopenedAfter: closedBy }) : undefined,
+    builder,
+    computer,
     busy: saving,
     activePart,
     problem,
@@ -238,14 +274,15 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
           return send(text);
         },
         (error: unknown) => {
-          const { message, cause } = asError(error);
-          const detail = typeof cause === "string" ? cause : "";
+          const { message } = asError(error);
+          const detail = reasonOf(error);
+          const unreached = isUnreached(error);
           // Nabla refused it for the same reason again, so the agent has to change its plan.
-          if (!part && detail !== "" && detail === problem?.detail) {
+          if (!part && !unreached && detail !== "" && detail === problem?.detail) {
             const completed = [...progress().saved].join(", ") || "nothing";
             return send(outcomeText([], [message], [detail, `Saved before that: ${completed}`]));
           }
-          update({ saving: false, problem: { title: message, detail } });
+          update({ saving: false, problem: { title: message, detail, unreached } });
           return;
         },
       );

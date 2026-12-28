@@ -160,3 +160,11 @@ def test_turning_devin_on_in_connect_providers_enables_the_signed_in_registratio
     assert doc.get("enabled") is not False
     assert roster_api._logged_in(doc, None, fresh=True) is True
     assert _signed_in(doc) == "yes"
+
+
+@pytest.mark.parametrize("value", ["not-a-variable", "NOTIFY_DEV_URL", "NABLA_API_TOKEN"])
+def test_invalid_key_reference_never_appears_in_availability_reason(monkeypatch, value):
+    monkeypatch.setattr(availability, "_has_adapter", lambda entry: True)
+    entry = {"api": {"api_key_env": value, "format": "openai_compat", "base_url": "https://api.example.invalid/v1"}}
+    ok, reason = availability._check_api(entry)
+    assert not ok and "api_key_env" in reason and value not in reason

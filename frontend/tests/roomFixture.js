@@ -3,6 +3,7 @@
 // 세상(`world`)은 프로젝트와 방마다의 엔진 세션, 공유 세션, 조직이다. 스펙은 돌려받은 `state` 를 고치고 `state.change(pid)` 로 방이 바뀌었음을 알린다 - 방은 서버처럼
 // 바뀔 때까지 기다리는 읽기(`GET /api/projects/{id}/room?after=&wait_ms=`)라 그때 곧바로 답한다. 쓰기(시작 · 답장 · 멈춤 · 보관 · 숨기기)는 서버처럼 세상을 고치고
 // `state.calls` 에 남는다. 팀의 방(`GET /api/organizations/{org}/projects/{id}/room`, D780)은 세상을 고치면 알리지 않아도 곧 바뀐다. `state.on['METHOD /경로']` 에 처리기를 두면 그것이 먼저 답한다(실패 · 늦은 답) - `undefined` 를 돌려주면 기본 답으로 이어진다. 경로의 꼴로 가르는 더 큰 가짜는 `state.more(call)` 이다 - 답했으면 참을 돌려준다.
+// 같은 이름(`request_id`)으로 다시 온 부탁에는 서버처럼 앞의 답을 돌려준다. `state.lose` 에 적은 부탁(`'METHOD /경로'`)은 일은 되고 그 답만 한 번 사라진다 - 본인의 다른 컴퓨터로 가는 길이 그 사이 끊긴 때다.
 // 서버 쪽 판정(폴더 글자 · 커서 · 마지막 답)은 tests/surface/test_project_room.py 와 test_project_sessions_api.py 가 잰다.
 import { expect } from '@playwright/test'
 import { railItem } from './frame.js'
@@ -85,6 +86,7 @@ export const PEOPLE = () => [
   { ...MINA, initials: 'ML', role: 'viewer', here_now: false, last_seen_at: ago(200), you: false },
 ]
 
+const LOST_ANSWER = 'The connection was lost, so check that computer before you try again'          // backend/connect_own.py
 const sleep = (ms) => new Promise((resolve) => { const timer = setTimeout(resolve, ms); timer.unref?.() })
 
 /** 방에서 사람이 한 말 하나(backend/people_room.py 의 `_message`) */
@@ -127,8 +129,8 @@ export function world(over = {}) {
     organizations: { personal: { id: 'org_home', name: 'Personal', workspace: { id: 'ws_home', name: 'Personal' } }, organizations: [] }, organizationsStatus: 200,
     orgProjects: {}, people: PEOPLE(), said: {}, shared: {}, canShare: true, sharedStatus: 200, sharedAgents: [{ id: 'codex', name: 'Codex', permissions: { plan: null, edits: null } }, { id: 'claude', name: 'Claude', permissions: { plan: null, edits: null } }],
     claims: [], board: { columns: [] }, now: { presence_on: true, people: [], sessions: [] }, messages: [], orgSettings: { member_sessions: false, agent_messages: 'on', claim_idle_minutes: 45, can_edit: true, owner_name: PAT.name },
-    storage: {}, on: {}, more: null,
-    calls: { log: [], starts: [], replies: [], stops: [], archives: [], patches: [], pictures: [], posts: [], folders: 0, shares: [], sends: [], says: [], unsays: [], left: [], rooms: [], targets: 0 },
+    storage: {}, on: {}, more: null, lose: [],
+    calls: { log: [], starts: [], replies: [], stops: [], archives: [], patches: [], pictures: [], posts: [], folders: 0, shares: [], sends: [], says: [], unsays: [], left: [], rooms: [], claims: [], notes: [], targets: 0 },
     ...over,
   }
   const versions = {}
@@ -148,22 +150,29 @@ const runsOf = (row) => (row.turns || [{ asked: row.title, finalText: row.status
   asked: turn.asked ? { text: turn.asked, by: turn.by || 'user' } : null, finalText: turn.finalText,
 }))
 
-/** `/api/*` 를 모두 이 세상으로 답한다 */
-export async function serve(page, state) {
+/** `/api/*` 를 모두 이 세상으로 답한다. `under` 를 주면 그 길 아래의 `/api/*` 만이다 - 본인의 다른 컴퓨터(`/api/computers/<id>`)는 먼저 세운 제 세상이 답한다(ownComputersFixture.js) */
+export async function serve(page, state, under = '') {
   const { calls } = state
-  await page.addInitScript(({ theme, storage }) => {
+  const answered = {}
+  const once = (sent, act) => (sent.request_id ? (answered[sent.request_id] ||= act()) : act())
+  if (!under) await page.addInitScript(({ theme, storage }) => {
     try { localStorage.setItem('nabla.theme', theme); for (const [key, value] of Object.entries(storage)) if (localStorage.getItem(key) === null) localStorage.setItem(key, value) } catch { /* 막힌 저장소 */ }
   }, { theme: state.theme, storage: state.storage })
-  await page.route('**/api/**', async (route) => {
+  await page.route(`**${under}/api/**`, async (route) => {
     const request = route.request()
     const method = request.method()
     const url = new URL(request.url())
-    const { pathname } = url
+    const pathname = url.pathname.slice(under.length)
+    if (!under && pathname.startsWith('/api/computers/')) return route.fallback()
+    const key = `${method} ${pathname}`
     // 화면이 끊은 요청(떠난 방의 기다리는 읽기)에 답하는 것은 실패해도 된다
-    const reply = (json, status = 200) => route.fulfill({ status, json }).catch(() => {})
+    const reply = (json, status = 200) => {
+      const lost = state.lose.indexOf(key)
+      if (lost >= 0) state.lose.splice(lost, 1)
+      return route.fulfill(lost < 0 ? { status, json } : { status: 502, json: { detail: LOST_ANSWER, code: 'connection_lost' } }).catch(() => {})
+    }
     const refuse = (status, detail) => reply({ detail }, status)
     const body = () => request.postDataJSON()
-    const key = `${method} ${pathname}`
     calls.log.push(key)
     if (state.on[key]) {
       const answer = await state.on[key](request, url)
@@ -298,10 +307,11 @@ export async function serve(page, state) {
       const sent = body()
       calls.shares.push(sent)
       const me = { id: state.access.person.id, name: state.access.person.name }
-      const id = `s-new-${calls.shares.length}`
-      state.shared[id] = sharedDetail(id, sent.text.slice(0, 60), { project_id: sent.project_id, owner: me, permission: sent.permission, created_at: ago(0), updated_at: ago(0), status: 'running', messages: [],
-        running: { id: 'q_1', author: me, text: sent.text, at: ago(0), started_at: ago(0), run_id: 'run_1' }, you: { id: me.id, role: state.access.person.access_role, can_send: true, reason: null } })
-      return reply(state.shared[id], 201)
+      return reply(once(sent, () => {
+        const id = `s-new-${calls.shares.length}`
+        return (state.shared[id] = sharedDetail(id, sent.text.slice(0, 60), { project_id: sent.project_id, owner: me, permission: sent.permission, created_at: ago(0), updated_at: ago(0), status: 'running', messages: [],
+          running: { id: 'q_1', author: me, text: sent.text, at: ago(0), started_at: ago(0), run_id: 'run_1' }, you: { id: me.id, role: state.access.person.access_role, can_send: true, reason: null } }))
+      }), 201)
     }
     const share = /^\/api\/shared-sessions\/([^/]+)(?:\/(messages|stop))?$/.exec(pathname)
     if (share) {
@@ -310,9 +320,13 @@ export async function serve(page, state) {
       if (!share[2]) return reply(doc)
       const sent = body()
       if (share[2] === 'stop') { Object.assign(doc, { status: sent.close === true ? 'closed' : 'idle', running: null }); return reply(doc) }
-      calls.sends.push({ sid: doc.id, text: sent.text })
-      doc.queue = [...doc.queue, { id: `q_${calls.sends.length + 10}`, author: { id: state.access.person.id, name: state.access.person.name }, text: sent.text, at: ago(0), position: doc.queue.length + 1 }]
-      return reply({ queued: { id: 'q' }, session: doc }, 202)
+      calls.sends.push({ sid: doc.id, ...sent })
+      const queued = once(sent, () => {
+        const row = { id: `q_${calls.sends.length + 10}`, author: { id: state.access.person.id, name: state.access.person.name }, text: sent.text, at: ago(0), position: doc.queue.length + 1 }
+        doc.queue = [...doc.queue, row]
+        return { id: row.id }
+      })
+      return reply({ queued, session: doc }, 202)
     }
 
     // ── 조직 ──
@@ -328,6 +342,7 @@ export async function serve(page, state) {
       if (rest === 'allows') return reply({ allows: [] })
       if (rest === 'now') return reply(state.now)
       if (rest === 'activity') return reply({ rows: [], cursor: null })
+      if (rest === 'messages' && method === 'POST') { const sent = body(); calls.notes.push(sent); return reply(once(sent, () => ({ state: 'delivered' })), 201) }
       if (rest === 'messages') return reply({ messages: state.messages, owner_name: PAT.name })
       const assign = /^projects\/([^/]+)$/.exec(rest)
       if (assign && method === 'PUT') { row.projects = [...new Set([...row.projects, decodeURIComponent(assign[1])])]; return reply(row) }
@@ -350,7 +365,12 @@ export async function serve(page, state) {
         return reply(await teamRoom(url, () => ({ messages: mine(), sessions: Object.values(state.shared).filter((s) => s.project_id === pid).map(summary), can_share: state.canShare, presence_on: state.now.presence_on, people: state.people.map((p) => ({ ...p, you: p.id === you })) })))
       }
       if (/^projects\/[^/]+\/people$/.test(rest)) return reply({ state: 'ok', presence_on: true, ttl_seconds: 30, people: state.people, access_version: 'v1' })
-      if (/^projects\/[^/]+\/claims$/.test(rest)) return reply({ claims: state.claims })
+      if (/^projects\/[^/]+\/claims$/.test(rest)) {
+        if (method !== 'POST') return reply({ claims: state.claims })
+        const sent = body()
+        calls.claims.push(sent)
+        return reply({ claim: once(sent, () => ({ id: `cl_${calls.claims.length}`, task_ref: sent.task_ref })) }, 201)
+      }
       if (/^projects\/[^/]+\/board$/.test(rest)) return reply(state.board)
       return refuse(404, 'Not Found')
     }

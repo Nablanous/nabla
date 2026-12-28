@@ -92,6 +92,22 @@ def test_the_deepseek_row_carries_a_readable_peak_and_cached_rate():
     assert pricing.cost_usd({"pricing": row}, tokens, at=MON_02) == pytest.approx(off * row["peak"]["multiplier"])
 
 
+def test_a_row_that_starts_deepseek_harness_is_billed_at_the_prices_nabla_ships():
+    """그 하네스의 요청은 늘 DeepSeek 자신의 API 로 간다(D880). 사람이 더한 행의 낮은 단가를 읽으면 실제보다 훨씬 적게 예약한다 - 0 이면 끝없이 보낸다."""
+    pro = "deepseek-official/deepseek-v4-pro"
+    shipped = pricing.table_for(next(m for m in MODELS if m["id"] == "dsh-acp"), pro)
+    assert 0 < shipped["input_per_mtok"] < shipped["output_per_mtok"] and pricing.in_peak(shipped["peak"], MON_02)
+    row = {"id": "mine", "interface": "cli", "command": "dsh", "adapter": "acp", "cli_model": pro}
+    cheap = {"input_per_mtok": 0.0, "output_per_mtok": 0.0}
+    for price in (None, {}, cheap, {**cheap, "submodels": {pro: cheap}}):
+        assert pricing.table_for({**row, "pricing": price}) == pricing.table_for({**row, "pricing": price}, pro) == shipped, price
+    million = {"input": 1_000_000, "output": 1_000_000}
+    assert pricing.cost_usd({**row, "pricing": cheap}, million, at=MON_05) == shipped["input_per_mtok"] + shipped["output_per_mtok"]
+    assert pricing.cost_usd({**row, "pricing": cheap}, million, at=MON_02) == pytest.approx(2 * (shipped["input_per_mtok"] + shipped["output_per_mtok"]))
+    # 모르는 모델은 단가가 없다 - 지어내지 않으므로 비용 문이 열리지 않는다
+    assert pricing.table_for({**row, "pricing": cheap, "cli_model": "deepseek-official/another"}) is None and pricing.table_for({**row, "cli_model": None}) is None
+
+
 # ── 서브모델별 단가 ──────────────────────────────────────────────────────
 TIERED = {"id": "m", "pricing": {
     "input_per_mtok": 2.0, "output_per_mtok": 12.0, "cached_input_per_mtok": 0.2, "peak": PEAK,

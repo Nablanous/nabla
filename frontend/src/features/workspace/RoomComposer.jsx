@@ -6,7 +6,7 @@
 //   · 조직 프로젝트에서 공유 세션을 열 수 있으면(`canShare`) 누가 보는지를 고른다 - Only me(Chat 의 내 세션) · Everyone here(공유 세션 - 그 에이전트가 해도 되는 일을 함께 고른다).
 //     멤버는 공유 세션만 연다(`onStart` 가 없다). 못 도는 조합의 까닭은 서버(`GET /api/shared-sessions/agents`)가 말한다.
 //   · 조직 프로젝트면 `Working on` 이 무엇을 맡았는지 적는 칸(`team` 슬롯의 ClaimField)을 편다. 그 칸의 `gate` 가 시작 전에 겹침을 묻고 시작한 뒤 그 세션에 적는다.
-//   · 계정이 바뀌었으면(409 `account_changed`) 보내지 않고 상대를 다시 고르게 한다. 답을 모르는 실패는 같은 열쇠로 다시 보낸다(useSessionRequest).
+//   · 계정이 바뀌었으면(409 `account_changed`) 보내지 않고 상대를 다시 고르게 한다. 답을 모르는 실패는 내 세션이든 공유 세션이든 같은 열쇠로 다시 보낸다(useSessionRequest).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
@@ -17,26 +17,25 @@ import Button from '../../components/ui/Button.jsx'
 import { picturedAgent, useAgentPicture } from '../../lib/agentPictures.js'
 import { extensionSlot } from '../../lib/extensions.js'
 import { plainErrorLine } from '../../lib/plainText.js'
-import MessageBox from './MessageBox.jsx'
-import { firstTarget, lastAgent, lastTo, rememberAgent, rememberTo, usable, useChatTargets } from './agentTargets.js'
+import MessageBox, { Unconfirmed } from './MessageBox.jsx'
+import { firstTarget, lastAgent, lastTo, notSetUp, rememberAgent, rememberTo, usable, useChatTargets } from './agentTargets.js'
 import { useDraft } from './drafts.js'
-import { useHostApi } from './hostApi.js'
+import { hostKey, useHomeComputer, useHostApi } from './hostApi.js'
 import { useSessionRequest } from './model.js'
 
 const WHERE = [{ value: 'root', label: 'Project folder' }, { value: 'worktree', label: 'New worktree' }]
 const SEEN_BY = [{ value: 'private', label: 'Only me' }, { value: 'shared', label: 'Everyone here' }]
 const MAY = [{ value: 'plan', label: 'Plan only' }, { value: 'edits', label: 'Edit files' }]
-const NOT_SET_UP = 'Chat is not set up on this computer.'
-const NO_AGENTS = 'Connect an agent in Agent Hub to start a session.'
 const NO_SHARED_AGENTS = 'No agents available for shared sessions.'
 const CHANGED = 'The account changed. Select an agent again to continue.'
 
 const check = (on) => <IconCheck size={14} className={on ? 'text-ink' : 'invisible'} />
 
-/** 상대의 로고 - 얼굴이 읽히지 않는 크기라 하네스를 보인다. 로컬 모델로 도는 에이전트는 그 모델의 로고이고(D810), 그 모델은 로스터가 안다 */
+/** 상대의 로고 - 얼굴이 읽히지 않는 크기라 하네스를 보인다. 로컬 모델로 도는 에이전트는 그 모델의 로고이고(D810), 그 모델은 이 PC 의 로스터가 안다 */
 function TargetLogo({ target }) {
+  const home = useHomeComputer()
   useAgentPicture(target.id)                            // 로스터가 뒤늦게 와도 다시 그린다
-  if (target.driver === 'localModel') return <HarnessLogo agent={picturedAgent(target.id)} agentRef={target.driver} size={16} />
+  if (target.driver === 'localModel') return <HarnessLogo agent={home ? null : picturedAgent(target.id)} agentRef={target.driver} size={16} />
   return <AgentAvatar agentRef={target.driver || target.id} size={16} />
 }
 
@@ -50,7 +49,7 @@ function Pick({ label, value, options, onChange, disabled, testId }) {
   )
 }
 
-/** 공유 세션을 맡길 수 있는 에이전트 `{rows, error}` 와 과금 분류(주인만) - 공유 세션을 고른 동안만 읽는다 */
+/** 공유 세션을 맡길 수 있는 에이전트 `{rows, error}` 와 과금 분류(이 PC 의 주인만) - 공유 세션을 고른 동안만 읽는다 */
 function useSharedAgents(wanted, owner) {
   const { agentOptions, billingClasses } = extensionSlot('team')
   const host = useHostApi()
@@ -63,7 +62,7 @@ function useSharedAgents(wanted, owner) {
     reading.current = host.sharedSessionAgents().then((doc) => agentOptions(doc) || [])
     reading.current.then((rows) => { if (!stale) setState((s) => ({ ...s, rows, error: '' })) })
       .catch((e) => { if (!stale) setState((s) => ({ ...s, rows: s.rows || [], error: (e && e.message) || String(e) })) })
-    if (owner) api.spendAgents().then((doc) => { if (!stale) setState((s) => ({ ...s, billing: billingClasses(doc) })) }).catch(() => {})
+    if (owner && !host.at) api.spendAgents().then((doc) => { if (!stale) setState((s) => ({ ...s, billing: billingClasses(doc) })) }).catch(() => {})
     return () => { stale = true }
   }, [host, wanted, owner, attempt])  // eslint-disable-line react-hooks/exhaustive-deps
   return { ...state, reading, retry: () => setAttempt((n) => n + 1) }
@@ -76,11 +75,12 @@ function useSharedAgents(wanted, owner) {
 export default function RoomComposer({ projectId, projectName = '', orgId = null, canShare = false, warm = false, focusKey = null, offline = false, onStart = null, onStarted, onShared, onSay = null, onFirstPrompt = () => {}, claims = null }) {
   const { ClaimField, agentGroups, billingNote } = extensionSlot('team')
   const host = useHostApi()
+  const computer = useHomeComputer()?.computer || ''    // 이 방이 본인의 다른 컴퓨터에 있으면 그 이름
   const owner = !!onStart
   const asks = owner || canShare                        // 에이전트를 부를 수 있다
-  const [to, setTo] = useState(() => lastTo(projectId))
+  const [to, setTo] = useState(() => lastTo(host, projectId))
   const people = !!onSay && (!asks || (to || (owner ? 'agent' : 'people')) === 'people')
-  const [text, setText] = useDraft(`room:${projectId}`)
+  const [text, setText] = useDraft(hostKey(host, `room:${projectId}`))
   const [wanted, setWanted] = useState(warm || !!focusKey)      // 상대 목록을 읽을 때가 왔다
   const [kind, setKind] = useState('private')
   const [where, setWhere] = useState('root')
@@ -93,7 +93,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
   const [error, setError] = useState('')
   const request = useSessionRequest()
   const gate = useRef(null)
-  const remembered = useMemo(lastAgent, [])
+  const remembered = useMemo(() => lastAgent(host), [host])
   const shared = canShare && (!owner || kind === 'shared')
   const targets = useChatTargets(wanted && owner && !shared)
   const team = useSharedAgents(shared && wanted, owner)
@@ -109,7 +109,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
   }
   const target = targetIn(targets.rows || [])
   const none = targets.rows !== null && !targets.rows.some(usable)
-  const agent = target || (targets.rows === null && !reselect ? remembered : null)
+  const agent = target || (targets.rows === null && !reselect && remembered?.name ? remembered : null)
 
   // 공유 세션의 상대 - 두 단이 다 막힌 에이전트는 고를 수 없다. 고른 단이 막혔으면 열린 단으로 내려간다
   const blocked = (row) => MAY.every((m) => !!row.permissions[m.value])
@@ -132,15 +132,16 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
       if (shared) {
         const chosen = team.rows === null ? mateIn(await team.reading.current || []) : mate
         if (!chosen || chosen.permissions[levelOf(chosen)]) return
-        const detail = await host.createSharedSession({ project_id: projectId, agent_id: chosen.id, text: prompt, permission: levelOf(chosen) })
+        const body = { project_id: projectId, agent_id: chosen.id, text: prompt, permission: levelOf(chosen) }
+        const detail = await request.run(retry, (key) => host.createSharedSession({ ...body, request_id: key }), 'id')
         onFirstPrompt(prompt)
-        const after = typeof detail?.id === 'string' ? await settle(`shared:${detail.id}`) : null
+        const after = await settle(`shared:${detail.id}`)
         onShared(detail, { navigated: after?.navigated === true })
       } else {
         const chosen = targets.rows === null ? targetIn(await targets.reload()) : target
         if (!chosen) return
         const answer = await request.run(retry, (key) => onStart({ agent: { id: chosen.id, accountVersion: chosen.accountVersion }, where, text: prompt }, key), 'threadId')
-        rememberAgent(chosen)
+        rememberAgent(host, chosen)
         onFirstPrompt(prompt)
         await settle(`thread:${answer.threadId}`)
         onStarted(answer)
@@ -150,21 +151,21 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
       if (!shared && e?.code === 'account_changed') {
         await targets.reload()
         setPicked(''); setReselect(true); setError(CHANGED)
-      } else setError(!shared && e?.status === 409 ? NOT_SET_UP : (e && e.message) || String(e))
+      } else setError(!shared && notSetUp(e, !!computer) ? `Chat is not set up on ${computer || 'this computer'}.` : (e && e.message) || String(e))
     } finally {
       setBusy(false)
     }
   }
 
-  const turnTo = (next) => { if (!onSay) return; setTo(next); rememberTo(projectId, next) }
+  const turnTo = (next) => { if (!onSay) return; setTo(next); rememberTo(host, projectId, next) }
   const loading = [{ id: 'loading', label: 'Loading agents', disabled: true }]
   const chatItems = targets.rows === null ? loading : targets.rows.map((t) => ({
     id: t.id, label: t.name, checked: !people && t.id === target?.id, disabled: !usable(t), title: t.refusal?.message ? plainErrorLine(t.refusal.message) : [t.providerName, t.accountName].filter(Boolean).join(' · ') || undefined,
-    leading: <TargetLogo target={t} />, testId: 'room-agent-item', onSelect: () => { edit(); setPicked(t.id); setReselect(false); rememberAgent(t); turnTo('agent') },
+    leading: <TargetLogo target={t} />, testId: 'room-agent-item', onSelect: () => { edit(); setPicked(t.id); setReselect(false); rememberAgent(host, t); turnTo('agent') },
   }))
   const mateItem = (row) => ({
     id: row.id, label: row.name, checked: !people && row.id === mate?.id, disabled: blocked(row), title: blocked(row) ? row.permissions.plan : undefined,
-    leading: <AgentAvatar agentRef={row.id} size={16} />, testId: 'room-agent-item', onSelect: () => { setError(''); setSharedPick(row.id); turnTo('agent') },
+    leading: <AgentAvatar agentRef={row.id} size={16} />, testId: 'room-agent-item', onSelect: () => { edit(); setSharedPick(row.id); turnTo('agent') },
   })
   const peopleItem = onSay ? [
     { id: 'people', label: 'People', checked: people, leading: <IconUsers size={16} />, testId: 'room-people-item', onSelect: () => { setError(''); turnTo('people') } }, { type: 'separator', id: 'agents' },
@@ -179,13 +180,9 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
   const retryLine = (line, again, testId) => (
     <span className="flex items-center gap-2 text-xs text-mut"><span className="min-w-0 flex-1" data-testid={testId}>{line}</span><Button variant="ghost" size="sm" onClick={again}>Retry</Button></span>
   )
-  const note = people ? null : request.uncertain ? (
-    <span role="alert" className="flex items-center gap-2 text-xs text-mut">
-      <span className="min-w-0 flex-1">Couldn't confirm the session started</span>
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => send(false)}>Create another session</Button>
-    </span>
-  ) : error ? <span role="alert" className="text-xs text-err" data-testid="room-composer-error">{error}</span>
-    : !shared && none ? retryLine(targets.error || NO_AGENTS, targets.reload, 'room-no-agents')
+  const note = people ? null : request.uncertain ? <Unconfirmed line="Couldn't confirm the session started" again="Create another session" busy={busy} onAgain={() => send(false)} />
+    : error ? <span role="alert" className="text-xs text-err" data-testid="room-composer-error">{error}</span>
+    : !shared && none ? retryLine(targets.error || (computer ? `Connect an agent on ${computer} to start a session.` : 'Connect an agent in Agent Hub to start a session.'), targets.reload, 'room-no-agents')
       : shared && team.rows && !mates.some((row) => !blocked(row)) ? retryLine(team.error || NO_SHARED_AGENTS, team.retry, 'room-no-agents')
         : cost ? <span className="text-xs text-dim" data-testid="room-billing">{cost}</span> : null
 
@@ -205,7 +202,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
               onOpenChange={(open) => { if (open) touch() }} items={[...peopleItem, ...(shared ? mateItems : chatItems)]}
               label={<>{people ? <IconUsers size={16} /> : face}<span className="composer-pick">{name}</span></>} />
             {!people && !shared && <Pick label="Where" value={where} options={WHERE} onChange={(next) => { edit(); setWhere(next) }} disabled={busy} testId="room-where" />}
-            {!people && shared && <Pick label="The agent may" value={level} options={MAY.map((m) => ({ ...m, why: mate?.permissions[m.value] || '' }))} onChange={(next) => { setError(''); setPermission(next) }} disabled={busy} testId="room-permission" />}
+            {!people && shared && <Pick label="The agent may" value={level} options={MAY.map((m) => ({ ...m, why: mate?.permissions[m.value] || '' }))} onChange={(next) => { edit(); setPermission(next) }} disabled={busy} testId="room-permission" />}
             {!people && owner && canShare && <Pick label="Who can see it" value={kind} options={SEEN_BY} onChange={(next) => { edit(); setKind(next) }} disabled={busy} testId="room-audience" />}
             {!people && orgId && ClaimField && claims && <Button size="sm" aria-expanded={claiming} disabled={busy} onClick={() => setClaiming((on) => !on)} data-testid="room-claim">Working on</Button>}
           </>

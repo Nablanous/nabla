@@ -11,8 +11,8 @@ export function NablaSignInRow(props: {
   readonly signIn: NablaSignIn;
   readonly onRequestClose?: (() => void) | undefined;
 }) {
-  const { agentId, name, driver } = props.signIn;
-  const label = `Sign in to ${name}`;
+  const { agentId, name, driver, computer } = props.signIn;
+  const label = `Sign in to ${name}${computer ? ` on ${computer.name}` : ""}`;
   return (
     <div className="relative w-full" data-nabla-sign-in={agentId}>
       <Tooltip>
@@ -23,7 +23,12 @@ export function NablaSignInRow(props: {
               aria-label={label}
               onClick={() => {
                 props.onRequestClose?.();
-                openInNabla({ place: "agents", agentId, signIn: true });
+                openInNabla({
+                  place: "agents",
+                  agentId,
+                  signIn: true,
+                  ...(computer ? { environmentId: computer.environmentId } : {}),
+                });
               }}
               className="relative isolate flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >

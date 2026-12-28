@@ -12,9 +12,10 @@
 //     조직을 고른 동안 만든 프로젝트는 그 조직에 든다(원클릭은 서버가 같은 요청에서, 창의 일은 끝난 뒤 `act.addToPlace` 가 넣는다).
 //   · 숨기기는 되돌릴 수 있어 묻지 않는다 - 알림의 `Undo` 와 목록 아래의 `Hidden projects` 가 되살린다.
 //   · 멤버(계정 세션)는 등록부가 없어(403) 공유 프로젝트의 줄로 방을 연다(D582). 그 자리나 그 줄이 사라지면 닫는다.
-//   · 들어간 남의 팀(D780 - `place.joined`)도 멤버의 방이다. 그 줄은 그 팀의 PC 가 주고 이 PC 의 등록부 · 숨긴 프로젝트 · 만들기는 서지 않는다.
+//   · 이 PC 에 없는 자리가 둘이다. 들어간 남의 팀(D780 - `place.joined`)은 멤버의 방이고, 본인의 다른 컴퓨터에 있는 조직(D885 - `place.own`)은 주인의 방이다(Room 의 `home`).
+//     그 줄은 그 컴퓨터가 주고 이 PC 의 등록부 · 숨긴 프로젝트 · 만들기는 서지 않는다.
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../../api.js'
+import { api, computerApi } from '../../api.js'
 import ActivityIndicator from '../../components/ActivityIndicator.jsx'
 import CreateWithAgentDialog, { useAssistedCreateAvailable } from '../../components/CreateWithAgentDialog.jsx'
 import EmptyState from '../../components/EmptyState.jsx'
@@ -33,6 +34,7 @@ import Room from './Room.jsx'
 import RoomNav from './RoomNav.jsx'
 import { forgetTargets } from './agentTargets.js'
 import { forgetDrafts } from './drafts.js'
+import { hostKey } from './hostApi.js'
 import { managedRequestId, retrySameKey } from './managedProject.js'
 import { useWorkspaceModel } from './model.js'
 import { firstRoom } from './roomModel.js'
@@ -96,7 +98,7 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const { place } = switcher
   const jobs = useProjectJobs()
   const assisted = useAssistedCreateAvailable()
-  const away = place.joined || null                   // 들어간 남의 팀 - 이 PC 의 등록부는 그 방들을 모른다
+  const away = place.joined || place.own || null      // 이 PC 에 없는 자리 - 이 PC 의 등록부는 그 방들을 모른다
   const registry = live.available === true && !away
   const all = live.projects || NO_ROWS
   const member = !!away || (live.available === false && !!switcher.shared)
@@ -106,13 +108,16 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const view = (PlaceView && model.ui?.view) || ''    // 캔버스에 선 조직의 보기 - 없으면 방이다
 
   // 지금 자리의 이름을 레일의 Workspace 툴팁 둘째 줄로 올린다(D669) - 자리가 없는 판(조직 없음 · Free · 공개판)은 '' 이고 App 이 `Personal` 로 채운다
-  useEffect(() => { onPlace?.(place.name) }, [place.name])  // eslint-disable-line react-hooks/exhaustive-deps
+  const placeName = place.own ? `${place.name} on ${place.own.computer}` : place.name
+  useEffect(() => { onPlace?.(placeName) }, [placeName])  // eslint-disable-line react-hooks/exhaustive-deps
   // 이 몸통이 내려간다 = 다른 사람이 들어왔다. 앞사람이 읽은 것과 쓰던 글을 버린다
   useEffect(() => () => { forgetRooms(); forgetChats(); forgetTargets(); forgetDrafts(); forget() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // 연 방의 기록 - 목록의 줄, 없으면 응답이 준 기록, 그것도 없으면 목록에서 마지막으로 본 모습이다(빠졌는지 묻는 동안 방이 깜빡이지 않게)
   const listed = useRef(null)
-  const row = (opened && (registry ? all : rooms).find((p) => p.project_id === opened.id)) || null
+  // 바깥에서 이 PC 의 프로젝트를 열었는데 아직 이 PC 에 없는 자리에 서 있다 - 같은 저장소면 그 자리에도 id 가 같은 방이 있다. 이 PC 의 자리로 옮길 때까지 그 방을 보이지 않는다
+  const moving = !!away && !!opened && opened.id === follow
+  const row = (opened && !moving && (registry ? all : rooms).find((p) => p.project_id === opened.id)) || null
   if (row) listed.current = row
   const known = opened && listed.current?.project_id === opened.id ? listed.current : null
   const record = member ? row && { ...row, org_id: away ? away.organization_id : place.id } : row || known || opened?.record || null
@@ -136,12 +141,13 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     setOpened(next && { id: next, record: null }); setEnter((e) => ({ n: e.n + 1, to: null })); setFront('list'); setToNav((n) => n + 1)
   }
   // 자리가 바뀌었다(골랐다 · 조직을 만들었다 · 고른 조직이 사라졌다) - 그 자리에 없는 방은 닫고, 그 자리에서 마지막에 보던 방이 이어 열린다. 조직의 첫 답이 오기 전에 사람이 먼저 연 방은
-  // 닫지 않고 자리가 그 방을 따라간다. 남의 팀에서 돌아올 때는 이 PC 의 등록부에 있는 방만 남긴다 - `Personal` 은 모르는 id 도 제 것이라 답한다. 그리기 전에 정한다 - 앞자리의 방이
+  // 닫지 않고 자리가 그 방을 따라간다. 이 PC 에 없는 자리에서 돌아올 때는 이 PC 의 등록부에 있는 방만 남긴다 - `Personal` 은 모르는 id 도 제 것이라 답한다. 그리기 전에 정한다 - 앞자리의 방이
   // 새 자리의 것으로 한 번이라도 서면 엉뚱한 PC 에 그 방을 묻는다
   const [placed, setPlaced] = useState(place)
   if (placed.id !== place.id) {
     setPlaced(place)
-    if (opened && opened.id !== follow && !(place.holds(opened.id) && (!placed.joined || all.some((p) => p.project_id === opened.id)))) {
+    if (placed.joined || placed.own) listed.current = null          // 그 컴퓨터의 줄이다
+    if (opened && opened.id !== follow && !(place.holds(opened.id) && (!(placed.joined || placed.own) || all.some((p) => p.project_id === opened.id)))) {
       if (placed.id) { setOpened(null); setEnter((e) => ({ n: e.n + 1, to: null })) } else setFollow(opened.id)
     }
   }
@@ -164,7 +170,7 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   }, [unsure])
   const auto = free && (!unsure || waited) ? firstRoom(rooms.filter((p) => !hiding.includes(p.project_id)), { last, activity: live.sessions?.projects }) : null
   useEffect(() => { if (auto) setOpened({ id: auto, record: null }) }, [auto])
-  const inPlace = !!opened && rooms.some((p) => p.project_id === opened.id)
+  const inPlace = !!opened && !moving && rooms.some((p) => p.project_id === opened.id)
   useEffect(() => { if (inPlace) writeStored(memory, opened.id) }, [inPlace, memory, opened?.id])
   useEffect(() => { if (sharedLost) moveOn(opened.id) }, [sharedLost])  // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -174,10 +180,12 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     if (request.join) { if (can.join) model.ui.open('join', { link: request.join }); return }
     if (request.add) { if (live.available !== false) setAdding(typeof request.source === 'string' && request.source ? request.source : true) } else if (request.id) { show(request.id); setFollow(request.id) }
   }, [request])  // eslint-disable-line react-hooks/exhaustive-deps
-  const followed = !!follow && switcher.settled && all.some((p) => p.project_id === follow)
+  // 이 PC 의 등록부에 없는 것(숨겼다 · 빠졌다)도 이 PC 의 자리로 돌아온다 - 거기서 그 말을 한다(아래 `lost`)
+  const here = !!follow && all.some((p) => p.project_id === follow)
+  const followed = !!follow && switcher.settled && (here || (moving && live.loaded && live.available === true))
   useEffect(() => {
     if (!followed) return
-    setFollow('')
+    if (here) setFollow('')
     if (!place.holds(follow)) model.choosePlace(model.projectPlace(follow)?.id || model.places[0]?.id)
   }, [followed])  // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -217,7 +225,7 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     const id = project.project_id
     setAdding(false)
     show(id, { given: typeof project.name === 'string' ? project : null })
-    if (away) setFollow(id)          // 남의 팀에는 만들지 못한다 - 이 PC 의 자리로 돌아온다
+    if (away) setFollow(id)          // 이 PC 에 없는 자리에는 만들지 못한다 - 이 PC 의 자리로 돌아온다
     assign(id, jobId ? targets.current.get(jobId) || null : orgTarget())
     if (jobId) targets.current.delete(jobId)
     settle(id, !jobId)          // 끝난 일은 저장소가 이미 새 읽기를 시작했다 - 직접 등록한 응답만 새로 읽는다
@@ -287,7 +295,8 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   }
 
   const watching = active && onCanvas && !view && !!record
-  const { news, isNew } = useSeen(person, record?.project_id || '', watching)
+  const seenId = (id) => (place.own ? hostKey(computerApi(place.own.deviceId), id) : id)          // 같은 저장소의 프로젝트는 두 컴퓨터에서 id 가 같다
+  const { news, isNew } = useSeen(person, record ? seenId(record.project_id) : '', watching)
 
   // 방이 하나도 없을 때의 빈 화면 - 넓은 창은 캔버스, 좁은 창은 목록에 선다
   const adds = jobs.some((job) => job.state === 'running' || job.state === 'cancelling')
@@ -304,13 +313,14 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
 
   const roomProps = { project: record, active: watching, enter, news, onBack: wide ? null : back }
   const canvas = view ? <PlaceView key={view} model={model} view={view} enter={enter} />
+    : record && place.own ? <Room key={`${place.id}/${record.project_id}`} home={place.own} lost={place.lost} {...roomProps} model={model} />
     : record && member ? MemberRoom && <MemberRoom key={`${place.id}/${record.project_id}`} joined={away} {...roomProps} />
       : record ? <Room key={record.project_id} {...roomProps} model={model} hiding={hiding.includes(record.project_id)} onHide={() => hide(record)} onOpenChat={onOpenChat} onOpenAutomations={onOpenAutomations} />
         : opened ? <div className="flex-1 flex items-center justify-center"><ActivityIndicator label="Opening project" className="text-sm text-dim" live /></div>
           : <>{atBlank && problem && <ErrorState className="px-5 pt-4" {...problem} testId="workspace-notice" />}{wide && blank}</>
   const nav = (
-    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={loading && !rooms.length} current={view ? '' : opened?.id || ''} isNew={isNew} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
-      showing={showing} creating={creating} problem={atBlank ? null : problem} blank={wide ? null : blank} onOpen={(p) => show(p.project_id)} onCreate={create} onAddFrom={setAdding} onShow={reveal}
+    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={loading && !rooms.length} current={view || moving ? '' : opened?.id || ''} isNew={(id, at) => isNew(seenId(id), at)} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
+      showing={showing} creating={creating} problem={atBlank ? null : problem} lost={wide || place.gate ? '' : place.lost} blank={wide ? null : blank} onOpen={(p) => show(p.project_id)} onCreate={create} onAddFrom={setAdding} onShow={reveal}
       onView={(id) => { model.ui.setView(id); setFront('detail'); setEnter((e) => ({ n: e.n + 1, to: wide ? null : 'title' })) }}
       onRetry={() => refreshProjects(true)} onRetryHidden={() => setHiddenReload((n) => n + 1)} />
   )

@@ -15,6 +15,7 @@ import pytest
 
 from _fake_app_secrets import FakeAppSecrets
 from _fake_harness import EVENTS, PROOF, SERVER, UPLOADS, base, install, on_path
+from _paths import REPO_ROOT
 from backend import chat_engine_supervisor, harness_acp, harness_launch, hostpath, provider_keys, storage
 from backend.harness_acp import LaunchProblem
 
@@ -48,19 +49,108 @@ def test_other_commands_are_not_the_harness(command):
     assert harness_acp.by_command(command) is None
 
 
-def test_teams_stay_closed_by_the_command_whatever_the_row_says():
-    why = harness_acp.teams_refusal({"id": "mine", "command": "dsh", "capabilities": {"permission": "enforced"}, "adapter": "acp"})
-    assert why == "DeepSeek works in Chat. Teams and routines can't use it yet."
+def test_teams_start_the_harness_only_the_way_the_table_does():
+    """행은 이름만 고른다 - 표대로 띄우는 행은 팀에서 돌고, 같은 하네스를 다르게 띄우는 행은 권한 · 격리 · 비용이 걸리지 않으므로 막힌다."""
+    for command in ("dsh", r"D:\tools\dsh.cmd"):
+        row = {"id": "mine", "interface": "cli", "command": command, "adapter": "acp", "acp": {"args": ["--profile", "x"], "env": {"DSH_HOME": "x"}}}
+        assert harness_acp.of_entry(row) is DSH and harness_acp.teams_refusal(row) is None, command
+    # 같은 명령이라도 한 번 묻는 argv(`external`)나 API 행은 표의 길이 아니다
+    why = harness_acp.teams_refusal({"id": "mine", "command": "dsh", "capabilities": {"permission": "enforced"}})
+    assert why == "Teams and routines run DeepSeek only as Nabla's own DeepSeek model. Choose that one for this agent."
+    assert harness_acp.teams_refusal({"command": "dsh", "adapter": "external"}) == why
+    assert harness_acp.teams_refusal({"command": "dsh", "adapter": "acp", "interface": "api"}) == why
     assert harness_acp.teams_refusal({"command": r"D:\tools\dsh.cmd"}) == why
-    # 다른 프로그램을 거쳐 띄우게 고쳐 적은 행
+    # 다른 프로그램을 거쳐 띄우게 고쳐 적은 행. 거치는 프로그램은 다 적을 수 없다 - 목록에 있는 에이전트가 아니면 무엇이든 인자까지 본다
     for command, args in (("npx", ["-y", "@deepseek-ai/dsh@0.3.0", "--profile", "acp"]), ("cmd", ["/c", "dsh --profile acp"]), ("cmd", ["/c", "dsh.cmd"]),
-                          ("node", [r"C:\npm\node_modules\@deepseek-ai\dsh\lib\bin.js", "--profile", "acp"])):
-        assert harness_acp.teams_refusal({"command": command, "acp": {"args": args}}) == why, (command, args)
+                          ("node", [r"C:\npm\node_modules\@deepseek-ai\dsh\lib\bin.js", "--profile", "acp"]), ("cmd.exe", ["/c", "(dsh --profile acp)"]),
+                          (r"C:\Program Files\PowerShell\7\pwsh.exe", ["-c", "&dsh --profile acp"]), ("sh", ["-c", "$(which dsh) --profile acp"]), ("cmd", ["/c", "dsh<nul"]),
+                          ("mise", ["x", "--cd", "/work", "--", "dsh", "--profile", "acp"]), ("volta", ["run", "dsh"]), ("fnm", ["exec", "--using=26", "dsh.cmd"]),
+                          ("nvm", ["exec", "20", "dsh"]), ("corepack", ["pnpm", "dlx", "@deepseek-ai/dsh"]), ("sudo", ["dsh"]), ("fish", ["-c", "dsh --profile acp"]),
+                          ("tsx", ["C:/npm/node_modules/@deepseek-ai/dsh/lib/bin.js"]), (r"D:\tools\start.cmd", ["dsh"]), ("npx", ["--workspace", "app", "dsh"]),
+                          ("bash", ["-lc", "cd app && exec dsh --model x"])):
+        assert harness_acp.teams_refusal({"command": command, "adapter": "acp", "acp": {"args": args}}) == why, (command, args)
         assert harness_acp.teams_refusal({"command": command, "args": args}) == why, (command, args)
-    assert harness_acp.teams_refusal({"command": "dsh --profile acp"}) == why
+        assert harness_acp.teams_refusal({"command": command, "adapter": "external", "cli": {"args": args}}) == why, (command, args)
+    assert harness_acp.teams_refusal({"command": "dsh --profile acp", "adapter": "acp"}) == why
     assert harness_acp.teams_refusal({"command": "npx", "acp": {"args": ["-y", "kimi-code", "acp"]}, "args": None}) is None
     assert harness_acp.teams_refusal({"command": "kimi"}) is None
+    # 목록에 있는 에이전트의 인자에 있는 낱말과, 이름이나 폴더라고 적은 말은 띄우는 프로그램이 아니다
+    for command, args in (("openclaw", ["agent", "--agent", "dsh", "--message", "{prompt}"]), ("opencode.cmd", ["run", "dsh"]), (r"C:\npm\kimi.CMD", ["--work-dir", "D:/dsh"]),
+                          ("npx", ["kimi", "--cwd", "/home/me/dsh"]), ("bash", ["-c", "openclaw agent --agent dsh"]), ("cmd", ["/c", "openclaw", "agent", "--agent=dsh"]),
+                          ("bash", ["-c", "kimi --cwd '/home/me/my dsh' acp"]), ("npx", ["kimi", "--add-dir", "D:\\my work\\dsh", "acp"])):
+        for where in ({"args": args}, {"adapter": "acp", "acp": {"args": args}}, {"adapter": "external", "cli": {"args": args}}):
+            assert harness_acp.teams_refusal({"command": command, **where}) is None, (command, args)
+    shipped = json.loads((REPO_ROOT / "registry" / "models.json").read_text(encoding="utf-8"))
+    assert [row["id"] for row in shipped if harness_acp.teams_refusal(row)] == []
+    # 글로 알 수 없는 행은 뜬 프로그램이 스스로 말한 이름으로 안다
+    mine = {"command": r"D:\tools\deepseek.cmd", "adapter": "acp", "acp": {"args": []}}
+    assert harness_acp.teams_refusal(mine) is None and harness_acp.teams_refusal(mine, "kimi") is None and harness_acp.teams_refusal(mine, "deepseek-harness-acp") == why
     assert harness_acp.teams_refusal(None) is None and harness_acp.teams_refusal("dsh") is None
+
+
+def rows_of(**given):
+    """한 걸음을 거는 덧댐 - 항목의 id 마다 하나다. 같은 항목을 두 번 고치면 뒤의 것이 앞의 것을 통째로 지운다."""
+    rows = DSH.team(harness_acp.TeamStep(**{"address": "http://127.0.0.1:1", "model": "deepseek-official/deepseek-flash", "output_cap": 1, "web": False, "subagents": True, "limits": {},
+                                            "tools": (), "isolated": False, "kept": "kept", **given}))
+    assert len({row["id"] for row in rows}) == len(rows) and {row["id"] for row in rows} <= {"nabla-access", *(row for _, _, row in DSH.team_rows)}
+    return {row["id"]: row for row in rows}
+
+
+def test_a_step_that_inherits_never_takes_the_skills_of_the_persons_harness_folder(tmp_path, monkeypatch):
+    """`dsh` 는 `.git` 이 있는 첫 윗폴더의 `.dsh/skills` 를 프로젝트의 것으로 읽는다. 홈이 git 저장소면 그것이 사람의 `~/.dsh` 다 - 그 밖에는 `dsh` 가 찾는 그대로 둔다."""
+    home, elsewhere = tmp_path / "home", tmp_path / "shared"
+    work = home / "code" / "app"
+    work.mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.delenv("DSH_AGENTS_HOME", raising=False)
+    given = {"workspace": str(work), "persons": str(home / ".dsh")}
+    assert "skill-filesystem" not in rows_of(**given)                                              # 저장소가 아니면 작업 폴더가 프로젝트다
+    (home / ".git").mkdir()
+    found = {"id": "skill-filesystem", "disabled": False, "config": {"includeDefaultRoots": False, "customSkillDirs": [str(home / ".agents" / "skills")]}}
+    assert rows_of(**given)["skill-filesystem"] == found == rows_of(**{**given, "workspace": str(home)})["skill-filesystem"]
+    monkeypatch.setenv("DSH_AGENTS_HOME", str(elsewhere))
+    assert rows_of(**given)["skill-filesystem"]["config"]["customSkillDirs"] == [str(home / ".agents" / "skills"), str(elsewhere / "skills")]
+    assert rows_of(**given, isolated=True)["skill-filesystem"] == {"id": "skill-filesystem", "disabled": True}
+    assert "skill-filesystem" not in rows_of(**{**given, "persons": None})
+    # 사람이 다른 폴더를 쓰게 정해 두었어도 기본 자리는 사람의 것이다
+    assert "skill-filesystem" in rows_of(**{**given, "persons": str(tmp_path / "other")})
+    (work / ".git").write_text("gitdir: elsewhere", encoding="utf-8")                              # 작업 트리의 `.git` 은 파일이다
+    assert "skill-filesystem" not in rows_of(**given)
+
+
+def folder_link(at, to):
+    """폴더를 가리키는 링크 - Windows 에서는 권한이 필요 없는 정션이다."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(to), str(at))
+    else:
+        at.symlink_to(to, target_is_directory=True)
+
+
+@pytest.mark.parametrize("linked", ["skills", "whole", "project"])
+def test_a_link_does_not_hide_that_the_skills_are_the_persons(tmp_path, monkeypatch, linked):
+    """홈의 설정을 저장소 하나에 모아 두고 링크로 잇는 사람이 많다. 링크를 푼 자리가 `~/.dsh` 밖이어도 사람의 스킬이다."""
+    home, dotfiles = tmp_path / "home", tmp_path / "home" / "dotfiles"
+    work = home / "code"
+    (dotfiles / "dsh" / "skills").mkdir(parents=True)
+    work.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    if linked == "whole":
+        folder_link(home / ".dsh", dotfiles / "dsh")
+    else:
+        (home / ".dsh").mkdir()
+        folder_link(home / ".dsh" / "skills", dotfiles / "dsh" / "skills")
+    ((work if linked == "project" else home) / ".git").mkdir()
+    given = {"workspace": str(work), "persons": str(home / ".dsh")}
+    if linked == "project":
+        (work / ".dsh" / "skills").mkdir(parents=True)
+        assert "skill-filesystem" not in rows_of(**given)                                          # 프로젝트 자신의 스킬은 그대로 읽는다
+        (work / ".dsh" / "skills").rmdir()
+        folder_link(work / ".dsh" / "skills", dotfiles / "dsh" / "skills")
+    assert rows_of(**given)["skill-filesystem"]["config"]["includeDefaultRoots"] is False
 
 
 def test_only_the_named_npm_package_is_the_harness(tmp_path, monkeypatch):
@@ -164,7 +254,7 @@ def test_the_screen_and_the_launcher_agree_on_whether_there_is_a_key(keyring, tm
 def test_the_harness_own_sign_in_is_unknown_and_its_file_is_never_read(keyring, tmp_path, monkeypatch):
     home = tmp_path / "dsh-home"
     home.mkdir()
-    monkeypatch.setattr(harness_acp, "_own_home", lambda harness: home)
+    monkeypatch.setattr(harness_acp, "own_home", lambda harness: home)
     assert harness_acp.key_state(DSH) is False
     secret = home / ".credentials.yaml"
     secret.write_text("synthetic", encoding="utf-8")
@@ -178,10 +268,10 @@ def test_the_harness_own_sign_in_is_unknown_and_its_file_is_never_read(keyring, 
 def test_the_own_home_follows_its_variable_and_falls_back_to_the_user_folder(tmp_path, monkeypatch):
     monkeypatch.undo()                                      # conftest 의 봉인을 풀고 그 함수 자체를 잰다 - 폴더의 이름만 짓고 열지 않는다
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "elsewhere"))
-    assert harness_acp._own_home(DSH) == tmp_path / "elsewhere"
+    assert harness_acp.own_home(DSH) == tmp_path / "elsewhere"
     monkeypatch.delenv("DSH_HOME")
     monkeypatch.setattr(harness_acp.Path, "home", classmethod(lambda cls: tmp_path))
-    assert harness_acp._own_home(DSH) == tmp_path / ".dsh"
+    assert harness_acp.own_home(DSH) == tmp_path / ".dsh"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows keeps environment variables in the registry")

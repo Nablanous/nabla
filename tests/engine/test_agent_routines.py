@@ -182,6 +182,22 @@ async def test_run_now_starts_only_what_the_person_was_looking_at(app, hermes):
     assert started['status'] == 'running'
 
 
+async def test_a_start_that_is_no_longer_allowed_stops_right_before_it(app, hermes):
+    """본인의 다른 컴퓨터가 누른 실행(D886)은 준비를 마친 뒤 한 번 더 묻는다 - 그사이 승인이 거두어졌으면 모델을 부르지 않고, 다음 실행을 막지도 않는다."""
+    ident = agent_routine()
+    scheduler = Scheduler(app.state.manager, now=lambda: DUE)
+
+    def taken_back():
+        raise PermissionError('taken back')
+    with pytest.raises(PermissionError):
+        await scheduler.fire(ident, recheck=taken_back)
+    assert app.state.manager.handles == {} and storage.list_runs_page(10, 0)[0] == 0 and store.state(ident)['active'] is None
+    assert 'automation.fired' not in [e['event'] for e in events(ident)]
+    started = await scheduler.fire(ident, recheck=lambda: None)
+    await settled(scheduler)
+    assert started['status'] == 'running' and store.state(ident)['last_result'] == 'completed'
+
+
 async def test_web_access_reaches_the_run_only_when_the_routine_asks_for_it(app, hermes):
     ident = agent_routine(network=True)
     scheduler = Scheduler(app.state.manager, now=lambda: DUE)

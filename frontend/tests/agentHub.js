@@ -2,7 +2,7 @@
 // 스펙 파일이 아니다(testMatch 는 *.spec.js 만 본다). 사이드바 탭은 aside 안에서만 찾는다 — 사이드바 아래의 접히는 `Agents` 목록과
 // 상세 화면의 뒤로 단추(`← Agents`)는 이름이 다르거나 aside 밖이다.
 import { expect } from '@playwright/test'
-import { railItem } from './frame.js'
+import { openAccountActions, railItem } from './frame.js'
 
 /** 사이드바의 Agent Hub 탭(id `agents`) — 옛 Team 탭의 run 점 · 개수도 여기 붙는다 */
 export const agentHubTab = (page) => page.locator('aside').getByRole('button', { name: 'Agent Hub', exact: true })
@@ -55,9 +55,10 @@ export async function openAgentCard(page, id) {
 }
 
 /**
- * 기본 에이전트(로스터의 `agent_class: 'base'` - Claude Code · Codex 따위 하네스의 기본 등록)의 상세를 연다(D769) - 홈에 카드가 없고 Providers 의
- * 그 줄 → `Agent page` 가 유일한 길이다. 줄은 저마다 대표하는 에이전트의 id 를 들고 있어(`data-agent-id`) 구독의 줄(`sub-<구독>`)이든 구독이 없는 등록의 줄
- * (`other-agent-<id>`)이든 id 하나로 찾는다. 제 줄이 없는 등록 - 같은 CLI 의 둘째 계정과 제 키 안에 서는 API 에이전트 - 은 그 화면의 스펙이 연다.
+ * 기본 에이전트(로스터의 `agent_class: 'base'` - Claude Code · Codex 따위 하네스의 기본 등록)의 상세를 연다(D769) - 홈에 카드가 없고 Providers 가
+ * 유일한 길이다. 왼쪽 줄은 저마다 대표하는 에이전트의 id 를 들고 있어(`data-agent-id`) 구독의 줄(`sub-<구독>`)이든 구독이 없는 등록의 줄(`other-agent-<id>`)이든
+ * id 하나로 찾는다. 구독이면 그 계정의 ⋯(D884), 그 밖은 상세 끝의 `Agent page` 다. 제 줄이 없는 등록 - 같은 CLI 의 둘째 계정과 제 키 안에 서는 API 에이전트 - 은
+ * 그 화면의 스펙이 연다.
  */
 export async function openBaseAgent(page, id) {
   await backToHub(page)
@@ -66,7 +67,11 @@ export async function openBaseAgent(page, id) {
   const row = setup.getByTestId('connect-list').locator(`[data-agent-id="${id}"] [data-list-row-trigger]`)
   await expect(row).toBeVisible({ timeout: 15_000 })               // 목록은 설치 표와 등록의 상태를 읽은 만큼 위에서부터 선다
   await row.click()
-  await setup.getByTestId('connect-detail').getByRole('button', { name: /^Open agent page for / }).click()
+  const account = setup.getByTestId('connect-detail').getByTestId(`connect-account-${id}`)
+  const link = setup.getByTestId('connect-detail').getByRole('button', { name: /^Open agent page for / })
+  await expect(account.or(link).first()).toBeVisible()
+  if (await account.count()) await (await openAccountActions(setup, id)).getByRole('menuitem', { name: 'Open agent page' }).click()
+  else await link.click()
   await expect(page.getByTestId('agent-detail')).toBeVisible()
 }
 

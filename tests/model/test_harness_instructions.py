@@ -453,6 +453,35 @@ def test_an_unusable_account_folder_is_a_note_not_an_error(world):
     assert (body["files"], body["note"]) == ([], "Account config directory must be an absolute local directory")
 
 
+@pytest.mark.parametrize("damage, reason", [
+    ({"label": ""}, "Account label must be 1-80 characters"),
+    ({"vendor": "grok"}, "Accounts support Claude Code, Codex and Kimi Code"),
+    ({"credentials_ref": "elsewhere"}, "Credential reference must point to the account's native credential file"),
+    ({"extra": 1}, "Account requires vendor, label, config_dir and credentials_ref"),
+])
+def test_a_damaged_account_says_what_is_wrong_with_it(world, damage, reason):
+    folder = str(world["home"] / ".claude-work")
+    account = {"vendor": "claude", "label": "Work", "config_dir": folder, "credentials_ref": str(Path(folder) / ".credentials.json")}
+    world["docs"]["claude-work"] = {**_doc("claude-work", "claude"), "account": {**account, **damage}}
+    assert hi.view("claude-work")["note"] == reason
+
+
+def test_what_nabla_could_not_read_is_said_and_the_rest_stays_in_the_log(world, monkeypatch, caplog):
+    from backend.harness_inventory.context import InventoryError
+
+    def fails(error):
+        def raising(*args, **kwargs):
+            raise error
+        monkeypatch.setattr(harness_inventory, "_ctx", raising)
+        return hi.view("claude")["note"]
+
+    said = "The agent declares a dsh profile name Nabla won't pass to dsh"
+    assert fails(InventoryError(said, diagnostic="private")) == said
+    with caplog.at_level("WARNING"):
+        assert fails(ValueError("private diagnostic")) == "Nabla couldn't determine this agent's settings location."
+    assert "private diagnostic" in caplog.text
+
+
 def test_a_settings_folder_that_cannot_be_read_is_a_note_not_an_error(world, monkeypatch):
     def denied(*args, **kwargs):
         raise PermissionError(13, "Access is denied")

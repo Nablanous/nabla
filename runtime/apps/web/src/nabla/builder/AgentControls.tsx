@@ -122,11 +122,14 @@ export function AgentControls({
 
 /** The model a new agent asks for, as the card names it. */
 function modelLabelOf(
-  { place, models, model, agent }: Planned,
+  { place, blocked, models, model, agent }: Planned,
   modelName: (driver: string | null, model: string | null) => string,
 ) {
   if (place?.kind === "api") return [place.providerLabel, model].filter(Boolean).join(" · ");
   if (place) return models.find((m) => m.id === model)?.name ?? modelName(place.driver, model);
+  // 이 카드에서 이을 공급자는 이은 뒤와 같은 이름으로 부른다.
+  const connect = blocked?.connect;
+  if (connect) return model === null ? connect.name : modelName(connect.driver, model);
   return [agent.provider, model].filter(Boolean).join(" · ");
 }
 

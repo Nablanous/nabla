@@ -1,7 +1,8 @@
 """한 `dsh` 프로세스의 모든 대화를 지금의 권한에 묶는 설정과 플러그인(`backend/harness_patches/`, D880).
 
 `dsh` 는 대화를 만든 때의 권한을 그 대화의 기록에 적고 환경 변수보다 앞세운다. 명령 · 웹 · 이은 도구(MCP)를 묻지 않고 돌리고, 프로젝트 밖의 파일을 묻지 않고
-읽고, 프로그램을 시작시키는 파일도 묻지 않고 고치며, 답이 끝나거나 사람이 멈춘 뒤에도 스스로 깨어 일한다(0.3.0-rc.5 실측). 플러그인은 이것들을 고친다.
+읽고, 프로그램을 시작시키는 파일도 묻지 않고 고치며, 답이 끝나거나 사람이 멈춘 뒤에도 스스로 깨어 일한다(0.3.0-rc.5 실측). 플러그인은 이것들을 고치고, Nabla
+에이전트의 지침과 읽기 전용을 함께 건다.
 여기서는 플러그인의 판단을 node 로 불러 표로 잰다 - `dsh` 자리는 그 플러그인이 쓰는 이름만 가진 가짜다. 진짜 `dsh` 로 잰 표는 D880 에 있다. node 가 없으면
 skip 이다(`NABLA_REQUIRE_FRONTEND_TOOLS` 가 있으면 실패).
 """
@@ -23,14 +24,29 @@ SETTINGS = DSH.access_patch
 PLUGIN = SETTINGS.with_suffix(".mjs")
 
 RUNNER = r"""
+import dns from 'node:dns'
+import os from 'node:os'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 const [file, given] = process.argv.slice(1).slice(-2)
-const { mode, sandbox = mode, shell = mode, fs = mode, usual = mode === 'danger-full-access' ? 'never' : 'ask', live = [], made = [],
-  calls = [], edits = [], root = ['/work', '/work'], links = {}, here = '/work', kept, attached, story = [], tree = [] } = JSON.parse(given)
-for (const [name, value] of [['DSH_PERMISSION_MODE', mode], ['DSH_NABLA_ATTACHMENTS', attached]]) {
+const { mode, agent = 'none', sandbox = mode, shell = mode, fs = mode, usual = mode === 'danger-full-access' ? 'never' : 'ask', live = [], made = [],
+  tools = [], calls = [], servers = [], edits = [], root = ['/work', '/work'], links = {}, here = '/work', kept, attached, story = [], tree = [], settings: own, names = {}, connects = [], proxy = {}, networks = [] } = JSON.parse(given)
+for (const name of Object.keys(process.env)) if (/_proxy$/i.test(name)) delete process.env[name]
+// 어느 PC 에나 있는 네트워크 위에 `networks` 를 더한다
+const usually = [['IPv4', '127.0.0.1', '127.0.0.1/8'], ['IPv6', '::1', '::1/128'], ['IPv4', '192.168.0.7', '192.168.0.7/24'], ['IPv6', 'fe80::7', 'fe80::7/64'], ['IPv6', 'fd7a::7', 'fd7a::7/128']]
+os.networkInterfaces = () => ({ net: [...usually, ...networks].map(([family, address, cidr]) => ({ family, address, cidr })) })
+for (const [name, value] of [['DSH_PERMISSION_MODE', mode], ['DSH_NABLA_ATTACHMENTS', attached], ['NABLA_DSH_AGENT', agent ?? undefined], ...Object.entries(proxy)]) {
   if (value === undefined) delete process.env[name]
   else process.env[name] = value
+}
+// 이름의 주소는 이 표가 답한다(`names` - 물을 때마다 다음 것, 마지막 것은 남는다). 시험은 이 PC 의 이름 서버를 쓰지 않는다
+dns.lookup = (host, options, done) => {
+  const [first, ...later] = names[host] ?? []
+  if (later.length > 0) names[host] = later
+  const found = first?.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))
+  if (!found) done(new Error(`getaddrinfo ENOTFOUND ${host}`))
+  else if (options.all) done(null, found)
+  else done(null, found[0].address, found[0].family)
 }
 const plugin = await import(pathToFileURL(file).href)
 const session = ({ mode: own, policy, ...header }) => {
@@ -42,8 +58,9 @@ const session = ({ mode: own, policy, ...header }) => {
   }
   return kept
 }
+const hidden = []
 const worker = (row, more = {}) => ({ status: 'idle', stopped: [], cancel(cause) { this.stopped.push(cause.kind); if (this.broken) throw new Error('broken') },
-  ...more, session: session(row) })
+  ...more, session: session(row), ctx: { tools: { restrict: ({ deny }) => hidden.push(deny) } } })
 const agents = live.map((row) => worker(row))
 const listeners = {}
 const provided = {}
@@ -61,14 +78,14 @@ const ctx = {
   sandboxPolicy: { defaultMode: sandbox, resolve: ({ session: kept }) => ({ mode: kept.own ?? sandbox, workspaceRoot: resolve(root[1]) }) },
   shell: { sandboxMode: shell ?? undefined },
   systemPrompt: { section: (row) => sections.push(row) },
-  tools: { get: () => shared, guard: (run) => guards.push(run) },
+  tools: { getAll: () => tools.map((name) => ({ name })), get: () => shared, guard: (run) => guards.push(run) },
   workingDirectory: { ensure: async () => here },
   on: (name, run) => { (listeners[name] ??= []).push(run) },
   provide: (name, value) => { provided[name] = value },
 }
 const waterfall = (name, given, last) => (listeners[name] ?? []).reduceRight((next, run) => () => run(...given, next), last)()
 let error = null
-try { plugin.apply(ctx) } catch (caught) { error = caught.message }
+try { plugin.apply(ctx, own) } catch (caught) { error = caught.message }
 const join = (created) => {
   for (const run of listeners['agent/created']) run({ agent: created, source: 'resume' })
   agents.push(created)
@@ -77,6 +94,7 @@ const join = (created) => {
 for (const row of error === null ? made : []) join(worker(row))
 const logs = agents.map((row) => row.session.log)
 const now = agents.map(({ session: kept }) => [kept.own ?? sandbox, kept.policy ?? usual])
+const hiddenThen = [...hidden]
 const quiet = error !== null
 const chat = quiet ? undefined : join(worker({}))
 const helper = quiet ? undefined : join(worker({ origin: 'subagent' }, { chat }))
@@ -93,6 +111,15 @@ const outcome = async ({ before = { kind: 'allow' }, unasked = false, everyones 
 }
 const ran = []
 for (const row of quiet ? [] : calls) ran.push(await outcome(row))
+// 그 뒤의 접속 - node 는 이름의 주소를 다시 묻는다. 묻는 꼴은 둘이다
+const connected = []
+for (const [host, options] of quiet ? [] : connects) {
+  connected.push(await new Promise((told) => {
+    const done = (failed, found) => told(failed ? failed.message : found)
+    if (options) dns.lookup(host, options, done)
+    else dns.lookup(host, done)
+  }))
+}
 // 파일을 고치는 도구는 고칠 파일마다 바로 앞에서 알린다. `to` 는 [보이는 경로, 링크를 푼 경로]
 const changed = []
 for (const { to, times = 1, event = 'fs/write-intent', answer: said = 'allowed-once', ...row } of quiet ? [] : edits) {
@@ -126,8 +153,10 @@ for (const [who, act] of quiet ? [] : story) {
   else speak(act, one)
 }
 const stopped = Object.fromEntries(Object.entries(people).map(([name, one]) => [name, one.stopped]))
+const settings = servers.map(({ plugin: name = 'mcp-client', ...config }) => waterfall('internal/config', [{ runtime: { name } }], () => config))
 const asked = questions.map(({ agent: who, ...row }) => ({ ...row, chat: who === chat }))
-process.stdout.write(JSON.stringify({ error, provided, inject: plugin.inject, logs, ran, sections, now, changed, asked, told, stopped, looked }))
+process.stdout.write(JSON.stringify({ error, provided, inject: plugin.inject, logs, ran, settings, hidden: hiddenThen, sections, now, changed, asked, told, stopped, looked, connected,
+  left: process.env.NABLA_DSH_AGENT ?? null }))
 """
 
 
@@ -342,8 +371,16 @@ def test_a_server_of_the_persons_own_cannot_pass_as_nablas(mode):
 
 # ── 고치는 파일 ─────────────────────────────────────────────────────────────
 STARTS = [".git/config", "vendor/lib/.git/config", ".GIT/config", ".git./config", ".git /config", ".git::$INDEX_ALLOCATION/config", ".husky/pre-commit",
-          ".claude/settings.json", "packages/app/.vscode/tasks.json", ".config/git/config", ".mcp.json", "home/.bashrc", ".npmrc::$DATA", ".envrc"]
-ORDINARY = ["src/index.ts", "package.json", ".github/workflows/ci.yml", ".gitignore", "docs/git/config", "docs/.config/app.toml", "claude/settings.json", "..notes/x.txt"]
+          ".claude/settings.json", "packages/app/.vscode/tasks.json", ".config/git/config", ".mcp.json", "home/.bashrc", ".npmrc::$DATA", ".envrc",
+          "docs/HEAD", "docs/head.", "fixtures/app.git/config", ".hg/hgrc", ".jj/repo/config.toml", ".zed/settings.json", ".vs/tasks.vs.json",
+          ".run/build.run.xml", "web/.helix/languages.toml", ".vim/coc-settings.json", ".nvim.lua", "src/.exrc", "_vimrc",
+          # `core.hooksPath` 는 어느 폴더든 가리킨다 - 후크는 이름으로 안다
+          "scripts/hooks/pre-commit", "tools/Post-Checkout", "hooks/update", ".githooks/lib.sh", "lefthook.toml", ".config/lefthook-local.json", ".overcommit.yml",
+          "app.code-workspace", ".mise.toml", ".config/mise/conf.d/x.toml", "git.bat", "web/NPM.CMD", "gh.exe ", "analysis/.Rprofile",
+          "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", ".qwen/settings.json", ".github/hooks/start.json"]
+ORDINARY = ["src/index.ts", "package.json", ".github/workflows/ci.yml", ".gitignore", "docs/git/config", "docs/config", "docs/overhead.md", "src/head.ts",
+            "docs/.config/app.toml", "claude/settings.json", "scripts/run/build.xml", "..notes/x.txt", "docs/pre-commit.md", "src/update.ts", "docs/last-update",
+            "src/git.js", "scripts/build.bat", "docs/lefthook.md", "my.workspace", ""]
 OUTSIDE = ("This file is outside the project. Make this exact call once more with sandbox_permissions danger-full-access and a justification, so that the person "
            "is asked.")
 
@@ -371,6 +408,15 @@ def test_a_link_hides_neither_what_a_file_starts_nor_that_it_is_elsewhere():
     assert got["changed"] == [["changed", 0], ["changed", 1]]
 
 
+def test_the_settings_of_a_repository_with_any_name_ask(tmp_path):
+    """작업 폴더 없는 저장소는 이름이 무엇이든 `HEAD` 옆의 `config` 가 그 설정이다. `config` 라는 이름만으로는 묻지 않는다."""
+    (tmp_path / "fixtures" / "repo").mkdir(parents=True)
+    (tmp_path / "fixtures" / "repo" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    edits = [{"to": f"{folder}/{name}"} for folder in ("fixtures/repo", "fixtures") for name in ("config", "config.worktree", "config.toml")]
+    edits.append({"to": ["link/config", "fixtures/repo/config"]})
+    assert [asked for _, asked in run(mode="workspace-write", root=[str(tmp_path)] * 2, edits=edits)["changed"]] == [1, 1, 0, 0, 0, 0, 1]
+
+
 def test_at_the_narrowest_access_an_edit_tells_nothing_about_a_file_elsewhere():
     """그 권한의 `dsh` 는 고치기를 모두 거절하지만, 거절하는 말로 그 파일이 있는지와 어떤 줄이 있는지를 알린다."""
     edits = [{"to": path} for path in ("../other/x.txt", "a.txt", ".git/config")]
@@ -394,11 +440,14 @@ def test_one_answer_covers_every_file_of_one_change():
 def test_the_files_that_start_programs_are_the_ones_of_every_agent_in_chat():
     shared = (REPO_ROOT / "runtime/packages/shared/src/nablaGuardedFiles.ts").read_text(encoding="utf-8")
     mine = PLUGIN.read_text(encoding="utf-8")
-    for theirs, own in (("FOLDERS", "GUARDED_FOLDERS"), ("FILES", "GUARDED_FILES")):
-        lists = [re.findall(r'"([^"]+)"', re.search(rf"^const {name} = \[(.*?)\];$", text, re.M | re.S)[1]) for name, text in ((theirs, shared), (own, mine))]
+    for theirs, own in (("FOLDERS", "GUARDED_FOLDERS"), ("FILES", "GUARDED_FILES"), ("FAMILIES", "GUARDED_FAMILIES")):
+        lists = [re.findall(r'"([^"]+)"', re.search(rf"^const {name} = \[$(.*?)^\];$", text, re.M | re.S)[1]) for name, text in ((theirs, shared), (own, mine))]
         assert lists[0] == lists[1] and len(lists[0]) > 20
-    for step in (r'/:.*$/su, ""', r'/[. ]+$/u, ""', r"split(/[\\/]+/u)"):          # 이름을 고르게 하는 규칙도 같다
-        assert step in "".join(shared.split("\n")) and step in mine
+    assert shared.count('".code-workspace"') == mine.count('".code-workspace"') == 1
+    # 이름을 고르게 하는 규칙도 같다
+    rule = [re.search(r"^function openedName\(.*?^\}$", text.replace("name: string): string", "name)"), re.M | re.S)[0] for text in (shared, mine)]
+    assert rule[0] == rule[1]
+    assert r"split(/[\\/]+/u)" in "".join(shared.split("\n")) and r"split(/[\\/]+/u)" in mine
 
 
 # ── 사람의 말이 있을 때만 ───────────────────────────────────────────────────
@@ -430,15 +479,237 @@ def test_stop_ends_the_subagents_too():
     assert alone["stopped"] == {"chat": [], "helper": ["user"], "broken": [], "other": [], "lost": []} and alone["told"] == ["works"]
 
 
+# ── 이은 도구 ───────────────────────────────────────────────────────────────
+def test_a_tool_server_gets_time_to_start_and_to_answer():
+    """앱 중계의 첫 목록은 100초, 한 번의 호출은 225초까지 걸리고 Nabla 의 도구는 사람을 한 시간까지 기다린다. 사람이 더 길게 적은 값은 그대로 둔다."""
+    got = run(mode="read-only", servers=[
+        {"serverName": "nabla-apps", "toolCallTimeoutMs": 60_000}, {"serverName": "nabla-engine"},
+        {"serverName": "mine", "startupTimeoutMs": 10, "toolCallTimeoutMs": 9_000_000}, {"plugin": "other", "toolCallTimeoutMs": 1}])["settings"]
+    assert got == [{"serverName": "nabla-apps", "startupTimeoutMs": 130_000, "toolCallTimeoutMs": 250_000},
+                   {"serverName": "nabla-engine", "startupTimeoutMs": 130_000, "toolCallTimeoutMs": 3_900_000},
+                   {"serverName": "mine", "startupTimeoutMs": 10, "toolCallTimeoutMs": 9_000_000}, {"toolCallTimeoutMs": 1}]
+
+
+# ── Nabla 의 에이전트 ───────────────────────────────────────────────────────
+def agent_file(tmp_path, doc) -> str:
+    path = tmp_path / "agent.json"
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("text", ["You review contracts. Keep {{names}} as they are.", ""])
+def test_an_agents_instructions_go_into_every_request_as_they_are(tmp_path, text):
+    """빈 지침도 싣는다 - 앞 턴에 전한 지침을 거두는 것이 빈 글이다."""
+    got = run(mode="workspace-write", agent=agent_file(tmp_path, {"instructions": text, "readOnly": False}), made=[{}], tools=["read", "write"],
+              calls=[{"name": "write", "args": HERE["write"]}, {"name": "mcp__apps__send"}])
+    assert got["sections"][1] == {"name": "nabla:agent", "order": 10_300, "interpolate": False, "text": text}
+    assert got["ran"] == ["allow", "ask"] and got["hidden"] == []
+
+
+def test_a_chat_tells_dsh_when_the_person_is_asked_and_takes_back_what_no_longer_holds(tmp_path):
+    """`dsh` 는 앞서 전한 절을 거두라는 빈 글이 올 때까지 믿는다. 그래서 에이전트가 없는 채팅과 전체 권한도 빈 절을 싣는다. 새 대화에서 빈 절은 아무것도 더하지 않는다."""
+    reader = agent_file(tmp_path, {"instructions": "Read.", "readOnly": True})
+    for given, asks in (({"mode": "read-only"}, True), ({"mode": "workspace-write"}, True), ({"mode": "danger-full-access"}, False), ({"mode": "read-only", "agent": reader}, False)):
+        questions, agent = run(**given)["sections"]
+        assert (questions["name"], questions["order"], questions["interpolate"]) == ("nabla:questions", 10_200, False)
+        assert questions["text"].startswith("The person is asked before every command, ") if asks else questions["text"] == ""
+        assert (agent["name"], agent["text"]) == ("nabla:agent", "Read." if "agent" in given else "")
+
+
+def test_what_dsh_starts_does_not_learn_where_the_agents_file_is(tmp_path):
+    for agent in ("none", agent_file(tmp_path, {"instructions": "Read.", "readOnly": False})):
+        assert run(mode="read-only", agent=agent)["left"] is None
+
+
+def test_an_agent_that_may_only_read_gets_no_other_tool(tmp_path):
+    reader = agent_file(tmp_path, {"instructions": "Read.", "readOnly": True})
+    away = {"file_path": "../other/a.txt"}
+    asks, never = ["mcp__apps__send", "web_search", "web_fetch", "read_mcp_resource"], ["write", "edit", "pwsh", "run_code", "new_tool"]
+    got = run(mode="read-only", agent=reader, live=[{}], made=[{"origin": "subagent"}], tools=["read", "write", "pwsh", "run_code", "mcp__apps__send", "web_search", "new_tool"],
+              calls=[{"name": "read", "args": {"file_path": "a.txt"}}, {"name": "read", "args": away}, *({"name": name} for name in asks),
+                     *({"name": name, "args": HERE.get(name, {})} for name in never), {"name": "write", "args": away}])
+    assert got["hidden"] == [["write", "pwsh", "new_tool"]] * 2                # 하위 에이전트도 같다. run_code 는 `dsh` 가 숨기지 못하게 해 묻지 않고 막는다
+    # 프로젝트 밖과 웹은 이 에이전트도 묻는다. 고치기는 어디든 묻지 않고 막는다
+    assert got["ran"] == ["allow", "ask", *["ask"] * len(asks), *(f"This agent may only read, so {name} did not run." for name in (*never, "write"))]
+    assert run(mode="workspace-write", agent=reader)["error"].startswith("nabla: This agent may only read")
+
+
+@pytest.mark.parametrize("doc", ["{", "[]", "null", {"instructions": "x"}, {"readOnly": False}, {"instructions": 1, "readOnly": False}, {"instructions": "x", "readOnly": 1}])
+def test_a_process_without_its_agents_instructions_never_offers_its_server(tmp_path, doc):
+    got = run(mode="read-only", agent=agent_file(tmp_path, doc))
+    assert got["error"] == "nabla: DeepSeek did not get this agent's instructions. Try again." and got["provided"] == {}
+
+
+@pytest.mark.parametrize("given", [None, "", "C:/nowhere/agent.json"])
+def test_a_process_that_was_not_told_its_agent_never_offers_its_server(given):
+    assert run(mode="read-only", agent=given)["error"] == "nabla: DeepSeek did not get this agent's instructions. Try again."
+
+
+# ── 팀의 한 걸음 ────────────────────────────────────────────────────────────
+MODES = ("read-only", "workspace-write", "danger-full-access")
+SHOWN = ("read", "read_image", "glob", "grep", "todo_write", "skill")
+CHILDREN = ("subagent", "subagent_fork", "list_subagent_models", "list_agents", "wait_agent", "send_message", "interrupt_agent")
+EDITS = ("write", "edit", "apply_patch")
+#: 전체 권한에서만 도는 것 - 명령, 일감, 이은 도구, 새 판이 더한 모르는 도구
+ONLY_FULL = ("pwsh", "bash", "job_list", "job_output", "job_kill", "mcp__mail__send", "mcp__nabla-apps__send", "list_mcp_resources", "read_mcp_resource", "run_code", "a_new_tool")
+TEAM_TASKS = ("workflow", "team_task_create", "team_task_get", "team_task_list", "team_task_update")
+
+
+def step(mode, *, web=False, subagents=True, may=(), **given):
+    return run(mode=mode, agent="team", usual="never", settings={"step": {"web": web, "subagents": subagents, "tools": list(may)}}, **given)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_step_of_a_team_uses_what_its_access_names_and_asks_nobody(mode):
+    """팀에는 지켜보는 사람이 없다. 읽기만, 편집까지, 모두 - 세 권한이 도구의 이름으로 갈리고, 모르는 도구는 전체 권한에서만 돈다."""
+    calls = [{"name": name, "args": HERE.get(name, {}), "child": child} for name in (*SHOWN, *CHILDREN, *EDITS, *ONLY_FULL, *TEAM_TASKS) for child in (False, True)]
+    ran = dict(zip(((call["name"], call["child"]) for call in calls), step(mode, calls=calls)["ran"]))
+    full = mode == "danger-full-access"
+    for (name, child), said in ran.items():
+        may = name in SHOWN + CHILDREN or full or (name in EDITS and mode == "workspace-write")
+        assert said == ("allow" if may else f"This step may not use it, so {name} did not run."), (name, child)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_web_and_the_subagents_of_a_step_are_the_launchers_to_give(mode):
+    """유료 검색은 언제나 막는다 - DeepSeek 이 찾은 만큼 따로 받아 미리 잡아 둘 값이 없다."""
+    calls = [{"name": name} for name in ("web_search", "web_fetch", *CHILDREN, *TEAM_TASKS)]
+    no = "This step may not use it, so {} did not run."
+    assert step(mode, web=True, subagents=False, calls=calls)["ran"] == [no.format("web_search"), "allow", *(no.format(name) for name in (*CHILDREN, *TEAM_TASKS))]
+    assert step(mode, web=False, subagents=True, calls=calls)["ran"][:2] == [no.format("web_search"), no.format("web_fetch")]
+
+
+NOT_WEB = "This page is on this computer or its network. This step may read pages of the web only."
+PUBLIC, INSIDE = "93.184.216.34", "192.168.0.1"
+
+
+def pages(*urls):
+    return [{"name": "web_fetch", "args": {"url": url}} for url in urls]
+
+
+@pytest.mark.parametrize("mode", ["read-only", "workspace-write"])
+def test_a_step_reads_pages_of_the_web_and_none_of_this_computer_or_its_network(mode):
+    """`dsh` 는 이 PC 와 그 네트워크의 페이지도 읽는다. 그곳의 서버는 이 PC 에서 온 물음을 믿을 수 있으므로, 주소로 적었든 이름으로 적었든 막는다."""
+    here = [f"http://{host}/" for host in (
+        "127.0.0.1:8770", "127.1", "2130706433", "0x7f000001", "0.0.0.0", "10.0.0.8", "172.16.3.4", "172.31.255.255", "192.168.0.1", "100.64.0.1", "169.254.169.254", "198.18.0.1", "224.0.0.1",
+        "255.255.255.255", "[::1]", "[::]", "[::ffff:127.0.0.1]", "[::ffff:c0a8:1]", "[fe80::1]", "[fc00::1]", "[fd12:3456::1]", "[ff02::1]", "[64:ff9b::7f00:1]", "[2002:7f00:1::]", "[2001:db8::1]",
+        "me@127.0.0.1", "localhost", "LOCALHOST.", "router.home", "half.example")]
+    away = ["https://example.com/", "http://example.com:8080/a?b=c", f"https://{PUBLIC}/", "http://172.32.0.1/", "https://[2606:2800:220:1:248:1893:25c8:1946]/", "https://six.example/"]
+    names = {"localhost": [["127.0.0.1", "::1"]], "localhost.": [["127.0.0.1"]], "router.home": [[INSIDE]], "half.example": [[PUBLIC, INSIDE]], "example.com": [[PUBLIC]],
+             "six.example": [["2606:2800:220:1:248:1893:25c8:1946"]]}
+    ran = step(mode, web=True, names=names, calls=pages(*here, *away))["ran"]
+    assert dict(zip(here, ran)) == dict.fromkeys(here, NOT_WEB) and ran[len(here):] == ["allow"] * len(away)
+
+
+def test_a_name_that_leads_home_a_moment_later_is_not_connected_to():
+    """물을 때와 접속할 때 사이에 이름의 주소를 바꾸면 물음을 지나온다. 그래서 그 이름의 접속은 모두 같은 자로 다시 잰다."""
+    names = {"turns.example": [[PUBLIC], [INSIDE]], "stays.example": [[PUBLIC]], "proxy.home": [[INSIDE]]}
+    connects = [(host, options) for host in names for options in (None, {}, {"all": True})]
+    got = step("read-only", web=True, names=names, calls=pages("https://turns.example/", "https://stays.example/"), connects=connects)
+    assert got["ran"] == ["allow", "allow"] and got["connected"][:3] == [NOT_WEB] * 3
+    assert got["connected"][3:] == [PUBLIC, PUBLIC, [{"address": PUBLIC, "family": 4}], INSIDE, INSIDE, [{"address": INSIDE, "family": 4}]]      # 페이지로 묻지 않은 이름은 그대로 둔다
+
+
+def test_a_network_of_this_computer_with_addresses_of_the_internet_is_not_the_web():
+    """집의 IPv6 는 모두 인터넷의 주소다. 공유기 뒤의 다른 기기(같은 /48)도, 주소를 바로 받은 서버의 이웃도 이 PC 에서 온 물음을 믿을 수 있다."""
+    home, server = ["IPv6", "2606:2800:220:1::5", "2606:2800:220:1::5/64"], ["IPv4", "93.184.216.5", "93.184.216.5/24"]
+    calls = pages("https://[2606:2800:220:7::9]/", "https://[2606:2800:221::9]/", f"https://{PUBLIC}/", "https://93.184.217.34/", "https://six.example/")
+    names = {"six.example": [["2606:2800:220:1::9"]]}
+    assert step("read-only", web=True, calls=calls, names=names, networks=[home])["ran"] == [NOT_WEB, "allow", "allow", "allow", NOT_WEB]
+    assert step("read-only", web=True, calls=calls, names=names, networks=[server])["ran"] == ["allow", "allow", NOT_WEB, "allow", "allow"]
+    # 폭을 모르는 주소는 IPv6 면 그 /48, IPv4 면 그 하나다
+    alone = [["IPv6", "2606:2800:220:1::5", None], ["IPv4", PUBLIC, None]]
+    assert step("read-only", web=True, calls=calls, names=names, networks=alone)["ran"] == [NOT_WEB, "allow", NOT_WEB, "allow", NOT_WEB]
+
+
+@pytest.mark.parametrize("proxy", [{"HTTP_PROXY": "http://proxy.example:3128"}, {"https_proxy": "http://127.0.0.1:8888"}, {"ALL_PROXY": "socks5://10.0.0.1:1080"}])
+def test_a_page_that_would_go_through_a_proxy_is_not_read(proxy):
+    """이름을 프록시가 찾는다. 여기서 찾은 주소는 그 페이지의 자리가 아닐 수 있다."""
+    said = "This computer reaches the web through a proxy, so Nabla can't tell where this page is. This step did not read it."
+    calls = pages("https://example.com/", f"https://{PUBLIC}/", "http://127.0.0.1/")
+    assert step("read-only", web=True, calls=calls, names={"example.com": [[PUBLIC]]}, proxy=proxy)["ran"] == [said] * 3
+    assert step("danger-full-access", web=True, calls=calls, proxy=proxy)["ran"] == ["allow"] * 3
+    assert step("read-only", web=True, calls=calls[:1], names={"example.com": [[PUBLIC]]}, proxy=dict.fromkeys(proxy, " "))["ran"] == ["allow"]
+
+
+def test_a_page_that_cannot_be_judged_is_not_read():
+    calls = pages("https://nowhere.example/", "no address", None)
+    assert step("read-only", web=True, calls=calls)["ran"] == ["getaddrinfo ENOTFOUND nowhere.example", "allow", "allow"]        # 주소가 아닌 것은 `dsh` 가 스스로 거절한다
+    assert step("danger-full-access", web=True, calls=pages("http://127.0.0.1/"))["ran"] == ["allow"]                              # 전체 권한은 명령으로도 그곳에 닿는다
+
+
+def test_a_step_that_may_not_do_everything_gets_only_the_tools_of_nablas_own_servers():
+    may = ["mcp__nabla-memory__memory_search", "mcp__nabla-apps__*"]
+    calls = [{"name": name} for name in ("mcp__nabla-memory__memory_search", "mcp__nabla-memory__memory_write", "mcp__nabla-apps__mail_send", "mcp__nabla-apps-mine__x", "mcp__mail__send")]
+    for mode in ("read-only", "workspace-write"):
+        ran = step(mode, may=may, calls=calls)["ran"]
+        assert ran == ["allow", *(said if said == "allow" else f"This step may not use it, so {call['name']} did not run." for call, said in zip(calls[1:], ("no", "allow", "no", "no")))]
+    # 모든 대화가 보는 서버는 이 걸음에 붙인 것이 아니다
+    assert step("read-only", may=may, calls=[{"name": may[0], "everyones": True}])["ran"] == [f"The server of {may[0]} is one in the person's own dsh settings with a name of Nabla's, so it did not run."]
+
+
+ELSEWHERE = "This file is outside the folder of this step, and nobody can be asked about it."
+
+
+@pytest.mark.parametrize("mode", ["read-only", "workspace-write"])
+def test_a_step_reaches_no_file_outside_its_folder(mode):
+    long = "/tmp/dsh-spill-1/session-0123456789ab/pwsh.txt"
+    for path in ("../other/a.txt", "/home/me/.ssh/id_rsa", "~/x", "link/token"):
+        reads, edits = touching(path)
+        got = step(mode, calls=[*reads, *edits], links={"link/token": "/home/me/token"} if path.startswith("link") else {})
+        assert got["ran"][:4] == [ELSEWHERE] * 4 and got["asked"] == [], path
+        no = "This step may not use it, so {} did not run."
+        if mode == "read-only":
+            assert got["ran"][4:] == [no.format(name) for name in ("write", "edit", *["apply_patch"] * 3)], path
+        elif not path.startswith("link"):                                       # 링크로 나가는 편집은 고칠 파일을 알릴 때 막는다(아래)
+            assert got["ran"][4:] == [ELSEWHERE] * 5, path
+    assert step(mode, kept="/tmp/dsh-spill-1", calls=[{"name": "read", "args": {"file_path": path}} for path in (long, "/tmp/dsh-spill-1/x")])["ran"] == ["allow", ELSEWHERE]
+
+
+def test_a_step_cannot_ask_for_more_access():
+    """`dsh` 는 사람이 거절한 것으로 답하지만, 그 전에 까닭을 말하고 막는다."""
+    wide = {"sandbox_permissions": "danger-full-access"}
+    ran = step("workspace-write", calls=[{"name": name, "args": {**HERE.get(name, {}), **wide}, "wider": True} for name in ("write", "read", "pwsh")])["ran"]
+    assert ran == [*(f"Nobody can be asked for more access in this step, so {name} did not run." for name in ("write", "read")), "This step may not use it, so pwsh did not run."]
+    assert step("danger-full-access", calls=[{"name": "pwsh", "args": wide, "wider": True}])["ran"] == ["allow"]
+
+
+def test_an_edit_of_a_step_changes_neither_what_starts_programs_nor_what_is_elsewhere():
+    edits = [{"to": path} for path in (*STARTS, *ORDINARY)] + [{"to": path} for path in ("../other/x.txt", ["away/x.txt", "../other/x.txt"])]
+    edits += [{"to": ".git/config", "wider": True, "args": {"sandbox_permissions": "danger-full-access"}}]
+    got = step("workspace-write", edits=edits)
+    starts = ["This file can start programs. A step of a team at this access may not change it.", 0]
+    assert got["changed"] == [starts] * len(STARTS) + [["changed", 0]] * len(ORDINARY) + [[ELSEWHERE, 0]] * 2 + [starts] and got["asked"] == []
+    assert step("danger-full-access", edits=[{"to": ".git/config"}, {"to": "../other/x.txt"}])["changed"] == [["changed", 0]] * 2
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_step_shows_the_model_only_what_it_may_use_and_refuses_what_dsh_would_ask(mode):
+    tools = ["read", "write", "pwsh", "web_search", "web_fetch", "subagent", "workflow", "mcp__nabla-memory__memory_read", "run_code"]
+    got = step(mode, subagents=False, may=["mcp__nabla-memory__memory_read"], tools=tools, live=[{}], made=[{"mode": "danger-full-access", "policy": "ask"}, {"origin": "subagent"}])
+    hidden = {"read-only": ["write", "pwsh", "web_search", "web_fetch", "subagent", "workflow"], "workspace-write": ["pwsh", "web_search", "web_fetch", "subagent", "workflow"],
+              "danger-full-access": ["web_search", "web_fetch", "subagent", "workflow"]}[mode]
+    assert got["hidden"] == [hidden] * 3 and got["now"][:2] == [[mode, "never"]] * 2 and [row["text"] for row in got["sections"]] == ["", ""]
+
+
+def test_a_step_works_only_on_its_own_prompt_too():
+    turn = [["chat", "step"], ["helper", "step"]]
+    assert step("danger-full-access", story=[*turn, ["chat", "user"], *turn, ["chat", "rest"], *turn])["told"] == ["reject"] * 2 + ["works"] * 2 + ["reject"] * 2
+
+
+@pytest.mark.parametrize("agent, settings", [
+    ("team", None), ("team", {}), ("team", {"step": {}}), ("team", {"step": {"web": True, "subagents": True}}), ("team", {"step": {"web": "no", "subagents": True, "tools": []}}),
+    ("team", {"step": {"web": True, "subagents": None, "tools": []}}), ("team", {"step": {"web": True, "subagents": True, "tools": "mcp__nabla-apps__*"}}),
+    ("team", {"step": {"web": True, "subagents": True, "tools": ["pwsh"]}}), ("team", {"step": {"web": True, "subagents": True, "tools": ["mcp__mail__*"]}}),
+    ("none", {"step": {"web": True, "subagents": True, "tools": []}}),
+])
+def test_a_step_and_a_chat_are_never_taken_for_each_other(agent, settings):
+    """띄우는 쪽의 말과 설정이 함께 와야 한다. 설정이 닿지 않은 걸음이 묻는 채팅으로 뜨면 답할 사람이 없고, 채팅이 걸음으로 뜨면 묻지 않는다."""
+    got = run(mode="read-only", agent=agent, settings=settings)
+    assert got["error"] == "nabla: DeepSeek did not get what this step may use. Try again." and got["provided"] == {}
+
+
 # ── 설정과 이름 ─────────────────────────────────────────────────────────────
-def test_the_model_knows_when_the_person_is_asked():
-    """`dsh` 는 앞서 전한 절을 거두라는 빈 글이 올 때까지 믿는다. 그래서 전체 권한도 빈 절을 싣는다. 새 대화에서 빈 절은 아무것도 더하지 않는다."""
-    for mode, asks in (("read-only", True), ("workspace-write", True), ("danger-full-access", False)):
-        [told] = run(mode=mode)["sections"]
-        assert (told["name"], told["order"], told["interpolate"]) == ("nabla:questions", 10_200, False)
-        assert told["text"].startswith("The person is asked before every command, ") if asks else told["text"] == ""
-
-
 def test_the_server_waits_for_the_access_and_the_settings_name_every_row():
     text = SETTINGS.read_text(encoding="utf-8")
     assert re.findall(r"^- id: (\S+)$", text, flags=re.M) == [
@@ -463,4 +734,4 @@ def test_the_server_waits_for_the_access_and_the_settings_name_every_row():
     assert list(got["provided"]) == ["nablaAccess"]
     assert got["inject"] == ["agents", "approval", "fs", "sandboxPolicy", "shell", "systemPrompt", "tools", "workingDirectory"]
     code = PLUGIN.read_text(encoding="utf-8")
-    assert text.count(f"process.env.{DSH.access_env}") == 2 and f"process.env.{DSH.access_env}" in code
+    assert text.count(f"process.env.{DSH.access_env}") == 2 and f"process.env.{DSH.access_env}" in code and f"process.env.{DSH.agent_env}" in code

@@ -72,14 +72,28 @@ const base = (id: string, name: string, extra: Partial<BuilderBase> = {}): Build
 });
 
 describe("teamMemberPicker.logic", () => {
-  it("leaves out an agent that Chat runs through its harness, which takes no team work yet", () => {
-    const deepseek = installed("deepseek", "DeepSeek", {
-      instanceId: ProviderInstanceId.make("hub-deepseek"),
-      driver: ProviderDriverKind.make("acpRegistry"),
-    });
-    const names = (list: ReadonlyArray<NablaInstalledAgent>) =>
-      buildTeamPickerCandidates([], list, null, () => "").map((candidate) => candidate.name);
-    expect(names([installed("claude", "Claude Code"), deepseek])).toEqual(["Claude Code"]);
+  it("leaves out DeepSeek and the agents on it, which only a person gives work in Chat", () => {
+    const acp = { driver: ProviderDriverKind.make("acpRegistry"), refusal: null };
+    const instanceId = ProviderInstanceId.make("hub-deepseek");
+    const onDeepSeek = { baseDriver: "acpRegistry", harness: "dsh", delegatable: false };
+    const candidates = buildTeamPickerCandidates(
+      [
+        specialized("writer", "Writer"),
+        specialized("thinker", "Thinker", onDeepSeek),
+        specialized("closed", "Closed", { ...onDeepSeek, enabled: false }),
+      ],
+      [
+        installed("claude", "Claude Code"),
+        installed("deepseek", "DeepSeek", { ...acp, instanceId }),
+      ],
+      // The page also lists it before the engine does.
+      [
+        base("codex", "Codex"),
+        base("dsh", "DeepSeek", { driver: "acpRegistry", personOnly: true }),
+      ],
+      () => "",
+    );
+    expect(candidates.map(({ name }) => name)).toEqual(["Writer", "Claude Code", "Codex"]);
   });
 
   it("lists specialized agents first, then ready base providers, excluding teams, Del, refused, and API rows", () => {

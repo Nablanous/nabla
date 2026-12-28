@@ -36,7 +36,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
-  DESKTOP, ENGINE_MANIFEST, REPO, RUNTIME_WEB_INSTALL, STAGING, capture, checkVersion, commandLine, copy, findPnpm, hygieneRules, hygieneScan, parseArgs,
+  DESKTOP, ENGINE_MANIFEST, REPO, RUNTIME_WEB_INSTALL, STAGING, capture, checkVersion, commandLine, copy, findNpm, findPnpm, hygieneRules, hygieneScan, parseArgs,
   dropPreviewFonts, matchesUvVersion, precompressBundle, readJson, run, stageAppLayer, tarBin,
 } from './lib.mjs'
 
@@ -222,10 +222,15 @@ async function main() {
 
   // 화면 — 아카이브한 트리에서 잠금 그대로 설치해 빌드한다(`frontend/dist` 는 gitignore 대상이라 아카이브에 없다).
   const frontend = path.join(src, 'frontend')
-  // npm 은 Windows 에서 .cmd 라 셸을 거쳐야 한다 — 명령을 한 문자열로 넘긴다(인자 배열 + shell 은 Node 가 경고한다).
-  run('npm ci --no-audit --no-fund', [], { cwd: frontend, shell: true })
+  const npm = findNpm(process.env)
+  if (!npm) throw new Error('npm was not found on PATH')
+  const runNpm = (args) => {
+    const line = commandLine(npm, args)
+    run(line.cmd, line.args, { ...line.opts, cwd: frontend })
+  }
+  runNpm(['ci', '--no-audit', '--no-fund'])
   installRuntimeWeb(src)
-  run('npm run build', [], { cwd: frontend, shell: true })
+  runNpm(['run', 'build'])
 
   // 실패하면 반쯤 스테이징한 층을 남기지 않는다 — 손으로 `npx electron-builder` 를 쳐도 검사를 못 지난 씨앗이 실리지 않게.
   // 성공 표지(`.nabla-app.json`)는 위생 검사를 지난 뒤에만 쓴다(before-pack 이 그것을 요구한다).

@@ -3,8 +3,9 @@
 - **일반 진단**(모델 연결 시험 · Agents 의 Probe)은 `bounded` 인 짝에만 나간다. 누르기 전의 창이 짝 · 고정 요청 · 견적 · 예약액(그 요청의 최악 비용) · 그날의 남은 몫을 보이고, **브라우저
   세션의 누름이 그 승인**이다. 토큰 · 연결은 거절이고, 상한을 구할 수 없으면 거절이다. 구독 · 로컬 짝은 지금 그대로다(누름 없음).
 - **측정 모드**는 (a) 전송 자리와 (b) 단가가 있고 (c) 출력 상한 증거만 없는 짝에만 열린다. 고정 요청 하나(상한을 넘기도록 유도하는 짧은 프롬프트 · 작은 출력 상한)를 누를 때마다 한 번 보낸다.
-  예약액은 상한이 지켜진다고 가정하지 않는다 - 입력 상한 × 입력 단가 + **그 모델의 문맥 창 전체** × 출력 단가에 피크 배수의 최댓값을 곱한 값이다(추론 토큰도 문맥 창 안이다). 레지스트리의
-  모델 행에는 문맥 창 칸이 없으므로 사람이 벤더 문서에서 옮겨 적은 값(출처 주소 · 읽은 날 함께)을 창에 넣는다 - 값이 없으면 측정도 거절이다. 예약액이 그날의 남은 몫보다 크면 누를 수 없다.
+  예약액은 상한이 지켜진다고 가정하지 않는다 - 입력 상한 × 입력 단가 + **그 모델의 문맥 창 전체** × 출력 단가에 피크 배수의 최댓값을 곱한 값이다(추론 토큰도 문맥 창 안이다). 문맥 창은
+  카탈로그가 벤더 문서에서 확인해 둔 값(출처 주소 · 읽은 날 함께)으로 채워 보이고(`known_window`), 카탈로그가 모르는 모델이면 사람이 옮겨 적는다 - 값이 없으면 측정도 거절이다. 사람이 적은
+  값이 언제나 이긴다. 예약액이 그날의 남은 몫보다 크면 누를 수 없다.
 - **결과는 어댑터의 실패 판정이 아니라 전송 자리의 원시 값으로 판정한다.** 측정이 바라는 응답(출력 상한에서 끊긴 응답)은 어댑터가 D116 의 실패로 바꾸는 바로 그 응답이다. 그래서 `ok` · `error` 는
   읽지 않고, 훅의 정산이 어댑터가 실패로 바꾸기 전에 장부의 `request.settle` 줄에 적은 끝 사유 · 원시 사용량을 읽는다. 후보는 넷이 모두 참일 때뿐이다 - HTTP 200 이고 본문을 읽었다 · 끝 사유가
   상한 도달(`length` · `max_tokens`)이다 · 과금하는 출력 칸(추론 포함)의 값이 있다 · 그 값이 요청에 실은 상한 이하다. 후보 행은 저절로 증거 표에 들지 않는다 - 사람이 창의 Save 를
@@ -20,7 +21,7 @@ from collections import deque
 from datetime import date
 from typing import Any, Optional
 
-from backend import spend_gate, spend_guard, spend_ledger
+from backend import harness_acp, spend_gate, spend_guard, spend_ledger
 
 _log = logging.getLogger("nabla.spend")
 
@@ -41,7 +42,9 @@ def pair_for_entry(entry: dict[str, Any]) -> dict[str, str]:
 
 def _body(entry: dict[str, Any], pair: dict[str, Any], prompt: str, cap: int) -> dict[str, Any]:
     """훅이 예약 계산에 쓸 본문의 모양 - 어댑터가 실제로 보낼 본문과 같은 메시지 · 상한 칸이다."""
-    return {"model": pair["model"], "messages": [{"role": "user", "content": prompt}], spend_gate.cap_field_of(entry): cap}
+    harness = harness_acp.of_entry(entry)
+    return {"model": pair["model"], "messages": [{"role": "user", "content": prompt}], spend_gate.cap_field_of(entry): cap,
+            **(harness.thinks if harness is not None else {})}
 
 
 def clean_context_window(value: Any) -> Optional[dict[str, Any]]:
@@ -58,6 +61,43 @@ def clean_context_window(value: Any) -> Optional[dict[str, Any]]:
     except ValueError:
         return None
     return {"tokens": tokens, "source_url": url, "read_on": read_on}
+
+
+def known_window(pair: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """카탈로그가 그 모델의 문맥 창을 출처와 함께 확인해 두었으면 그 값 - 사람이 벤더 문서에서 옮겨 적는 것과 같은 꼴이다. 요청이 실은 행이 아니라 이 서버의 카탈로그에서 읽고,
+    확인하지 못했다고 적힌 값이나 사용자가 등록한 끝점의 값은 쓰지 않는다."""
+    from backend import model_catalog
+
+    combo = next((c for c in model_catalog.load().row_combos(pair["harness"]) if c["model"] == pair["model"]), None)
+    if combo is None or combo["origin"] != "builtin" or "context" in combo["unverified"]:
+        return None
+    return clean_context_window({"tokens": combo["context"], "source_url": next(iter(combo["sources"]), ""), "read_on": combo["verified"]})
+
+
+def _first_on(entry: dict[str, Any]) -> Optional[str]:
+    """그 모델 행으로 도는 에이전트 가운데 앞에 설 하나의 id."""
+    from backend import roster
+
+    same = [doc for doc in roster.list_agents() if (doc.get("engine") or {}).get("model_id") == entry.get("id")]
+    return min(same, key=roster.is_specialized)["id"] if same else None
+
+
+def measures(doc: dict[str, Any], entry: Optional[dict[str, Any]], pair: dict[str, Any], cls: dict[str, str]) -> list[dict[str, Any]]:
+    """Settings › Spend 의 측정 목록에 이 에이전트의 몫으로 서는 모델 `[{model, name, measured}]`. 비었으면 잴 것이 없다: Nabla 가 요청을 직접 보내지 않는 CLI 와 구독 · 로컬이다.
+
+    API 에이전트는 제 모델 하나다. 표의 하네스(DeepSeek, D880)는 고를 수 있는 모델마다 한 줄이고 `name` 이 그 이름이다. 증거는 에이전트가 아니라 모델의 것이라 그 하네스의 에이전트 하나에만
+    세운다 - 지은 에이전트보다 기본 에이전트가 먼저다."""
+    if not isinstance(entry, dict) or cls["class"] != spend_gate.METERED:
+        return []
+    if harness_acp.of_entry(entry) is None:
+        names: dict[str, Optional[str]] = {pair["model"]: None} if cls["basis"] == "api_row" else {}
+    elif doc.get("id") != _first_on(entry):
+        names = {}
+    else:
+        labels = entry.get("submodel_labels") or {}
+        names = {model: str(labels.get(model) or model) for model in entry.get("submodels") or []}
+    rows = spend_gate.load_bounds() if names else []
+    return [{"model": model, "name": name, "measured": spend_gate.bounded({**pair, "model": model}, entry, rows=rows)["bounded"]} for model, name in names.items()]
 
 
 def describe(entry: dict[str, Any], pair: dict[str, Any], mode: str, context_window: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -96,7 +136,8 @@ def door(entry: dict[str, Any], press: Any, is_session: bool) -> Optional[dict[s
     else:
         return {"ok": False, "stage": "cost", "code": spend_gate.COST_BOUND_UNAVAILABLE, "reason": got["reason"], "fix": got["fix"],
                 "error": f"Nabla cannot cap what this connection test would spend ({got['reason']}). {got['fix']}"}
-    window = clean_context_window((press or {}).get("context_window")) if isinstance(press, dict) else None
+    typed = press.get("context_window") if isinstance(press, dict) else None
+    window = known_window(pair) if typed is None and mode == "measure" else clean_context_window(typed)
     shown = describe(entry, pair, mode, window)
     if not isinstance(press, dict) or not press.get("confirm"):
         return {"ok": False, "stage": "cost", "code": spend_gate.NEEDS_COST_APPROVAL, "needs": "cost_press", "cost": shown,
@@ -140,7 +181,8 @@ async def run(entry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "stage": "cost", "code": spend_gate.DAILY_CAP_REACHED, "error": "Today's spend cap does not have room for this test",
                 "cost": shown}
     window = plan.get("window")
-    guard = spend_guard.Guard(aid, pair, entry, since=since, output_cap=MEASURE_CAP if measure else None,
+    # 상한을 스스로 든 훅은 "창에 보인 요청 하나" 라는 말이다 - 하네스의 어댑터는 그것을 보고 프로그램을 띄우지 않고 그 요청만 보낸다
+    guard = spend_guard.Guard(aid, pair, entry, since=since, output_cap=shown["request"]["output_cap"],
                               reserve_output=window["tokens"] if measure and window else None)
     node = {"id": "probe", "model": {"id": entry.get("id")}, "role_prompt": "Be brief.", "output_contract": "prose", "_spend_guard": guard}
     prompt = MEASURE_PROMPT if measure else GENERAL_PROMPT
@@ -200,6 +242,8 @@ def agent_refusal(doc: dict[str, Any], entry: Optional[dict[str, Any]]) -> Optio
     if cls["basis"] == "unknown":
         return f"Nabla does not know how {doc.get('name') or doc.get('id')} is billed, so it did not run this check. {spend_gate.FIX['unknown']}"
     got = spend_gate.bounded(pair, row)
+    if got["bounded"]:                      # 출력 상한을 잰 하네스(DeepSeek) - 팀에서는 승인 아래에서 돌지만, 이 시험은 그 문을 지나지 않고 프로그램을 바로 띄운다
+        return f"Nabla won't run this probe because it would start {doc.get('name') or doc.get('id')} without a cost approval."
     return (f"Nabla won't run this probe: the agent's billing is not known to be a subscription ({cls['basis']}) and its cost can't be capped "
             f"({got['reason']}). Sign in with a subscription account, or declare this agent's billing in Settings › Spend.")
 
@@ -235,10 +279,9 @@ def judge(entry: dict[str, Any], pair: dict[str, Any], guard: spend_guard.Guard,
                 "note": "The vendor billed more output than the cap that was sent. This model is not bounded"}
     if window is None:
         return {"candidate": None, "inconclusive": "no_context_window"}
-    api = entry.get("api") if isinstance(entry.get("api"), dict) else {}
     row = {"pair": {"harness": pair["harness"], "model": pair["model"], "effort": pair.get("effort") or "*"},
            "measured_on": spend_ledger.day_of(spend_ledger.now()),
-           "api_version": f"{fmt} {str(api.get('base_url') or '').rstrip('/')}"[:120],
+           "api_version": f"{fmt} {str(harness_acp.api_of(entry).get('base_url') or '').rstrip('/')}"[:120],
            "method": "one request with a small output cap; billed output tokens read from the raw usage at the send site",
            "output_cap": cap, "cap_field": guard.cap_field, "finish_reason": finish, "usage_field": field, "usage": usage,
            "context_window": window, "result": "capped"}

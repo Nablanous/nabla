@@ -1,6 +1,7 @@
 // Agent Hub › 에이전트 상세의 Chat 줄(D648 · D651 1단계) - 특화 에이전트를 채팅 엔진에서 쓸지를 사람이 정하는 스위치 둘과 권한의 상한.
 //   · `Use in chat` - 엔진이 이 에이전트를 provider instance(`nabla-<id>`)로 등록해 composer 의 Agent 선택기에 세운다(계약 4.1 의 `enabled`).
-//   · `Allow delegation` - 사람이 아닌 쪽(다른 에이전트 · 하위 에이전트)이 이 에이전트로 일을 넘길 수 있다(`delegatable`, 기본 꺼짐 - D648 · D649).
+//   · `Allow delegation` - 사람이 아닌 쪽(다른 에이전트 · 하위 에이전트)이 이 에이전트로 일을 넘길 수 있다(`delegatable`, 기본 꺼짐 - D648 · D649). Chat 에서 사람만 일을
+//     시킬 수 있는 하네스(D880)의 에이전트에는 없다.
 // 둘 다 `PUT /api/engine/agents/{id}`(`require_human`)로 저장하고 목록을 다시 읽어 서버의 값을 그린다. 엔진이 이 에이전트를 못 돌리면(격리 하네스 - 불변식 7,
 // 지원하지 않는 기반) 서버의 까닭 한 줄을 보이고 켜기를 막는다 - 격리를 풀어 주는 길은 여기 없다. 켜져 있는 스위치는 그래도 끌 수 있다(서버는 끄기를 늘 받는다).
 // 구역은 엔진이 구성된 판에서, 엔진 목록에 실린 에이전트(특화)에만 선다(`useAgentEngine` 의 `row`) - 목록을 못 읽으면 서지 않는다. 껍데기는 AgentDetail 이 그린다.
@@ -14,20 +15,20 @@ import { agentOuterName } from '../../lib/agentCard.js'
 import { errorText } from '../../lib/errorText.js'
 import { isConfigured } from '../engine-chat/engineChat.js'
 import { refreshEngineAgents, useEngineAgents, useEngineStatus } from '../engine-chat/engineStatus.js'
-import { ceilingFields, ceilingOf, ceilingsOn, chatEntry, eligibilityNotes, engineFacts, engineRowOf, refusalOf, switchLocked } from './engineAgent.js'
+import { ceilingFields, ceilingOf, ceilingsOn, chatEntry, eligibilityNotes, engineFacts, engineRowOf, personOnly, refusalOf, switchLocked } from './engineAgent.js'
 
-/** 그 에이전트의 엔진 칸 `{row, agents, chat}` - `row` 는 엔진 목록(`agents`)의 줄(엔진이 구성되지 않았거나 목록에 없으면 null), `chat` 은 상세 머리의 `Chat` 판정(`chatEntry`).
- *  상세가 설 때마다 목록을 새로 읽는다. `roster` 는 로스터의 그 줄이다(목록에 없는 에이전트의 까닭 글을 가른다 - `chatEntry`) */
+/** 그 에이전트의 엔진 칸 `{row, agents, chat, delegates}` - `row` 는 엔진 목록(`agents`)의 줄(엔진이 구성되지 않았거나 목록에 없으면 null), `chat` 은 상세 머리의 `Chat` 판정(`chatEntry`),
+ *  `delegates` 는 다른 에이전트의 일을 맡을 수 있는 편인가다. 상세가 설 때마다 목록을 새로 읽는다. `roster` 는 로스터의 그 줄이다(목록에 없는 에이전트의 까닭 글을 가른다 - `chatEntry`) */
 export function useAgentEngine(agentId, roster = null, chatRow = null) {
   const engine = useEngineStatus(true)
   const on = isConfigured(engine.status)
   const list = useEngineAgents(on)
   const row = on && list.phase !== 'failed' ? engineRowOf(list.agents, agentId) : null
-  return { row, agents: list.agents, chat: chatEntry(engine, list, agentId, roster, chatRow) }
+  return { row, agents: list.agents, chat: chatEntry(engine, list, agentId, roster, chatRow), delegates: !personOnly(list.connectable, row?.harness) }
 }
 
-/** `saidAbove` 는 상세의 맨 위 안내가 같은 까닭을 이미 말한다는 뜻이다 - 여기서 되풀이하지 않는다 */
-export default function AgentEngine({ row, saidAbove = false }) {
+/** `saidAbove` 는 상세의 맨 위 안내가 같은 까닭을 이미 말한다는 뜻이다 - 여기서 되풀이하지 않는다. `delegates` 가 거짓이면 일을 맡기는 스위치가 없다 */
+export default function AgentEngine({ row, saidAbove = false, delegates = true }) {
   const [pending, setPending] = useState(null)   // 저장 중인 칸 `{field, value}` - 그동안 스위치는 고른 값을 보이고 멈춘다
   const [err, setErr] = useState('')
   const refusal = refusalOf(row)
@@ -53,8 +54,10 @@ export default function AgentEngine({ row, saidAbove = false }) {
     <>
       <SwitchRow title="Use in chat" checked={valueOf('enabled')} disabled={locked('enabled')} onChange={(next) => save('enabled', next)}
         testId="agent-engine-enabled" />
-      <SwitchRow title="Allow delegation" checked={valueOf('delegatable')} disabled={locked('delegatable')}
-        onChange={(next) => save('delegatable', next)} testId="agent-engine-delegatable" />
+      {delegates && (
+        <SwitchRow title="Allow delegation" checked={valueOf('delegatable')} disabled={locked('delegatable')}
+          onChange={(next) => save('delegatable', next)} testId="agent-engine-delegatable" />
+      )}
       {canEditCeiling && (
         <div className="settings-row flex-wrap gap-2" data-testid="agent-engine-ceiling">
           <span className="settings-row-title">Highest permission</span>

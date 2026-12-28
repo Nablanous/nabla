@@ -190,3 +190,17 @@ def test_a_long_text_does_not_hold_the_run(part):
     begun = time.process_time()
     told(text)
     assert time.process_time() - begun < 5
+
+
+def test_url_credentials_are_bounded_by_the_last_at_in_each_word():
+    plain = "https://localhost:5173/@vite " + "!" * 20000
+    assert not redact.carries_url_cred(plain)
+    text = plain + "\thttps://name:a/b@host.example/x\nhttps://key@host.example/"
+    assert redact.carries_url_cred(text)
+    assert redact.hide_url_cred(text) == plain + "\thttps://<redacted>@host.example/x\nhttps://<redacted>@host.example/"
+
+
+def test_webhook_label_is_checked_only_in_the_host():
+    assert redact._shown_link("https://sub.WeBHooks.example:8000/private") == "https://sub.WeBHooks.example:8000/<redacted>"
+    for link in ("https://example.org/hooks.example/docs", "https://myhooks.example/docs", "http://" + "hook." * 5000):
+        assert redact._shown_link(link) == link

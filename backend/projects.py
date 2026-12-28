@@ -58,6 +58,11 @@ def _local_path(raw: Any, *, absolute: bool = False) -> Path:
     _reject_network(str(path))
     if absolute and not path.is_absolute():
         raise ProjectError("Path must be absolute")
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(path):
+            raise ProjectError("Network (UNC) and WSL paths are not supported; choose a local folder")
     try:
         resolved = safepath._resolved(path)
     except (OSError, RuntimeError, ValueError):

@@ -10,6 +10,7 @@
 import { botService, oauthReady } from '../../../lib/botServices.js'
 import { isSpecialized, statusWord } from '../../../lib/agentCard.js'
 import { terminalOnly } from '../../../lib/orchestration.js'
+import { accountEnvName } from '../../accounts/accountDraft.js'
 import { authTag, engineOnlyAgents, engineStateWord, enginesOf, isBaseProvider, teamsOnlyLine } from '../chatEngines.js'
 
 const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined)
@@ -69,7 +70,9 @@ export const worksInText = (value) => own(WORKS_IN, value) || ''
 export const worksInChat = (value) => value === 'chat' || value === 'chat_only'
 
 const rosterRows = (roster) => (Array.isArray(roster) ? roster : (roster?.agents || []))
-const isWslAgent = (a) => Boolean(a?.engine?.wsl_distro || a?.wsl_distro)
+const wslOf = (a) => a?.engine?.wsl_distro || a?.wsl_distro || null
+const isWslAgent = (a) => Boolean(wslOf(a))
+const text = (value) => (typeof value === 'string' ? value : '')
 
 // 같은 CLI 에 둘째 · 셋째 계정을 들일 수 있는 하네스(D173 · D721) - 서버 `accounts.store.ADVERTISED`(`ENV_NAMES`)와 같다. 계정은 이 PC 의 등록만이다(WSL 은 없다)
 export const ACCOUNT_HARNESSES = Object.freeze(['claude', 'codex', 'kimi'])
@@ -81,6 +84,19 @@ export function catalogScopeChecked(catalog, distro = null) {
   return errors.every((error) => distros.some((name) => error === `Could not inspect WSL ${name}` && name !== distro))
 }
 
+/** 계정을 한 목록으로 보이는 공급자인가(D884) - 키로 도는 하네스는 키 하나가, Hermes 는 제 프로필이 그 자리를 대신한다 */
+export const listsAccounts = (row) => Boolean(row?.supported && !row.key && row.harness !== 'hermes')
+/** 목록의 한 줄에 서는 이름 - WSL 의 등록은 배포판이 이 PC 의 것과 가른다 */
+export const accountTitle = ({ title, distro }) => (distro ? `${title} · WSL ${distro}` : title)
+/** 앱 안의 로그인이 없는 PC 에서 터미널에 칠 공식 명령. 제 폴더를 가진 계정이면 그 폴더를 앞에 적는다 - 명령만 치면 첫 계정의 로그인을 갈아 끼운다(D884).
+ *  그 폴더를 아직 모르면 명령만 돌려준다 */
+export function accountCommand(row, account, command) {
+  const env = accountEnvName(row?.harness)
+  if (!command || !env || !account?.account || !account.folder) return command || ''
+  const quoted = (escaped) => `'${account.folder.replaceAll("'", escaped)}'`
+  return /^([a-z]:|\\\\)/i.test(account.folder) ? `$env:${env} = ${quoted("''")}; ${command}` : `${env}=${quoted("'\\''")} ${command}`
+}
+
 /**
  * 구독 줄 — 표의 순서 그대로. `catalog` 는 GET /api/agent-catalog 의 본문(못 읽었으면 null), `roster` 는 로스터 목록.
  *   agentId    — 상태 · 로그인을 대표하는 에이전트: 이 PC 의 등록 → WSL 의 등록 → 로스터에서 하네스가 같은 것(설치 표에 없는 Hermes) 순
@@ -89,9 +105,11 @@ export function catalogScopeChecked(catalog, distro = null) {
  *                (설치 표는 이 화면이 설 때와 바꾼 뒤에만 읽는다) 로스터에 그 편이 없으면 설치 표의 `enabled` 다
  *   installed  — 이 PC 에 깔렸는가. 설치 표에 없는 하네스는 null(모름 — 화면이 에이전트 상태의 `installed` 를 본다)
  *   wsl        — 깔린 WSL 배포판 이름들 · install — 공식 설치 명령이 있으면 {command, wsl}
- *   accounts   — 그 CLI 의 다른 계정 등록(D173, `ACCOUNT_HARNESSES` 만) `[{id, name, label, enabled}]` - 줄 아래의 계정 줄이다. 계정은 대표가 되지 않는다:
- *                대표는 기본 등록(계정이 아닌 편 - 이 PC 의 것이 먼저)뿐이고, 기본 등록이 없으면 대표가 없다(null). 설치 표가 Chat 기본으로 고른 계정이나
- *                켜진 계정을 대표로 올리면 켜고 끌 때마다 계정이 구독 줄과 계정 줄 사이를 옮겨 그 줄의 로그인 카드가 다시 선다(로그인이 다시 시작한다)
+ *   lines      — 이 CLI 의 계정들(D884) `[{ id, name, title, distro, scanIncomplete, enabled, removable, main, account, folder }]`: 대표 등록(`main`), 제 폴더(`folder`)를 가진 계정(`account` - `ACCOUNT_HARNESSES` 만),
+ *                다른 배포판의 WSL 등록 차례다. 두 칸 화면은 이것을 한 목록으로 세우고, `title` 은 서버가 정한 이름(`accounts/names.py`)이다. `listsAccounts` 가 아닌 줄은 대표 하나뿐이다.
+ *                같은 자리의 둘째 등록(손으로 지은 것)은 싣지 않는다 - 켜고 끄기가 그 자리의 등록 전부를 바꾸는 CLI 가 있어 줄마다의 스위치가 될 수 없다. Other providers 가 세운다
+ *                계정은 대표가 되지 않는다: 대표는 계정이 아닌 등록(이 PC 의 것이 먼저)뿐이고, 없으면 대표가 없다(null). 설치 표가 Chat 기본으로 고른 계정이나
+ *                켜진 계정을 대표로 올리면 켜고 끌 때마다 계정의 자리가 바뀌어 그 줄의 로그인 카드가 다시 선다(로그인이 다시 시작한다)
  *   hasAccounts — 그 CLI 에 계정 등록이 있다(로스터의 `account`, 또는 설치 표의 `agents[].account_explicit`) - 로스터보다 설치 표가 먼저 와도 계정을 안다
  *   accountsSupported · accountSetup — 이 PC 에 깔려 계정을 더할 수 있는가와 서버의 폼 힌트(`setup_hint`)
  *   worksIn    — 어디서 도는가(`worksInText`) · version — 이 PC 의 판(서버가 아는 것만 - 지금은 `grok`)
@@ -107,8 +125,8 @@ export function subscriptionRows(catalog, roster = []) {
   const agents = rosterRows(roster)
   return SUBSCRIPTIONS.map((s) => {
     if (!s.harness) {
-      return { ...s, supported: false, login: null, agentId: null, agentRemovable: false, agentInWsl: false, agentDistro: null, removed: false, installed: null, wsl: [], install: null,
-        website: null, distros, accounts: [], hasAccounts: false, accountsSupported: false, accountSetup: null }
+      return { ...s, supported: false, login: null, agentId: null, agentInWsl: false, agentDistro: null, removed: false, installed: null, wsl: [], install: null,
+        website: null, distros, lines: [], hasAccounts: false, accountsSupported: false, accountSetup: null }
     }
     const rows = installed.filter((r) => r.id === s.harness)
     const local = rows.find((r) => !r.distro) || null
@@ -117,8 +135,8 @@ export function subscriptionRows(catalog, roster = []) {
     const multi = ACCOUNT_HARNESSES.includes(s.harness)
     // 계정 등록 - 로스터의 `account`, 또는 설치 표가 계정이라고 적은 등록(서버 `snapshot` 의 `account_explicit` - 계정 폴더를 고정한 등록도 든다).
     // 두 길이 같은 정의를 써야 설치 표가 로스터보다 먼저 와도 계정이 대표로 올라갔다 내려오지 않는다
-    const explicit = new Set(multi ? rows.flatMap((r) => (Array.isArray(r.agents) ? r.agents : []))
-      .filter((a) => a?.account_explicit === true && typeof a.id === 'string').map((a) => a.id) : [])
+    const known = rows.flatMap((r) => (Array.isArray(r.agents) ? r.agents : [])).filter((a) => typeof a?.id === 'string')
+    const explicit = new Set(multi ? known.filter((a) => a.account_explicit === true).map((a) => a.id) : [])
     const isAccount = (id) => explicit.has(id) || agents.some((a) => a?.id === id && a?.account)
     // 특화 에이전트는 그 CLI 의 등록이 아니다 - 서버 `agent_catalog._agents_for` 가 `is_custom_spec` 을 빼는 것과 같다
     const fromRoster = agents.filter((a) => a?.harness_id === s.harness && !isAccount(a?.id) && !isSpecialized(a))
@@ -127,36 +145,43 @@ export function subscriptionRows(catalog, roster = []) {
     const viaCatalog = catalogRow
       ? { id: catalogRow.agent_id, wsl: catalogRow !== local, distro: catalogRow.distro || null, off: catalogRow.enabled === false } : null
     const viaRoster = fromRoster[0] ? { id: fromRoster[0].id, wsl: isWslAgent(fromRoster[0]),
-      distro: fromRoster[0].engine?.wsl_distro || fromRoster[0].wsl_distro || null, off: fromRoster[0].enabled === false } : null
+      distro: wslOf(fromRoster[0]), off: fromRoster[0].enabled === false } : null
     const agent = !multi ? viaCatalog || viaRoster
       : (viaRoster && !viaRoster.wsl ? viaRoster : null) || (viaCatalog && !isAccount(viaCatalog.id) ? viaCatalog : null) || viaRoster
-    const doc = agent ? agents.find((a) => a?.id === agent.id) : null
-    const catalogAgent = agent ? rows.flatMap((r) => (Array.isArray(r.agents) ? r.agents : [])).find((a) => a?.id === agent.id) || null : null
-    const agentRemovable = Boolean(agent?.id) && (doc ? doc.source !== 'builtin' && doc.schema !== 2 : catalogAgent ? catalogAgent.removable !== false : true)
+    const line = (id, { main = false, distro = null, off = false } = {}) => {
+      const doc = agents.find((a) => a?.id === id)
+      const listed = known.find((a) => a.id === id)
+      const name = text(doc?.name) || text(listed?.name)
+      // 설치 표가 아직 모르는 등록(방금 더한 계정)은 이름표에서, 없으면 `<도구> · <이름표>` 꼴의 이름에서 읽는다
+      const own = text(doc?.account?.label) || (name.startsWith(`${s.tool} · `) ? name.slice(s.tool.length + 3) : name) || s.tool
+      const folder = isAccount(id) ? text(doc?.account?.config_dir) || text(doc?.engine?.env?.[accountEnvName(s.harness)]) : ''
+      return { id, name, title: text(listed?.title) || own, distro, scanIncomplete: !catalogScopeChecked(catalog, distro), main, account: isAccount(id), folder, enabled: doc ? doc.enabled !== false : !off,
+        removable: doc ? doc.source !== 'builtin' && doc.schema !== 2 : listed?.removable !== false }
+    }
+    const places = new Set([agent?.wsl ? agent.distro : null])
+    const lines = [
+      ...(agent ? [line(agent.id, { main: true, distro: agent.wsl ? agent.distro : null, off: agent.off })] : []),
+      ...(multi ? agents.filter((a) => a?.harness_id === s.harness && isAccount(a.id) && !isSpecialized(a) && !isWslAgent(a)).map((a) => line(a.id)) : []),
+      ...(listsAccounts({ ...s, supported: true }) ? fromRoster.filter((a) => !places.has(wslOf(a)) && places.add(wslOf(a))).map((a) => line(a.id, { distro: wslOf(a) })) : []),
+    ]
     const successor = own(successors, s.harness) || null
     if (successor && !agent && rows.length === 0) return null
     const knownInstaller = rows.length > 0 || Boolean(offer) || Boolean(successor)
-    const accounts = multi
-      ? agents.filter((a) => a?.harness_id === s.harness && isAccount(a.id) && !isSpecialized(a) && !isWslAgent(a))
-        .map((a) => ({ id: a.id, name: typeof a.name === 'string' ? a.name : '', label: typeof a.account?.label === 'string' ? a.account.label : '',
-          enabled: a.enabled !== false, removable: a.source !== 'builtin' && a.schema !== 2 }))
-      : []
     return {
       ...s, supported: true,
       login: own(logins, s.harness) || null,
       agentId: agent?.id || null,
-      agentRemovable,
       agentInWsl: Boolean(agent?.wsl),
       agentDistro: agent?.wsl ? agent.distro : null,
-      removed: Boolean(agent) && (doc ? doc.enabled === false : agent.off),
+      removed: Boolean(agent) && !lines[0].enabled,
       installed: knownInstaller ? Boolean(local) : null,
       scanIncomplete: !catalogScopeChecked(catalog, offer?.wsl_install && !offer.install ? distros[0] : null),
       wsl: wslRows.map((r) => r.distro),
       install: offer && (offer.install || offer.wsl_install) ? { command: offer.install || offer.wsl_install, wsl: !offer.install } : null,
       website: local?.website || offer?.website || own(logins, s.harness)?.docs || null,
       distros,
-      accounts,
-      hasAccounts: multi && (accounts.length > 0 || explicit.size > 0),
+      lines,
+      hasAccounts: explicit.size > 0 || lines.some((one) => one.account),
       accountsSupported: multi && local?.accounts_supported === true,
       accountSetup: multi && local?.account_setup && typeof local.account_setup === 'object' ? local.account_setup : null,
       worksIn: (local || wslRows[0] || offer)?.works_in || null,
@@ -306,6 +331,8 @@ function rowState(
   }
   if (status?.uniqueness_verified === false) return { state: 'unknown', meta: 'Checking sign-in', on: true, action: null }
   if (status?.duplicate_of) return { state: 'unknown', meta: 'Already connected', on: true, action: null }
+  // 프로그램이 사라졌다 - 키로 도는 줄은 키만 있으면 로그인된 것으로 읽혀, 이 줄이 먼저다
+  if (status?.installed === false && absent) return notInstalled
   if (status?.logged_in === true) return { state: 'connected', meta: row.ready || signedInAs(status), on: true, action: null }
   if (!row.agentId) {
     if (!installed) return absent ? notInstalled : catalogPhase === 'checking' ? checking : unknown
@@ -313,7 +340,7 @@ function rowState(
     if (row.hasAccounts) return { state: 'accounts', meta: row.blurb, on: null, action: null }
     return { state: 'not-added', meta: row.blurb, on: null, action: !row.key ? SIGN_IN : keySaved ? TURN_ON : ADD_KEY }
   }
-  if (status?.installed === false) return absent ? notInstalled : !installed && catalogPhase === 'checking' ? checking : unknown
+  if (status?.installed === false) return !installed && catalogPhase === 'checking' ? checking : unknown
   if (!status || status.error === true) {
     if (!installed && catalogPhase === 'checking') return { ...unknown, meta: checking.meta }
     if (!installed && (catalogPhase === 'unknown' || row.scanIncomplete)) return unknown
@@ -343,13 +370,22 @@ export function rosterWithAdded(roster, added) {
     : list
 }
 
-/** 구독 줄 아래의 계정 줄 하나(`row.accounts` 의 한 편) - `{ meta, action }`. 스위치는 그 계정의 켜짐이고 단추는 로그인이 남았을 때의 Sign in 뿐이다 */
-export function accountRowState(account, status) {
-  if (status?.uniqueness_verified === false || status?.checking === true) return { meta: 'Checking sign-in', action: null }
-  if (status?.duplicate_of) return { meta: 'Already connected', action: null }
-  if (status?.logged_in === true) return { meta: signedInAs(status), action: null }
-  const action = account?.enabled !== false && status?.logged_in === false && status?.login_available ? SIGN_IN : null
-  return { meta: status?.logged_in === false ? 'Signed out' : '', action }
+/**
+ * 계정 한 줄의 상태(D884) `{ state, on, said, meta, action }`. `account` 는 `row.lines` 의 한 편이다. 첫 계정이든 더한 계정이든 WSL 의 것이든 같은 규칙(`providerRowState`)을 제 등록으로 읽는다.
+ *   on 켜기 스위치(깔리지 않아 켤 것이 없으면 null) · said 짧은 상태(`accountsWord` 가 모은다) · meta 줄의 둘째 글(로그인됐으면 누구인지) · action 남은 로그인(Sign in)이거나 null - 설치는 공급자의 일이다.
+ *   꺼 둔 계정은 CLI 가 로그인된 채여도 이어진 것이 아니다 - `Signed in as` 없이 누구의 것인지만 말하고, 모르면 `Off` 다
+ */
+export function accountState(row, account, status, facts = {}) {
+  const { distro } = account
+  const as = { ...row, agentId: account.id, agentInWsl: Boolean(distro), agentDistro: distro, removed: !account.enabled,
+    ...(distro ? { installed: row.installed === null ? null : row.wsl.includes(distro), wsl: [], scanIncomplete: account.scanIncomplete } : { wsl: [] }) }
+  const own = { ...facts, loaded: status !== undefined }
+  const { state, on, action } = providerRowState(as, status, own)
+  const said = stateWord(as, status, own)
+  const who = state === 'connected' ? row.ready || signedInAs(status) : state === 'removed' ? (signedInAs(status) || '').replace(/^Signed in(?: as )?/, '') : ''
+  const out = state === 'removed' && status?.duplicate_of ? 'Already connected' : status?.logged_in === false && (state === 'signed-out' || state === 'removed') ? 'Signed out' : ''
+  return { state, on, said, meta: [...new Set([said.word === 'Model disabled' && said.word, who || out || said.word])].filter(Boolean).join(' · '),
+    action: action?.kind === 'signin' ? action : null }
 }
 
 /** 연결된 줄의 둘째 글 — 공식 상태 명령이 알려 준 메일이 있으면 그것(D198 — 없으면 줄을 숨긴다). 혼자 쓰는 계정의 조직 이름(`<메일>'s Organization`)은 메일을 되풀이할 뿐이라 싣지 않는다. */
@@ -362,7 +398,7 @@ export function signedInAs(status) {
 }
 
 // ── 다른 공급자(D705) ──────────────────────────────────────────────────────
-// Agent Hub 의 Agents 묶음은 Del 과 특화 에이전트만 싣는다. 구독 줄이 대표하지 않는 기반 에이전트(둘째 계정 · API · 끝점 · 명령줄 · WSL 등록 …)와
+// Agent Hub 의 Agents 묶음은 Del 과 특화 에이전트만 싣는다. 구독 줄이나 그 계정 목록에 서지 않는 기반 에이전트(API · 끝점 · 명령줄 …)와
 // Chat 만 아는 엔진(Muse Code · fx · 레지스트리에서 더한 agent)은 Providers 의 Other providers 줄이 입구다 - 줄의 Open 이 그 상세를 연다.
 export const CHAT_ONLY = 'Runs in Chat only'
 
@@ -373,10 +409,10 @@ const mayRepresentSubscription = (a) => SUBSCRIPTIONS.some((s) => s.harness && (
 
 /** Other providers 줄 - `{ kind: 'agent', id, agent }`(로스터 차례) 다음 `{ kind: 'engine', id, engine }`(엔진 목록 차례). `subs` 는 `subscriptionRows` - 설치 표를
  *  아직 못 받았으면 null 이고, 그때는 구독 줄이 데려갈 수 있는 등록만 늦춘다(한 에이전트가 두 묶음에 서지 않게). 엔진 전용 줄과 다른 기반 등록은 바로 선다.
- *  구독 줄이 대표하는 등록과 그 줄 아래 계정 줄(`accounts`)로 선 등록은 여기에 서지 않는다.
+ *  구독 줄이 이미 세운 등록은 여기에 서지 않는다 - 대표와 계정이고, `oneList`(두 칸 화면의 계정 목록 - D884)면 WSL 의 등록까지 전부다.
  *  `engines` 는 `GET /api/engine/engines` 의 답(못 읽었으면 null - 엔진 전용 줄이 없다) */
-export function otherProviderRows(roster, subs = [], engines = null) {
-  const shown = new Set((Array.isArray(subs) ? subs : []).flatMap((r) => [r?.agentId, ...(r?.accounts || []).map((a) => a.id)]).filter(Boolean))
+export function otherProviderRows(roster, subs = [], engines = null, { oneList = false } = {}) {
+  const shown = new Set((Array.isArray(subs) ? subs : []).flatMap((r) => r.lines).filter((one) => oneList || one.main || one.account).map((one) => one.id))
   const agents = rosterRows(roster).filter((a) => isBaseProvider(a) && typeof a.id === 'string' && !shown.has(a.id)
     && !(subs === null && mayRepresentSubscription(a)))
     .map((agent) => ({ kind: 'agent', id: agent.id, agent }))
@@ -648,21 +684,28 @@ export function remoteAddress(remote) {
 const brief = (word, tone = 'unknown') => ({ word, tone, calm: false })
 const calm = (word, tone = 'unknown') => ({ word, tone, calm: true })
 
+/** 계정들의 한 낱말 - 켜 둔 것 가운데 사람이 고칠 것이 먼저다. 로그인된 계정이 따로 있으면 로그아웃된 것은 `Account signed out` 이다. `accounts` - `[{ on, said }]`(`accountState` 의 꼴) */
+export function accountsWord(accounts) {
+  const used = accounts.filter(({ on }) => on !== false)
+  if (!used.length) return brief('Off')
+  const wrong = used.find(({ said }) => said.tone === 'warn')
+  const fine = used.find(({ said }) => said.tone === 'ok')
+  return wrong?.said.word === 'Signed out' && fine ? brief('Account signed out', 'warn') : (wrong || fine || used[0]).said
+}
+
 /**
  * 구독 줄의 짧은 상태. `row` · `status` · `facts` 는 `providerRowState` 에 넘긴 값 그대로이고(마지막 답으로 다시 선 줄도 옛 답이 고른 단추를 근거로 읽는다), 나머지는 화면이 아는 사정이다:
- *   signingIn(이 줄의 로그인 카드가 열려 있다) · review(검토 전이라 꺼졌다) · duplicate(이미 이어진 계정으로 로그인했다) ·
- *   accountOut(켜 둔 다른 계정이 로그아웃됐다) · accountIn(켜 둔 다른 계정이 로그인됐다 - 기본 등록이 없는 줄이 읽는다)
+ *   signingIn(이 줄의 로그인 카드가 열려 있다) · review(검토 전이라 꺼졌다) · duplicate(이미 이어진 계정으로 로그인했다) · accounts(계정 목록의 상태들 - 있으면 그것들을 모은 낱말이다)
  */
-export function subscriptionWord(row, status, facts = {}, extra = {}) {
-  const said = stateWord(row, status, facts, extra)
+export function subscriptionWord(row, status, facts = {}, { accounts = [], ...extra } = {}) {
+  const said = pressing(extra) || (accounts.length ? accountsWord(accounts) : stateWord(row, status, facts))
   // 이어진 CLI(Cursor)의 줄은 사람이 고칠 것 · 꺼짐 · 확인 중이 아니면 어디로 이어졌는지를 말한다
   return row.successor && said.tone !== 'warn' && !/^(Off|Checking|Signing in)/.test(said.word) ? brief(`Now ${row.successor.name}`) : said
 }
 
-function stateWord(row, status, facts, { signingIn = false, review = false, duplicate = false, accountOut = false, accountIn = false } = {}) {
-  if (signingIn) return brief('Signing in')
-  if (review) return brief('Needs review', 'warn')
-  if (duplicate) return brief('Already connected', 'warn')
+const pressing = ({ signingIn, review, duplicate }) => (signingIn ? brief('Signing in') : review ? brief('Needs review', 'warn') : duplicate ? brief('Already connected', 'warn') : null)
+
+function stateWord(row, status, facts) {
   const view = rowState(row, status, facts)
   if (view.on !== false && status?.readiness?.reason_code === 'model_disabled') return brief('Model disabled', 'warn')
   // 들인 뒤의 `Installed` 는 로그인을 확인할 수 없다는 것뿐이고, 들이기 전의 것은 아직 쓰지 않는다는 말이다
@@ -670,8 +713,7 @@ function stateWord(row, status, facts, { signingIn = false, review = false, dupl
   // 키만 넣어 둔 줄 - 쓰려면 남은 일이 있다
   const waiting = row.key && facts.keySaved
   switch (view.state) {
-    case 'connected': return accountOut ? brief('Account signed out', 'warn') : calm(row.harness === 'hermes' ? 'Connected' : row.ready || 'Signed in', 'ok')
-    case 'accounts': return accountOut ? brief('Account signed out', 'warn') : accountIn ? calm('Signed in', 'ok') : installed
+    case 'connected': return calm(row.harness === 'hermes' ? 'Connected' : row.ready || 'Signed in', 'ok')
     case 'signed-out': return brief(row.key ? 'Key missing' : 'Signed out', 'warn')
     case 'removed': return brief('Off')
     case 'not-installed': return brief('Not installed', waiting ? 'warn' : 'unknown')
@@ -687,9 +729,9 @@ function stateWord(row, status, facts, { signingIn = false, review = false, dupl
   }
 }
 
-/** 구독 상세의 상태 줄 `{ tone, lines }` - 로그인을 확인했으면 낱말 대신 누구인지(`Signed in as …`)가 서고, 할 일이 남았으면 그 낱말이 앞이다. 다른 계정의 사정은 그 계정의 줄이 말한다 */
+/** 구독 상세의 상태 줄 `{ tone, lines }` - 로그인을 확인했으면 낱말 대신 누구인지(`Signed in as …`)가 서고, 할 일이 남았으면 그 낱말이 앞이다. 계정 목록이 선 상세에는 쓰지 않는다 - 계정마다 제 줄이 말한다 */
 export function subscriptionFacts(row, status, facts = {}, extra = {}) {
-  const own = stateWord(row, status, facts, { ...extra, accountOut: false })
+  const own = pressing(extra) || stateWord(row, status, facts)
   const view = rowState(row, status, facts)
   const who = view.state === 'connected' ? view.meta : ''
   return { tone: own.tone, lines: (own.tone === 'ok' && who ? [who] : [own.word, who]).filter(Boolean) }

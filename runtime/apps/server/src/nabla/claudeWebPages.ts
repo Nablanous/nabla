@@ -1,8 +1,11 @@
 import type { ProviderApprovalOption } from "@nabla-engine/contracts";
 
+/** Antigravity's card says the same, where the engine keeps the answer (`antigravityApproval.ts`). */
+export const ALLOW_ALL_SEARCHES = "Always allow web searches";
+
 const WEB_TOOLS = {
   WebFetch: { shows: "url", always: "Always allow web pages", appName: undefined },
-  WebSearch: { shows: "query", always: "Always allow web searches", appName: "web search" },
+  WebSearch: { shows: "query", always: ALLOW_ALL_SEARCHES, appName: "web search" },
 } as const;
 
 export const isClaudeWebTool = (toolName: string): toolName is keyof typeof WEB_TOOLS =>

@@ -129,3 +129,8 @@ def test_the_pins_belong_to_the_package_the_screens_use():
     lock = (REPO / "runtime" / "pnpm-lock.yaml").read_text(encoding="utf-8")
     assert f"'{preview_fonts.PACKAGE}':" in lock
     assert len(preview_fonts.FACES) == 5
+
+
+def test_font_cache_refuses_paths_outside_its_directory(fonts):
+    with pytest.raises(preview_fonts.Unavailable):
+        preview_fonts._kept("../not-a-font")

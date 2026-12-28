@@ -12,8 +12,8 @@ import { openInNabla } from "../nablaOpen";
 import { NablaErrorState } from "../ui";
 import { outcomeText } from "./buildCard.logic";
 import type { ProviderLook } from "./builderHost";
-import { BuildFrame, Note } from "./parts";
-import type { BuildCardState } from "./useBuildCard";
+import { BuildFrame, Note, signInThere } from "./parts";
+import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 
 /** Where it works, for the agent that reads the reply. */
@@ -30,7 +30,8 @@ const connectedReply = ({ name, worksIn }: ProviderLook, agentId: string) =>
 /**
  * A provider or a coding agent to connect (`nabla_build_provider`). The card shows the next step and
  * the exact command an install runs. The person's press opens Nabla's own window for it, so no key
- * and no sign-in ever passes through the chat.
+ * and no sign-in ever passes through the chat. On another of their computers they can only sign in
+ * from here, and the card says what is left to do there (Nabla D886).
  */
 export function ProviderCard({
   input,
@@ -41,8 +42,9 @@ export function ProviderCard({
 }) {
   const copy = useInlineCardCopy();
   const words = copy.provider;
-  const { open, problem } = card;
+  const { computer, open, problem } = card;
   const host = card.builder?.connect;
+  const start = host?.run;
   const source = host?.look(input.provider);
   const read = useHostSource(source);
   const look = read?.data ?? null;
@@ -56,19 +58,25 @@ export function ProviderCard({
   const byHand = look?.step === "install" && look.command === null;
 
   const run =
-    host && look
+    start && look
       ? () =>
           void card.save(async () => {
-            const agentId = await host.run(input.provider);
+            const agentId = await start(input.provider, look.command);
             return agentId === null ? null : connectedReply(look, agentId);
           })
       : undefined;
   const next = () => {
-    if (checking || !look || !run || !source) return undefined;
+    if (checking || !look || !source) return undefined;
     // They connected it somewhere else, and the agent still waits to hear so.
     const { agentId, connected, step } = look;
     if (connected && agentId !== null)
       return { label: copy.continue, onClick: () => card.answer(connectedReply(look, agentId)) };
+    if (computer !== null) {
+      return step === "signin" && agentId !== null
+        ? { label: words.steps.signin, onClick: () => signInThere(computer, agentId, source.retry) }
+        : { label: words.check, onClick: source.retry };
+    }
+    if (!run) return undefined;
     // Nabla's window tries it again, so only a program they install by hand is looked for here.
     return byHand
       ? { label: words.check, onClick: source.retry }
@@ -79,6 +87,7 @@ export function ProviderCard({
     <BuildFrame
       tool="nabla_build_provider"
       label={title}
+      place={computer && copy.runsOn(computer.name)}
       foot={
         <CardFoot
           answers={
@@ -91,8 +100,10 @@ export function ProviderCard({
                 },
                 title,
                 copy,
-                fix: next(),
-                onAction: problem === null ? undefined : (card.resend ?? run),
+                onReopen: card.reopen,
+                // A closed card doesn't show the command that a press would run.
+                fix: open ? next() : undefined,
+                onAction: open && problem !== null ? (card.resend ?? run) : undefined,
                 onDismiss: open ? () => card.answer(CANCELLED_REPLY) : undefined,
               })}
             />
@@ -122,7 +133,7 @@ export function ProviderCard({
       ) : problem !== null ? (
         <NablaErrorState title={problem.title} detail={problem.detail} />
       ) : read?.phase === "failed" ? (
-        <NablaErrorState title={words.loadFailed} onRetry={source?.retry} />
+        <NablaErrorState title={reasonOf(read.error) || words.loadFailed} onRetry={source?.retry} />
       ) : checking || !look ? (
         <Skeleton className="h-9" aria-label="Loading" />
       ) : look.connected ? null : byHand ? (
@@ -139,9 +150,11 @@ export function ProviderCard({
         </Note>
       ) : look.step === null ? (
         <Note title={look.why ?? words.notReady}>
-          <Button size="sm" variant="ghost" onClick={() => void openInNabla({ place: "agents" })}>
-            {copy.openAgentHub}
-          </Button>
+          {computer === null ? (
+            <Button size="sm" variant="ghost" onClick={() => void openInNabla({ place: "agents" })}>
+              {copy.openAgentHub}
+            </Button>
+          ) : null}
         </Note>
       ) : look.step === "install" ? (
         <>

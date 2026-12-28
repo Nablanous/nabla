@@ -1,5 +1,7 @@
 import {
+  type MessageId,
   NABLA_BUILD_INPUTS,
+  NABLA_HARNESS_DRIVER,
   teamToolArguments,
   type NablaBuildStep,
   type NablaBuildTeamInput,
@@ -14,7 +16,7 @@ import * as Schema from "effect/Schema";
 import type { NablaApp, NablaAppTarget } from "../connectApps/appConnections";
 import { cardText } from "../inlineCard/inlineCard.logic";
 import type { AgentModel, BuilderBase } from "./builderHost";
-import { ASK_PREFIX, buildToolOf, REPLY_PREFIX } from "./buildItem";
+import { ASK_PREFIX, AWAY_PREFIX, buildToolOf, REPLY_PREFIX } from "./buildItem";
 
 const call = <Tool extends NablaBuildToolName>(tool: Tool) =>
   Schema.Struct({ tool: Schema.Literal(tool), input: NABLA_BUILD_INPUTS[tool] });
@@ -77,17 +79,34 @@ export interface AgentPlacementBlocked {
   readonly reason:
     | "no_base"
     | "not_signed_in"
+    | "not_connected"
     | "key_missing"
     | "unsupported_provider"
     | "model_unavailable"
-    | "missing_model";
+    | "missing_model"
+    | "person_only";
   readonly title: string;
   readonly action?: "agents" | "connect";
+  /** The installed agent that only needs a sign-in, by its id. */
+  readonly signIn?: string;
+  /** The provider Nabla can connect from the card, with the id `NablaBuilder.connect` takes. */
+  readonly connect?: {
+    readonly id: string;
+    readonly name: string;
+    readonly driver: string | null;
+  };
 }
 
 export type AgentPlacementResult =
   | { readonly ok: true; readonly placement: AgentPlacement }
   | { readonly ok: false; readonly blocked: AgentPlacementBlocked };
+
+/** What a plan says about where its agent runs. */
+export interface PlacementRequest {
+  readonly model?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly delegatable?: boolean | undefined;
+}
 
 /** The provider and the model that a card's turn ran on. */
 export interface ChatModel {
@@ -120,6 +139,9 @@ const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   claudeagent: "claude",
   "claude-code": "claude",
   agy: "antigravity",
+  dsh: "deepseek",
+  "deepseek-harness": "deepseek",
+  "deepseek harness": "deepseek",
 };
 
 // A company's own plan runs its models without a key.
@@ -133,6 +155,11 @@ const KIMI_MODEL_PREFIX = /^(?:kimi|moonshot)(?:[-_/:\s]|$)/u;
 const INVALID_MODEL_CHARS = /[\s\u0000-\u001f\u007f]/u;
 
 const isApiBase = (base: BuilderBase) => base.kind === "api";
+const isUsable = (base: BuilderBase) => base.ready && base.disabled !== true;
+
+/** A coding agent that Nabla starts itself, such as DeepSeek Harness. */
+const isCodingAgent = (base: BuilderBase) =>
+  !isApiBase(base) && base.driver === NABLA_HARNESS_DRIVER;
 
 const canonicalProvider = (raw: string | undefined): string => {
   const lower = raw?.trim().toLowerCase() ?? "";
@@ -142,7 +169,8 @@ const canonicalProvider = (raw: string | undefined): string => {
 
 /** Chat lists a second account by its id with "hub-" before it, and shows its name. */
 const isAccount = (base: BuilderBase, asked: string) =>
-  [base.id, `hub-${base.id}`, base.name].some((name) => name.toLowerCase() === asked);
+  [base.id, `hub-${base.id}`, base.name].some((name) => name.toLowerCase() === asked) ||
+  (isCodingAgent(base) && canonicalProvider(base.provider) === asked);
 
 const inferFixedApiProvider = (model: string): string | null => {
   const lower = model.toLowerCase();
@@ -187,6 +215,13 @@ const readAntigravityName = ({ base, model }: ModelHit, text: string): ModelHit 
   return effort === undefined ? undefined : { base, model, effort };
 };
 
+/** DeepSeek Harness says who serves a model first: `deepseek-official/deepseek-v4-pro`. */
+const readCodingAgentName = ({ base, model }: ModelHit, text: string): ModelHit | undefined => {
+  if (!isCodingAgent(base)) return undefined;
+  const names = [model.id.slice(model.id.lastIndexOf("/") + 1), model.name];
+  return names.some((name) => slug(name) === slug(text)) ? { base, model } : undefined;
+};
+
 /** Exact catalog match only (id or display name, case-insensitive) — never fuzzy-substitutes another model. */
 const findModelChoice = (pool: ReadonlyArray<BuilderBase>, text: string): ModelHit | undefined => {
   const name = text.trim().toLowerCase();
@@ -195,7 +230,12 @@ const findModelChoice = (pool: ReadonlyArray<BuilderBase>, text: string): ModelH
   return (
     choices.find(
       ({ model }) => model.id.toLowerCase() === name || model.name.toLowerCase() === name,
-    ) ?? choices.flatMap((choice) => readAntigravityName(choice, name) ?? []).at(0)
+    ) ??
+    choices
+      .flatMap(
+        (choice) => readAntigravityName(choice, name) ?? readCodingAgentName(choice, name) ?? [],
+      )
+      .at(0)
   );
 };
 
@@ -248,10 +288,73 @@ const blocked = (
   reason: AgentPlacementBlocked["reason"],
   title: string,
   action?: AgentPlacementBlocked["action"],
+  signIn?: BuilderBase,
 ): AgentPlacementResult => ({
   ok: false,
-  blocked: action === undefined ? { reason, title } : { reason, title, action },
+  blocked: {
+    reason,
+    title,
+    ...(action === undefined ? {} : { action }),
+    ...(signIn === undefined ? {} : { signIn: signIn.id }),
+  },
 });
+
+/** What an installed agent that isn't ready needs first: Nabla's own window, where it has one. */
+const notReady = (base: BuilderBase | undefined, label: string): AgentPlacementResult =>
+  base?.connect === undefined
+    ? blocked("not_signed_in", `Sign in to ${label} first`, "agents", base)
+    : {
+        ok: false,
+        blocked: {
+          reason: "not_connected",
+          title: `Connect ${label} first`,
+          action: "connect",
+          connect: { id: base.connect, name: label, driver: base.driver ?? null },
+        },
+      };
+
+const takesNoWork = ({ name }: BuilderBase) =>
+  blocked("person_only", `${name} agents can't work for other agents yet`, "agents");
+
+/** Whether the plan means DeepSeek Harness itself, by its name or by its own id of a model. */
+const namesCodingAgent = (base: BuilderBase, { provider, model }: PlacementRequest) => {
+  const asked = provider?.trim().toLowerCase() ?? "";
+  const wanted = model?.trim().toLowerCase() ?? "";
+  return (
+    (Object.hasOwn(PROVIDER_ALIASES, asked) &&
+      canonicalProvider(asked) === canonicalProvider(base.provider)) ||
+    base.models.some(({ id }) => id.toLowerCase() === wanted)
+  );
+};
+
+/**
+ * The bases a plan can use. A company's name means the coding agent that Nabla starts for it, also
+ * before it is connected: agents on the company's API key don't work in Chat. The key serves only
+ * what the coding agent can't, unless the plan names that agent itself.
+ */
+const basesFor = (all: ReadonlyArray<BuilderBase>, request: PlacementRequest) => {
+  const model = request.model?.trim() ?? "";
+  const companyOf = ({ provider }: BuilderBase) => canonicalProvider(provider);
+  const able = all.filter(
+    (base) => !(isCodingAgent(base) && base.personOnly === true && request.delegatable === true),
+  );
+  const served = new Set(
+    able
+      .filter(
+        (base) =>
+          isCodingAgent(base) &&
+          (namesCodingAgent(base, request) ||
+            (base.disabled !== true &&
+              (model === "" || findModelChoice([base], model) !== undefined))),
+      )
+      .map(companyOf),
+  );
+  const onKey = new Set(able.filter((base) => isApiBase(base) && isUsable(base)).map(companyOf));
+  return able.filter((base) => {
+    if (isApiBase(base)) return !served.has(companyOf(base));
+    return !isCodingAgent(base) || served.has(companyOf(base)) || !onKey.has(companyOf(base));
+  });
+};
 
 const checkApiModelSupport = (
   apiBase: BuilderBase,
@@ -308,19 +411,26 @@ const checkApiModelSupport = (
  * Unsupported, discontinued, or disconnected explicit picks return a short plain one-line block reason.
  */
 export function resolveAgentPlacement(
-  bases: ReadonlyArray<BuilderBase>,
-  requested: { readonly model?: string | undefined; readonly provider?: string | undefined },
+  all: ReadonlyArray<BuilderBase>,
+  requested: PlacementRequest,
   chat: ChatModel,
 ): AgentPlacementResult {
+  const bases = basesFor(all, requested);
+  // Several coding agents share one driver, so it doesn't say which of them the chat runs on.
+  const runsChat = (base: BuilderBase) => !isCodingAgent(base) && base.driver === chat.driver;
   const byChatDriver = (left: BuilderBase, right: BuilderBase) =>
-    Number(right.driver === chat.driver) - Number(left.driver === chat.driver);
+    Number(runsChat(right)) - Number(runsChat(left));
   const engineBases = bases.filter((base) => !isApiBase(base)).toSorted(byChatDriver);
-  const readyEngines = engineBases.filter((base) => base.ready && base.disabled !== true);
+  const readyEngines = engineBases.filter(isUsable);
   const apiBases = bases.filter(isApiBase);
-  const readyApis = apiBases.filter((base) => base.ready && base.disabled !== true);
+  const readyApis = apiBases.filter(isUsable);
 
   const wantedProvider = canonicalProvider(requested.provider);
   const wantedModel = requested.model?.trim() ?? "";
+  const leftOut = all.find((base) => base.personOnly === true && !bases.includes(base));
+  if (leftOut !== undefined && namesCodingAgent(leftOut, requested)) {
+    return takesNoWork(leftOut);
+  }
 
   if (wantedProvider.length > 0) {
     const plan = COMPANY_PLANS[wantedProvider];
@@ -328,7 +438,7 @@ export function resolveAgentPlacement(
       plan !== undefined &&
       !readyApis.some((base) => canonicalProvider(base.provider) === wantedProvider)
     ) {
-      const onPlan = resolveAgentPlacement(bases, { ...requested, provider: plan }, chat);
+      const onPlan = resolveAgentPlacement(all, { ...requested, provider: plan }, chat);
       if (onPlan.ok) return onPlan;
     }
     if (wantedProvider === "moonshot") {
@@ -354,9 +464,7 @@ export function resolveAgentPlacement(
       }
       const matching = enabledMatching.filter((base) => base.ready);
       const first = matching[0];
-      if (first === undefined) {
-        return blocked("not_signed_in", `Sign in to ${label} first`, "agents");
-      }
+      if (first === undefined) return notReady(enabledMatching[0], label);
       if (wantedModel.length === 0) {
         return enginePlacement(first, first.models[0]);
       }
@@ -430,9 +538,7 @@ export function resolveAgentPlacement(
       engineBases.filter((base) => !base.ready && base.disabled !== true),
       wantedModel,
     );
-    if (signedOutHit !== undefined) {
-      return blocked("not_signed_in", `Sign in to ${signedOutHit.base.name} first`, "agents");
-    }
+    if (signedOutHit !== undefined) return notReady(signedOutHit.base, signedOutHit.base.name);
     const unreadyApiHit = findModelChoice(
       apiBases.filter((base) => !base.ready && base.disabled !== true),
       wantedModel,
@@ -478,7 +584,16 @@ export function resolveAgentPlacement(
 
   const first = readyEngines[0];
   if (first === undefined) {
-    return blocked("no_base", "Needs Claude Code, Codex or Antigravity", "agents");
+    return leftOut !== undefined && isUsable(leftOut)
+      ? takesNoWork(leftOut)
+      : blocked(
+          "no_base",
+          "Connect a provider first",
+          "agents",
+          engineBases.find(
+            (base) => !base.ready && base.disabled !== true && base.connect === undefined,
+          ),
+        );
   }
   const chatHit =
     chat.model === undefined || chat.model.trim().length === 0
@@ -494,15 +609,15 @@ export function resolveAgentPlacement(
  */
 export function placePicked(
   bases: ReadonlyArray<BuilderBase>,
-  plan: { readonly model?: string | undefined; readonly provider?: string | undefined },
+  { provider, delegatable, ...plan }: PlacementRequest,
   picked: string | null | undefined,
   chat: ChatModel,
 ): AgentPlacementResult {
   const model = picked ?? plan.model;
-  const planned = resolveAgentPlacement(bases, { model, provider: plan.provider }, chat);
+  const planned = resolveAgentPlacement(bases, { model, provider, delegatable }, chat);
   return planned.ok || model === undefined || model === plan.model
     ? planned
-    : resolveAgentPlacement(bases, { model }, chat);
+    : resolveAgentPlacement(bases, { model, delegatable }, chat);
 }
 
 /**
@@ -658,21 +773,26 @@ export function toggled(picked: ReadonlySet<string>, label: string): ReadonlySet
 export const replyPrefix = (itemId: string) => `${REPLY_PREFIX}${itemId}:`;
 
 /**
- * What became of a card: its own reply's text, null once the person answered with a message of their
- * own, undefined while it still waits. A request from a card's part answers no card.
+ * What became of a card: the text of its own reply, else the person's last message that closed it,
+ * and neither while it waits. Any message of theirs answers a question. A plan closes only on one
+ * they wrote where they could have pressed it: not on a phone, in a terminal or on another computer.
+ * A request from a card's part answers no card, and neither does a compaction Nabla sent for them.
  */
 export function answerTo(
   rows: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "position" | "item">>,
   card: Pick<OrchestrationV2ProjectedTurnItem, "position" | "item">,
-): string | null | undefined {
-  let answer: null | undefined;
+): { readonly reply?: string; readonly closedBy?: MessageId } {
+  const question = buildToolOf(card.item) === "nabla_build_ask";
+  let closedBy: MessageId | undefined;
   for (const { position, item } of rows) {
     if (position <= card.position || item.type !== "user_message" || item.createdBy !== "user") {
       continue;
     }
-    if (item.messageId.startsWith(ASK_PREFIX)) continue;
-    if (item.messageId.startsWith(replyPrefix(card.item.id))) return item.text;
-    answer = null;
+    const { messageId } = item;
+    if (messageId.startsWith(ASK_PREFIX) || item.idleCompaction !== undefined) continue;
+    if (messageId.startsWith(replyPrefix(card.item.id))) return { reply: item.text };
+    const beside = item.creationSource === "web" && !messageId.startsWith(AWAY_PREFIX);
+    if (question || beside) closedBy = messageId;
   }
-  return answer;
+  return closedBy === undefined ? {} : { closedBy };
 }

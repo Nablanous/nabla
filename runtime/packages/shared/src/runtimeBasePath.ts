@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from "./path.ts";
+
 export const NABLA_RUNTIME_BASE_PATH_ENV = "NABLA_RUNTIME_BASE_PATH";
 export const X_NABLA_RUNTIME_BASE_URL_HEADER = "x-nabla-runtime-base-url";
 export const X_NABLA_RUNTIME_REMOTE_HEADER = "x-nabla-runtime-remote";
@@ -58,7 +60,7 @@ export function normalizeRuntimeBasePathStrict(
       `Invalid ${label} "${raw}": must be a clean root-relative path such as "/api/runtime/".`,
     );
   }
-  const withoutEdgeSlashes = trimmed.replace(/^\/+|\/+$/gu, "");
+  const withoutEdgeSlashes = stripTrailingSlashes(trimmed.replace(/^\/+/u, ""));
   const segments = withoutEdgeSlashes.split("/");
   if (
     segments.length === 0 ||
@@ -102,7 +104,7 @@ export function normalizeBasePathname(pathname: string): string {
     return "";
   }
   const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  const stripped = withLeadingSlash.replace(/\/+$/u, "");
+  const stripped = stripTrailingSlashes(withLeadingSlash);
   return stripped === "" ? "" : stripped;
 }
 

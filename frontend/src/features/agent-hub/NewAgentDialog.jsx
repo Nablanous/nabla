@@ -1,9 +1,11 @@
 // Agent Hub › New agent(D648 → D699 - 명세 3.5) - Chat 에서 쓸 커스텀 에이전트 하나를 만드는 창. 엔진이 구성된 판에서만 연다(사이드바의 `+` · Agents 묶음의 `+` ·
 // ⌘K 의 New agent). 옛 New specialized agent 창(SpecializedAgentForm)을 갈음한다 - 본문 짓기(engineAgent.js 의 `specializedBody`)는 그대로다.
-// 칸: Provider(이 PC 의 Claude Code · Codex · Antigravity 기본 에이전트 - 준비되지 않은 것은 꺼진 채 서고 Providers 로 가는 줄이 있다, D699 3. `Local models` 는 이 PC 의
+// 칸: Provider(이 PC 의 Claude Code · Codex · Antigravity · DeepSeek 기본 에이전트 - 준비되지 않은 것은 꺼진 채 서고 Providers 로 가는 줄이 있다, D699 3. `Local models` 는 이 PC 의
 // 모델 서버와 Labs 의 모델이다, D768 - 그 모델이 하나라도 있을 때만 선다) · Model(그 기반의 카탈로그 서브모델이나 이 PC 의 모델 - 모델 이름을 박지 않는다) · Name(80자, 첫 포커스) · Instructions(고를 수 있다 - 비면 서버가 soul 을 쓰지 않는다, D699 2) · Skills(셋까지) · 접힌 More options
-// (Description 300자 · Highest permission · 위임 스위치). Create 는 막는 까닭이 없을 때만 켜지고 꺼진 단추의 툴팁이 그 까닭이다.
+// (Description 300자 · Highest permission · 위임 스위치 - Chat 에서 사람만 일을 시킬 수 있는 DeepSeek 에는 없다, D880). Create 는 막는 까닭이 없을 때만 켜지고 꺼진 단추의 툴팁이 그 까닭이다.
 // 저장하지 않은 칸이 있으면 닫기(Cancel · Esc · 바깥 누르기 · Providers 로 가기) 전에 묻는다(D492 - 반쯤 채운 에이전트를 대신 만들지 않는다).
+// 컴퓨터가 둘 이상이면 제목 옆에서 어디에 만들지 고른다(D886). 늘 이 PC 로 시작한다. 다른 컴퓨터를 고르면 공급자 · 모델 · 강도와 얼굴이 갈릴 상대가 모두 그 컴퓨터의 것이고, 이 PC 에만 있는
+// 스킬 · 앱 · 로컬 모델 · 올린 사진의 칸은 서지 않는다. 답을 놓쳐 만들어졌는지 알 수 없으면 칸을 잠그고 확인만 한다 - 둘을 만들지 않는다.
 import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import Modal, { ModalActions, ModalHeader } from '../../components/Modal.jsx'
@@ -15,41 +17,49 @@ import EmptyState from '../../components/EmptyState.jsx'
 import { useAsk } from '../../components/AskBox.jsx'
 import { IconChevronDown, IconPlug, IconPlus, IconServer } from '../../components/icons.jsx'
 import { Button } from '../../components/ui/index.js'
+import HostSelector from '../../components/ui/HostSelector.jsx'
 import AppLogo from '../marketplace/AppLogo.jsx'
 import AttachedRow from '../repository/AttachedRow.jsx'
 import { AttachedSkills, SkillPickerDialog } from '../repository/SkillAttach.jsx'
 import { resolver } from '../../lib/agentLogos.js'
 import { allowedEfforts } from '../../lib/chatModel.js'
 import { effortName } from '../../lib/chatStatus.js'
+import { useConnectHosts } from '../../lib/connectHosts.js'
 import { humanizeId, submodelLabel } from '../../lib/format.js'
 import { studioError } from '../../lib/studioError.js'
 import { MAX_AGENT_SKILLS } from '../../lib/skills.js'
 import { useContextMenu } from '../../lib/useContextMenu.js'
 import { useDirtyGuard } from '../../lib/useDirtyGuard.js'
+import { runsOnEndpointKey } from '../../lib/agentCard.js'
 import { outerLabel } from '../../lib/privateText.js'
+import { agentsThere } from '../chat/agentsThere.js'
 import { refreshEngineAgents, useEngineAgents } from '../engine-chat/engineStatus.js'
+import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
 import LocalModelSelect from './connect/LocalModelSelect.jsx'
 import { canBeAgent, modelOrigin, wordsOf } from './connect/localModels.js'
 import { useLocalModels } from './connect/useLocalModels.js'
 import AgentPicturePicker, { saveAgentPicture, useNewFace } from './AgentPicturePicker.jsx'
 import EquipPickerDialog from './EquipPickerDialog.jsx'
-import { DESCRIPTION_LIMIT, NAME_LIMIT, SOUL_LIMIT, baseAgentChoices, baseLabel, ceilingsOn, createdId, firstCeiling, formDirty, formProblem,
-  modelChoicesFor, readyBase, specializedBody, stateWord } from './engineAgent.js'
+import { DESCRIPTION_LIMIT, NAME_LIMIT, SOUL_LIMIT, baseAgentChoices, baseLabel, ceilingsOn, chatModelId, createdId, firstCeiling, formDirty, formProblem,
+  modelChoicesFor, personOnly, readyBase, specializedBody, stateWord, wordThere } from './engineAgent.js'
 
 const FIELD = 'block text-xs font-medium text-mut mb-1'
 const LOCAL_MODELS = 'Local models'
+const NO_WORDS = {}
 const WORD_LIMITS = { name: NAME_LIMIT, description: DESCRIPTION_LIMIT, instructions: SOUL_LIMIT }
+const offered = (computer) => computer.newAgents()                   // 그 컴퓨터에서 고를 수 있는 것
 
-function ProviderMenu({ bases, blocked, picked, pickedWord, statuses, onLocal, onPick, onPickLocal, onConnect, disabled }) {
+// `wordOf` - 이름 뒤의 상태 낱말 · `needsKey` - 로그인이 아니라 키로 도는 공급자(DeepSeek)인가 · `keyPlace` - 그 키를 넣는 곳
+function ProviderMenu({ bases, blocked, picked, pickedWord, wordOf, needsKey, keyPlace, onLocal, onPick, onPickLocal, onConnect, disabled }) {
   const menu = useContextMenu()
   const face = (b) => function BaseFace() { return <AgentAvatar agent={b} size={16} /> }
   const items = [
     ...bases.map((b) => ({ id: `base-${b.id}`, testId: `specialized-base-${b.id}`, icon: face(b),
-      label: baseLabel(b, stateWord(statuses[b.id])), onSelect: () => onPick(b.id) })),
+      label: baseLabel(b, wordOf(b)), onSelect: () => onPick(b.id) })),
     ...(onPickLocal ? [{ id: 'base-local', testId: 'specialized-base-local', icon: IconServer, label: LOCAL_MODELS, onSelect: onPickLocal }] : []),
-    ...blocked.map((b) => ({ id: `base-${b.id}`, testId: `specialized-base-${b.id}`, icon: face(b), disabled: true, title: 'Sign in under Providers first',
-      label: baseLabel(b, stateWord(statuses[b.id])) })),
-    ...(blocked.length ? [{ type: 'sep' }, { id: 'connect', label: 'Sign in…', testId: 'specialized-sign-in', onSelect: onConnect }] : []),
+    ...blocked.map((b) => ({ id: `base-${b.id}`, testId: `specialized-base-${b.id}`, icon: face(b), disabled: true,
+      title: needsKey(b) ? `Add its key ${keyPlace} first` : 'Sign in under Providers first', label: baseLabel(b, wordOf(b)) })),
+    ...(blocked.length && onConnect ? [{ type: 'sep' }, { id: 'connect', label: blocked.some(needsKey) ? 'Open Providers' : 'Sign in…', testId: 'specialized-sign-in', onSelect: onConnect }] : []),
   ]
   return (
     <>
@@ -64,19 +74,34 @@ function ProviderMenu({ bases, blocked, picked, pickedWord, statuses, onLocal, o
   )
 }
 
-/** `roster` · `models` · `statuses` - Agents 가 쥔 것 · `initialBaseAgent` - 미리 고른 기반 id · `initialLocalModel` - 미리 고른 이 PC 의 모델(이름표) · `onClose()` · `onCreated(id, pictureProblem)` · `onConnectProviders()` */
-export default function NewAgentDialog({ roster = [], models = [], statuses = {}, initialBaseAgent = null, initialLocalModel = null, onClose, onCreated, onConnectProviders = null }) {
+/** `roster` · `models` · `statuses` - Agents 가 쥔 것 · `initialBaseAgent` - 미리 고른 기반 id · `initialLocalModel` - 미리 고른 이 PC 의 모델(이름표) · `initialWords` - 다른 폼에 적던
+ *  `{name, description, instructions}` · `onClose()` · `onCreated(id, pictureProblem)` · `onCreatedThere({ id, name, host })` - 주면 본인의 다른 컴퓨터에도 만든다(D886) ·
+ *  `onConnectProviders(dirty, computer)` - `computer` 는 그 컴퓨터의 계정 `{ environmentId, agentId }` 이고 이 PC 면 null 이다 */
+export default function NewAgentDialog({ roster = [], models = [], statuses = {}, initialBaseAgent = null, initialLocalModel = null, initialWords = NO_WORDS, onClose, onCreated, onCreatedThere = null, onConnectProviders = null }) {
   const engine = useEngineAgents(true)
   const local = useLocalModels()
-  const localModels = local.models.filter(canBeAgent)
-  const [localRef, setLocalRef] = useState(initialLocalModel)      // 고른 이 PC 의 모델(이름표) - null 이면 고르지 않았다
-  const candidates = baseAgentChoices(roster, engine.agents, {})
-  const bases = candidates.filter((b) => readyBase(statuses[b.id]))
-  const blocked = candidates.filter((b) => !readyBase(statuses[b.id]))
+  const picksComputer = onCreatedThere !== null && initialLocalModel === null
+  const computers = useConnectHosts(picksComputer)
+  const [chosenHost, setChosenHost] = useState(null)   // 고른 다른 컴퓨터, null 이면 이 PC. 목록에서 사라져도 그대로다 - 말없이 이 PC 에 만들지 않는다
+  const other = chosenHost && (computers.hosts.find((host) => host.id === chosenHost.id) || chosenHost)
+  const offer = useAskComputer(other?.deviceId ?? null, true, offered)
+  const there = other && offer.data
+  const trouble = useAskTrouble(other, offer)
+  const [doubt, setDoubt] = useState(null)             // 거기 만들어졌는지 아직 모르는 것 - 있으면 확인만 한다
+  const localModels = other ? [] : local.models.filter(canBeAgent)
+  const [chosenLocal, setLocalRef] = useState(initialLocalModel)   // 고른 이 PC 의 모델(이름표) - null 이면 고르지 않았다
+  const localRef = other ? null : chosenLocal
+  const states = other ? there?.statuses ?? {} : statuses
+  const wordOf = (b) => (other ? wordThere(b, states[b.id]) : stateWord(states[b.id]))
+  const needsKey = (b) => (other ? wordOf(b) === 'Key missing' : runsOnEndpointKey(states[b.id]))
+  const candidates = other ? baseAgentChoices(there?.bases, [], states) : baseAgentChoices(roster, engine.agents, {})
+  const bases = candidates.filter((b) => readyBase(states[b.id]))
+  const blocked = candidates.filter((b) => !readyBase(states[b.id]))
+  const closed = !there && trouble                     // 그 컴퓨터가 무엇을 가졌는지 듣지 못했다 - 까닭 한 줄과 다시 할 일이다
   // 엔진 목록(커스텀 에이전트)을 처음 읽는 동안은 기반을 고르지 않는다 - 그 목록이 와야 커스텀 에이전트가 후보에서 빠진다. 고를 기반이 없으면 이 PC 의 모델도 기다린다
-  const waiting = localRef === null && (((engine.phase === 'idle' || engine.phase === 'loading') && engine.agents.length === 0)
+  const waiting = other ? !there && !closed : localRef === null && (((engine.phase === 'idle' || engine.phase === 'loading') && engine.agents.length === 0)
     || (!bases.length && local.data === null && local.loading))
-  const [typed, setTyped] = useState({})            // 사람이 적은 name · description · instructions - 손대지 않은 칸은 고른 모델의 글(`wordsOf`)이 보인다
+  const [typed, setTyped] = useState(initialWords)  // 사람이 적은 name · description · instructions - 손대지 않은 칸은 고른 모델의 글(`wordsOf`)이 보인다
   const [picked, setPicked] = useState(null)        // 고른 공급자의 줄 - 손댄 폼에서는 그 공급자가 로그아웃하거나 목록에서 사라져도 그대로 보인다
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
@@ -113,20 +138,23 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
   // 이 PC 의 모델로 만드는가 - 그렇게 골랐거나, 고를 공급자는 없고 모델은 있다
   const onLocal = localRef !== null || (!waiting && !picked && !bases.length && localModels.length > 0)
   const localModel = localRef === null ? localModels[0] : localModels.find((m) => m.ref === localRef)
-  const { entry, choices } = modelChoicesFor(models, base)
+  const { entry, choices: listed } = modelChoicesFor(other ? there?.models : models, base)
+  const choices = other ? listed.filter((name) => chatModelId(entry, name)) : listed
   const selectedModel = choices.includes(model) ? model : ''
   const effortLevels = onLocal ? localModel?.efforts || [] : allowedEfforts(entry, selectedModel || null, 'inherit')
   const selectedEffort = effortLevels.includes(effort) ? effort : ''
   const { name, description, instructions: soul } = { ...wordsOf(onLocal ? localModel : null, WORD_LIMITS), ...typed }
-  const { face, chosen, pick: pickFace } = useNewFace({ name, description })
+  const { face, chosen, pick: pickFace } = useNewFace({ name, description }, there && { id: other.id, faces: Object.values(there.faces) })
   const harness = onLocal ? null : base?.harness_id
   const ceilings = ceilingsOn(harness)
   const highest = ceilings.some(({ value }) => value === ceiling) ? ceiling : firstCeiling(harness)
-  const fields = { name, description, effort: selectedEffort, soul, skills, ceiling: highest, delegatable, picture: chosen, face,
-    ...(onLocal ? { localModel: localModel?.ref || '' } : { baseAgent: base?.id || '', model: selectedModel, mcp }) }
-  const dirty = formDirty({ ...fields, name: typed.name, description: typed.description, soul: typed.instructions, model, effort,
+  const takesWork = !personOnly(other ? there?.connectable ?? [] : engine.connectable, harness)
+  const fields = { name, description, effort: selectedEffort, soul, skills: other ? [] : skills, ceiling: highest, delegatable: takesWork && delegatable, picture: chosen, face,
+    ...(onLocal ? { localModel: localModel?.ref || '' } : { baseAgent: base?.id || '', model: selectedModel, mcp: other ? [] : mcp }) }
+  const dirty = formDirty({ ...fields, ...(other ? { skills, mcp } : {}), name: typed.name, description: typed.description, soul: typed.instructions, model, effort,
     ceiling: highest === firstCeiling(harness) ? null : highest })
-  const problem = waiting ? 'Loading agents' : !onLocal && !bases.length ? 'Connect a provider first' : formProblem(fields, bases, MAX_AGENT_SKILLS)
+  const noProvider = other ? `Connect a provider on ${other.label} first` : 'Connect a provider first'
+  const problem = waiting ? 'Loading agents' : closed ? closed.line : !onLocal && !bases.length ? noProvider : formProblem(fields, bases, MAX_AGENT_SKILLS)
   const type = (key) => (e) => setTyped((cur) => ({ ...cur, [key]: e.target.value }))
   useDirtyGuard({ label: 'Agent Hub · New agent', dirty })
   // 손댄 폼의 고른 자리는 목록이 바뀌어도 그대로다
@@ -142,24 +170,44 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
     then()
   }
   const requestClose = () => leave(onClose)
-  const connect = onConnectProviders ? async () => {
+  // 다른 컴퓨터의 것은 여기서 로그인만 한다(D883) - 더하기와 키는 그 앞에서 하므로, 로그인할 계정이 없으면 갈 곳도 없다
+  const toSignIn = blocked.find((b) => !needsKey(b))?.id ?? null
+  const connect = onConnectProviders && (!other || (toSignIn && other.environmentId)) ? async () => {
     if (busy) return
-    const ok = await onConnectProviders(dirty)
+    const ok = await onConnectProviders(dirty, other && { environmentId: other.environmentId, agentId: toSignIn })
     if (ok !== false) onClose()
   } : null
+  const createHere = async () => {
+    const id = createdId(await api.engine.createAgent(specializedBody(fields)))
+    const pictureProblem = face.image && id ? await saveAgentPicture(id, face).then(() => '', (e) => studioError(e, { doing: 'save the picture' }).line) : ''
+    await refreshEngineAgents().catch(() => {})
+    onCreated(id, pictureProblem)
+  }
+  const createThere = async () => {
+    const ways = agentsThere(other.deviceId)
+    const id = await (doubt ? ways.look(doubt) : ways.create(specializedBody({ ...fields, model: chatModelId(entry, selectedModel) }), [...there.bases.map((b) => b.id), ...Object.keys(there.faces)]))
+    onCreatedThere({ id, name: doubt?.name ?? name.trim(), host: other })
+  }
   const create = async () => {
-    if (problem || busy) return
+    if ((problem && !doubt) || busy) return
     setBusy(true)
     setErr(null)
     try {
-      const id = createdId(await api.engine.createAgent(specializedBody(fields)))
-      const pictureProblem = face.image && id ? await saveAgentPicture(id, face).then(() => '', (e) => studioError(e, { doing: 'save the picture' }).line) : ''
-      await refreshEngineAgents().catch(() => {})
-      onCreated(id, pictureProblem)
+      await (other ? createThere() : createHere())
     } catch (e) {
-      setErr(studioError(e, { doing: 'create the agent' }))
+      setDoubt(e.doubt ?? null)
+      setErr(studioError(e, { doing: e.doubt ? 'check the agent' : 'create the agent' }))
       setBusy(false)
+      if (other) offer.load(false)                     // 그 컴퓨터의 지금을 다시 묻는다 - 다시 이어야 하면 그 단추가 선다
     }
+  }
+  const pickComputer = (id, host) => {
+    if (id === (other?.id ?? null) || (host.isSelf && !other)) return
+    setChosenHost(host.isSelf ? null : host)
+    setPicked(null)
+    setModel('')
+    setEffort('')
+    setErr(null)
   }
   const pickLocal = (ref) => {
     setLocalRef(ref)
@@ -176,12 +224,20 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
     if (effort && !allowedEfforts(entry, next || null, 'inherit').includes(effort)) setEffort('')
   }
 
+  const where = picksComputer && (
+    <HostSelector key="computer" heading="Computer" hideIfSingle compact align="end" className="min-w-0" testId="new-agent-computer" disabled={busy || doubt !== null}
+      value={other?.id || computers.hosts.find((host) => host.isSelf)?.id || ''} onChange={pickComputer} />
+  )
+  // 못 한 까닭 한 줄. 그 컴퓨터에 닿지 못하는 동안은 다시 할 일이 옆에 선다
+  const said = (err || trouble) && (
+    <StudioError error={err || trouble} testId="new-agent-error" action={trouble && { ...trouble.action, onClick: () => { setErr(null); trouble.action.onClick() } }} />
+  )
   // 고를 공급자가 없으면 칸 대신 먼저 할 일 하나만 선다. 채우던 칸이 있으면(만드는 사이 로그아웃했다) 창을 그대로 두어 적은 값이 남는다
-  if (!waiting && !bases.length && !onLocal && !dirty) {
+  if (!waiting && !closed && !bases.length && !onLocal && !dirty) {
     return (
       <Modal onClose={onClose} label="New agent" size="md" padded boxTestId="specialized-agent-form">
-        <ModalHeader title="New agent" onClose={onClose} />
-        <EmptyState icon={IconPlug} title="Connect a provider first" testId="specialized-no-base"
+        <ModalHeader title="New agent" onClose={onClose}>{where}</ModalHeader>
+        <EmptyState icon={IconPlug} title={noProvider} testId="specialized-no-base"
           action={connect && <button type="button" className="btn-primary" onClick={connect} data-testid="specialized-connect">Providers</button>} />
       </Modal>
     )
@@ -190,17 +246,19 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
     <Modal onClose={requestClose} label="New agent" size="md" padded boxTestId="specialized-agent-form">
       <ModalHeader title="New agent" onClose={requestClose}>
         <div className="order-first">
-          <AgentPicturePicker agent={onLocal ? { runtime: 'openai_compat', on_local_model: true, local_model: localModel && modelOrigin(localModel) } : base} picture={face} onPick={pickFace} />
+          <AgentPicturePicker agent={onLocal ? { runtime: 'openai_compat', on_local_model: true, local_model: localModel && modelOrigin(localModel) } : base} picture={face} photos={!other} onPick={pickFace} />
         </div>
+        {where}
       </ModalHeader>
-      <div className="space-y-3">
-        <div>
+      <fieldset disabled={doubt !== null} className="min-w-0 space-y-3">
+        {closed ? said : <div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className={FIELD}>Provider</div>
-              <ProviderMenu bases={bases} blocked={connect ? blocked : []} picked={base} statuses={statuses} onLocal={onLocal} onPick={pickBase} onConnect={connect}
+              <ProviderMenu bases={bases} blocked={onConnectProviders ? blocked : []} picked={base} wordOf={wordOf} needsKey={needsKey} keyPlace={other ? `on ${other.label}` : 'under Providers'}
+                onLocal={onLocal} onPick={pickBase} onConnect={connect}
                 onPickLocal={localModels.length > 0 ? () => { setModel(''); pickLocal(localModels[0].ref) } : null}
-                pickedWord={candidates.includes(base) ? stateWord(statuses[base.id]) : 'Not connected'} disabled={waiting || busy || !(candidates.length || localModels.length)} />
+                pickedWord={candidates.includes(base) ? wordOf(base) : 'Not connected'} disabled={waiting || busy || !(candidates.length || localModels.length)} />
             </div>
             <label className="block">
               <span className={FIELD}>Model</span>
@@ -218,7 +276,7 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
           {connect && !waiting && !onLocal && !usable && (
             <button type="button" className="btn-secondary btn-sm mt-2" onClick={connect} disabled={busy} data-testid="specialized-connect">Providers</button>
           )}
-        </div>
+        </div>}
         <label className="block">
           <span className={FIELD}>Name</span>
           <input className="input w-full" value={name} maxLength={NAME_LIMIT} autoFocus data-testid="specialized-name"
@@ -229,12 +287,12 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
           <textarea className="input w-full resize-y leading-relaxed" rows={5} value={soul} maxLength={SOUL_LIMIT} data-testid="specialized-soul"
             onChange={type('instructions')} />
         </label>
-        <div>
+        {!other && <div>
           <div className={FIELD}>Skills</div>
           <AttachedSkills files={skills} max={MAX_AGENT_SKILLS} busy={busy} testId="specialized-skills"
             onAttach={() => setPicking('skill')} onDetach={(file) => setSkills((cur) => cur.filter((x) => x !== file))} />
-        </div>
-        {!onLocal && mcpChoices.length > 0 && (
+        </div>}
+        {!other && !onLocal && mcpChoices.length > 0 && (
           <div data-testid="specialized-mcp">
             <div className={FIELD}>Apps</div>
             {mcpChoices.filter((row) => mcp.includes(row.id)).map((row) => {
@@ -270,16 +328,16 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
               <SegTabs value={highest} onChange={setCeiling} options={ceilings.map((option) => ({ ...option, testId: `specialized-ceiling-${option.value}` }))}
                 label="Highest permission" testId="specialized-ceiling" />
             </div>
-            <Switch label="Let other agents hand work to this agent" checked={delegatable} onChange={setDelegatable} testId="specialized-delegatable" />
+            {takesWork && <Switch label="Let other agents hand work to this agent" checked={delegatable} onChange={setDelegatable} testId="specialized-delegatable" />}
           </div>
         </details>
-        <StudioError error={err} />
-      </div>
+      </fieldset>
+      {!closed && said && <div className="mt-3">{said}</div>}
       <ModalActions>
         <button type="button" className="btn-secondary" onClick={requestClose} disabled={busy}>Cancel</button>
-        <button type="button" className="btn-primary btn-lg" onClick={create} disabled={Boolean(problem) || busy} title={problem || undefined}
+        <button type="button" className="btn-primary btn-lg" onClick={create} disabled={Boolean(problem && !doubt) || busy} title={(!doubt && problem) || undefined}
           data-testid="specialized-create">
-          {busy ? 'Creating…' : 'Create'}
+          {doubt ? (busy ? 'Checking…' : 'Check again') : busy ? 'Creating…' : 'Create'}
         </button>
       </ModalActions>
       {picking === 'app' && (

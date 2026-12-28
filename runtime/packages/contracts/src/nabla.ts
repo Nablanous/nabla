@@ -56,6 +56,18 @@ export type NablaReason = typeof NablaReason.Type;
 export const NablaErrorBody = Schema.Struct({ error: NablaReason });
 export type NablaErrorBody = typeof NablaErrorBody.Type;
 
+/** A row's id in Nabla's harness catalog, such as `dsh`. */
+export const NablaHarnessId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/u),
+);
+
+/** How the engine starts a coding agent that Nabla runs (D880): never through a shell. */
+export const NablaEngineLaunch = Schema.Struct({
+  command: TrimmedNonEmptyString,
+  args: Schema.Array(Schema.String),
+});
+export type NablaEngineLaunch = typeof NablaEngineLaunch.Type;
+
 // 4.1 GET /agents
 
 /** `modelLabel` longer than this, in code points, reads as null. */
@@ -189,11 +201,15 @@ export const NablaEngineAgent = teamRow(
     description: Schema.String,
     accentColor: Schema.NullOr(TrimmedNonEmptyString),
     /**
-     * `claudeAgent`, `codex`, `antigravity` or `localModel`; other bases arrive with a refusal. Null,
-     * always with a refusal, when Nabla cannot place the agent on a driver: another CLI, no account
-     * binding, a base gone or off.
+     * `claudeAgent`, `codex`, `antigravity`, `localModel`, or `acpRegistry` with a `harness`; other
+     * bases arrive with a refusal. Null, always with a refusal, when Nabla cannot place the agent on a
+     * driver: another CLI, no account binding, a base gone or off.
      */
     baseDriver: Schema.NullOr(TrimmedNonEmptyString),
+    /** Optional, on `acpRegistry`: the coding agent Nabla starts for it (interface 9d). */
+    harness: Schema.optionalKey(ForwardCompatibleNullable(NablaHarnessId)),
+    /** Optional, on `acpRegistry`: how that coding agent starts. Clients never get it. */
+    launch: Schema.optionalKey(ForwardCompatibleNullable(NablaEngineLaunch)),
     homePath: Schema.NullOr(TrimmedNonEmptyString),
     /** On `localModel`: the one server on this computer that runs the agent's model (interface 4.1). */
     serverUrl: Schema.optionalKey(ForwardCompatibleNullable(TrimmedNonEmptyString)),
@@ -315,6 +331,8 @@ export const NablaConnectable = Schema.Struct({
   also: Schema.Array(Schema.String),
   /** Where it works once connected; null for a place this engine doesn't know. */
   worksIn: ForwardCompatibleNullable(Schema.Literals(["chat", "chat_only", "teams", "terminal"])),
+  /** Whether in Chat only a person gives its agents work: no other agent, and no team's lead. */
+  personOnly: Schema.optionalKey(Schema.Boolean),
   /** Its agent in Nabla, once it has one. */
   agentId: Schema.NullOr(TrimmedNonEmptyString),
   /** Whether nothing is left to set up. In Chat the engine's own check says if it starts. */
@@ -386,6 +404,8 @@ export const NablaOverlay = Schema.Struct({
   model: Schema.NullOr(TrimmedNonEmptyString),
   effort: Schema.NullOr(TrimmedNonEmptyString),
   runtimeModeCeiling: Schema.NullOr(RuntimeMode),
+  /** Optional, on `acpRegistry`: the agent may change nothing, whatever a person approves (9d). */
+  readOnly: Schema.optionalKey(Schema.Boolean),
   /** Set means the turn must not start. */
   refusal: Schema.NullOr(NablaReason),
 });

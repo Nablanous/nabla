@@ -1,8 +1,9 @@
 import * as Schema from "effect/Schema";
 
 import { ForwardCompatibleNullable, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { NablaReason } from "./nabla.ts";
+import { isNablaInstanceId, NablaEngineLaunch, NablaHarnessId, NablaReason } from "./nabla.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import type { RuntimeMode } from "./providerPolicy.ts";
 
 /**
  * Interface 8a: the provider instance of a second account Nabla lists, `hub-` plus the Agent Hub
@@ -21,10 +22,35 @@ export const NABLA_SECOND_ACCOUNT_DRIVERS: ReadonlyArray<string> = ["claudeAgent
 /** The driver of the coding agents Nabla starts itself and lists as `harness` (D880). */
 export const NABLA_HARNESS_DRIVER = "acpRegistry";
 
-/** A row's id in Nabla's harness catalog, such as `dsh`. */
-export const NablaHarnessId = TrimmedNonEmptyString.check(
-  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/u),
-);
+interface NamedInstance {
+  readonly driver: string;
+  readonly instanceId: string;
+}
+
+/**
+ * Whether this is a harness Nabla starts itself (DeepSeek), or an agent on one: its turns spend the
+ * person's API key, so only the person starts them.
+ */
+export const isNablaHarness = ({ driver, instanceId }: NamedInstance): boolean =>
+  driver === NABLA_HARNESS_DRIVER &&
+  (isNablaHubInstanceId(instanceId) || isNablaInstanceId(instanceId));
+
+/** Whether a person added this agent themselves. */
+export const isPersonAddedAgent = (instance: NamedInstance): boolean =>
+  instance.driver === NABLA_HARNESS_DRIVER && !isNablaHarness(instance);
+
+/** Whether an agent keeps its own rules about when it asks, as Nabla cannot make it ask (D881). */
+export const asksByItsOwnRules = (
+  agent: NamedInstance & { readonly asksFirst?: boolean },
+): boolean => isPersonAddedAgent(agent) && agent.asksFirst !== true;
+
+/** What the access levels are for such an agent. Nabla answers only what it asks. */
+export const ADDED_AGENT_ACCESS: Partial<Record<RuntimeMode, string>> = {
+  "approval-required":
+    "This agent decides when to ask, and may read files or go online without asking.",
+  "auto-accept-edits":
+    "Auto-approve edits; this agent may also read files or go online without asking.",
+};
 
 const HARNESS_ICON = "nabla-harness:";
 
@@ -47,17 +73,13 @@ export const nablaHarnessOfIconUrl = (iconUrl: string | null | undefined): strin
 export const NablaEngineAccount = Schema.Literals(["default", "second", "added", "harness"]);
 export type NablaEngineAccount = typeof NablaEngineAccount.Type;
 
-/** How the engine starts a `harness`: a program and its arguments, never through a shell. */
-export const NablaEngineLaunch = Schema.Struct({
-  command: TrimmedNonEmptyString,
-  args: Schema.Array(Schema.String),
-});
-export type NablaEngineLaunch = typeof NablaEngineLaunch.Type;
-
 export const NablaEngineRow = Schema.Struct({
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
-  /** The name a `second` or `harness` instance shows in the model picker; else ignored. */
+  /**
+   * The name a `second` or `harness` instance shows in the model picker. On a `default` one, the
+   * name the person gave that account in Nabla, or null. Ignored on `added`.
+   */
   displayName: Schema.NullOr(TrimmedNonEmptyString),
   /** A `second` instance's account folder (D173); null for the others. */
   homePath: Schema.NullOr(TrimmedNonEmptyString),

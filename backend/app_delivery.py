@@ -35,7 +35,7 @@ UNCHECKED_ACP = "Apps were not checked with this agent's ACP server yet"
 #: 표에 없는 러너
 NO_RUNNER = "Not available for this agent's runner"
 
-# 러너 id -> 줄. 화면 · API 에 내보내는 칸(`public`)은 id · name · method · status · checked · cli · result 다.
+# 러너 id -> 줄. 화면 · API 에 내보내는 칸(`public`)은 id · name · method · status · checked · cli · result 다. `checked` 가 없는 줄은 `CHECKED_ON` 에 쟀다.
 RUNNERS: dict[str, dict[str, Any]] = {
     "claude": {
         "name": "Claude Code", "status": VERIFIED,
@@ -72,6 +72,13 @@ RUNNERS: dict[str, dict[str, Any]] = {
         "method": "mcpServers in ACP session/new for each session",
         "source_url": ACP_DOCS,
         "cli": "0.20.2", "result": "Started the app bridge and listed its tools; no model call (its provider here is a metered API)",
+    },
+    # 모델 서버만 이 PC 의 가짜다(D880). 그 서버가 받은 요청에 앱 도구의 이름이 있었다 - 위의 Grok 처럼 다리만 뜨고 모델은 못 보는 것이 아니다
+    "acp:dsh": {
+        "name": "DeepSeek (ACP)", "status": VERIFIED, "checked": "2026-12-28",
+        "method": "mcpServers in ACP session/new for each session",
+        "source_url": ACP_DOCS,
+        "cli": "0.3.0-rc.5", "result": "Listed and called app tools in a headless run",
     },
     "kimi": {
         "name": "Kimi Code", "status": BLOCKED,
@@ -113,7 +120,8 @@ RUNNERS: dict[str, dict[str, Any]] = {
 #: 엔진 Chat 의 길(D661) - 특화 에이전트의 오버레이가 싣는 Nabla 의 앱 중계(`nabla-apps`, `backend/chat_engine_apps.py`)가 엔진의 기반 드라이버마다 닿는 수단.
 #: 위 표는 Nabla 실행기의 호출마다의 길이고 이 표는 엔진 세션의 길이다. 실측(D661 6)은 통합 단계의 실제 CLI 턴이 한다 - 재기 전에는 `checked` 가 None 이고 화면은
 #: `Chat (not yet measured)` 를 단다. 재면 그 날 · CLI 판 · 결과를 이 줄과 D661 에 같이 적는다(어긋나면 그 줄을 지우고 Chat 을 막는다).
-#: 2026-11-18 실측 - 개발 판의 실제 엔진에서 두 기반 모두 approval-required 스레드의 Filesystem `list_directory` 한 번(D661 「실측」, frontend/tests/engine-live.spec.js)
+#: 2026-11-18 실측 - 개발 판의 실제 엔진에서 Claude · Codex 기반 모두 approval-required 스레드의 Filesystem `list_directory` 한 번(D661 「실측」, frontend/tests/engine-live.spec.js)
+#: 2026-12-28 실측 - 격리한 시험 앱에서 실제 `dsh` 로(모델 서버만 이 PC 의 가짜다). 거절하면 부르지 않고 허락하면 한 번 부른다(D661 「실측(6) - DeepSeek」)
 CHAT: dict[str, dict[str, Any]] = {
     "claudeAgent": {
         "name": "Chat (Claude Code)", "checked": "2026-11-18", "cli": "2.1.327",
@@ -124,6 +132,12 @@ CHAT: dict[str, dict[str, Any]] = {
         "name": "Chat (Codex)", "checked": "2026-11-18", "cli": "0.169.1",
         "result": "Listed the app tools and called one in a Supervised chat turn; the approval card came before the call",
         "method": "nabla-apps relay as the conversation's mcp_servers.nabla-apps config",
+    },
+    # `acpRegistry` 는 드라이버 하나를 여러 하네스가 나눠 쓴다 - 열쇠가 하네스까지다(`chat_key`)
+    "acpRegistry:dsh": {
+        "name": "Chat (DeepSeek)", "checked": "2026-12-28", "cli": "0.3.0-rc.5",
+        "result": "Listed the app tools and called one in a Supervised chat turn; the approval card came before the call",
+        "method": "nabla-apps relay in ACP session/new mcpServers, beside the chat engine's own tools",
     },
 }
 
@@ -137,6 +151,7 @@ _ADAPTERS = {
     "backend.executor.adapters.anthropic_api:AnthropicAdapter": "api:anthropic",
 }
 ACP = "backend.executor.adapters.acp_cli:AcpCLIAdapter"
+HARNESS_ACP = "backend.executor.adapters.acp_cli:HarnessAcpAdapter"        # Nabla 가 제 표로 띄우는 하네스(DeepSeek, D880) - 다리를 받는 길은 다른 ACP 와 같다
 EXTERNAL = "backend.executor.adapters.external_cli:ExternalCLIAdapter"
 
 
@@ -156,7 +171,7 @@ def runner_id(entry: dict[str, Any], target: Optional[str], harness: str = "") -
     if not target:
         return None
     command = (entry or {}).get("command")
-    if target == ACP:
+    if target in (ACP, HARNESS_ACP):
         name = command_name(((entry or {}).get("acp") or {}).get("family")) or command_name(harness) or command_name(command)
         return f"acp:{name}" if name else "acp:"
     if target == EXTERNAL:
@@ -185,12 +200,18 @@ def public(rid: Optional[str]) -> Optional[dict[str, Any]]:
         return None
     out = {"id": rid, "name": row["name"], "method": row["method"], "status": row["status"]}
     if row["status"] in REACHES:
-        out.update(checked=CHECKED_ON, cli=row.get("cli"), result=row.get("result"), source_url=row.get("source_url"))
+        out.update(checked=row.get("checked", CHECKED_ON), cli=row.get("cli"), result=row.get("result"), source_url=row.get("source_url"))
     return out
 
 
+def chat_key(row: dict[str, Any]) -> Optional[str]:
+    """엔진 목록의 줄(계약 4.1) → `CHAT` 의 열쇠. 드라이버 하나를 여러 하네스가 나눠 쓰는 줄은 하네스마다 다른 길이다."""
+    driver, harness = row.get("baseDriver"), row.get("harness")
+    return f"{driver}:{harness}" if harness else driver
+
+
 def chat_public(driver: Optional[str]) -> Optional[dict[str, Any]]:
-    """화면에 내보내는 엔진 Chat 의 길 한 줄(`CHAT`) - 그 드라이버의 줄이 없으면 None. `measured` 는 실측이 있는가다(D661 6)."""
+    """화면에 내보내는 엔진 Chat 의 길 한 줄(`CHAT`) - `chat_key` 가 낸 열쇠의 줄이 없으면 None. `measured` 는 실측이 있는가다(D661 6)."""
     row = CHAT.get(driver or "")
     if row is None:
         return None

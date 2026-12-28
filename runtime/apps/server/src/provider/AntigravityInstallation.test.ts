@@ -331,9 +331,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           phase: "succeeded",
           installedVersion: "1.5.7",
         });
-        expect(restarted.requests.filter((url) => url.includes("storage.googleapis.com"))).toEqual(
-          [],
-        );
+        expect(
+          restarted.requests.filter((url) => new URL(url).hostname === "storage.googleapis.com"),
+        ).toEqual([]);
         expect((yield* restarted.installation.resolve()).executablePath).toBe(
           resolved.executablePath,
         );
@@ -506,7 +506,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         phase: "succeeded",
         installedVersion: "1.5.8",
       });
-      expect(offline.requests.filter((url) => url.includes("storage.googleapis.com"))).toEqual([]);
+      expect(
+        offline.requests.filter((url) => new URL(url).hostname === "storage.googleapis.com"),
+      ).toEqual([]);
     }),
   );
 

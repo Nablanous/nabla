@@ -132,9 +132,16 @@ def detections(refresh=False):
         return copy.deepcopy(value)
 
 
+def _built(agent):
+    """사람이 역할을 주어 지은 에이전트인가. 만든 길을 적지 않은 옛 등록은 분류(`agent_class`)가 커스텀이어도 그 CLI 의 등록으로 둔다 - 켜고 끌 자리가 그 CLI 의 줄뿐이다."""
+    made = agent.get("provenance") if isinstance(agent.get("provenance"), dict) else {}
+    return roster.is_specialized(agent) and (made.get("made_as") == roster.CUSTOM or made.get("source") == "form")
+
+
 def _harness_of(agent):
-    """이 등록이 띄우는 CLI 의 하네스 id(모르면 None). Builder Studio 가 지은 에이전트(D195)는 그 하네스의 등록이 아니다 — 켜기 · 끄기 · 계정 복사 대상에서 뺀다."""
-    if roster.is_custom_spec(agent):
+    """이 등록이 띄우는 CLI 의 하네스 id(모르면 None). 지은 에이전트는 그 하네스의 등록이 아니다 - 켜기 · 끄기 · 계정 복사 대상에서 빼고, 그 CLI 의 줄을 대표하지도
+    않는다(`bug_finder.json` 은 파일 이름 차례로 `deepseek.json` 앞에 온다)."""
+    if roster.is_custom_spec(agent) or _built(agent):
         return None
     command = (agent.get("engine") or {}).get("command") or (roster.declared_entry(agent) or {}).get("command")      # 가용성은 묻지 않는다 - CLI 마다 몇 초다
     row = harness_catalog.row_for(agent.get("id"), command)
@@ -146,13 +153,20 @@ def _agents_for(found):
             if (agent.get("engine") or {}).get("wsl_distro") == found["distro"] and _harness_of(agent) == found["id"]]
 
 
+def base_registrations():
+    """역할을 주어 지은 것이 아닌 등록 모두 - `(그 CLI 의 하네스 id 또는 None, 등록, 계정 하나에 따로 붙인 등록인가)`. 본인의 다른 컴퓨터에 보이는 제공자 목록이다(D883)."""
+    rows = [(_harness_of(agent), agent) for agent in roster.list_agents() if roster.agent_class(agent) == roster.BASE and not roster.is_specialized(agent)]
+    return [(hid, agent, hid is not None and _own_account(agent, hid)) for hid, agent in rows]
+
+
 def connectable(chat_rows):
-    """대화의 에이전트가 이어 달라고 카드를 낼 수 있는 제공자(D880) - 설치 표의 차례로 `{id, name, also, worksIn, agentId, connected}`. `chat_rows` 는
+    """대화의 에이전트가 이어 달라고 카드를 낼 수 있는 제공자(D880) - 설치 표의 차례로 `{id, name, also, worksIn, personOnly, agentId, connected}`. `chat_rows` 는
     `chat_engines.chat_installed()` 다. 띄울 길이 없는 행과, 등록이 없는데 다른 CLI 로 이어진 행(Cursor)은 없다. 이름과 이어졌는지만 말한다 - 경로 · 계정 · 키는 싣지 않는다.
+    `personOnly` 는 Chat 에서 그 위의 에이전트에게 사람만 일을 시킬 수 있다는 말이다: 다른 에이전트와 Chat 의 팀장이 맡기지 못한다(`chat_harness_agents.only_person`).
 
     이어졌다는 것은 약속한 곳에서 돈다는 말이다: Chat 에서 도는 하네스는 Chat 의 거절이 없어야 한다. 팀이나 터미널에서만 도는 하네스는 Chat 이 제 자리가 아니라는 말(`unsupported_base`)만
     하므로 켜져 있는지와 깔리고 로그인됐는지를 여기서 본다."""
-    from backend import chat_engines
+    from backend import chat_engines, chat_harness_agents, harness_acp
 
     refusals = {row["agentId"]: (row["refusal"] or {}).get("code") for row in chat_rows}
     registered = {}
@@ -174,6 +188,7 @@ def connectable(chat_rows):
         in_chat = works_in in (harness_catalog.CHAT, harness_catalog.CHAT_ONLY)
         ready = next((agent for agent in mine if works(agent, in_chat)), None)
         out.append({"id": row["id"], "name": row["name"], "also": row["also"], "worksIn": works_in,
+                    "personOnly": chat_harness_agents.on_your_key(harness_acp.get(row["id"])),
                     "agentId": (ready or next(iter(mine), {})).get("id"), "connected": ready is not None})
     return out
 
@@ -198,7 +213,7 @@ def _stand_in(agents, hid, default):
 
 @read_scope.scoped
 def snapshot(refresh=False):
-    from backend.accounts import store as accounts
+    from backend.accounts import names, store as accounts
     data = detections(refresh)
     default = (storage.app_settings().get("chat_defaults") or {}).get("agent")
     reach = harness_catalog.works_in_table()
@@ -218,7 +233,7 @@ def snapshot(refresh=False):
                      works_in=reach.get(found["id"]),
                      accounts_supported=shown,
                      account_setup=accounts.setup_hint(found["id"]) if shown else None,
-                     agents=[{"id": a["id"], "name": a.get("name") or a["id"],
+                     agents=[{"id": a["id"], "name": a.get("name") or a["id"], "title": names.title(a),
                               "enabled": a.get("enabled") is not False, "default": a["id"] == default,
                               "removable": a.get("source") == roster.USER_SOURCE and a.get("schema") != roster.SPEC_VERSION,
                               "account_explicit": shown and _own_account(a, found["id"]),

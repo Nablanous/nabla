@@ -1158,7 +1158,7 @@ def _hermetic_harness_key(monkeypatch):
     from backend import harness_acp
 
     monkeypatch.setattr(harness_acp, "_saved_environment", lambda name: None)
-    monkeypatch.setattr(harness_acp, "_own_home", lambda harness: None)
+    monkeypatch.setattr(harness_acp, "own_home", lambda harness: None)
 
 
 @pytest.fixture(autouse=True)

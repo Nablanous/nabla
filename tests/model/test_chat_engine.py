@@ -1361,6 +1361,28 @@ def test_a_task_thread_stops_passing_when_its_connection_no_longer_allows_the_ta
     tasks.put_connection(TASK_CONN, {"kind": conn["kind"], "service": conn["service"], "allow": allow})
     refused = _decide(**carry_on)
     assert refused["decision"] == "refuse" and refused["reason"]["code"] == "nabla_caller_closed", refused
+    with pytest.raises(tasks.TaskError) as why:
+        tasks.recheck_connection(tasks.read_task(record["caller"]["key"]))
+    assert refused["reason"]["message"] == str(why.value)
+
+
+@pytest.mark.parametrize("reason", [
+    "The connection for this task was revoked or removed, so it cannot start",
+    "The workspace must be an existing git repository. Nabla never runs git init for you",
+    "This team has a step that needs full permission",
+])
+def test_a_closed_task_thread_says_why_in_the_tasks_own_words(nabla_world, monkeypatch, reason):
+    """대화가 왜 멈췄는지는 Task 가 거절한 그 문장이다 - 아는 문장만 골라 싣고 나머지를 뭉뚱그리지 않는다."""
+    from backend import tasks
+
+    record, _ = _nabla_thread(nabla_world, "task", "running", agent="claude")
+    carry_on = _thread_entrance(record, "turn.start", ("agent", "server"), False, agent="basic")
+
+    def closed(task):
+        raise tasks.Conflict(reason)
+
+    monkeypatch.setattr(tasks, "recheck_connection", closed)
+    assert _decide(**carry_on)["reason"] == {"code": "nabla_caller_closed", "message": reason}
 
 
 def test_a_subagent_thread_of_a_task_thread_follows_its_tasks_grant_at_every_depth(nabla_world):

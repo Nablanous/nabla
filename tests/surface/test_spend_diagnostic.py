@@ -15,10 +15,11 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from backend import audit, repository_edit
+from backend import audit, harness_acp, model_catalog, repository_edit
 from backend import spend_diagnostic as diag
 from backend import spend_gate as gate
 from backend import spend_ledger as ledger
+from backend.executor.adapters.acp_cli import HarnessAcpAdapter
 from backend.executor.adapters.openai_compat import OpenAICompatAdapter
 from backend.main import create_app
 from _paths import REPO_ROOT
@@ -116,8 +117,38 @@ def test_a_model_without_a_price_or_through_a_vendor_cli_is_refused_with_no_wind
 
 
 def test_a_local_model_is_probed_as_before_without_a_window(world):
-    result = probe(world, entry=local_entry()).json()
-    assert result.get("stage") != "cost" and gate.list_approvals(scope="diagnostic") == []                      # 로컬은 지금 그대로다(여기서는 가짜 끝점에 닿지 못해 실패해도 창은 없다)
+    result = probe(world, entry={**local_entry(), "submodels": ["local-model"]}).json()
+    assert result["stage"] == "call" and gate.list_approvals(scope="diagnostic") == []
+
+
+@pytest.mark.parametrize("stage", ["adapter", "call"])
+def test_a_failed_local_probe_reports_only_the_stage_and_public_guidance(world, monkeypatch, caplog, stage):
+    class Broken:
+        async def call(self, *args, **kwargs):
+            raise RuntimeError("private model diagnostic")
+
+    def build(entry):
+        if stage == "adapter":
+            raise ValueError("private adapter diagnostic")
+        return Broken()
+
+    monkeypatch.setattr("backend.executor.adapters.build_adapter", build)
+    with caplog.at_level("WARNING"):
+        result = probe(world, entry={**local_entry(), "submodels": ["local-model"]}).json()
+    assert result["ok"] is False and result["stage"] == stage and result["error"]
+    assert "private" not in result["error"] and world.wire.sent == 0
+    assert f"private {'adapter' if stage == 'adapter' else 'model'} diagnostic" in caplog.text
+
+
+def test_a_model_no_adapter_can_run_says_which(world, monkeypatch):
+    from backend.executor import adapters
+
+    def build(entry):
+        raise adapters.NoAdapter("Unsupported CLI command: my-tool")
+
+    monkeypatch.setattr(adapters, "build_adapter", build)
+    result = probe(world, entry={**local_entry(), "submodels": ["local-model"]}).json()
+    assert (result["stage"], result["error"]) == ("adapter", "Unsupported CLI command: my-tool")
 
 
 # ═══ 측정 모드 ═════════════════════════════════════════════════════════════
@@ -194,6 +225,78 @@ def test_a_measurement_press_is_a_session_press_and_the_window_must_fit_in_what_
     assert tight["can_press"] is False
     refused = probe(world, press={**press, "reservation_usd_milli": tight["reservation_usd_milli"]}).json()
     assert refused["code"] == gate.DAILY_CAP_REACHED and world.wire.sent == 0
+
+
+# ═══ 제 프로그램으로 도는 에이전트 - DeepSeek (D880) ══════════════════════════════
+@pytest.fixture
+def deepseek(world, monkeypatch):
+    """화면이 보내는 행 - 모델 목록의 행에서 계산 칸 둘만 뺀 것이다. 키는 지어낸 글이고 벤더는 가짜다. 하네스를 띄우려 하면 시험이 깨진다."""
+    calls = []
+
+    def vendor(request, body):
+        calls.append(request)
+        return httpx.Response(200, json={"content": [{"type": "thinking", "thinking": "zero"}], "stop_reason": "max_tokens", "usage": {"input_tokens": 24, "output_tokens": 16}})
+
+    wire = Wire(vendor)
+    monkeypatch.setattr(harness_acp, "read_key", lambda harness, root: "sk-test-made-up")
+    monkeypatch.setattr("backend.executor.adapters.acp_cli.AcpCLIAdapter.call", lambda *a, **kw: pytest.fail("the harness was started"))
+    monkeypatch.setattr("backend.executor.adapters.build_adapter", lambda entry: HarnessAcpAdapter(entry, transport=wire.transport))
+    row = next(m for m in world.client.get("/api/registry/models", headers=token()).json() if m["id"] == "dsh-acp")
+    return {k: v for k, v in row.items() if k not in ("catalog", "endpoint")}, calls
+
+
+def test_the_window_of_a_model_in_the_catalog_is_filled_in_and_what_a_person_types_still_wins(world, deepseek):
+    row, calls = deepseek
+    known = {c["model"]: c for c in model_catalog.load().row_combos("dsh-acp")}
+    for model, combo in known.items():
+        shown = probe(world, entry={**row, "cli_model": model}).json()
+        cost = shown["cost"]
+        assert (shown["code"], cost["mode"], cost["pair"]["model"], cost["needs_context_window"], cost["can_press"]) == ("needs_cost_approval", "measure", model, False, True)
+        assert cost["context_window"] == {"tokens": combo["context"], "source_url": combo["sources"][0], "read_on": combo["verified"]}
+        assert "api-docs.deepseek.com" in cost["context_window"]["source_url"]                            # 사람이 눌러 확인할 자리다
+        assert cost["reservation_usd_milli"] >= ledger.milli_ceil(combo["context"] / 1e6 * combo["price"]["output"] * 2)      # 문맥 창 전체 · 피크 배수
+    typed = probe(world, entry=row, press={"context_window": WINDOW}).json()["cost"]
+    assert typed["context_window"] == WINDOW and typed["reservation_usd_milli"] < cost["reservation_usd_milli"]
+    broken = probe(world, entry=row, press={"context_window": {**WINDOW, "tokens": 0}}).json()["cost"]
+    assert broken["needs_context_window"] is True and broken["can_press"] is False                       # 틀리게 적은 값을 아는 값으로 조용히 바꾸지 않는다
+    assert calls == []
+
+
+def test_a_window_nobody_verified_is_not_filled_in(world, monkeypatch):
+    pair, real = gate.make_pair(harness="dsh-acp", model="deepseek-official/deepseek-flash"), model_catalog.Catalog.row_combos
+    assert diag.known_window(pair) is not None and diag.known_window({**pair, "model": "another"}) is None and diag.known_window({**pair, "harness": PAID_ID}) is None
+    for change in ({"unverified": ["context"]}, {"origin": "user"}, {"sources": []}, {"verified": None}, {"context": None}):
+        monkeypatch.setattr(model_catalog.Catalog, "row_combos", lambda self, row_id: [{**c, **change} for c in real(self, row_id)])
+        assert diag.known_window(pair) is None, change
+
+
+def test_measuring_deepseek_sends_one_plain_request_and_never_starts_its_program(world, deepseek):
+    """재는 요청은 사람이 창에서 본 그 하나다. 하네스의 요청과 같은 주소로, 생각을 켠 채 보내야 상한이 생각까지 세는지 드러난다."""
+    from backend import roster
+
+    row, calls = deepseek
+    shown = probe(world, entry=row).json()["cost"]
+    press = {"confirm": True, "reservation_usd_milli": shown["reservation_usd_milli"], "context_window": shown["context_window"]}
+    assert probe(world, entry=row, press=press, headers=token()).status_code == 403 and calls == []
+    done = probe(world, entry=row, press=press).json()
+    sent = json.loads(calls[0].content)
+    assert len(calls) == 1 and str(calls[0].url) == "https://api.deepseek.com/anthropic/v1/messages" and calls[0].headers["x-api-key"] == "sk-test-made-up"
+    assert sent == {"model": "deepseek-flash", "max_tokens": diag.MEASURE_CAP, "messages": [{"role": "user", "content": diag.MEASURE_PROMPT}],
+                    "thinking": {"type": "enabled"}, "output_config": {"effort": "high"}}
+    got = done["measurement"]
+    assert got["candidate"]["pair"] == {"harness": "dsh-acp", "model": "deepseek-official/deepseek-flash", "effort": "*"} and "sk-test-made-up" not in json.dumps(done)
+    pairs = [gate.make_pair(agent_id="deepseek", harness="dsh-acp", model=f"deepseek-official/{model}", effort="max") for model in ("deepseek-flash", "deepseek-v4-pro")]
+    assert [gate.bounded(pair, row)["reason"] for pair in pairs] == ["output_cap", "output_cap"]            # 재기만 한 것은 저장이 아니다
+    assert save(world, {"measurement": got["id"]}).status_code == 200
+    assert [gate.bounded(pair, row)["bounded"] for pair in pairs] == [True, False]                          # 잰 모델만 열린다
+    assert probe(world, entry=row).json()["cost"]["mode"] == "general" and len(calls) == 1
+    # Agents 의 Probe 는 프로그램을 바로 띄운다 - 잰 뒤에도 승인 없이 부르지 않는다
+    doc = {"id": "deepseek", "name": "DeepSeek", "runtime": "cli", "engine": {"model_id": "dsh-acp"}}
+    assert diag.agent_refusal(doc, roster.model_entry(doc)) == "Nabla won't run this probe because it would start DeepSeek without a cost approval."
+    # 끝난 실행의 DeepSeek 과 나누는 대화도 승인부터 묻는다. 한마디에도 파일을 읽고 도구를 쓰므로, 한 번 묻고 답하는 일의 견적을 보이지 않는다
+    asked = gate.node_chat_door(run_id="r1", node_id="n1", spec={"agent_ref": "deepseek", "model": {"id": "dsh-acp"}}, entry=row)
+    assert asked["code"] == gate.NEEDS_COST_APPROVAL and asked["payload"]["estimate"]["usd_milli"] == gate.estimate(row, pairs[0], task_kind="agentic")["usd_milli"]
+    assert gate.task_kind_of(row, {}) == "agentic" and gate.task_kind_of(row, {"task_kind": "verification"}) == "verification" and gate.task_kind_of(ENTRY, {}) == "general"
 
 
 # ═══ 잰 것을 저장하기 (D835) ═══════════════════════════════════════════════════

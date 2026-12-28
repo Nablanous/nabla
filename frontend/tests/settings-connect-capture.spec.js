@@ -4,7 +4,7 @@
 import { test, expect } from './nablaTest.js'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { pickProvider } from './frame.js'
+import { openAccountForm, pickProvider } from './frame.js'
 import { engineStatus, stubEngineChat } from './engineFixture.js'
 import { stubLoginTerminal } from './login-terminal.js'
 import { drawn } from './pictures.js'
@@ -94,6 +94,8 @@ for (const theme of ['light', 'dark']) {
     await pickProvider(setup, 'sub-claude')
     await expect(setup.getByTestId('connect-account-claude-work')).toBeVisible()
     await shot('used')
+    await openAccountForm(setup, 'claude')
+    await shot('used-account-form')
     await pickProvider(setup, 'key-ANTHROPIC_API_KEY')
     await shot('used-key')
     await pickProvider(setup, 'other-engine-muse')
@@ -127,7 +129,7 @@ for (const theme of ['light', 'dark']) {
     await expect(setup.getByTestId('connect-this-computer')).toHaveAttribute('data-reach', 'ready')
     await shot('providers-bot')
     await pickProvider(setup, 'sub-chatgpt')
-    await setup.getByTestId('connect-sub-chatgpt-action').click()
+    await setup.getByTestId('connect-account-codex-action').click()
     await expect(setup.getByTestId('sign-in-card')).toBeVisible()
     await shot('providers-sign-in')
   })

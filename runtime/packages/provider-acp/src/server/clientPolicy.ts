@@ -5,7 +5,12 @@ import type {
   RuntimeMode,
 } from "@nabla-engine/contracts";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
-import { holdsKeys, isGuardedFile } from "@nabla-engine/shared/nablaGuardedFiles";
+import {
+  globMayHoldKeys,
+  holdsKeys,
+  isGitSettingsName,
+  isGuardedFile,
+} from "@nabla-engine/shared/nablaGuardedFiles";
 import { isNetworkPath, workspaceRelativeFilePath } from "@nabla-engine/shared/path";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -101,7 +106,12 @@ function pathsInProject(cwd: string | null, path: string): ReadonlyArray<string>
  * or changes a file that starts programs by itself.
  */
 export function editNeedsApproval(cwd: string | null, path: string): boolean {
-  return pathsInProject(cwd, path)?.some(isGuardedFile) ?? true;
+  const isGitSettings = (inside: string) =>
+    isGitSettingsName(inside) && NodeFS.existsSync(NodePath.join(cwd ?? "", inside, "..", "HEAD"));
+  return (
+    pathsInProject(cwd, path)?.some((inside) => isGuardedFile(inside) || isGitSettings(inside)) ??
+    true
+  );
 }
 
 /** Nabla: whether the person answers this read, because it leaves the project or holds keys. */
@@ -148,6 +158,8 @@ function filesNamedBy(toolCall: Record<string, unknown> | undefined): ReadonlyAr
 /** Nabla: the names of the texts that a search of files, or a read of one, is given. */
 const FILE_SEARCH_ARGUMENT =
   /^(?:(?:file_?|dir_?)?path|pattern|regex|glob|include|exclude|type|output_?mode|variant)$/iu;
+/** Nabla: those that name the files a search reads, which it then reads though they are hidden. */
+const NARROWS_SEARCH = /^(?:glob|include)$/iu;
 
 /**
  * Nabla: where a read or search looks, or none when nobody can tell. The agent itself writes the
@@ -158,11 +170,17 @@ function placesReadBy(
   toolCalls: ReadonlyArray<Record<string, unknown> | undefined>,
 ): ReadonlyArray<string> {
   const files = toolCalls.flatMap(filesNamedBy);
-  if (toolCalls.some((toolCall) => recordsIn(toolCall?.locations).length > 0)) return files;
   const given = toolCalls
     .flatMap((toolCall) => Object.entries(argumentsOf(toolCall) ?? {}))
     .filter(([, value]) => typeof value === "string" || typeof value === "object")
     .filter(([, value]) => value !== null);
+  // Wherever it looks, such a search may read files with keys.
+  const readsKeys = given.some(
+    ([name, value]) =>
+      NARROWS_SEARCH.test(name) && typeof value === "string" && globMayHoldKeys(value),
+  );
+  if (readsKeys) return [];
+  if (toolCalls.some((toolCall) => recordsIn(toolCall?.locations).length > 0)) return files;
   return given.every(
     ([name, value]) => FILE_SEARCH_ARGUMENT.test(name) && typeof value === "string",
   )

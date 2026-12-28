@@ -213,6 +213,35 @@ def test_the_suggested_folder_is_used_when_the_person_keeps_it(client, person, r
 
 
 @needs_seed_roster
+@pytest.mark.parametrize("agent,program,started", [
+    ("claude", "C:/Users/someone/.local/bin/claude.exe", ["C:/Users/someone/.local/bin/claude.exe"]),
+    ("codex", "C:/npm/codex.cmd", ["C:/Program Files/nodejs/node.exe", "C:/npm/node_modules/codex/bin/codex.js"]),
+])
+def test_the_length_is_measured_on_the_very_command_the_terminal_starts(client, person, root, monkeypatch, agent, program, started):
+    """승인 앞의 길이 판정은 터미널이 실제로 띄우는 명령을 잰다 - 턴 훅 · 찾은 실행 파일 · 편 npm shim 까지(#386). 덜 재면 한도 바로 아래의 첫 프롬프트가
+    승인된 뒤에야 뜨지 못한다. 여기서는 프롬프트를 늘리는 대신 한도를 그 명령의 길이로 옮긴다."""
+    from backend import _winexec, hostpath
+
+    monkeypatch.setattr(_winexec, "WINDOWS", True)
+    monkeypatch.setattr(hostpath, "resolve_exe", lambda name: program if name == agent else name)
+    monkeypatch.setattr(_winexec, "unwrap", lambda args: [*started, *args[1:]])
+    assert client.post(f"/api/agent-handoffs/{ask(root, target=agent)['id']}/approve", headers=person, json={}).status_code == 200
+    ran = OPENED[0].argv
+    assert ran[0] == agent and BASE in " ".join(ran[1:-1])                      # 띄우는 문이 이 서버로 돌아오는 턴 훅을 심었다
+    needs = len(subprocess.list2cmdline([*started, *ran[1:]])) + 1              # 터미널은 프로그램 뒤에 빈칸을 하나 더 넣는다
+
+    monkeypatch.setattr(_winexec, "CMDLINE_MAX", needs - 1)
+    doc = ask(root, target=agent)
+    refused = client.post(f"/api/agent-handoffs/{doc['id']}/approve", headers=person, json={})
+    assert refused.status_code == 409 and "too long" in refused.json()["detail"], refused.text
+    assert len(OPENED) == 1 and state_of(root, doc["id"]) == "pending"          # 아무것도 뜨지 않았고 사람이 줄여서 다시 청할 수 있다
+
+    monkeypatch.setattr(_winexec, "CMDLINE_MAX", needs)
+    assert client.post(f"/api/agent-handoffs/{doc['id']}/approve", headers=person, json={}).status_code == 200
+    assert len(OPENED) == 2
+
+
+@needs_seed_roster
 def test_a_failed_launch_is_recorded_and_can_be_tried_again(client, person, root, opened):
     doc = ask(root)
     opened["fail"] = "spawn failed for this fixture"

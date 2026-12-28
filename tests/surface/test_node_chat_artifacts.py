@@ -95,3 +95,11 @@ def test_a_missing_node_cwd_runs_in_fresh_scratch_not_the_run_folder(tmp_path, r
     assert cwd != run_dir and run_dir not in cwd.parents, "the node chat ran inside the run folder"
     assert Path(hostpath.scratch_root()).resolve() in cwd.parents
     assert not cwd.exists(), "the per-turn scratch is removed after the turn"
+
+
+def test_missing_run_cannot_pick_a_directory_outside_runs(monkeypatch, tmp_path):
+    monkeypatch.setattr(node_chat.storage, "run_dir", lambda _: None)
+    monkeypatch.setattr(node_chat.storage, "runs_dir", lambda: tmp_path)
+    assert node_chat.run_dir_of({}, "legacy") == tmp_path / "run_legacy"
+    with pytest.raises(node_chat.NodeChatError):
+        node_chat.run_dir_of({}, "legacy/../../other")

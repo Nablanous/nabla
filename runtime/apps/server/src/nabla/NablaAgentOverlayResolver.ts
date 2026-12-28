@@ -3,6 +3,7 @@ import {
   isNablaInstanceId,
   isRuntimeModeAbove,
   managedRuntimeModeCeilingMessage,
+  NABLA_HARNESS_DRIVER,
   type NablaAgentsSnapshot,
   type NablaEngineAgent,
   type NablaOverlay,
@@ -11,7 +12,12 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@nabla-engine/contracts";
+import { NablaHarnessStartError } from "@nabla-engine/provider-core/server/failure";
 import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import {
+  AGENT_SETUP_NOT_LOADED,
+  NablaAgentHost,
+} from "@nabla-engine/provider-core/server/ProviderHost";
 import { isAllowedAgentModel } from "@nabla-engine/shared/model";
 import { LIVE_INSTALL_MCP_SERVER_NAMES } from "@nabla-engine/shared/nablaIdentity";
 import * as Context from "effect/Context";
@@ -76,7 +82,7 @@ export class NablaAgentOverlayMissingError extends Schema.TaggedError<NablaAgent
   { agentId: Schema.String, revision: Schema.Number },
 ) {
   override get message(): string {
-    return "This agent's setup from Nabla is no longer loaded. Send the message again.";
+    return AGENT_SETUP_NOT_LOADED;
   }
 }
 
@@ -130,19 +136,23 @@ const MAX_CACHED_OVERLAYS = 128;
 // The turn's admission just reached Nabla, so a slower answer is not worth waiting for.
 const REFRESH_TIMEOUT = "2 seconds";
 
-// Drivers whose adapter applies an overlay (interface 9 and 9a).
+// Drivers whose adapter applies an overlay (interface 9, 9a and 9d).
 const OVERLAY_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
   "codex",
   "antigravity",
   "localModel",
+  NABLA_HARNESS_DRIVER,
 ]);
 
-/** The models an agent may run, as a refusal names them: a local one by its name in Nabla. */
+// Bases whose own names for a model say nothing to a person: a file's path, or a provider's route.
+const NAMED_BY_NABLA: ReadonlySet<string | null> = new Set(["localModel", NABLA_HARNESS_DRIVER]);
+
+/** The models an agent may run, as a refusal names them: by Nabla's name where its own says little. */
 export const allowedModelNames = (
   agent: Pick<NablaEngineAgent, "allowedModels" | "baseDriver" | "modelLabel">,
 ): string =>
-  agent.baseDriver === "localModel" && agent.modelLabel
+  NAMED_BY_NABLA.has(agent.baseDriver) && agent.modelLabel
     ? agent.modelLabel
     : agent.allowedModels.join(", ");
 
@@ -215,6 +225,8 @@ const registeredAs = (agent: NablaEngineAgent) =>
     agent.serverUrl,
     agent.model,
     agent.allowedModels,
+    agent.harness,
+    agent.launch,
   ]);
 
 const cacheKey = (agentId: string, revision: number, threadId: string) =>
@@ -386,7 +398,7 @@ const make = Effect.gen(function* () {
       if (!isAllowedAgentModel(agent.allowedModels, input.model)) {
         return yield* refuse(
           "model_not_allowed",
-          agent.baseDriver === "localModel"
+          NAMED_BY_NABLA.has(agent.baseDriver)
             ? `${agent.name} runs only on ${allowedModelNames(agent)}.`
             : `${agent.name} cannot use ${input.model}. Pick ${allowedModelNames(agent)}.`,
         );
@@ -456,3 +468,21 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(NablaAgentOverlayResolver, make);
+
+/** The same overlays for the provider packages, which cannot reach this app (interface 9d). */
+export const hostLayer = Layer.effect(
+  NablaAgentHost,
+  Effect.gen(function* () {
+    const overlays = yield* NablaAgentOverlayResolver;
+    const stopped = (reason: string) => new NablaHarnessStartError({ reason, retryable: false });
+    return {
+      overlayFor: Effect.fn("NablaAgentHost.overlayFor")(function* ({ threadId, runtimePolicy }) {
+        if (runtimePolicy.agentProfile === undefined) return undefined;
+        if (threadId === undefined) return yield* stopped(AGENT_SETUP_NOT_LOADED);
+        return yield* overlays
+          .overlayFor({ threadId, runtimePolicy })
+          .pipe(Effect.mapError((error) => stopped(error.message)));
+      }),
+    };
+  }),
+);

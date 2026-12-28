@@ -1,7 +1,7 @@
 {
   "name": "nabla-frontend",
   "private": true,
-  "version": "0.7.6",
+  "version": "0.7.7",
   "type": "module",
   "engines": {
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
@@ -21,7 +21,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.3.5",
-    "katex": "^0.16.11",
+    "katex": "0.18.4",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-markdown": "^9.0.1",
@@ -38,9 +38,10 @@
     "esbuild": "^0.28.2",
     "oxc-transform-react": "0.152.0",
     "tailwindcss": "4.3.3",
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.5.1"
   },
   "overrides": {
-    "vite": "$vite"
+    "vite": "$vite",
+    "katex": "$katex"
   }
 }

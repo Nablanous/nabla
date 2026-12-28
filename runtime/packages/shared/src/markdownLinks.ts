@@ -1,5 +1,6 @@
 import {
   isNetworkPath,
+  stripTrailingSlashes,
   isWindowsAbsolutePath,
   stripSlashPrefixedWindowsDrive,
   workspaceRelativeFilePath,
@@ -196,11 +197,7 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
     if (withoutPosition.endsWith("/")) return null;
     const firstSegment = withoutPosition.split("/")[0] ?? withoutPosition;
     if (looksLikeHostname(firstSegment, hasPosition)) return null;
-    const basename =
-      withoutPosition
-        .replace(/[/\\]+$/, "")
-        .split(/[\\/]/)
-        .at(-1) ?? "";
+    const basename = stripTrailingSlashes(withoutPosition, true).split(/[\\/]/).at(-1) ?? "";
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
     if (!FILE_EXTENSION_PATTERN.test(basename)) {
       if (!hasPosition) return EXTENSIONLESS_FILE_NAMES.has(basename) ? candidate : null;
@@ -264,7 +261,7 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   const destination = parseMarkdownFileLink(href);
   if (!destination) return false;
   const normalize = (path: string) =>
-    path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    stripTrailingSlashes(path.replaceAll("\\", "/").replace(/^\.\//, ""));
   const labelPosition = splitFilePathPosition(label.trim());
   if (
     (labelPosition.line !== undefined && labelPosition.line !== destination.line) ||

@@ -315,7 +315,7 @@ def actor(proof: dict | None = None) -> dict:
         by = proof.get("by", "system")
         if by == "member":
             return member_actor(str(proof.get("id") or ""), str(proof.get("via") or "google"))
-        return {"type": by if by in {"agent", "session", "token", "tailnet", "connection", "system"} else "system",
+        return {"type": by if by in {"agent", "session", "device", "token", "tailnet", "connection", "system"} else "system",
                 "id": str(proof.get("session") or proof.get("id") or by)[:80]}
     return current_actor()
 
@@ -331,6 +331,9 @@ def bind(auth: dict | None):
     if kind in {"connection", "oauth"}:
         # 바깥에서 온 자격의 일은 그 연결의 것으로 적는다(D550) - `system` 으로 뭉치면 공개 입구에서 어느 연결이 무엇을 했는지 원장에서 가릴 수 없다. id 는 사람이 정한 연결 이름이라 비밀이 아니다
         return _actor.set({"type": "connection", "id": str((auth or {}).get("connection") or kind)[:80]})
+    if kind == "device":
+        # 본인의 다른 컴퓨터에서 사람이 눌렀다(D883) - id 는 그 컴퓨터의 이름이다
+        return _actor.set({"type": "device", "id": str((auth or {}).get("label") or "")[:80]})
     return _actor.set({"type": kind if kind in {"session", "token", "tailnet"} else "system",
                        "id": str((auth or {}).get("session") or (auth or {}).get("kind") or "anonymous")[:8]})
 

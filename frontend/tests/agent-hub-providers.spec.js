@@ -6,15 +6,16 @@
 //     준다. 연 것은 기억하지 않는다 - 다시 열면 홈이다. 찾기 칸은 카드를 거르고 Esc 가 비우고 닫는다. 기본 공급자의 상세는 Providers 의 그 공급자에서 연다(D705).
 //   · 로그인: 로그아웃된 에이전트의 띠 · Providers 의 줄이 로그인 카드를 줄 안에 연다 - 창(dialog)이 없고 터미널은 접힌 채다.
 //     승인 페이지는 `Open browser`, 장치 코드는 `Copy code`, `Show terminal output` 이 카드 안에 터미널을 편다. Cancel 은 세션을 거둔다.
-//   · Providers(D760): 막힌 도구마다 맨 위의 띠, 왼쪽은 이 PC 에 있는 공급자의 줄(상태 한 마디와 스위치), 오른쪽은 고른 공급자 하나다.
-//     깔렸지만 들이지 않은 CLI 의 Sign in 한 번이 들이기와 로그인이다. 깔리지 않은 CLI 는 Add provider 의 타일이고, 고르면 설치 카드가 선다 -
+//   · Providers(D760 · D884): 막힌 도구마다 맨 위의 띠, 왼쪽은 이 PC 에 있는 공급자의 줄(상태 한 마디), 오른쪽은 고른 공급자 하나이고 그 계정이 한 목록으로 선다.
+//     첫 계정도 더한 계정도 같은 줄이다(누구인지 · Sign in · 스위치 · ⋯). 목록 끝의 Add account 한 번이 들이기와 로그인이다.
+//     깔리지 않은 CLI 는 Add provider 의 타일이고, 고르면 설치 카드가 선다 -
 //     `Run install` 을 누를 때만 서버의 고정 표로 돌린다(D699 1). Devin 타일이 있다(D699 5).
 //   · API 키는 줄 안의 칸으로 넣는다. 꺼진 Del 도 줄(`Off`)이 서고 그 상세의 `Use Del` 로 켠다. Advanced agent setup 은 Agent Hub 캔버스다.
 // 모든 API 는 스텁이다(agentsTab.js · settingsConnectFixtures.js · login-terminal.js) - 실제 CLI · 설치 · 계정 · 모델을 건드리지 않는다. 격리 인스턴스에서 돌린다:
 //   python scripts/browser_tests.py agent-hub-providers.spec.js
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
-import { pickProvider } from './frame.js'
+import { openAccountActions, openAccountForm, pickProvider } from './frame.js'
 import { stubLoginTerminal } from './login-terminal.js'
 import { CATALOG, ROSTER, STATUSES, openSettings, stubConnect } from './settingsConnectFixtures.js'
 
@@ -32,11 +33,12 @@ async function openAgent(page, id) {
   await expect(page.getByTestId('agent-detail')).toBeVisible()
 }
 
-// 기본 공급자의 상세는 Providers 에서 그 공급자를 골라 `Agent page` 줄로 연다(D705 · D760) - 설치 표는 가짜다(목록이 이 PC 의 설치에 흔들리지 않게)
-async function openProviderPage(page, sub, name) {
+// 기본 공급자의 상세는 Providers 에서 그 공급자를 골라 계정의 ⋯ 로 연다(D705 · D884) - 설치 표는 가짜다(목록이 이 PC 의 설치에 흔들리지 않게)
+async function openProviderPage(page, sub, id) {
   await page.getByTestId('agent-hub-connect-open').click()
-  await pickProvider(page.getByTestId('agent-hub-setup'), `sub-${sub}`)
-  await page.getByRole('button', { name: `Open agent page for ${name}` }).click()
+  const setup = page.getByTestId('agent-hub-setup')
+  await pickProvider(setup, `sub-${sub}`)
+  await (await openAccountActions(setup, id)).getByRole('menuitem', { name: 'Open agent page' }).click()
   await expect(page.getByTestId('agent-detail')).toBeVisible()
 }
 const stubCatalog = (page) => page.route((url) => url.pathname === '/api/agent-catalog', (route) => route.fulfill({ json: CATALOG }))
@@ -58,7 +60,8 @@ test('the home holds Providers and the card groups, the header menu lists the re
   await expect(page.getByTestId('chat-only-agents')).toHaveCount(0)
   await expect(page.getByTestId('agent-hub-studio')).toHaveText('Studio')       // Studio 는 ⋯ 의 항목이 아니라 머리의 단추다
   await page.getByTestId('agents-more').click()
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['New team', 'Import team…', 'Add another account…', 'Import from Hermes…',
+  // 계정을 더하는 곳은 Providers 의 그 목록 하나다(D884) - 여기에는 없다
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['New team', 'Import team…', 'Import from Hermes…',
     'Advanced agent setup…', /Rescan this computer|Rescanning…/])
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toHaveCount(0)
@@ -105,7 +108,7 @@ test('a signed-out agent signs in inside its page: the card offers the page, kee
   const login = await stubLoginTerminal(page, { signIn: { kind: 'page', pages: PAGES, code: false, paste: null } })
   await stubCatalog(page)
   await openAgents(page)
-  await openProviderPage(page, 'chatgpt', 'ChatGPT')
+  await openProviderPage(page, 'chatgpt', 'codex')
   await expect(page.getByTestId('agent-problem')).toContainText('Sign in to use this agent.')
   await page.getByTestId('login-detail-codex').click()
   const card = page.getByTestId('agent-fix').getByTestId('sign-in-card')
@@ -133,7 +136,7 @@ test('a device code shows with Copy code, and a menu-style CLI makes Show termin
   const login = await stubLoginTerminal(page, { signIn: { kind: 'page', pages: [['github.com', '/login/device']], code: true, paste: null } })
   await stubCatalog(page)
   await openAgents(page)
-  await openProviderPage(page, 'chatgpt', 'ChatGPT')
+  await openProviderPage(page, 'chatgpt', 'codex')
   await page.getByTestId('login-detail-codex').click()
   const card = page.getByTestId('sign-in-card')
   await expect.poll(() => login.sockets, { timeout: 20000 }).toBe(1)
@@ -147,7 +150,7 @@ test('a device code shows with Copy code, and a menu-style CLI makes Show termin
   await stubLoginTerminal(page, { signIn: { kind: 'menu', pages: [], code: false, paste: null } })
   await stubCatalog(page)
   await openAgents(page)
-  await openProviderPage(page, 'chatgpt', 'ChatGPT')
+  await openProviderPage(page, 'chatgpt', 'codex')
   await page.getByTestId('login-detail-codex').click()
   const menu = page.getByTestId('sign-in-card')
   await expect(menu).toHaveAttribute('data-stage', 'menu')
@@ -162,7 +165,7 @@ test('a sign-in that needs a pasted code takes it in the card, says when the cod
   const login = await stubLoginTerminal(page, { signIn: { kind: 'page', pages: [['accounts.google.com', '/o/oauth2/auth']], code: false, paste: true } })
   await stubCatalog(page)
   await openAgents(page)
-  await openProviderPage(page, 'antigravity', 'Antigravity')
+  await openProviderPage(page, 'antigravity', 'agy')
   await page.getByTestId('login-detail-agy').click()
   const card = page.getByTestId('sign-in-card')
   const step = card.getByTestId('sign-in-step')
@@ -209,7 +212,7 @@ async function stubInstall(page, offers) {
   return state
 }
 
-test('Providers: one banner per missing tool, a switch instead of status chips, Sign in adds an installed CLI first and signs in in place, Install runs only on Run install', async ({ page }) => {
+test('Providers: one banner per missing tool, a switch instead of status chips, Add account takes in an installed CLI and signs in in place, Install runs only on Run install', async ({ page }) => {
   const catalog = structuredClone(CATALOG)
   const { writes } = await stubConnect(page, { catalog, onWrite: ({ method, path, state }) => {
     if (method === 'PUT' && path === '/api/agent-catalog/kimi/enabled') {
@@ -233,15 +236,17 @@ test('Providers: one banner per missing tool, a switch instead of status chips, 
   await page.getByTestId('agent-hub-connect-open').click()
   await expect(setup.getByRole('heading', { name: 'Providers', level: 1 })).toBeVisible()
 
-  // 상태 칩이 없다 - 들인 공급자는 왼쪽 줄의 스위치가 켜짐을 말하고, 할 일은 고른 공급자의 단추 하나다
-  await expect(setup.getByTestId('connect-sub-claude-switch')).toHaveAttribute('aria-checked', 'true')
-  await expect(setup.getByTestId('connect-sub-claude-switch')).toHaveAccessibleName('Turn off Claude')
-  await expect(setup.getByTestId('connect-sub-claude-pill')).toHaveCount(0)
+  // 상태 칩이 없다 - 계정의 스위치가 켜짐을 말하고, 할 일은 그 계정의 단추 하나다. 공급자의 머리에는 켜고 끌 것이 없다
+  await expect(setup.getByTestId('connect-account-claude-switch')).toHaveAttribute('aria-checked', 'true')
+  await expect(setup.getByTestId('connect-account-claude-switch')).toHaveAccessibleName('Turn off Claude Code')
+  await expect(setup.getByTestId('connect-sub-claude').getByRole('switch')).toHaveCount(1)
+  await expect(setup.getByTestId('connect-sub-claude').getByRole('button', { name: /^More actions for/ })).toHaveCount(1)
+  await expect(setup.getByTestId('connect-account-claude-pill')).toHaveCount(0)
   // 저장된 키로 도는데 아직 깔리지 않은 DeepSeek 한 줄만 남은 일을 말한다(D880) - 나머지 줄은 이어진 것이라 이런 낱말이 없다
   const rows = setup.getByTestId('connect-list').locator('[data-testid^="connect-pick-"]')
   await expect(rows.filter({ hasText: /Not connected|Unknown|Not installed|Not checked yet|can.t check this sign-in/ })).toHaveText(['DeepSeekNot installed'])
   // 연결된 공급자의 메일은 가린 글이고 툴팁에도 왼쪽 줄에도 없다(D703) - 눈 단추를 누르면 선다
-  const meta = setup.getByTestId('connect-sub-claude-meta')
+  const meta = setup.getByTestId('connect-account-claude-meta')
   await expect(meta).toContainText('Signed in as')
   await expect(meta).not.toContainText('demo@example.com')
   expect(await meta.getAttribute('title')).toBeNull()
@@ -251,24 +256,26 @@ test('Providers: one banner per missing tool, a switch instead of status chips, 
   // 줄 id 는 구독 id 다(ChatGPT 는 Codex 를 지난다) - 로그아웃된 줄은 할 일 한 마디고, 고르면 켜진 스위치와 Sign in 단추다. 확인할 수 없는 Grok 도 Sign in 이다
   await expect(setup.getByTestId('connect-pick-sub-chatgpt')).toContainText('Signed out')
   await pickProvider(setup, 'sub-chatgpt')
-  await expect(setup.getByTestId('connect-sub-chatgpt-switch')).toHaveAttribute('aria-checked', 'true')
-  await expect(setup.getByTestId('connect-sub-chatgpt-action')).toHaveText('Sign in')
+  await expect(setup.getByTestId('connect-account-codex-switch')).toHaveAttribute('aria-checked', 'true')
+  await expect(setup.getByTestId('connect-account-codex-action')).toHaveText('Sign in')
   await pickProvider(setup, 'sub-grok')
-  await expect(setup.getByTestId('connect-sub-grok-action')).toHaveText('Sign in')
+  await expect(setup.getByTestId('connect-account-grok-action')).toHaveText('Sign in')
   // 이 PC 에 없는 공급자는 목록이 아니라 Add provider 의 타일이다
   await expect(setup.getByTestId('connect-pick-sub-copilot')).toHaveCount(0)
-  await expect(setup.getByTestId('connect-sub-copilot-switch')).toHaveCount(0)
+  await expect(setup.getByTestId('connect-sub-copilot')).toHaveCount(0)
   await setup.getByTestId('connect-add').click()
   await expect(setup.getByTestId('connect-tile-sub-copilot')).toBeVisible()
   await expect(setup.getByTestId('connect-tile-sub-devin')).toBeVisible()             // 공식 로그인 명령이 있다(D699 5)
   await expect(setup.getByTestId('connect-tile-sub-gemini')).toHaveCount(0)
   await expect(setup.getByTestId('connect-tile-sub-muse')).toHaveCount(0)             // 공식 길이 없는 구독은 개인 에이전트(Muse 봇)로 선다
 
-  // 깔렸지만 아직 들이지 않은 Kimi - Sign in 한 번이 들이기(PUT enabled) 다음 그 자리의 로그인이다
+  // 깔렸지만 아직 들이지 않은 Kimi - 빈 목록의 Add account 한 번이 들이기(PUT enabled) 다음 그 계정 줄 안의 로그인이다
   await pickProvider(setup, 'sub-kimi')
-  await setup.getByTestId('connect-sub-kimi-action').click()
+  await expect(setup.getByTestId('connect-sub-kimi').getByTestId(/^connect-account-/)).toHaveCount(0)
+  await expect(setup.getByTestId('connect-sub-kimi-add-account')).toHaveText('Add account')
+  await setup.getByTestId('connect-sub-kimi-add-account').click()
   await expect.poll(() => writes.filter((w) => w.path === '/api/agent-catalog/kimi/enabled').length).toBe(1)
-  const card = setup.getByTestId('connect-sub-kimi').getByTestId('sign-in-card')
+  const card = setup.getByTestId('connect-account-kimi').getByTestId('sign-in-card')
   await expect(card).toBeVisible()
   await expect.poll(() => login.opened.map((o) => o.id), { timeout: 20000 }).toEqual(['kimi'])
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -291,7 +298,7 @@ test('Providers: one banner per missing tool, a switch instead of status chips, 
   await expect(installCard.getByTestId('install-terminal')).toHaveAttribute('data-open', 'false')
 })
 
-test('Sign in on an installed CLI that is already signed in adds it and asks for nothing more', async ({ page }) => {
+test('Add account on an installed CLI that is already signed in takes it in and asks for nothing more', async ({ page }) => {
   const catalog = structuredClone(CATALOG)
   await stubConnect(page, { catalog, onWrite: ({ method, path, state }) => {
     if (method !== 'PUT' || path !== '/api/agent-catalog/kimi/enabled') return null
@@ -301,9 +308,9 @@ test('Sign in on an installed CLI that is already signed in adds it and asks for
   } })
   const setup = await openSettings(page, 'connect')
   await pickProvider(setup, 'sub-kimi')
-  await setup.getByTestId('connect-sub-kimi-action').click()
-  await expect(setup.getByTestId('connect-sub-kimi-meta')).toHaveText('Signed in')
-  await expect(setup.getByTestId('connect-sub-kimi-switch')).toHaveAttribute('aria-checked', 'true')
+  await setup.getByTestId('connect-sub-kimi-add-account').click()
+  await expect(setup.getByTestId('connect-account-kimi-meta')).toHaveText('Signed in')
+  await expect(setup.getByTestId('connect-account-kimi-switch')).toHaveAttribute('aria-checked', 'true')
   await expect(setup.getByTestId('sign-in-command-panel')).toHaveCount(0)
 })
 
@@ -322,7 +329,7 @@ test('an API key goes in from its row, and Settings › API keys shows the same 
   await expect(page.getByRole('dialog', { name: /API key/ })).toHaveCount(0)               // 옛 API 키 창은 없다
 })
 
-test('Claude accounts stand under Claude with their own switch, sign-in turns an account on, and Add another Claude account signs the new one in place', async ({ page }) => {
+test('every Claude account is one line of the same list with its own switch, sign-in turns an account on, and Add account signs the new one in place', async ({ page }) => {
   const setupHint = { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\you\\.claude-', login: true }
   const catalog = structuredClone(CATALOG)
   catalog.installed = catalog.installed.map((r) => (r.id === 'claude' ? { ...r, accounts_supported: true, account_setup: setupHint } : r))
@@ -349,9 +356,12 @@ test('Claude accounts stand under Claude with their own switch, sign-in turns an
   const login = await stubLoginTerminal(page, { signIn: { kind: 'terminal', pages: [], code: false, paste: null } })
   const setup = await openSettings(page, 'connect')
 
-  // 계정 줄 - 구독 줄 아래에 저마다의 스위치 · Sign in · 메뉴. Other providers 에 다시 서지 않는다
+  // 첫 계정과 더한 계정이 한 목록의 같은 줄이다 - 저마다의 스위치 · Sign in · 메뉴. Other providers 에 다시 서지 않는다
+  const list = setup.getByTestId('connect-sub-claude').getByRole('region', { name: 'Accounts' })
+  await expect(list.locator('.settings-row-title')).toHaveText(['Claude Code', 'Work'])
+  await expect(list.getByRole('switch')).toHaveCount(2)
+  await expect(list.getByRole('button', { name: /^More actions for/ })).toHaveCount(2)
   const work = setup.getByTestId('connect-account-claude-work')
-  await expect(work.locator('.settings-row-title')).toHaveText('Work')
   await expect(work.getByTestId('connect-account-claude-work-action')).toHaveText('Sign in')
   await expect(setup.getByTestId('connect-other-agent-claude-work')).toHaveCount(0)
   const workSwitch = work.getByTestId('connect-account-claude-work-switch')
@@ -360,7 +370,8 @@ test('Claude accounts stand under Claude with their own switch, sign-in turns an
   await expect(workSwitch).toHaveAttribute('aria-checked', 'false')
   await expect(work.getByTestId('connect-account-claude-work-action')).toHaveCount(0)          // 꺼진 계정은 스위치가 먼저다
   expect(writes.filter((w) => w.path === '/api/agent-catalog/accounts/claude-work/enabled').map((w) => w.body)).toEqual([{ enabled: false }])
-  // 기본 등록의 스위치는 그 등록 하나만 바꾼다(계정은 그대로다)
+  // 스위치는 그 계정 하나만 바꾼다 - 첫 계정은 그대로다
+  await expect(setup.getByTestId('connect-account-claude-switch')).toHaveAttribute('aria-checked', 'true')
   expect(writes.filter((w) => w.path === '/api/agent-catalog/claude/enabled')).toEqual([])
 
   const workWrites = () => writes.filter((w) => w.path === '/api/agent-catalog/accounts/claude-work/enabled').map((w) => w.body)
@@ -387,13 +398,13 @@ test('Claude accounts stand under Claude with their own switch, sign-in turns an
   expect(workWrites()).toEqual([{ enabled: false }, { enabled: true }])
   await expect(work.getByTestId('sign-in-card')).toHaveCount(0)
 
-  // Add another Claude account - 한 번 누름이 곧 등록이다(묻는 폼이 없다). 서버가 고른 새 계정의 줄 안에서 로그인 카드가 열린다(창이 없다)
+  // 목록 끝의 Add account - 한 번 누름이 곧 등록이다(묻는 폼이 없다). 서버가 고른 새 계정의 줄 안에서 로그인 카드가 열린다(창이 없다)
   await setup.getByTestId('connect-sub-claude-add-account').click()
   await expect.poll(() => writes.filter((w) => w.method === 'POST' && w.path === '/api/agent-catalog/claude/accounts').length).toBe(1)
   expect(writes.find((w) => w.path === '/api/agent-catalog/claude/accounts').body).toEqual({ auto: true })
   await expect(setup.getByTestId('connect-sub-claude-account-form')).toHaveCount(0)
   const fresh = setup.getByTestId('connect-account-claude-2')
-  await expect(fresh).toContainText('Claude Code · Account 2')
+  await expect(list.locator('.settings-row-title')).toHaveText(['Claude Code', 'Work', 'Account 2'])
   await expect(fresh.getByTestId('sign-in-card')).toBeVisible()
   await expect.poll(() => login.opened.map((o) => o.id), { timeout: 20000 }).toEqual(['claude-work', 'claude-work', 'claude-2'])
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -433,14 +444,13 @@ test('Sign out runs the official sign-out for a signed-in subscription or accoun
   await expect(page.getByRole('menuitem', { name: 'Sign out', exact: true })).toHaveCount(0)      // 로그아웃된 계정에는 없다
   await page.keyboard.press('Escape')
 
-  // 구독 줄 - 같은 길이고 옛 문서 링크(Sign-out help)는 서지 않는다
-  const claude = setup.getByTestId('connect-sub-claude')
-  await claude.getByRole('button', { name: 'More actions for Claude', exact: true }).click()
+  // 첫 계정 - 같은 길이고 옛 문서 링크(Sign-out help)는 서지 않는다
+  await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Sign out', exact: true }).waitFor()
   await expect(page.getByRole('menuitem', { name: 'Sign-out help ↗' })).toHaveCount(0)
   await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click()
-  await page.getByRole('dialog', { name: 'Sign out of Claude?' }).getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('dialog', { name: 'Sign out of Claude Code?' }).getByRole('button', { name: 'Sign out' }).click()
   await expect.poll(logouts).toEqual(['/api/registry/roster/claude-work/logout', '/api/registry/roster/claude/logout'])
-  await expect(claude.getByTestId('connect-sub-claude-action')).toHaveText('Sign in')
+  await expect(setup.getByTestId('connect-account-claude-action')).toHaveText('Sign in')
 })
 
 test('a switch flipped during sign-in keeps the person’s choice when the sign-in is confirmed', async ({ page }) => {
@@ -472,17 +482,11 @@ test('a switch flipped during sign-in keeps the person’s choice when the sign-
   server.statuses['claude-work'] = { ...server.statuses['claude-work'], logged_in: true, email: 'work@example.com' }
   login.exit(0)
   await expect(work.getByTestId('sign-in-card')).toHaveCount(0, { timeout: 15000 })
-  await expect(work.getByTestId('connect-account-claude-work-meta')).toContainText('Signed in as', { timeout: 15000 })   // 확인이 실제로 왔다
+  await expect(work.getByTestId('connect-account-claude-work-meta').getByRole('button', { name: 'Show email' })).toBeVisible({ timeout: 15000 })   // 확인이 실제로 왔다 - 누구의 것인지 안다
+  await expect(work).not.toContainText('Signed in')                                          // 꺼 둔 계정이라 이어졌다고 하지 않는다
   await expect(workSwitch).toHaveAttribute('aria-checked', 'false')
   expect(writes.filter((w) => w.path === '/api/agent-catalog/accounts/claude-work/enabled').map((w) => w.body)).toEqual([{ enabled: true }, { enabled: false }])
 })
-
-// 이름표 · 폴더를 고르는 계정 폼은 구독 줄의 ⋯ 에서 연다 - 줄 아래의 Add another … account 는 묻지 않고 곧바로 들인다
-async function openAccountForm(page, setup) {
-  await setup.getByTestId('connect-sub-claude').getByRole('button', { name: 'More actions for Claude' }).click()
-  await page.getByRole('menuitem', { name: 'Add account with a custom folder…' }).click()
-  await expect(setup.getByTestId('connect-sub-claude-account-form')).toBeVisible()
-}
 
 test('a late registration never replaces a freshly opened add-account form on the same row', async ({ page }) => {
   const setupHint = { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\you\\.claude-', login: true }
@@ -503,19 +507,18 @@ test('a late registration never replaces a freshly opened add-account form on th
   const setup = await openSettings(page, 'connect')
   const form = setup.getByTestId('connect-sub-claude-account-form')
   const label = form.getByRole('textbox', { name: 'Account label' })
-  await openAccountForm(page, setup)
+  await openAccountForm(setup, 'claude')
   await label.fill('Personal')
   await form.getByRole('button', { name: 'Register account' }).click()
   await expect.poll(() => writes.filter((w) => w.path === '/api/agent-catalog/claude/accounts').length).toBe(1)
 
   // 보낸 폼을 버리고(같은 줄의 다른 칸을 열며 초안을 버린다) 같은 줄의 폼을 새로 열어 다른 초안을 쓴다 - 늦게 끝난 첫 등록은 이 새 폼을 로그인 카드로 갈지 않는다.
-  // 버리는 칸은 같은 줄 아래에 서는 Sign in again 이다 - 화면 아래쪽 칸으로 가면 그 초점이 화면을 굴리고, 메뉴는 굴림에 닫힌다
-  await setup.getByTestId('connect-sub-claude').getByRole('button', { name: 'More actions for Claude' }).click()
-  await page.getByRole('menuitem', { name: 'Sign in again' }).click()
+  // 버리는 칸은 같은 목록에 서는 첫 계정의 Sign in again 이다 - 화면 아래쪽 칸으로 가면 그 초점이 화면을 굴리고, 메뉴는 굴림에 닫힌다
+  await (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Sign in again' }).click()
   await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Discard' }).click()
   await expect(form).toHaveCount(0)
   await expect(setup.getByTestId('connect-sub-claude').getByTestId('sign-in-card')).toBeVisible()
-  await openAccountForm(page, setup)
+  await openAccountForm(setup, 'claude')
   await expect(setup.getByTestId('connect-sub-claude').getByTestId('sign-in-card')).toHaveCount(0)
   await expect(label).toHaveValue('')
   await label.fill('Second')
@@ -530,10 +533,10 @@ test('an add-account draft asks before Open agent page leaves Providers', async 
   catalog.installed = catalog.installed.map((r) => (r.id === 'claude' ? { ...r, accounts_supported: true } : r))
   await stubConnect(page, { catalog, roster: structuredClone(ROSTER) })
   const setup = await openSettings(page, 'connect')
-  await openAccountForm(page, setup)
+  await openAccountForm(setup, 'claude')
   const label = setup.getByTestId('connect-sub-claude-account-form').getByRole('textbox', { name: 'Account label' })
   await label.fill('Personal')
-  const openAgentPage = () => setup.getByTestId('connect-sub-claude-open').click()
+  const openAgentPage = async () => (await openAccountActions(setup, 'claude')).getByRole('menuitem', { name: 'Open agent page' }).click()
   // 캔버스를 떠나는 길도 쓰던 초안을 버릴지 묻는다(Agent Hub 의 떠남 확인) - 머무르면 초안이 그대로다
   const ask = page.getByRole('dialog', { name: 'Discard unsaved changes?' })
   await openAgentPage()
@@ -564,7 +567,7 @@ test('the add-account form keeps its draft behind a confirm, and a late registra
   await stubLoginTerminal(page, { signIn: { kind: 'terminal', pages: [], code: false, paste: null } })
   const setup = await openSettings(page, 'connect')
   const ask = page.getByRole('dialog', { name: 'Discard unsaved changes?' })
-  await openAccountForm(page, setup)
+  await openAccountForm(setup, 'claude')
   const form = setup.getByTestId('connect-sub-claude-account-form')
   await form.getByRole('textbox', { name: 'Account label' }).fill('Personal')
 
@@ -661,7 +664,7 @@ test('Advanced agent setup opens the creation forms inside Agent Hub, and Agent 
   await expect(page.getByTestId('agent-hub-setup')).toBeVisible()
 })
 
-test('Kimi accounts stand under Kimi Code with their own switch, quick add, and custom folder form', async ({ page }) => {
+test('Kimi accounts are lines of the same list with their own switch, quick add, and custom folder form', async ({ page }) => {
   const setupHint = { env: 'KIMI_CODE_HOME', dir_prefix: 'C:\\Users\\you\\.kimi-code-', login: true }
   const catalog = structuredClone(CATALOG)
   catalog.installed = catalog.installed.map((r) => (r.id === 'kimi'
@@ -699,8 +702,9 @@ test('Kimi accounts stand under Kimi Code with their own switch, quick add, and 
   const setup = await openSettings(page, 'connect')
   await pickProvider(setup, 'sub-kimi')
 
+  const titles = setup.getByTestId('connect-sub-kimi').getByRole('region', { name: 'Accounts' }).locator('.settings-row-title')
+  await expect(titles).toHaveText(['Kimi', 'Work'])
   const work = setup.getByTestId('connect-account-kimi-work')
-  await expect(work).toContainText('Kimi · Work')
   await expect(work.getByTestId('connect-account-kimi-work-action')).toHaveText('Sign in')
   await expect(setup.getByTestId('connect-other-agent-kimi-work')).toHaveCount(0)
 
@@ -711,7 +715,7 @@ test('Kimi accounts stand under Kimi Code with their own switch, quick add, and 
   expect(writes.filter((w) => w.path === '/api/agent-catalog/accounts/kimi-work/enabled').map((w) => w.body)).toEqual([{ enabled: false }])
 
   // 기본 Kimi 등록의 스위치도 ACCOUNT_HARNESSES 경로(단건 계정 토글)를 탄다
-  const baseSwitch = setup.getByTestId('connect-sub-kimi-switch')
+  const baseSwitch = setup.getByTestId('connect-account-kimi-switch')
   await baseSwitch.click()
   await expect(baseSwitch).toHaveAttribute('aria-checked', 'false')
   expect(writes.filter((w) => w.path === '/api/agent-catalog/accounts/kimi/enabled').map((w) => w.body)).toEqual([{ enabled: false }])
@@ -722,16 +726,13 @@ test('Kimi accounts stand under Kimi Code with their own switch, quick add, and 
   await expect.poll(() => writes.filter((w) => w.method === 'POST' && w.path === '/api/agent-catalog/kimi/accounts').length).toBe(1)
   expect(writes.find((w) => w.path === '/api/agent-catalog/kimi/accounts').body).toEqual({ auto: true })
   const fresh = setup.getByTestId('connect-account-kimi-2')
-  await expect(fresh).toContainText('Kimi · Account 2')
+  await expect(titles).toHaveText(['Kimi', 'Work', 'Account 2'])
   await expect(fresh.getByTestId('sign-in-card')).toBeVisible()
   await expect.poll(() => login.opened.map((o) => o.id), { timeout: 20000 }).toEqual(['kimi-2'])
   await fresh.getByTestId('sign-in-cancel').click()
 
   // ⋯ › Add account with a custom folder… - KIMI_CODE_HOME 제안 폴더로 등록한다
-  await setup.getByTestId('connect-sub-kimi').getByRole('button', { name: 'More actions for Kimi Code' }).click()
-  await page.getByRole('menuitem', { name: 'Add account with a custom folder…' }).click()
-  const form = setup.getByTestId('connect-sub-kimi-account-form')
-  await expect(form).toBeVisible()
+  const form = await openAccountForm(setup, 'kimi')
   await form.getByLabel('Account label', { exact: true }).fill('Personal')
   await form.getByTestId('account-form-advanced').locator('summary').click()
   await expect(form.getByLabel('Config directory', { exact: true })).toHaveValue('C:\\Users\\you\\.kimi-code-personal')
@@ -742,7 +743,7 @@ test('Kimi accounts stand under Kimi Code with their own switch, quick add, and 
   expect(writes.filter((w) => w.path === '/api/agent-catalog/kimi/accounts')[1].body).toEqual({
     id: 'kimi-personal', label: 'Personal', config_dir: 'C:\\Users\\you\\.kimi-code-personal',
   })
-  await expect(setup.getByTestId('connect-account-kimi-personal')).toContainText('Kimi · Personal')
+  await expect(titles).toHaveText(['Kimi', 'Work', 'Account 2', 'Personal'])
 })
 
 for (const { cleanupPending, closeEarly } of [
@@ -912,27 +913,23 @@ for (const { cleanupPending, closeEarly } of [
     await expect(setup.getByTestId(`connect-account-${id}`)).toHaveCount(0)
   }
 
-  // 4) Native default account can also be removed directly from the subscription ⋯ menu for multi-account providers,
-  //    while non-multi-account providers (accountsSupported=false) do not expose Remove account
-  await pickProvider(setup, 'sub-grok')
-  await setup.getByTestId('connect-sub-grok').getByRole('button', { name: 'More actions for Grok' }).click()
-  await expect(page.getByRole('menuitem', { name: 'Remove account', exact: true })).toHaveCount(0)
-  await page.keyboard.press('Escape')
-
-  await pickProvider(setup, 'sub-claude')
-  const claudeSub = setup.getByTestId('connect-sub-claude')
-  await claudeSub.getByRole('button', { name: 'More actions for Claude' }).click()
-  await page.getByRole('menuitem', { name: 'Remove account', exact: true }).click()
-  const defaultConfirm = page.getByRole('dialog', { name: 'Remove Claude?' })
-  await expect(defaultConfirm).toBeVisible()
-  await defaultConfirm.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(setup.getByTestId('connect-sub-claude-switch')).toBeVisible()
-
-  await claudeSub.getByRole('button', { name: 'More actions for Claude' }).click()
-  await page.getByRole('menuitem', { name: 'Remove account', exact: true }).click()
-  await defaultConfirm.getByRole('button', { name: 'Remove', exact: true }).click()
-  await expect(setup.getByTestId('connect-sub-claude-switch')).toHaveCount(0)
-  expect(writes.filter((w) => w.method === 'DELETE' && w.path === '/api/registry/roster/claude')).toHaveLength(1)
+  // 4) The first account goes the same way, and so does the only account of a provider that has one place for it (Grok)
+  for (const [sub, id, label] of [['claude', 'claude', 'Claude Code'], ['grok', 'grok', 'Grok Build']]) {
+    await pickProvider(setup, `sub-${sub}`)
+    const line = setup.getByTestId(`connect-account-${id}`)
+    const removeLine = async () => (await openAccountActions(setup, id)).getByRole('menuitem', { name: 'Remove account', exact: true }).click()
+    await removeLine()
+    const ask = page.getByRole('dialog', { name: `Remove ${label}?` })
+    await ask.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(line).toBeVisible()
+    expect(writes.filter((w) => w.method === 'DELETE' && w.path === `/api/registry/roster/${id}`)).toEqual([])
+    await removeLine()
+    await ask.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(line).toHaveCount(0)
+    expect(writes.filter((w) => w.method === 'DELETE' && w.path === `/api/registry/roster/${id}`)).toHaveLength(1)
+    // 떼어도 CLI 는 깔려 있다 - 같은 자리에서 다시 더한다
+    await expect(setup.getByTestId(`connect-sub-${sub}-add-account`)).toHaveText('Add account')
+  }
 })
 
 for (const { leaveProviders, disableFailed } of [

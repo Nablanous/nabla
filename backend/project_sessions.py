@@ -557,7 +557,7 @@ def activity(project: dict[str, Any], sessions: Optional[dict[str, Any]] = None)
         actor = event.get("actor") if isinstance(event.get("actor"), dict) else {}
         actor_type = actor.get("type")
         agent_label = payload.get("agent_name") or event.get("agent_id")
-        if actor_type in ("human", "owner", "user", "local", "session", "token", "tailnet"):
+        if actor_type in ("human", "owner", "user", "local", "session", "device", "token", "tailnet"):
             person = {"name": "You"}
             actor_info = {"kind": "person", "name": "You"}
         elif actor_type == "agent":

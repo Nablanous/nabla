@@ -8,7 +8,9 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { AgentFace } from "../AgentFace";
 import { CardFoot } from "../inlineCard/CardFoot";
 import { CardName } from "../inlineCard/CardName";
+import { CardPlace } from "../inlineCard/CardPlace";
 import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
+import { type NablaComputer, useNablaComputer } from "../nablaComputers";
 import { openInNabla } from "../nablaOpen";
 import { NablaWorkRow } from "../NablaWorkLine";
 import { readNablaHost, type NablaRoutines } from "../native/host";
@@ -21,7 +23,8 @@ const never = () => nothing;
 /**
  * A Routine an agent saved from this chat (contract 4.10): who does what and when, and the one step
  * only the person takes, `Turn on`. It follows the Routine, so it stays true after a change
- * elsewhere in Nabla. Where this Nabla has no such Routine, a quiet line says that one was saved.
+ * elsewhere in Nabla. A chat on another of the person's computers saved it there (Nabla D886). Where
+ * that Nabla has no such Routine, a quiet line says that one was saved.
  */
 export function RoutineCard(props: {
   readonly routineId: string;
@@ -30,17 +33,25 @@ export function RoutineCard(props: {
 }) {
   const { routineId } = props;
   const copy = useInlineCardCopy().routine;
+  const host = readNablaHost();
   // Another computer's Routine may have the id of one here.
   const here = usePrimaryEnvironmentId() === props.environmentId;
-  const routines = here ? (readNablaHost()?.routines ?? null) : null;
+  const computer = useNablaComputer(here ? null : props.environmentId);
+  const routines =
+    (here ? host?.routines : computer && host?.routinesFor?.(props.environmentId)) ?? null;
   const source = routines?.follow(routineId);
-  const routine = readNablaRoutine(
-    useSyncExternalStore(source?.subscribe ?? never, source?.current ?? nothing),
-  );
+  const subscribe = source?.subscribe ?? never;
+  const routine = readNablaRoutine(useSyncExternalStore(subscribe, source?.current ?? nothing));
+  const trouble = useSyncExternalStore(subscribe, () => routines?.trouble?.(routineId) ?? null);
   if (routines === null || routine === null) {
-    return <NablaWorkRow icon={<CalendarClockIcon className="size-4" />} label={copy.saved} />;
+    return (
+      <NablaWorkRow
+        icon={<CalendarClockIcon className="size-4" />}
+        label={trouble === null ? copy.saved : `${copy.saved} · ${trouble}`}
+      />
+    );
   }
-  return <Card {...props} routine={routine} routines={routines} />;
+  return <Card {...props} routine={routine} routines={routines} computer={computer} />;
 }
 
 type Doing = "turnOn" | "run";
@@ -58,11 +69,13 @@ function Card(props: {
   readonly routineId: string;
   readonly routine: NablaRoutineNow;
   readonly routines: NablaRoutines;
+  /** The person's other computer it is on. Null for this one. */
+  readonly computer: NablaComputer | null;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
-  const { routine, routines, routineId } = props;
+  const { computer, routine, routines, routineId } = props;
   const { name, owner, on, running, next, threadId } = routine;
-  const copy = useInlineCardCopy().routine;
+  const { routine: copy, runsOn } = useInlineCardCopy();
   const [doing, setDoing] = useState<Doing | null>(null);
   const [problem, setProblem] = useState("");
   const act = async (what: Doing) => {
@@ -94,6 +107,7 @@ function Card(props: {
             teamId: owner.id,
             name: owner.name,
             driverKind: owner.driverKind,
+            away: computer !== null,
           }}
           size={40}
           harness={false}
@@ -129,7 +143,12 @@ function Card(props: {
                     }
               }
             >
-              {threadId === null ? (
+              {threadId !== null ? (
+                <Button variant="ghost" onClick={() => props.onOpenThread(ThreadId.make(threadId))}>
+                  {copy.openChat}
+                </Button>
+              ) : computer === null ? (
+                // Nabla opens only this computer's Routines.
                 <Button
                   variant="ghost"
                   aria-label={copy.of(copy.open, name)}
@@ -137,11 +156,7 @@ function Card(props: {
                 >
                   {copy.open}
                 </Button>
-              ) : (
-                <Button variant="ghost" onClick={() => props.onOpenThread(ThreadId.make(threadId))}>
-                  {copy.openChat}
-                </Button>
-              )}
+              ) : null}
               {running ? null : (
                 <Button
                   variant="ghost"
@@ -163,6 +178,7 @@ function Card(props: {
           </>
         }
       >
+        {computer ? <CardPlace className="px-2">{runsOn(computer.name)}</CardPlace> : null}
         {problem ? (
           <p className="flex min-w-0 items-start gap-1.5 px-2 text-xs text-muted-foreground">
             <CircleAlertIcon

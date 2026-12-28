@@ -46,6 +46,7 @@ import {
   ApproveCost,
   Heading,
   type Looked,
+  PressFailed,
   StartedRun,
   useKept,
   useStartedRun,
@@ -71,7 +72,7 @@ import {
   type SwarmPick,
 } from "./swarmCard.logic";
 import { useAgentLooks } from "./TeamCard";
-import type { BuildCardState } from "./useBuildCard";
+import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 import { useNewFaces } from "./useNewFaces";
 
@@ -111,7 +112,7 @@ function Plan(props: SwarmCardProps & { readonly looked: Looked }) {
   const { host, look } = looked;
   const copy = useInlineCardCopy();
   const words = copy.swarm;
-  const { edits, open, problem } = card;
+  const { computer, edits, open, problem } = card;
   const { draft } = edits;
   const plan = planOf(input, edits);
   const { pieces, specialists, tools } = input;
@@ -150,6 +151,8 @@ function Plan(props: SwarmCardProps & { readonly looked: Looked }) {
   return (
     <BuildFrame
       tool="nabla_build_swarm"
+      reopen={card.reopen}
+      place={computer && copy.runsOn(computer.name)}
       foot={
         open && host ? (
           <CardFoot
@@ -214,10 +217,13 @@ function Plan(props: SwarmCardProps & { readonly looked: Looked }) {
       {!open ? null : host === undefined ? (
         <Note title={copy.notHere} />
       ) : looked.failed ? (
-        <NablaErrorState title={words.lookFailed} onRetry={looked.retry} />
+        <NablaErrorState title={looked.why || words.lookFailed} onRetry={looked.retry} />
       ) : crew === null ? (
         read?.phase === "failed" ? (
-          <NablaErrorState title={words.loadFailed} onRetry={crewSource?.retry} />
+          <NablaErrorState
+            title={reasonOf(read.error) || words.loadFailed}
+            onRetry={crewSource?.retry}
+          />
         ) : (
           <Skeleton className="h-24" aria-label="Loading" />
         )
@@ -248,11 +254,11 @@ function Plan(props: SwarmCardProps & { readonly looked: Looked }) {
         />
       )}
       {!open ? null : problem !== null ? (
-        <NablaErrorState title={problem.title} detail={problem.detail} onRetry={card.resend} />
+        <PressFailed problem={problem} onRetry={card.resend} />
       ) : crew?.problem ? (
         <NablaErrorState title={crew.problem} />
       ) : edits.approval === true ? (
-        <ApproveCost />
+        <ApproveCost computer={computer} />
       ) : look !== null && isWider(access, look.access) ? (
         <Note title={words.wider} />
       ) : null}
@@ -475,6 +481,7 @@ function Crew(props: {
   readonly onBill: ((id: string, billing: SwarmBilling) => Promise<void>) | undefined;
 }) {
   const { crew, input, picked, chosen, answered, onPick, onChoose, onBill } = props;
+  const { computer } = props.card;
   const copy = useInlineCardCopy();
   const words = copy.swarm;
   const lookOf = useAgentLooks(props.environmentId);
@@ -516,14 +523,7 @@ function Crew(props: {
           ...(agent.id === crew.lead ? [copy.lead] : []),
           ...(agent.easier ? [words.easier] : []),
         ].join(" · ")}
-        icon={
-          <BuilderAgentIcon
-            agentId={agent.id}
-            name={agent.name}
-            driver={lookOf(agent.id).driver}
-            size={32}
-          />
-        }
+        icon={lookOf(agent.id).face(32)}
         picked={picked.has(pick)}
         onPick={onPick && (() => onPick(pick))}
       >
@@ -565,6 +565,20 @@ function Crew(props: {
                 />
               ))
             : null}
+          {/* How an account of another computer is paid for is said there. */}
+          {computer !== null && crew.asks
+            ? crew.asks.map(({ id, name }) => (
+                <PickRow
+                  key={id}
+                  data-swarm-agent={id}
+                  name={name}
+                  sub={words.billingThere}
+                  icon={lookOf(id).face(32)}
+                  picked={false}
+                  onPick={undefined}
+                />
+              ))
+            : null}
           {unfolded ? rest.map(row) : null}
           {unfolded
             ? crew.away.map(({ id, name, reason }) => (
@@ -573,14 +587,7 @@ function Crew(props: {
                     data-swarm-agent={id}
                     name={name}
                     sub={reason}
-                    icon={
-                      <BuilderAgentIcon
-                        agentId={id}
-                        name={name}
-                        driver={lookOf(id).driver}
-                        size={32}
-                      />
-                    }
+                    icon={lookOf(id).face(32)}
                     picked={false}
                     onPick={undefined}
                   />
@@ -621,6 +628,7 @@ function Crew(props: {
                       profileIcon={face?.profileIcon}
                       profileColor={face?.profileColor}
                       profileHead={face?.profileHead}
+                      away={computer !== null}
                       size={32}
                     />
                   }
@@ -641,7 +649,7 @@ function Crew(props: {
 function MissingTools({
   crew,
   input,
-  card: { builder },
+  card: { builder, computer },
   environmentId,
   at,
 }: Pick<Parameters<typeof Crew>[0], "crew" | "input" | "card" | "environmentId" | "at">) {
@@ -653,6 +661,7 @@ function MissingTools({
     threadId: ThreadId.make(at.thread),
     cardId: at.item,
     skills: crew.missing.map(({ id = "", name }) => ({ id, title: name })),
+    computer,
   });
   const missing = crew.missing.filter(
     (tool) => !asks.programs.some(({ id, here }) => here && id === tool.id),

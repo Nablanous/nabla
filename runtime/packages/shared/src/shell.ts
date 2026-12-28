@@ -440,7 +440,7 @@ export const readEnvironmentFromWindowsShell = Effect.fn("shell.readEnvironmentF
 );
 
 function stripWrappingQuotes(value: string): string {
-  return value.replace(/^"+|"+$/g, "");
+  return value.replace(/^"+|(?<!")"+$/g, "");
 }
 
 function trimPathEntry(entry: string, platform: NodeJS.Platform): string {

@@ -286,14 +286,30 @@ describe("A connected computer's page on the app's routes", () => {
     await using _app = await render(<AppRoot router={router} />, { router: false });
     await expect.element(page.getByText(THREAD_ANSWER)).toBeVisible();
 
-    createNablaEnvironmentOpener(router)({
-      environmentId: EnvironmentId.make("env-studio"),
-      label: "Studio PC",
-    });
+    const open = createNablaEnvironmentOpener(router);
+    open({ environmentId: EnvironmentId.make("env-studio"), label: "Studio PC" });
     const heading = page.getByRole("heading", { level: 1, name: "Studio PC" });
     await expect.element(heading).toBeVisible();
     const header = heading.element().closest("header")!;
     expect(header.querySelector("[data-nabla-environment-badge]")).toBeNull();
     expect(header.textContent?.match(/Studio PC/g)).toHaveLength(1);
+    expect(router.state.location.href).toBe("/nabla/environment/env-studio");
+
+    // A conversation there is part of the address, and the next request for the computer drops it.
+    open({
+      environmentId: EnvironmentId.make("env-studio"),
+      label: "Studio PC",
+      threadId: "thread-on-studio",
+    });
+    await vi.waitFor(() =>
+      expect(router.state.location.href).toBe(
+        "/nabla/environment/env-studio?thread=thread-on-studio",
+      ),
+    );
+    await expect.element(heading).toBeVisible();
+    open({ environmentId: EnvironmentId.make("env-studio"), label: "Studio PC" });
+    await vi.waitFor(() =>
+      expect(router.state.location.href).toBe("/nabla/environment/env-studio"),
+    );
   });
 });

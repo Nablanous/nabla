@@ -7,20 +7,21 @@
 // D705 - Agent Hub 의 Agents 묶음은 Del 과 특화 에이전트만 싣는다. 기본 공급자의 관리는 여기다: 구독 줄의 ⋯ 에 `Chat settings…`(엔진 instance 가 있으면 늘 -
 // 엔진의 설정 창 EngineSetupDialog)와 `Open agent page`(그 에이전트의 상세), 그리고 구독 줄이 대표하지 않는 기반 에이전트 · 엔진 전용 에이전트의 `Other providers` 묶음.
 // 켜기 스위치 판 - 상태 칩(Connected · Unknown · Not installed · Not checked yet)을 걷었다. 들인 공급자는 줄 오른쪽의 스위치가 켜짐을 말하고(끄면 옛 Remove from Nabla,
-// 켜면 옛 Reconnect - CLI 의 로그인은 그대로다), 할 일이 남은 줄만 단추 하나(Install · Sign in · Import)가 그 일을 말한다. Claude Code · Codex · Kimi Code 는 같은 CLI 의 다른
-// 계정(D173)이 구독 줄 아래에 저마다 스위치를 단 계정 줄로 서고, `Add another … account` 한 번 누름이 계정을 들이고(이름표 · 아이디 · 새 폴더는 서버가 고른다)
-// 새 계정의 줄 안에서 로그인 카드를 연다. 이름표 · 폴더를 고르거나 이미 로그인된 폴더를 잇는 폼은 구독 줄의 ⋯ › `Add account with a custom folder…` 다.
+// 켜면 옛 Reconnect - CLI 의 로그인은 그대로다), 할 일이 남은 줄만 단추 하나(Install · Sign in · Import)가 그 일을 말한다.
 // 로그인이 확인되면 그 등록이 꺼져 있었더라도 켠다 - 로그인한 공급자가 꺼진 채 남지 않는다. 공식 로그아웃 명령이 있는 등록(Claude Code · Codex)은 ⋯ 의 `Sign out` 이 그 명령을 돌린다.
+// D884 - 두 칸 화면에서 로그인하는 공급자의 계정은 한 목록이다(`accountsEntry`). CLI 의 기본 폴더를 쓰는 첫 계정도, 제 폴더를 가진 계정(D173)도, WSL 의 등록도 같은 줄 하나(`accountLine`)라 로그인 ·
+// 다시 로그인 · 이름 바꾸기 · 켜기 · 떼기가 같고, 더하는 자리는 목록 끝의 `Add account` 하나다. 상세의 머리에는 공급자의 일(설치 · 갈아타기)만 남는다. 키로 도는 줄(DeepSeek)과 Hermes 는 계정의
+// 목록이 없어 머리가 그 일을 하고, 첫 실행 창과 하나만 잇는 창은 공급자마다 줄 하나다.
 // D760 → D769 - Providers 는 두 칸이다(ProviderPanes.jsx). 여기서는 구독 · 키 · 개인 에이전트 · 다른 공급자를 저마다 항목(`entry`) 하나로 짓고, 이어진 것은 왼쪽 목록에, 나머지는
-// `Add provider` 의 타일에 세운다. 상세의 판(`board`)은 다른 계정 · 사용량 · 그 공급자로 도는 에이전트다. 첫 실행 창(`detectedOnly`)과 Settings › API keys(`['keys']`)는 같은 항목을 줄(ProviderRow)로 그린다.
+// `Add provider` 의 타일에 세운다. 상세의 판(`board`)은 계정 · 사용량 · 그 공급자로 도는 에이전트다. 첫 실행 창(`detectedOnly`)과 Settings › API keys(`['keys']`)는 같은 항목을 줄(ProviderRow)로 그린다.
 // Hermes 는 구독이자 개인 에이전트라 한 항목이고, API 에이전트는 제 키의 항목 안에 선다. 클라우드 봇의 상세는 이 PC 가 봇에게 열려 있는지(ThisComputer.jsx)를 먼저 말한다.
 // D862 - Cursor 는 Grok Build 가 됐다: 옛 CLI 나 그 등록이 있는 PC 에만 Cursor 줄이 남고 상세 맨 위의 한 줄(`switchRow`)이 갈아타기 · 옮기기를 연다. 구독 표에 없는 코딩 에이전트도
 // 빠짐없이 작은 타일로 서고(`moreEntry`), 타일은 어디서 도는지를 말한다.
 // D880 - DeepSeek 은 로그인 대신 API 키로 도는 하네스다: 한 줄 안에서 설치 · 키 · 켜기가 차례로 이어지고(`keyStep`), 두 칸 화면에서는 그 키의 줄이 따로 서지 않는다(`coveredBy`).
 //
 // 읽기는 GET /api/agent-catalog(`logins` 포함) · 로스터 · 에이전트 상태 · GET /api/settings/api-keys · GET /api/connections(`remote_mcp` 포함) · 연결마다의 열쇠
-// 상태 · 이 PC 를 쓴 원격 봇(GET /api/connect/pc-home/callers)이다. 계정의 켜기 · 들이기는 있던 계정 라우트 둘(`PUT …/accounts/{id}/enabled` · `POST …/{id}/accounts`)이고, 로그아웃은 `POST /api/registry/roster/{id}/logout`
-// (브라우저 세션만)이다. 폴더 바꾸기(D483 - 브라우저 세션만)는 여기서 부르지 않는다(Advanced 의 계정 줄이 한다).
+// 상태 · 이 PC 를 쓴 원격 봇(GET /api/connect/pc-home/callers)이다. 계정의 켜기 · 들이기 · 이름은 계정 라우트 셋(`PUT …/accounts/{id}/enabled` · `POST …/{id}/accounts` · `PUT …/accounts/{id}/name`)이고, 로그아웃은
+// `POST /api/registry/roster/{id}/logout` 이다. 이름과 로그아웃은 브라우저 세션만 받는다. 폴더 바꾸기(D483 - 브라우저 세션만)는 여기서 부르지 않는다(Advanced 의 계정 줄이 한다).
 // Remote MCP 는 원격 게이트웨이의 OAuth 가 이 Nabla 에 켜져 있을 때만 서고, 있던 비상 라우트 둘(`POST /api/mcp-oauth/revoke-all` · `/disable`)을 부른다.
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../../api.js'
@@ -31,6 +32,7 @@ import { cardName } from '../../../lib/agentRuns.js'
 import { chatChangeFailedLine } from '../../../lib/agentsCopy.js'
 import { openProviders } from '../../../lib/projectNav.js'
 import { isReviewDisabled } from '../../../lib/models.js'
+import { hasEmail } from '../../../lib/privateText.js'
 import { askAnswer, keepAnswer } from '../../../lib/lastAnswers.js'
 import { announceApiKeysChanged, refreshRegistry, useLiveRegistry, useLiveUsage } from '../../../lib/liveData.js'
 import { mergeAgentLoginStatuses, statusRead, statusRequestMark, useAgentStatuses } from '../../../lib/useAgentStatus.js'
@@ -49,6 +51,7 @@ import { PrivateInline } from '../../../components/PrivateText.jsx'
 import { UsageBar } from '../../../components/UsageParts.jsx'
 import { IconChevronRight, IconKey, IconServer } from '../../../components/icons.jsx'
 import McpQuickConnectApps from '../../../components/mcp/McpQuickConnectApps.jsx'
+import MoreButton from '../../../components/layout/MoreButton.jsx'
 import { Button, ErrorState, Notice } from '../../../components/ui/index.js'
 import Toast from '../../../components/Toast.jsx'
 import AccountDependencyDialog from '../../accounts/AccountDependencyDialog.jsx'
@@ -81,7 +84,7 @@ import { refreshChatEngines, setChatEngines, useChatEngines, useEngineSettling, 
 import { PersonalFace } from '../PersonalLogo.jsx'
 import { pcHomeCallerEntries, personalAccountSubtitle } from '../personalServices.js'
 import {
-  ACCOUNT_HARNESSES, SUBSCRIPTIONS, accountRowState, addedAccount, apiKeyRows, botLinked, botPill, botRows, botWord, keySourceText, keyWord, moreAgentRows, otherProviderFacts, otherProviderRows,
+  ACCOUNT_HARNESSES, SUBSCRIPTIONS, accountCommand, accountState, accountTitle, addedAccount, apiKeyRows, botLinked, botPill, botRows, botWord, keySourceText, keyWord, listsAccounts, moreAgentRows, otherProviderFacts, otherProviderRows,
   otherProviderView, otherProviderWord, providerRowState, catalogScopeChecked, remoteAddress, rosterWithAdded, subscriptionFacts, subscriptionRows, subscriptionWord, switchLine, worksInChat, worksInText,
 } from './connectModel.js'
 
@@ -260,6 +263,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const visible = useContext(PaneShown)
   // 두 칸 화면(D760) - 구독을 다 싣는 자리는 Providers 하나다. `pane.id` 가 null 이면 목록의 첫 줄이고, `view` 는 좁은 창에서 보일 칸이다
   const panes = has('subscriptions') && !detectedOnly && !only
+  const oneList = (row) => panes && listsAccounts(row)     // 계정이 한 목록으로 서는 공급자(D884)
   const [pane, setPane] = useState({ id: initialPane, view: initialPane && 'detail' })
   const show = (id) => setPane({ id, view: 'detail' })
   useEffect(() => { if (initialPane) show(initialPane) }, [initialPane])      // 이미 열린 화면에 다른 화면이 고를 줄을 보냈다
@@ -283,12 +287,13 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const [hermesStatusPhase, setHermesStatusPhase] = useState('checking') // 'checking' | 'ready' | 'unknown'
   const hermesSeq = useRef(0)
   const [bot, setBot] = useState(null)                // 연 개인 에이전트 줄 id(BotConnect 창)
-  // 줄 · 상세 안의 칸 - 하나만 연다: `{kind: 'signin' | 'install' | 'switch' | 'command' | 'key' | 'account', id, mode?, agentId?, name?}`. `agentId` 는 그 구독 줄 아래 계정의 로그인이다.
+  // 줄 · 상세 안의 칸 - 하나만 연다: `{kind: 'signin' | 'install' | 'switch' | 'command' | 'key' | 'account', id, mode?, agentId?, name?}`. `agentId` 는 로그인할 계정이다(없으면 대표 등록).
   // 같은 줄의 다른 칸을 열면 앞 칸(도는 로그인 · 설치)은 끝난다
   const [panel, setPanel] = useState(null)
   const [moreAgentsOpen, setMoreAgentsOpen] = useState(false)
   const [offering, setOffering] = useState(false)     // 첫 실행이 Chat 에서 되는 것을 하나도 못 찾아 설치 줄을 펴 두었다 - 하나를 깐 뒤에도 그 줄들은 제자리에 있다
   const [adding, setAdding] = useState(null)          // 들이는 중인 구독 줄 id - 들인 뒤 그 등록이 목록에 서면 로그인 칸을 연다
+  const addedAt = useRef(null)                        // 그 등록의 자리 - WSL 배포판, 이 PC 면 null
   const [addingAccount, setAddingAccount] = useState(null)   // 한 번 누름으로 계정을 더하는 중인 구독 줄 id
   const addingRef = useRef(false)                     // 같은 일 - 다시 그리기 전의 두 번째 누름(미저장 확인을 기다리는 사이도)을 막는다
   const [added, setAdded] = useState([])              // 들였지만 로스터에 아직 없는 계정 `{ id, name, label, harness }`(`rosterWithAdded`)
@@ -319,7 +324,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const dupNotices = notices.filter((n) => n.id)
   const duplicateToasts = notices.filter((n) => !n.id)
   const seenReceipts = useRef(new WeakSet())
-  const { askConfirm, askEl } = useAsk()
+  const { askConfirm, askText, askEl } = useAsk()
   // 열린 칸(키 칸 · 계정 폼)에 보내지 않은 글이 있다 - 다른 칸으로 옮기기 전에 묻는다(D492)
   const panelDirty = useRef(false)
   const notePanelDirty = useCallback((dirty) => { panelDirty.current = dirty }, [])
@@ -437,11 +442,10 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     : subs.filter((row) => isAdded(row) || (row.harness === 'hermes' && catalogPhase === 'unknown' && hermesStatus !== null))),
   [subs, catalog, catalogPhase, panes, hermesStatus])  // eslint-disable-line react-hooks/exhaustive-deps
   const othersWait = has('subscriptions') && catalog === null && catalogPhase === 'checking'
-  const others = useMemo(() => (showOthers ? otherProviderRows(roster || [], othersWait ? null : subsHere, enginesData) : [])
+  const others = useMemo(() => (showOthers ? otherProviderRows(roster || [], othersWait ? null : subsHere, enginesData, { oneList: panes }) : [])
     .filter((row) => (row.kind === 'engine' ? row.id !== LOCAL_ENGINE && !only : inScope(row.agent.harness_id) && !madeLocally.some((agent) => agent.id === row.id))),
-    [showOthers, othersWait, roster, subsHere, enginesData, madeLocally, inScope])  // eslint-disable-line react-hooks/exhaustive-deps
-  const agentIds = useMemo(() => [...new Set([...subs.flatMap((r) => [r.agentId, ...r.accounts.map((a) => a.id)]),
-    ...others.filter((r) => r.kind === 'agent').map((r) => r.id)].filter(Boolean))], [subs, others])
+    [showOthers, othersWait, roster, subsHere, enginesData, madeLocally, inScope, panes])  // eslint-disable-line react-hooks/exhaustive-deps
+  const agentIds = useMemo(() => [...new Set([...subs.flatMap((r) => r.lines.map((account) => account.id)), ...others.filter((r) => r.kind === 'agent').map((r) => r.id)])], [subs, others])
   // 처음 화면을 읽을 때만 기존 로그인 상태 조회를 쓴다. 재검색에서 새로 찾은 등록은 여기에 추가하지 않는다. 마지막 설치 표로 다시 선 화면(`keptCatalog`)은 그 표의 등록을
   // 곧바로 읽고, 첫 새 표가 오면 그 표의 등록으로 한 번 갈아 끼운다 - 그사이 들어온 등록도 첫 조회를 받는다(이미 읽은 답은 다시 묻지 않는다).
   // 두 칸 화면이 첫 표를 기다리는 동안 로스터로 읽는 상태도 같다
@@ -486,8 +490,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   // 이미 읽은 CLI 상태만 Advanced 설치 표에 보낸다.
   const statusPresent = [...new Set([
     ...(hermesStatus?.installed === true && !hermesKept ? ['hermes'] : []),
-    ...subs.filter((r) => installedFor(r.agentId, r.harness, r.agentDistro) === true
-      || r.accounts.some((a) => installedFor(a.id, r.harness) === true)).map((r) => r.harness),
+    ...subs.filter((r) => r.lines.some((account) => installedFor(account.id, r.harness, account.distro) === true)).map((r) => r.harness),
     ...others.filter((r) => r.kind === 'agent' && r.agent.runtime === 'cli'
       && installedFor(r.id, r.agent.harness_id || r.id, r.agent.engine?.wsl_distro || r.agent.wsl_distro) === true)
       .map((r) => r.agent.harness_id || r.id),
@@ -538,19 +541,22 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     onCatalogChanged?.()
   }
 
-  // 들인 줄의 등록이 목록에 섰다 - 그 줄의 로그인 칸을 연다(한 번 누른 Sign in 이 들이기 → 로그인으로 잇는다). 그사이 다른 행에 키를 입력 중이면 미저장 확인을 지난다
+  // 들인 등록이 목록에 섰다 - 그 줄의 로그인 칸을 연다(한 번 누름이 들이기 → 로그인으로 잇는다). 그사이 다른 행에 키를 입력 중이면 미저장 확인을 지난다
   useEffect(() => {
     if (!adding) return
     const row = subs.find((r) => r.id === adding)
-    if (!row?.agentId || statuses[row.agentId] === undefined) return
+    const made = row?.lines.find((account) => !account.account && account.distro === addedAt.current)
+    const status = made && statuses[made.id]
+    if (status === undefined) return
     setAdding(null)
     if (row.key) {
-      if (statuses[row.agentId]?.logged_in === false) openKeyPanel(row.key, 'edit')
+      if (status?.logged_in === false) openKeyPanel(row.key, 'edit')
       return
     }
-    if (statuses[row.agentId]?.logged_in !== true) openSubscriptionSignIn(row)
+    if (status?.logged_in !== true) openSubscriptionSignIn(row, oneList(row) ? made : null)
   }, [subs, adding, statuses])  // eslint-disable-line react-hooks/exhaustive-deps
 
+  // `account` 는 제 줄이 있는 계정이다. 줄이 공급자에 하나뿐인 화면에서는 대표 등록이라 주지 않는다
   const openSubscriptionSignIn = async (row, account = null) => {
     const agentId = account?.id || row.agentId
     const name = account ? accountName(row, account) : row.name
@@ -564,17 +570,30 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
 
   const signIn = async (row) => {
     setRowErr(null)
-    if (row.agentId) return openSubscriptionSignIn(row)
+    return row.agentId ? openSubscriptionSignIn(row) : addHere(row)
+  }
+  // 깔린 CLI 의 등록을 들인다 - 이미 로그인돼 있으면 그대로 서고, 아니면 로그인 칸이 뒤를 잇는다(위)
+  const addHere = async (row) => {
+    setRowErr(null)
     // 다 깔린 카드는 들이는 동안 제자리에 둔다 - 그 자리에 로그인 카드가 선다
     if (!(installing(row) && panel.done) && !(await openPanel(null))) return
+    addedAt.current = row.installed === true ? null : row.wsl[0] || null
     setAdding(row.id)
     try {
-      await api.setCatalogEnabled(row.harness, row.installed === true ? null : row.wsl[0] || null, true)
+      await api.setCatalogEnabled(row.harness, addedAt.current, true)
       await catalogChanged()
     } catch (e) {
       setAdding(null)
-      setRowErr({ id: row.id, text: errorText(e, { doing: `add ${row.tool}` }).line })
+      setRowErr({ id: oneList(row) ? `${row.id}:add-account` : row.id, text: errorText(e, { doing: `add ${row.tool}` }).line })
     }
+  }
+  const signInTo = (row, account) => { setRowErr(null); loginUi.dismiss(account.id); return openSubscriptionSignIn(row, account) }
+  // Chat 이 제 로그인을 따로 받는 공급자 - 이어진 계정에 그 로그인이 남았으면 그 걸음이다
+  const chatSignIn = (agentId, title) => {
+    const engine = chatOf(agentId)?.engine
+    const instance = engine?.instance
+    if (!engine?.useInChat || !instance?.signInInChat || instance.auth === 'authenticated' || (chatChecking && engineSettling(engine))) return null
+    return { kind: 'signin', chat: true, label: instance.installed ? 'Sign in to Chat' : 'Connect in Chat', run: () => setChatSettings({ agentId, title }) }
   }
 
   // 구독 표에 없는 에이전트를 들인다 - 로그인은 그 CLI 가 제 화면에서 한다. 들인 뒤에는 Other providers 의 그 줄이 잇는다
@@ -617,15 +636,29 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       setSwitching((s) => { const n = new Set(s); n.delete(key); return n })
     }
   }
-  // 구독 줄의 스위치. 계정을 여럿 둘 수 있는 CLI(Claude Code · Codex · Kimi Code)의 이 PC 등록은 그 줄의 등록 하나만 켜고 끈다(계정 줄은 저마다의 스위치다 - 계정 라우트는 기본
-  // 등록도 받는다). 그 밖은 그 CLI 의 등록 전부다(옛 Remove from Nabla · Reconnect 의 길, 그 등록의 WSL 배포판을 그대로 보낸다)
-  const setProviderOn = (row, next) => flip(row.id, row.id, `${next ? 'turn on' : 'turn off'} ${row.tool}`,
-    () => (ACCOUNT_HARNESSES.includes(row.harness) && !row.agentInWsl ? api.setAccountEnabled(row.agentId, next)
-      : api.setCatalogEnabled(row.harness, row.agentDistro, next)))
-  const accountName = (row, account) => agentOuterName(displayName(account.name) || `${row.tool} · ${account.label}`, account.id)
-  const setAccountOn = (row, account, next) => flip(`account:${account.id}`, `account:${account.id}`,
-    `${next ? 'turn on' : 'turn off'} ${accountName(row, account)}`, () => api.setAccountEnabled(account.id, next))
-  // 계정 들이기(D173) - 폼이 실패를 받아 그 안에 보인다(던진다). 새 폴더의 계정은 곧바로 그 계정의 로그인 카드다(D640) - 이미 로그인된 폴더를 고른 등록은 열지 않는다.
+  // 등록의 스위치. 계정을 여럿 둘 수 있는 CLI(Claude Code · Codex · Kimi Code)의 이 PC 등록은 그 하나만 켜고 끈다(계정 라우트는 첫 계정도 받는다). 그 밖은 그 자리에 깔린 그 CLI 의
+  // 등록이다(옛 Remove from Nabla · Reconnect 의 길, 그 등록의 WSL 배포판을 그대로 보낸다)
+  const enable = (row, { id, distro }, next) => (ACCOUNT_HARNESSES.includes(row.harness) && !distro ? api.setAccountEnabled(id, next) : api.setCatalogEnabled(row.harness, distro, next))
+  const setProviderOn = (row, next) => flip(row.id, row.id, `${next ? 'turn on' : 'turn off'} ${row.tool}`, () => enable(row, row.lines[0], next))
+  // 단추 · 스위치 · 창이 부르는 계정의 이름(D703). 메일이 든 이름에서 메일만 걷으면 첫 계정과 같은 이름이 남아 어느 계정인지 모른다 - 그때는 계정 id 로 부른다
+  const spoken = (name, id) => (hasEmail(name) ? id : name)
+  const accountName = (row, account) => [spoken(displayName(account.name) || `${row.tool} · ${account.title}`, account.id), account.distro && `WSL ${account.distro}`].filter(Boolean).join(' · ')
+  const setAccountOn = (row, account, next) => flip(`account:${account.id}`, `account:${account.id}`, `${next ? 'turn on' : 'turn off'} ${accountName(row, account)}`, () => enable(row, account, next))
+  // 이름은 목록과 Chat 과 사용량이 함께 쓴다. 로그인과 그 계정을 쓰는 대화는 그대로다. 이름에 적힌 메일은 가린 글이라 칸에 미리 채우지 않는다(D703)
+  const renameAccount = async (row, account) => {
+    const title = await askText('Rename account', { initial: hasEmail(account.title) ? '' : account.title, confirmLabel: 'Rename' })
+    if (!title || title === account.title) return
+    setRowErr(null)
+    const applySnapshot = beginWrite()
+    try {
+      applySnapshot(await api.renameAccount(account.id, title))
+      await catalogChanged()
+    } catch (e) {
+      setRowErr({ id: `account:${account.id}`, text: errorText(e, { doing: `rename ${accountName(row, account)}` }).line })
+      if (panes) show(`sub-${row.id}`)
+    }
+  }
+  // 폴더를 고르는 계정 들이기(D173) - 폼이 실패를 받아 그 안에 보인다(던진다). 새 폴더의 계정은 곧바로 그 계정의 로그인 카드다(D640) - 이미 로그인된 폴더를 고른 등록은 열지 않는다.
   // 늦게 끝난 등록은 보낸 그 폼(`token`)이 아직 열린 칸일 때만 넘어간다 - 그사이 연 다른 칸(키 · 다른 로그인)도, 닫았다 새로 연 같은 줄의 폼(새 초안)도 덮지 않는다
   // 들인 계정을 곧바로 그린다 - 등록의 답이 곧 설치 표이고, 로스터를 다시 읽기 전(늦거나 실패해도)에는 자리 문서가 새 계정 줄을 세운다. 그래야 그 줄 안의 로그인 카드가 설 자리가 있다
   const showAdded = (row, snapshot, applySnapshot) => {
@@ -637,7 +670,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const registerAccount = async (row, body, token) => {
     const applySnapshot = beginWrite()
     showAdded(row, await api.registerAccount(row.harness, body), applySnapshot)
-    const name = agentOuterName(`${row.tool} · ${body.label.trim()}`, row.tool || body.id)
+    const name = spoken(`${row.tool} · ${body.label.trim()}`, body.id)
     setToast(`Added ${name}`)
     const next = row.accountSetup?.login && body.existing !== true ? { kind: 'signin', id: row.id, agentId: body.id, name } : null
     setPanel((cur) => (cur?.kind === 'account' && cur.id === row.id && cur.token === token ? next : cur))
@@ -656,13 +689,13 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       const applySnapshot = beginWrite()
       const made = showAdded(row, await api.registerAccount(row.harness, { auto: true }), applySnapshot)
       if (made) {
-        const name = agentOuterName(displayName(made.name) || row.tool, made.id)
+        const name = spoken(displayName(made.name) || row.tool, made.id)
         setToast(`Added ${name}`)
         if (row.accountSetup?.login) setPanel((cur) => (cur ? cur : { kind: 'signin', id: row.id, agentId: made.id, name }))
       }
       await catalogChanged()
     } catch (e) {
-      setRowErr({ id: `${row.id}:add-account`, text: errorText(e, { doing: `add another ${row.name} account` }).line })
+      setRowErr({ id: `${row.id}:add-account`, text: errorText(e, { doing: 'add the account' }).line })
     } finally {
       addingRef.current = false
       setAddingAccount(null)
@@ -679,10 +712,10 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     await catalogChanged().catch(() => {})
   }
   // 계정 제거 - 삭제 전 의존성을 먼저 확인하고(필요하면 명시적으로 재바인딩하거나 바인딩 해제) Nabla 등록과 관리 설정만 지운다
-  const performRemoveAccount = async (row, account, name, errId = `account:${account.id}`, deleteOpts = null) => {
+  const performRemoveAccount = async (row, account, name, deleteOpts = null) => {
     setRowErr(null)
     try {
-      if (panel?.id === row.id && (!panel.agentId || panel.agentId === account.id)) closePanel()
+      if (panelAccount(row)?.id === account.id) closePanel()
       armed.current.delete(account.id)
       const result = await api.deleteRosterAgent(account.id, deleteOpts)
       loginUi.stopWatching(account.id)
@@ -692,17 +725,17 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       await catalogChanged().catch(() => setToast(result?.cleanup_pending ? ACCOUNT_CLEANUP_WARNING : 'Account removed. Refresh the list.'))
     } catch (e) {
       if (e?.status !== 409) {
-        setRowErr({ id: errId, text: errorText(e, { doing: `remove ${name}` }).line })
+        setRowErr({ id: `account:${account.id}`, text: errorText(e, { doing: `remove ${name}` }).line })
       }
       throw e
     }
   }
-  const removeAccount = (row, account, name, errId = `account:${account.id}`) => {
+  const removeAccount = (row, account, name) => {
     setDepDialog({
       mode: 'remove',
       accountId: account.id,
       accountName: name,
-      onConfirmRemove: (deleteOpts) => performRemoveAccount(row, account, name, errId, deleteOpts),
+      onConfirmRemove: (deleteOpts) => performRemoveAccount(row, account, name, deleteOpts),
     })
   }
   const replaceAccount = (accountId, name) => {
@@ -724,6 +757,8 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const closePanel = () => { panelDirty.current = false; setPanel(null) }
   // 카드의 명령이 도는가(false) · 끝났는가(true)
   const noteRun = (row, done) => setPanel((cur) => (['install', 'switch'].includes(cur?.kind) && cur.id === row.id ? { ...cur, done } : cur))
+  // 그 공급자의 명령이 도는 동안 계정 목록은 다른 칸을 여는 것을 내린다 - 칸을 갈면 도는 명령이 끊긴다
+  const commandRuns = (row) => ['install', 'switch'].includes(panel?.kind) && panel.id === row.id && panel.done === false
 
   // 꺼 둔 등록 · 계정에 로그인하면 그것을 켠다 - 이번 시도가 시작된 뒤에 보낸 서버 fresh 조회가 로그인을 확인했을 때만이다(종료 코드 0 만으로는 켜지 않는다,
   // `confirmsSignIn`). 시도가 시작된 뒤 사람이 그 스위치를 눌렀으면 사람의 고름이 이긴다(켜지 않는다)
@@ -740,7 +775,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     }
   }, [loginUi.statuses])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 줄 안의 로그인 카드 - 구독 줄 · 계정 줄 · Other providers 의 에이전트 줄이 같이 쓴다(D699 1 - 창을 띄우지 않는다). `enable` 은 로그인이 확인된 뒤 켤 때다(위)
+  // 줄 안의 로그인 카드 - 계정 줄 · 구독 줄 · Other providers 의 에이전트 줄이 같이 쓴다(D699 1 - 창을 띄우지 않는다). `enable` 은 로그인이 확인된 뒤 켤 때다(위)
   const signInCard = (agentId, name, signedInName, enable = null, duplicateProviderId = null) => (
     <SignInCard key={`signin:${agentId}`} agentId={agentId} name={name} status={loginUi.statuses[agentId] ?? statuses[agentId]}
       onStarted={() => {
@@ -753,12 +788,16 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   )
 
   const installCard = (row, name, next = null) => (
-    <InstallCard key={`install:${row.id}`} harnessId={row.harness} name={name} typed={panel.typed} website={panel.website} next={next} begin={only?.command} onRunning={onInstalling}
+    <InstallCard key={`install:${row.id}`} harnessId={row.harness} name={name} typed={panel.typed} website={panel.website} next={next} begin={only?.command} unfolded={Boolean(only)} onRunning={onInstalling}
       onStarted={() => noteRun(row, false)} onDone={() => { noteRun(row, true); return catalogChanged({ installation: true }) }} onClose={closePanel} />
   )
 
-  // 로그인 칸이 서는 줄 - 그 구독 줄 아래 계정의 로그인이면 그 계정 줄, 아니면(대표 등록 · 새 계정이 대표가 된 판) 구독 줄이다. 카드는 한 자리에서만 선다(옮기면 로그인이 다시 시작한다)
-  const panelAccount = (row) => panel?.id === row.id && panel.agentId ? row.accounts.find((a) => a.id === panel.agentId) || null : null
+  // 로그인 칸이 서는 계정의 줄. 카드는 한 자리에서만 선다(옮기면 로그인이 다시 시작한다). 목록이 없는 화면에서 대표 등록의 자리는 공급자의 줄이다(null)
+  const panelAccount = (row) => {
+    if (panel?.id !== row.id || !['signin', 'command'].includes(panel.kind)) return null
+    const account = row.lines.find((one) => (panel.agentId ? one.id === panel.agentId : one.main))
+    return account && (account.account || oneList(row)) ? account : null
+  }
   const subscriptionPanel = (row, next = null) => {
     if (panel?.id !== row.id) return null
     if (panel.kind === 'signin') {
@@ -813,14 +852,14 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       )
     }
     if (panel.kind === 'command') {
-      const command = row.login?.command
+      const account = panelAccount(row)
+      const command = accountCommand(row, account, row.login?.command)
+      const distro = account ? account.distro : row.agentDistro
       return (
         <div className="inline-panel" data-testid="sign-in-command-panel">
           <div className="text-sm font-medium text-ink">Sign in from a terminal</div>
           <div className="text-xs text-dim">
-            {panelAccount(row) ? 'Use a terminal configured for this account’s folder.'
-              : row.agentInWsl ? `Use a terminal in WSL${row.agentDistro ? ` (${row.agentDistro})` : ''}.`
-                : 'Use a terminal on this computer.'} {command ? row.signIn : 'Follow the provider’s sign-in instructions.'}
+            {account?.account && !account.folder ? 'Use a terminal configured for this account’s folder.' : distro ? `Use a terminal in WSL (${distro}).` : 'Use a terminal on this computer.'} {command ? row.signIn : 'Follow the provider’s sign-in instructions.'}
           </div>
           {command && <CopyField text={command} label="sign-in command" testId="sign-in-command" />}
           {!command && row.website && <a href={row.website} target="_blank" rel="noreferrer" className="link-btn text-xs">Sign-in instructions</a>}
@@ -830,7 +869,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
               <div className="mt-2 space-y-2">
                 <p>Sign in with a device code instead. The tool shows a code to enter on another device.</p>
                 {row.deviceNote && <p>{row.deviceNote}</p>}
-                <CopyField text={row.login.device.command} label="device code command" testId="device-code-command" />
+                <CopyField text={accountCommand(row, account, row.login.device.command)} label="device code command" testId="device-code-command" />
               </div>
             </details>
           )}
@@ -841,65 +880,47 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     return null
   }
 
-  // 설정으로 가는 길 둘은 등록된 줄이면 늘 선다(Chat 의 로그인이 엔진의 설정 화면인 Antigravity 따위는 아직 이어지지 않은 판에도 그 길이 필요하다). 두 칸 화면은 상세의
-  // 줄이고(`links`), 줄 꼴의 화면은 ⋯ 의 항목이다
+  // 계정의 목록이 없는 상세(DeepSeek · Hermes · 다른 공급자)의 끝에 서는 길 둘 - 등록됐으면 늘 선다. 계정 줄에서는 ⋯ 안에 있다(`accountMenu`)
   const settingsLinks = (agentId, title, testId) => [
     agentId && chatOf(agentId)?.engine && { id: 'chat-settings', label: 'Chat settings', testId: `${testId}-chat-settings`, onSelect: () => setChatSettings({ agentId, title }) },
     agentId && onOpenAgent && { id: 'agent-page', label: 'Agent page', testId: `${testId}-open`, onSelect: () => onOpenAgent(agentId) },
   ].filter(Boolean)
-  const MENU_LABEL = { 'chat-settings': 'Chat settings…', 'agent-page': 'Open agent page' }
-  const asMenu = (links) => (panes ? [] : links.map((link) => ({ ...link, label: MENU_LABEL[link.id] })))
-  // 켜고 끄기는 줄의 스위치다(옛 Remove from Nabla · Reconnect)
-  // 기본 등록을 지우고 계정만 남은 줄(`agentId` 없음)에도 ⋯ 가 선다 - 폴더를 고르는 계정 추가는 그 줄의 ⋯ 에만 있다
+  // 계정의 목록이 없는 공급자(DeepSeek · Hermes)의 메뉴 - 상세의 머리에 선다. 켜고 끄기는 스위치다(옛 Remove from Nabla · Reconnect)
   const subscriptionMenu = (row, view) => {
-    const accountsHere = row.accountsSupported && Boolean(row.agentId || row.hasAccounts)
-    if (!row.agentId && !accountsHere) return null
-    const connected = Boolean(row.agentId) && view.state === 'connected'
-    const status = row.agentId ? statuses[row.agentId] : undefined
+    if (!row.agentId) return null
+    const connected = view.state === 'connected'
+    const status = statuses[row.agentId]
     const primary = [
-      connected && status?.login_available && { id: 'signin-again', label: row.ready ? 'Sign in to a provider' : 'Sign in again', onSelect: () => openPanel({ kind: 'signin', id: row.id, agentId: row.agentId }) },
-      ...asMenu(settingsLinks(row.agentId, row.name, `connect-sub-${row.id}`)),
+      connected && status?.login_available && { id: 'signin-again', label: 'Sign in again', onSelect: () => openPanel({ kind: 'signin', id: row.id, agentId: row.agentId }) },
       // 로그인이 남은 Hermes 는 단추가 Sign in 이라, 개인 에이전트로 잇는 카드는 메뉴가 연다
-      panes && row.harness === 'hermes' && row.agentId && subscriptionStep(row, view)?.kind !== 'hermes-connect'
+      row.harness === 'hermes' && subscriptionStep(row, view)?.kind !== 'hermes-connect'
         && { id: 'hermes-connect', label: hermesStatus?.connected ? 'Manage connection' : 'Connect as personal agent', onSelect: () => openPanel({ kind: 'hermes-connect', id: row.id }) },
-      row.agentId && !row.key && { id: 'replace-account', label: 'Replace account…', testId: `connect-sub-${row.id}-replace`,
-        onSelect: () => replaceAccount(row.agentId, row.name) },
-      // 이름표 · 폴더를 고르거나 이미 로그인된 폴더를 잇는 폼 - 줄 아래의 `Add another … account` 는 묻지 않고 곧바로 들인다
-      accountsHere && { id: 'add-account-folder', label: 'Add account with a custom folder…', testId: `connect-sub-${row.id}-add-account-folder`,
-        onSelect: () => openPanel(accountPanel(row)) },
+      !row.key && { id: 'replace-account', label: 'Replace account…', testId: `connect-sub-${row.id}-replace`, onSelect: () => replaceAccount(row.agentId, row.name) },
       connected && !status?.logout_available && row.login?.docs && { id: 'signout-help', label: 'Sign-out help ↗',
         onSelect: () => window.open(row.login.docs, '_blank', 'noopener,noreferrer') },
     ].filter(Boolean)
-    const danger = [
-      connected && status?.logout_available && { id: 'sign-out', label: 'Sign out', danger: true, testId: `connect-sub-${row.id}-sign-out`,
-        onSelect: () => signOutAgent(row.agentId, row.name, row.id) },
-      row.accountsSupported && row.agentId && row.agentRemovable !== false && { id: 'remove-account', label: 'Remove account', danger: true, testId: `connect-sub-${row.id}-remove`,
-        onSelect: () => removeAccount(row, { id: row.agentId }, row.name, row.id) },
-    ].filter(Boolean)
-    if (!danger.length) return primary
-    return primary.length ? [...primary, { type: 'sep' }, ...danger] : danger
+    const signOut = connected && status?.logout_available && { id: 'sign-out', label: 'Sign out', danger: true, testId: `connect-sub-${row.id}-sign-out`,
+      onSelect: () => signOutAgent(row.agentId, row.name, row.id) }
+    return signOut ? [...primary, ...(primary.length ? [{ type: 'sep' }] : []), signOut] : primary
   }
-  // 계정 줄의 메뉴 - 로그인 · Chat settings… · 상세 · 로그아웃 · 계정 제거
-  const accountMenu = (row, account, name) => {
-    const status = statuses[account.id]
+  // 계정 줄의 메뉴 - 첫 계정도 더한 계정도 WSL 의 등록도 같다(D884). 사람이 들인 것이 아닌 등록만 이름을 바꾸거나 떼지 않는다
+  const accountMenu = (row, account, status, name) => {
+    const testId = `connect-account-${account.id}`
     const signedIn = status?.logged_in === true || status?.snapshot?.auth?.status === 'authenticated'
     const primary = [
-      status?.login_available && { id: 'signin', label: signedIn ? 'Sign in again' : 'Sign in',
-        onSelect: () => { loginUi.dismiss(account.id); openPanel({ kind: 'signin', id: row.id, agentId: account.id, name }) } },
-      chatOf(account.id)?.engine && { id: 'chat-settings', label: 'Chat settings…', onSelect: () => setChatSettings({ agentId: account.id, title: name }) },
-      onOpenAgent && { id: 'agent-page', label: 'Open agent page', onSelect: () => onOpenAgent(account.id) },
-      { id: 'replace-account', label: 'Replace account…', testId: `connect-account-${account.id}-replace`,
-        onSelect: () => replaceAccount(account.id, name) },
-      signedIn && !status?.logout_available && row.login?.docs && { id: 'signout-help', label: 'Sign-out help ↗',
-        testId: `connect-account-${account.id}-signout-help`, onSelect: () => window.open(row.login.docs, '_blank', 'noopener,noreferrer') },
+      status?.login_available && !commandRuns(row) && { id: 'signin', label: !signedIn ? 'Sign in' : row.ready ? 'Sign in to a provider' : 'Sign in again', onSelect: () => signInTo(row, account) },
+      account.removable && { id: 'rename', label: 'Rename…', testId: `${testId}-rename`, onSelect: () => renameAccount(row, account) },
+      chatOf(account.id)?.engine && { id: 'chat-settings', label: 'Chat settings…', testId: `${testId}-chat-settings`, onSelect: () => setChatSettings({ agentId: account.id, title: name }) },
+      onOpenAgent && { id: 'agent-page', label: 'Open agent page', testId: `${testId}-open`, onSelect: () => onOpenAgent(account.id) },
+      { id: 'replace-account', label: 'Replace account…', testId: `${testId}-replace`, onSelect: () => replaceAccount(account.id, name) },
+      signedIn && !status?.logout_available && row.login?.docs && { id: 'signout-help', label: 'Sign-out help ↗', testId: `${testId}-signout-help`,
+        onSelect: () => window.open(row.login.docs, '_blank', 'noopener,noreferrer') },
     ].filter(Boolean)
     const danger = [
-      signedIn && status?.logout_available && { id: 'sign-out', label: 'Sign out', danger: true, testId: `connect-account-${account.id}-sign-out`,
-        onSelect: () => signOutAgent(account.id, name, `account:${account.id}`) },
-      { id: 'remove-account', label: 'Remove account', danger: true, testId: `connect-account-${account.id}-remove`,
-        onSelect: () => removeAccount(row, account, name) },
+      signedIn && status?.logout_available && { id: 'sign-out', label: 'Sign out', danger: true, testId: `${testId}-sign-out`, onSelect: () => signOutAgent(account.id, name, `account:${account.id}`) },
+      account.removable && { id: 'remove-account', label: 'Remove account', danger: true, testId: `${testId}-remove`, onSelect: () => removeAccount(row, account, name) },
     ].filter(Boolean)
-    return primary.length ? [...primary, { type: 'sep' }, ...danger] : danger
+    return danger.length ? [...primary, { type: 'sep' }, ...danger] : primary
   }
 
   // Other providers 의 메뉴 - 에이전트의 로그인과, 줄 꼴일 때의 Chat settings… 다(Chat 의 켜기 · 끄기는 줄의 스위치). 지우기 · 시험 · 기본 모델은 그 상세(Agent page)에 있다
@@ -912,7 +933,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     return [
       status?.login_available && { id: 'signin', label: status.logged_in === true ? 'Sign in again' : 'Sign in',
         onSelect: () => openPanel({ kind: 'signin', id: otherPanelId(row), agentId: row.id }) },
-      ...links.filter((link) => link.id === 'chat-settings').map((link) => ({ ...link, label: MENU_LABEL[link.id] })),
+      ...links.filter((link) => link.id === 'chat-settings').map((link) => ({ ...link, label: 'Chat settings…' })),
     ].filter(Boolean)
   }
 
@@ -931,15 +952,8 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   }
   // 그 일을 하는 길까지 - Chat 이 제 로그인을 따로 받는 공급자는 그 로그인이 남은 일이다(`chat`)
   const subscriptionNext = (row, view) => {
-    const chatEngine = chatOf(row.agentId)?.engine
-    const chatInst = chatEngine?.instance
-    const chatConnectNeeded = Boolean(
-      view.state === 'connected' && chatEngine?.useInChat && chatInst?.signInInChat && chatInst.auth !== 'authenticated'
-        && !(chatChecking && engineSettling(chatEngine))
-    )
-    if (chatConnectNeeded) {
-      return { kind: 'signin', chat: true, label: chatInst.installed ? 'Sign in to Chat' : 'Connect in Chat', run: () => setChatSettings({ agentId: row.agentId, title: row.name }) }
-    }
+    const inChat = view.state === 'connected' && chatSignIn(row.agentId, row.name)
+    if (inChat) return inChat
     const step = subscriptionStep(row, view)
     if (!step || (step.kind === 'import' && !onImportHermes)) return null
     return { ...step, run: step.kind === 'install' || step.kind === 'hermes-connect' ? () => openPanel({ kind: step.kind, id: row.id })
@@ -1106,7 +1120,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const chatProblem = chatSetupProblem(chatTarget?.engine, chatRefusal)
   const setupId = chatSettings?.agentId
   const setupRow = setupId && chatProblem
-    ? subs.find((row) => row.agentId === setupId || row.accounts.some((account) => account.id === setupId))
+    ? subs.find((row) => row.lines.some((account) => account.id === setupId))
     : null
   // 엔진의 로그인은 창 아래의 런타임 페이지가 맡는다.
   const signInInEngine = chatProblem?.action === 'Sign in' && chatTarget?.engine?.instance?.signInInChat
@@ -1118,15 +1132,14 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       onOpenAgent(setupId)
       return
     }
-    const account = setupRow.accounts.find((entry) => entry.id === setupId)
-    const opened = chatProblem.action === 'Install' ? await openPanel({ kind: 'install', id: setupRow.id, agentId: account?.id })
+    const opened = chatProblem.action === 'Install' ? await openPanel({ kind: 'install', id: setupRow.id })
       : setupRow.key ? await openKeyPanel(setupRow.key, 'edit')
-        : await openSubscriptionSignIn(setupRow, account)
+        : await openSubscriptionSignIn(setupRow, setupRow.lines.find((account) => account.id === setupId && (account.account || oneList(setupRow))))
     if (opened) setChatSettings(null)
   }
   const subViews = subsHere.map((found) => {
     // 기본 등록 없이 계정만 있는 CLI - 그 계정의 상태가 깔렸다고 하면, 설치 표가 못 찾았어도 깔린 것이다
-    const row = !found.agentId && found.accounts.some((account) => statuses[account.id]?.installed === true) ? { ...found, installed: true } : found
+    const row = !found.agentId && found.lines.some((account) => statuses[account.id]?.installed === true) ? { ...found, installed: true } : found
     const status = installationStatusFor(row.agentId, row.harness, row.agentDistro)
     const hermesInstalled = row.harness === 'hermes'
       ? (hermesStatus?.installed === true ? true : hermesStatusPhase === 'ready' ? (hermesStatus?.installed ?? null) : null)
@@ -1140,21 +1153,25 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       hermesInstalled,
       keySaved: keyOfRow(row)?.configured === true,
     }
-    const view = providerRowState(row, status, facts)
-    const accountLogins = row.accounts.filter((account) => account.enabled).map((account) => statuses[account.id]?.logged_in)
+    const listed = oneList(row)
+    const accounts = row.lines.filter((account) => listed || account.account).map((account) => {
+      const own = installationStatusFor(account.id, row.harness, account.distro)
+      return { account, status: own, st: accountState(row, account, own, facts) }
+    })
+    // 계정이 한 목록으로 서면 켜기와 로그인은 저마다의 줄이 말하고, 공급자에 남는 것은 모두 깔려 있지 않을 때의 설치뿐이다
+    const own = providerRowState(row, status, facts)
+    const view = listed && accounts.some(({ st }) => st.state !== 'not-installed') ? { state: 'accounts', meta: row.blurb, on: null, action: null } : own
     const extra = {
       signingIn: panel?.kind === 'signin' && panel.id === row.id,
-      review: needsReview(row.agentId),
+      review: listed ? accounts.some(({ account }) => needsReview(account.id)) : needsReview(row.agentId),
       duplicate: dupNotices.some((n) => n.id === row.id),
-      accountOut: accountLogins.includes(false),
-      accountIn: accountLogins.includes(true),
     }
-    const brief = subscriptionWord(row, status, facts, extra)
+    const brief = subscriptionWord(row, status, facts, { ...extra, accounts: listed ? accounts.map(({ st }) => st) : [] })
     const state = subscriptionFacts(row, status, facts, { ...extra, signingIn: extra.signingIn && !panelAccount(row) })
     const detected = row.installed === true || row.wsl.length > 0 || status?.installed === true
-      || hermesInstalled === true || view.state === 'connected'
+      || hermesInstalled === true || own.state === 'connected' || accounts.some(({ st }) => st.state === 'connected')
     const wasAbsent = !detected && !row.scanIncomplete && (row.installed === false || hermesInstalled === false)
-    return { row, status, view, brief, state, detected, wasAbsent }
+    return { row, status, view, brief, state, detected, wasAbsent, accounts }
   })
   const installing = (row) => panel?.kind === 'install' && panel.id === row.id
   // 줄 꼴에서 다 깔린 줄의 다음 할 일은 설치 카드가 `Run install` 이 섰던 자리에 세운다. 표를 다시 읽는 동안은 빈칸이다 - `Done` 이 손 아래에서 다른 단추로 바뀌지 않게
@@ -1195,10 +1212,22 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   )
   const specialized = (match) => (roster || []).filter((agent) => isSpecialized(agent) && match(agent)).map((agent) => agentTile(agent, { testId: `connect-agent-${agent.id}` }))
   const agentsRow = (tiles) => tiles.length > 0 && <EquipmentGroup key="agents" faces title="Agents" testId="connect-agents">{tiles}</EquipmentGroup>
-  const usageRow = (agentId) => {
-    const quota = usageOf(agentId)?.quota
-    const windows = quota?.known === true ? quota.all_windows || quota.windows || [] : []
-    return windows.length > 0 && <BoardRow key="usage" title="Usage" testId="connect-usage"><div className="equip-limits"><LimitLines windows={windows} /></div></BoardRow>
+  // `accounts` - `[{ id, title }]`. 계정이 여럿이면 저마다의 한도 위에 그 이름이 선다
+  const usageRow = (accounts) => {
+    const known = accounts.map((account) => {
+      const quota = usageOf(account.id)?.quota
+      return { ...account, windows: quota?.known === true ? quota.all_windows || quota.windows || [] : [] }
+    }).filter((account) => account.windows.length)
+    return known.length > 0 && (
+      <BoardRow key="usage" title="Usage" testId="connect-usage">
+        {known.map(({ id, title, windows }) => (
+          <div key={id} className="equip-limits" data-agent-id={id}>
+            {accounts.length > 1 && <h3 className="text-xs text-mut"><PrivateInline text={title} /></h3>}
+            <LimitLines windows={windows} />
+          </div>
+        ))}
+      </BoardRow>
+    )
   }
   // 이 PC 의 모델(D768) - 스위치는 Chat 의 모델 목록에 이 PC 의 모델을 넣고 뺀다. 이 모델로 만든 에이전트 · 도구는 꺼져도 돈다
   const localEngine = engineOnlyAgents(enginesData).find((engine) => engine.instanceId === LOCAL_ENGINE) || null
@@ -1216,7 +1245,9 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       ),
     }
   }
-  const subscriptionEntry = ({ row, status, view, brief, state, detected }) => {
+  const subscriptionEntry = (found) => {
+    if (oneList(found.row)) return accountsEntry(found)
+    const { row, status, view, brief, state, detected, accounts } = found
     // 엔진의 드라이버가 없는 CLI(Kimi · Copilot …)는 이어져도 Chat 의 공급자 탭에 없다 - 그 까닭을 둘째 글이 말한다(D705 전에는 Chat 의 Agents 탭이 말했다)
     const teamsOnly = view.state === 'connected' ? teamsOnlyLine(enginesData, row.agentId, row.worksIn === 'terminal') : null
     const modelDisabled = status?.readiness?.reason_code === 'model_disabled'
@@ -1248,7 +1279,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       action: review && onOpenAgent ? (
         <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenAgent(row.agentId)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
       ) : next ? null : step,
-      menu: key && panes ? [...(subscriptionMenu(row, view) || []), ...(keyMenu(key) || [])] : subscriptionMenu(row, view),
+      menu: panes ? [...(subscriptionMenu(row, view) || []), ...((key && keyMenu(key)) || [])] : null,
       links: settingsLinks(row.agentId, row.name, testId),
       left, reading: view.state === 'checking' || Boolean(row.key && keys === null),
       start: view.action?.kind === 'install' ? () => openPanel({ kind: 'install', id: row.id }) : null,
@@ -1263,69 +1294,106 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
           {panes && view.state === 'connected' && <BillingRow agentId={row.agentId} />}
         </>
       ),
-      ...(panes ? { board: [accountsRow(row), usageRow(row.agentId), agentsRow([...(key ? keyAgentTiles(key) : []), ...specialized((agent) => agent.harness_id === row.harness)])] }
-        : { after: accountRows(row) }),
+      ...(panes ? { board: [usageRow([{ id: row.agentId }]), agentsRow([...(key ? keyAgentTiles(key) : []), ...specialized((agent) => agent.harness_id === row.harness)])] }
+        : { after: [...accounts.map((one) => accountLine(row, one)), accountsEnd(row, view)] }),
     }
   }
-  const accountsRow = (row) => {
-    const lines = accountRows(row)
-    return lines.length > 0 && <BoardRow key="accounts" title="Accounts" data-lines>{lines}</BoardRow>
-  }
-  // 같은 CLI 의 다른 계정(D173) - 저마다 스위치 · 로그인 · 메뉴를 단 줄과, 계정을 더하는 자리다
-  const accountRows = (row) => {
-    const lines = row.accounts.map((account) => {
-      const name = accountName(row, account)
-      const key = `account:${account.id}`
-      const accountStatus = statuses[account.id]
-      const st = accountRowState(account, accountStatus)
-      const meta = [accountStatus?.readiness?.reason_code === 'model_disabled' ? 'Model disabled' : '', st.meta].filter(Boolean).join(' · ')
-      const used = cardUsage(usageOf(account.id))
-      // 그 공급자의 상세 안이라 도구의 이름은 되풀이하지 않는다(`Claude Code · Work` → `Work`)
-      const lead = `${row.tool} · `
-      return (
-        <ProviderRow key={key} indent={!panes} testId={`connect-account-${account.id}`} agentId={account.id} name={name} title={panes && name.startsWith(lead) ? name.slice(lead.length) : name} meta={meta}
-          flip={{ on: account.enabled, busy: switching.has(key), label: switchLabel(name, account.enabled), testId: `connect-account-${account.id}-switch`,
-            set: (next) => { noteFlip(account.id); setAccountOn(row, account, next) } }}
-          action={st.action ? (
-            <button type="button" className="btn-secondary btn-sm" disabled={panel?.agentId === account.id}
-              onClick={() => { loginUi.dismiss(account.id); openPanel({ kind: 'signin', id: row.id, agentId: account.id, name }) }}
-              data-testid={`connect-account-${account.id}-action`}>{st.action.label}</button>
-          ) : used && (
-            <span className="flex items-center gap-1.5 text-xs tabular-nums text-mut" title={used.title} data-testid={`connect-account-${account.id}-usage`}>
-              <UsageBar percent={used.percent} severity={used.severity} track="bg-line" className="w-14 max-sm:hidden" />{used.text}
-            </span>
-          )}
-          menu={accountMenu(row, account, name)}>
-          {errLine(key)}
-          {panelAccount(row)?.id === account.id && subscriptionPanel(row)}
-        </ProviderRow>
-      )
-    })
-    // 계정을 더하는 자리 - 이 PC 에 깔고 들인 Claude Code · Codex · Kimi Code 의 줄이다(기본 등록을 지우고 계정만 남은 판도). 한 번 누르면 등록이 끝나 새 계정의 줄이 서고
-    // 그 줄 안에서 로그인 카드가 열린다. ⋯ 의 폼(이름표 · 폴더를 고른다)도 이 자리에 편다
-    if (row.accountsSupported && (row.agentId || row.hasAccounts)) {
-      const formOpen = panel?.kind === 'account' && panel.id === row.id
-      const busy = addingAccount === row.id
-      const notes = dupNotices.filter((n) => n.id === row.id)
-      lines.push(
-        <div key={`${row.id}:add-account`} data-testid={`connect-sub-${row.id}-accounts`}>
-          {panes && (
-            <div className="equip-list">
-              <AddItem label={busy ? `Adding a ${row.name} account…` : `Add another ${row.name} account`} word={busy ? 'Adding…' : 'Add'} onClick={() => quickAddAccount(row)} disabled={Boolean(addingAccount)}
-                aria-busy={busy || undefined} data-testid={`connect-sub-${row.id}-add-account`} />
-            </div>
-          )}
-          {notes.length > 0 && (
-            <div className={panes ? 'px-2 pb-2' : 'px-4 pb-2.5 pl-[3.75rem]'} data-testid={`connect-sub-${row.id}-duplicate`}>
-              {notes.map((n) => <Notice key={n.agentId} tone="warn" surface="plain" title={n.title} onClose={() => loginUi.dismiss(n.agentId)}>{n.detail}</Notice>)}
-            </div>
-          )}
-          {errLine(`${row.id}:add-account`)}
-          {formOpen && subscriptionPanel(row)}
-        </div>,
-      )
+  // 계정이 한 목록으로 서는 공급자의 상세(D884) - 머리에는 공급자의 일(설치 · 갈아타기)만 있고, 로그인 · 켜기 · ⋯ 는 계정 줄의 것이다. 계정이 하나면 왼쪽 줄의 오른쪽 누름도 그 계정의 메뉴다
+  const accountsEntry = ({ row, view, brief, state, detected, accounts }) => {
+    const id = `sub-${row.id}`
+    const testId = `connect-${id}`
+    const linked = accounts.find(({ st }) => st.state === 'connected')
+    const teamsOnly = linked ? teamsOnlyLine(enginesData, linked.account.id, row.worksIn === 'terminal') : null
+    const lines = accounts.map((one) => accountLine(row, one, accounts.length === 1))
+    const end = accountsEnd(row, view, accounts.length)
+    return {
+      id, group: 'subs', testId, listed: Boolean(row.successor) || (detected && view.state !== 'not-installed'), agentId: row.agentId, name: row.name, blurb: row.blurb, where: worksInText(row.worksIn),
+      brief, off: accounts.length > 0 && accounts.every(({ st }) => st.on === false),
+      logo: (size) => <ConnectLogo harness={row.harness} service={row.id} size={size} />,
+      about: linked ? '' : row.blurb,
+      state: { tone: accounts.length ? null : state.tone, lines: [...(accounts.length ? [] : state.lines), teamsOnly?.text].filter(Boolean) },
+      action: view.action?.kind === 'install' ? stepButton(row, testId, view.action, () => openPanel({ kind: 'install', id: row.id })) : null,
+      quick: accounts.length === 1 ? accountParts(row, accounts[0]) : null,
+      start: view.action?.kind === 'install' ? () => openPanel({ kind: 'install', id: row.id }) : null,
+      body: <>{errLine(row.id)}{switchRow(row, view)}{panel?.kind === 'install' && subscriptionPanel(row)}</>,
+      board: [
+        (lines.length > 0 || end) && <BoardRow key="accounts" title="Accounts" data-lines>{lines}{end}</BoardRow>,
+        usageRow(accounts.map(({ account }) => ({ id: account.id, title: accountTitle(account) }))),
+        agentsRow(specialized((agent) => agent.harness_id === row.harness)),
+      ],
     }
-    return lines
+  }
+  const accountParts = (row, { account, status, st }) => {
+    const key = `account:${account.id}`
+    const name = accountName(row, account)
+    return {
+      name,
+      flip: st.on === null ? null : { on: st.on, busy: switching.has(key), label: switchLabel(name, st.on), testId: `connect-account-${account.id}-switch`,
+        set: (next) => { noteFlip(account.id); setAccountOn(row, account, next).then((ok) => { if (!ok && panes) show(`sub-${row.id}`) }) } },
+      menu: accountMenu(row, account, status, name),
+    }
+  }
+  // 계정 줄 하나 - 단추는 남은 일 하나다. `alone` - 두 칸 화면의 하나뿐인 계정이라 그 단추가 주 단추다. 쓴 만큼은 두 칸 화면이면 아래의 Usage 가, 줄 꼴이면 이 줄이 말한다
+  const accountLine = (row, one, alone = false) => {
+    const { account, status, st } = one
+    const { name, flip, menu } = accountParts(row, one)
+    const testId = `connect-account-${account.id}`
+    const open = panelAccount(row)?.id === account.id
+    const variant = alone && !row.successor ? 'primary' : 'secondary'
+    const inChat = st.state === 'connected' && chatSignIn(account.id, name)
+    const used = !panes && cardUsage(usageOf(account.id))
+    return (
+      <ProviderRow key={`account:${account.id}`} indent={!panes} testId={testId} agentId={account.id} name={name} title={panes ? accountTitle(account) : name} meta={st.meta} flip={flip} menu={menu}
+        action={needsReview(account.id) && onOpenAgent ? (
+          <Button variant={variant} size="sm" onClick={() => onOpenAgent(account.id)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
+        ) : inChat ? (
+          <Button variant={variant} size="sm" onClick={inChat.run} data-testid={`${testId}-chat-action`}>{inChat.label}</Button>
+        ) : st.action ? !commandRuns(row) && (
+          <Button variant={variant} size="sm" disabled={open} onClick={() => signInTo(row, account)} data-testid={`${testId}-action`}>{st.action.label}</Button>
+        ) : used && (
+          <span className="flex items-center gap-1.5 text-xs tabular-nums text-mut" title={used.title} data-testid={`${testId}-usage`}>
+            <UsageBar percent={used.percent} severity={used.severity} track="bg-line" className="w-14 max-sm:hidden" />{used.text}
+          </span>
+        )}>
+        {errLine(`account:${account.id}`)}
+        {open && subscriptionPanel(row)}
+        {panes && st.state === 'connected' && <BillingRow agentId={account.id} framed={false} />}
+      </ProviderRow>
+    )
+  }
+  // 목록의 끝 - 계정을 더하는 한 곳이다. 이 PC 에 깔린 CLI 의 등록이 하나도 없으면 그것을 들이고, 있으면 제 폴더를 가진 계정을 하나 더 만든다(D173 - 이름 · 폴더는 서버가 고른다).
+  // 어느 쪽이든 새 계정의 줄 안에서 로그인 카드가 뒤를 잇는다. ⋯ 는 폴더를 고르거나 이미 로그인된 폴더를 잇는 폼이고, 그 폼과 이미 이어진 계정이라는 안내도 이 자리다
+  const accountsEnd = (row, view, count = 0) => {
+    const here = row.hasAccounts || row.lines.some((account) => !account.distro)
+    const first = !here && !keptCatalog && (row.installed === true || view.state === 'not-added')
+    const busy = adding === row.id || addingAccount === row.id
+    const stands = panes && (first || busy || row.accountsSupported)
+    const notes = dupNotices.filter((n) => n.id === row.id)
+    const failure = errLine(`${row.id}:add-account`)
+    const form = panel?.kind === 'account' && panel.id === row.id && subscriptionPanel(row)
+    if (!stands && !notes.length && !failure && !form) return null
+    const add = { onClick: () => (first ? addHere(row) : quickAddAccount(row)), disabled: Boolean(adding || addingAccount || commandRuns(row)), 'aria-busy': busy || undefined, 'data-testid': `connect-sub-${row.id}-add-account` }
+    const word = busy ? 'Adding…' : 'Add account'
+    const label = busy ? `Adding a ${row.name} account…` : `Add a ${row.name} account`
+    return (
+      <div key={`${row.id}:add-account`} data-testid={`connect-sub-${row.id}-accounts`}>
+        {stands && (
+          <div className="flex items-center justify-between gap-2">
+            {count || row.successor ? <div className="equip-list flex-1"><AddItem label={label} word={word} {...add} /></div>
+              : <Button variant="primary" size="sm" aria-label={label} {...add}>{word}</Button>}
+            {row.accountsSupported && !commandRuns(row) && <MoreButton label={`More ways to add a ${row.name} account`} testId={`connect-sub-${row.id}-add-more`}
+              items={[{ id: 'add-account-folder', label: 'Add account with a custom folder…', testId: `connect-sub-${row.id}-add-account-folder`, onSelect: () => openPanel(accountPanel(row)) }]} />}
+          </div>
+        )}
+        {notes.length > 0 && (
+          <div className={panes ? 'px-2 pb-2' : 'px-4 pb-2.5 pl-[3.75rem]'} data-testid={`connect-sub-${row.id}-duplicate`}>
+            {notes.map((n) => <Notice key={n.agentId} tone="warn" surface="plain" title={n.title} onClose={() => loginUi.dismiss(n.agentId)}>{n.detail}</Notice>)}
+          </div>
+        )}
+        {failure}
+        {form}
+      </div>
+    )
   }
 
   // 구독 표에 없는 코딩 에이전트(D862) - 깔린 것은 들일 줄이고 나머지는 타일이다. 타일을 고르면 곧바로 설치 카드가 열린다
@@ -1375,7 +1443,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
         <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenAgent(row.id)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
       ) : null,
       menu: otherMenu(row, name, panes ? [] : links),
-      board: panes && row.kind === 'agent' ? [usageRow(row.id), agentsRow(specialized((agent) => row.agent.harness_id && agent.harness_id === row.agent.harness_id && !subHarnesses.has(agent.harness_id)))] : null,
+      board: panes && row.kind === 'agent' ? [usageRow([{ id: row.id }]), agentsRow(specialized((agent) => row.agent.harness_id && agent.harness_id === row.agent.harness_id && !subHarnesses.has(agent.harness_id)))] : null,
       links,
       body: (
         <>
@@ -1484,8 +1552,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   // 왼쪽 목록의 묶음 - [읽었는가, 항목들]. 아직 읽지 못한 묶음의 앞까지만 세워, 읽는 동안 줄이 늘 아래로만 는다. 못 읽은 묶음은 위의 오류가 말하고 목록은 이어진다.
   // 이미 들인 구독은 설치 표를 기다리지 않는다(잠든 WSL 배포판까지 훑는 표는 몇 초가 걸린다) - 그 등록의 상태가 깔렸는지를 말한다. 표를 읽으면 깔려만 있는 것이 그 아래에 선다
   const tableRead = catalog !== null || catalogPhase === 'unknown'
-  const addedRead = tableRead || (roster !== null && subViews.every(({ row }) => (row.agentId ? [row.agentId] : row.accounts.map((account) => account.id))
-    .every((id) => statuses[id] !== undefined)))
+  const addedRead = tableRead || (roster !== null && subViews.every(({ row }) => (row.agentId ? row.lines.slice(0, 1) : row.lines).every(({ id }) => statuses[id] !== undefined)))
   const groups = !panes ? [] : [
     [addedRead, subViews.filter(({ row }) => isAdded(row)).map(subscriptionEntry)],
     [tableRead, subViews.filter(({ row }) => !isAdded(row)).map(subscriptionEntry)],

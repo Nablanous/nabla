@@ -372,6 +372,9 @@ out.openRequest = [
   c.openRequestAction({ kind: 'agent', threadId: uuid, at: t0 }, t0),
   c.openRequestAction(null, t0),
 ]
+// 다른 컴퓨터에 만든 에이전트(D886) - 그 컴퓨터를 모르면 맡기지 않는다. 같은 id 의 에이전트를 이 PC 에서 열지 않는다
+out.openAgentThere = ['env_desk_002', undefined, '', ' env_desk_002', null, 7].map((environmentId) =>
+  c.openRequestAction({ kind: 'agent', agentId: 'code_reviewer', environmentId, at: t0 }, t0))
 // Nabla Connect 의 Open in Chat 이 맡긴 PC(D684) - 환경 id 꼴만, 낡아도 맡긴다(버리면 Chat 이 이 PC 에 남는다), 이름은 다듬은 꼴일 때만 싣는다
 const nul = String.fromCharCode(0)
 const tab = String.fromCharCode(9)
@@ -389,6 +392,13 @@ out.openEnvironment = [
   c.openRequestAction(env({ environmentId: 'x'.repeat(257) }), t0),
   c.openRequestAction(env({ environmentId: 7 }), t0),
   c.openRequestAction({ kind: 'environment', agentId: 'code_reviewer', at: t0 }, t0),
+]
+// 그 PC 의 대화 하나(D885) - 스레드 id 꼴만 싣고, 꼴이 아니면 그 PC 만 연다. 열 PC 를 모르면 대화도 싣지 않는다
+out.openThreadThere = [
+  c.openRequestAction(env({ label: 'Home Desktop', threadId: uuid }), t0 + c.OPEN_AGENT_TTL_MS * 10),
+  c.openRequestAction(env({ threadId: 'has space' }), t0),
+  c.openRequestAction(env({ threadId: 7 }), t0),
+  c.openRequestAction(env({ environmentId: '', threadId: uuid }), t0),
 ]
 out.environmentIds = ['env_desk_002', 'x'.repeat(256), 'x'.repeat(257), '', null, ' a', 'a' + nul].map((v) => c.isEnvironmentId(v))
 // Inbox · Tasks 의 런타임 보기(D660 4) - 셸이 놓는 수와 점, 보기 부탁
@@ -433,6 +443,7 @@ out.chat = {
   notListed: a.chatEntry(configured, ls([inChat]), 'claude', { id: 'claude', runtime: 'cli', harness_id: 'claude' }),
   notListedCodex: a.chatEntry(configured, ls([inChat]), 'codex', { id: 'codex', runtime: 'cli', harness_id: 'codex', enabled: true }),
   notListedAntigravity: a.chatEntry(configured, ls([inChat]), 'antigravity', { id: 'antigravity', runtime: 'cli', harness_id: 'antigravity', enabled: true }),
+  notListedDeepSeek: a.chatEntry(configured, ls([inChat]), 'deepseek', { id: 'deepseek', runtime: 'cli', harness_id: 'dsh', enabled: true }),
   notListedOpenCode: a.chatEntry(configured, ls([inChat]), 'opencode', { id: 'opencode', runtime: 'cli', harness_id: 'opencode', enabled: true }),
   notListedChatRow: a.chatEntry(configured, ls([inChat]), 'antigravity', { id: 'antigravity', runtime: 'cli', harness_id: 'custom', enabled: false },
                                 { agent: { live: true }, engine: { instanceId: 'antigravity' } }),
@@ -457,6 +468,7 @@ out.eligibility = [a.eligibilityLines({ eligibility: 'one' }), a.eligibilityLine
                    a.eligibilityLines({ eligibility: { reasons: ['c'] } }), a.eligibilityLines({ eligibility: { message: 'd' } }), a.eligibilityLines({})]
 
 const roster = [
+  { id: 'deepseek', runtime: 'cli', harness_id: 'dsh', engine: { model_id: 'dsh-acp' } },
   { id: 'agy', runtime: 'cli', harness_id: 'antigravity', engine: { model_id: 'antigravity' } },
   { id: 'claude', runtime: 'cli', harness_id: 'claude', engine: { model_id: 'claude-code' } },
   { id: 'claude-work', runtime: 'cli', harness_id: 'claude', engine: { model_id: 'claude-code' } },
@@ -475,10 +487,13 @@ out.bases = a.baseAgentChoices(roster, [row('reviewer')], { gone: { installed: f
   .map((b) => b.id)
 out.basesNoList = a.baseAgentChoices(roster, undefined, undefined).map((b) => b.id)
 const models = [{ id: 'claude-code', submodels: ['m-a', 'm-b'] }, { id: 'single', submodels: ['agent-default'] },
-                { id: 'codex', submodels: ['gpt-6-luna', 'gpt-6'] }]
+                { id: 'codex', submodels: ['gpt-6-luna', 'gpt-6'] }, { id: 'dsh-acp', submodels: ['agent-default', 'd-flash', 'd-pro'] }]
 out.models = [a.modelChoicesFor(models, roster.find((b) => b.id === 'claude')).choices, a.modelChoicesFor(models, { engine: { model_id: 'single' } }).choices,
               a.modelChoicesFor(models, { engine: { model_id: 'nothing' } }), a.modelChoicesFor(null, null),
-              a.modelChoicesFor(models, roster.find((b) => b && b.id === 'codex')).choices]
+              a.modelChoicesFor(models, roster.find((b) => b && b.id === 'codex')).choices, a.modelChoicesFor(models, roster[0]).choices]
+const listed = (facts) => [{ id: 'dsh', name: 'DeepSeek', ...facts }]
+out.personOnly = [a.personOnly(listed({ worksIn: 'chat', personOnly: true }), 'dsh'), a.personOnly(listed({ worksIn: 'chat_only', personOnly: false }), 'dsh'),
+                  a.personOnly(listed({ personOnly: true }), 'claude'), a.personOnly([], undefined)]
 // 목록 응답은 강도를 떼어 보내므로(`submodel_variants`) 엔진의 id 도 강도를 뗀 것이다
 const byId = { submodels: ['Nova 9', 'Solo', 'Planner (Nova)', 'Unknown 1'], submodel_variants: { 'Nova 9': ['Nova 9 (High)', 'Nova 9 (Low)'], Solo: ['Solo'], 'Unknown 1': ['Unknown 1 (High)'] },
                submodel_ids: { 'Nova 9 (High)': 'nova-9-high', 'Nova 9 (Low)': 'nova-9-low', Solo: 'solo', 'Planner (Nova)': 'planner-nova' } }
@@ -508,7 +523,7 @@ out.body = a.specializedBody({ name: '  Release notes ', description: ' Writes n
                                skills: ['a.md'], ceiling: 'edits', delegatable: 1, picture: { icon: 'star', color: 'violet' } })
 out.asksBody = a.specializedBody({ ...fields, baseAgent: 'agy', ceiling: 'ask' })
 // 상한의 칸 - 고른 칸, 서버에 가는 칸, 서버의 줄에서 다시 읽은 칸이 같다
-out.ceilings = ['claude', 'codex', 'antigravity', null].map((harness) => ({ first: a.firstCeiling(harness),
+out.ceilings = ['claude', 'codex', 'antigravity', 'dsh', null].map((harness) => ({ first: a.firstCeiling(harness),
   names: a.ceilingsOn(harness).map(({ label }) => label),
   back: a.ceilingsOn(harness).every(({ value }) => a.ceilingOf(a.ceilingFields(value)) === value) }))
 out.ceilingFacts = [{ permissionCeiling: 'edits', runtimeModeCeiling: 'approval-required' }, { permissionCeiling: 'edits', runtimeModeCeiling: 'auto-accept-edits' },
@@ -689,6 +704,7 @@ def test_one_open_request_picks_its_action(result):
     uuid = "0d6c2a8e-5b1f-4c3e-9a7d-2f6b8c1e4a90"
     agent = {"kind": "agent", "agentId": "code_reviewer"}
     assert result["openRequest"] == [{"kind": "thread", "threadId": uuid}, agent, agent, None, None, None]
+    assert result["openAgentThere"] == [{**agent, "environmentId": "env_desk_002"}, agent, None, None, None, None]
 
 
 def test_open_in_chat_from_computers_hands_that_computers_environment_even_when_late(result):
@@ -700,6 +716,15 @@ def test_open_in_chat_from_computers_hands_that_computers_environment_even_when_
     unknown = {"kind": "environment", "environmentId": ""}
     assert result["openEnvironment"] == [{**bare, "label": "Home Desktop"}, bare, bare, bare, bare, None] + [unknown] * 6
     assert result["environmentIds"] == [True, True, False, False, False, False, False]
+
+
+def test_a_session_on_another_computer_opens_that_conversation_there(result):
+    """D885 - 다른 컴퓨터에 있는 조직의 세션을 Chat 에서 열면 그 PC 의 환경 id 와 그 대화의 id 가 함께 간다. 대화 id 가 스레드 id 꼴이 아니면 그 PC 만 열고(이 PC 의
+    대화를 열지 않는다), 열 PC 를 모르면 대화도 싣지 않는다."""
+    uuid = "0d6c2a8e-5b1f-4c3e-9a7d-2f6b8c1e4a90"
+    bare = {"kind": "environment", "environmentId": "env_desk_002"}
+    assert result["openThreadThere"] == [{**bare, "label": "Home Desktop", "threadId": uuid}, bare, bare,
+                                         {"kind": "environment", "environmentId": ""}]
 
 
 def test_the_projects_chat_is_told_of_have_a_folder_here_and_the_name_a_session_gives_them(result):
@@ -764,10 +789,10 @@ def test_the_agent_detail_offers_chat_only_for_agents_the_engine_runs_now(result
     assert chat["useInChatOff"] == {"open": False, "reason": "Turn on Use in chat to chat with it", "detail": ""}
     assert chat["isolated"] == {"open": False, "reason": "Chat can't run this agent", "detail": "Runs isolated here"}
     assert chat["rosterOff"] == {"open": False, "reason": "Chat can't run this agent", "detail": "This agent is turned off"}
-    # 목록에 없는 에이전트 가운데 엔진이 자기 모델로 돌리는 것(켜진 Claude Code · Codex · OpenCode · Antigravity CLI 또는 chatRow.engine)은 모델 고르개의 길을 말한다
+    # 목록에 없는 에이전트 가운데 엔진이 자기 모델로 돌리는 것(켜진 Claude Code · Codex · OpenCode · Antigravity CLI · DeepSeek 또는 chatRow.engine)은 모델 고르개의 길을 말한다
     picker = {"open": False, "reason": "Pick it in Chat's model picker",
               "detail": "Chat runs it as one of its own models, without the system prompt and skills set here."}
-    for key in ("notListed", "notListedCodex", "notListedAntigravity", "notListedOpenCode", "notListedChatRow"):
+    for key in ("notListed", "notListedCodex", "notListedAntigravity", "notListedDeepSeek", "notListedOpenCode", "notListedChatRow"):
         assert chat[key] == picker, key
     # API 에이전트 · 다른 CLI · 꺼진 에이전트는 엔진에 그 길이 없다 - 있는 것처럼 말하지 않는다(서버 `chat_engine.basic_target` 의 `unsupported_base` · `disabled`)
     nowhere = {"open": False, "reason": "Chat doesn't run this agent",
@@ -819,12 +844,15 @@ def test_the_engine_row_and_its_refusal(result):
 
 
 def test_the_form_offers_the_installed_base_agents_chat_can_run_and_their_models(result):
-    # 엔진의 드라이버가 있는 셋만 기반이다 - 특화 · 꺼짐 · 설치 안 됨 · 다른 하네스 · API 에이전트는 빠지고, 앱도 읽기 전용도 없는 Antigravity 가 마지막이다(D847)
-    assert result["bases"] == ["claude", "claude-work", "codex", "agy"]
-    assert result["basesNoList"] == ["claude", "claude-work", "reviewer", "gone", "codex", "codex-work", "agy"]
-    assert result["models"] == [["m-a", "m-b"], [], {"entry": None, "choices": []}, {"entry": None, "choices": []}, ["gpt-6-luna", "gpt-6"]]
+    # Chat 이 돌릴 수 있는 넷만 기반이다 - 특화 · 꺼짐 · 설치 안 됨 · 다른 하네스 · API 에이전트는 빠진다. 맨 앞이 저절로 골라지므로 앱도 읽기 전용도 없는
+    # Antigravity(D847)와 쓴 만큼 값을 치르는 DeepSeek(D880)은 로스터의 어디에 있어도 뒤에 선다
+    assert result["bases"] == ["claude", "claude-work", "codex", "agy", "deepseek"]
+    assert result["basesNoList"] == ["claude", "claude-work", "reviewer", "gone", "codex", "codex-work", "agy", "deepseek"]
+    # `agent-default` 는 고를 모델이 아니라 「에이전트가 스스로 고른다」 는 표지다
+    assert result["models"] == [["m-a", "m-b"], [], {"entry": None, "choices": []}, {"entry": None, "choices": []}, ["gpt-6-luna", "gpt-6"], ["d-flash", "d-pro"]]
     assert result["chatIds"] == [["nova-9", "solo", "planner-nova", ""], "m-a", "m-a"]          # id 를 모르는 모델은 엔진에 말할 수 없다
-    assert result["unsupportedNoText"] == "The chat runs agents built on Claude Code, Codex or Antigravity"
+    assert result["unsupportedNoText"] == "The chat runs agents built on Claude Code, Codex, Antigravity or DeepSeek"
+    assert result["personOnly"] == [True, False, False, False]                                  # 누가 일을 시킬 수 있는가는 서버의 말이다 - 화면이 하네스를 세지 않는다
 
 
 def test_the_form_blocks_what_the_server_would_refuse_and_sends_a_closed_body(result):
@@ -843,7 +871,7 @@ def test_the_form_blocks_what_the_server_would_refuse_and_sends_a_closed_body(re
     assert (result["asksBody"]["permissionCeiling"], result["asksBody"]["runtimeModeCeiling"]) == ("edits", "approval-required")
     reads = {"first": "plan", "names": ["Read-only", "Plan", "Auto-accept edits", "Full access"], "back": True}
     asks = {"first": "ask", "names": ["Supervised", "Auto-accept edits", "Full access"], "back": True}
-    assert result["ceilings"] == [reads, reads, asks, reads]
+    assert result["ceilings"] == [reads, reads, asks, reads, reads]
     assert result["ceilingFacts"] == ["Supervised", "Auto-accept edits", "Read-only", "Auto", "Full access", None]
     assert set(result["body"]) <= {"id", "name", "description", "baseAgent", "model", "effort", "instructions", "skills", "permissionCeiling", "delegatable"}
     assert {key: result["localBody"].get(key) for key in ("localModel", "effort", "permissionCeiling")} == {
@@ -852,4 +880,4 @@ def test_the_form_blocks_what_the_server_would_refuse_and_sends_a_closed_body(re
     assert [(fact["label"], fact["value"]) for fact in result["localFacts"]] == [("Runs on", "Labs"), ("Runs on", "RunPod 4090")]
     assert result["created"] == ["release_notes", "nested", "plain", None, None, None]
     assert result["constants"] == {"ceilings": ["research", "plan", "edits", "full"], "defaultCeiling": "plan", "soul": 8000, "name": 80,
-                                   "description": 300, "bases": ["claude", "codex", "antigravity"]}
+                                   "description": 300, "bases": ["claude", "codex", "antigravity", "dsh"]}

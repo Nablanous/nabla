@@ -1,6 +1,6 @@
 """Apps 가 닿는 러너의 표(`backend/app_delivery.py`, D513) - 러너 id 짓기 · 판정 · 화면에 내보내는 줄, 그리고 `app_connections.reachable` 이 그 표를 쓰는가.
 
-판정은 2026-10-28 의 실측(docs/research/apps-connect-matrix-2026-10-28.md)을 옮긴 것이다. 실제 `registry/models.json` 의 엔트리와 실제 어댑터 해석
+판정은 2026-10-28 의 실측(DeepSeek 은 2026-12-28, docs/research/apps-connect-matrix-2026-10-28.md)을 옮긴 것이다. 실제 `registry/models.json` 의 엔트리와 실제 어댑터 해석
 (`adapters.adapter_target`)으로 잰다 - 표와 등록된 러너가 갈라지면 여기가 빨개진다. D195 의 프로필 행렬(MCP 칸의 판별 실측)은 더 보지 않는다.
 """
 from __future__ import annotations
@@ -23,6 +23,7 @@ EXPECTED = {
     "kimi-acp": ("kimi", "acp:kimi", True),
     "hermes-acp": ("hermes", "acp:hermes", True),
     "grok-acp": ("grok", "acp:grok", False),
+    "dsh-acp": ("dsh", "acp:dsh", True),
     "kimi": ("kimi", "kimi", False),
     "grok-cli": ("grok", "grok", False),
     "hermes": ("hermes", "external:hermes", False),
@@ -41,7 +42,7 @@ def test_each_registered_runner_gets_the_measured_verdict(model_id):
     verdict = delivery.verdict(entry, target, harness)
     assert verdict["reachable"] is reaches and verdict["runner"] == runner
     if reaches:
-        assert verdict["reason"] is None
+        assert verdict["reason"] is None and verdict["warning"] is None           # 닿는 러너는 모두 재었다
     else:
         assert verdict["reason"] and verdict["reason"] == delivery.RUNNERS[runner]["reason"]
 
@@ -71,6 +72,7 @@ def test_the_public_row_carries_the_measurement_only_for_runners_that_reach():
     row = delivery.public("claude")
     assert row["status"] == delivery.VERIFIED and row["checked"] == delivery.CHECKED_ON and row["cli"] and row["result"]
     assert row["method"].startswith("--mcp-config")
+    assert (later := delivery.public("acp:dsh"))["status"] == delivery.VERIFIED and later["checked"] == "2026-12-28"       # 나중에 잰 줄은 제 날을 말한다
     blocked = delivery.public("kimi")
     assert blocked["status"] == delivery.BLOCKED and "checked" not in blocked and "cli" not in blocked
     assert delivery.public(None) is None and delivery.public("acp:my-agent") is None
@@ -87,13 +89,13 @@ def test_every_row_has_a_status_a_method_and_a_reason_when_blocked():
 
 
 #: D661 6 의 실측(2026-11-18, 개발 판의 실제 엔진 - Filesystem `list_directory` 한 번, approval-required) - 날 · 그 엔진이 보인 CLI 판
-MEASURED_CHAT = {"claudeAgent": ("2026-11-18", "2.1.327"), "codex": ("2026-11-18", "0.169.1")}
+MEASURED_CHAT = {"claudeAgent": ("2026-11-18", "2.1.327"), "codex": ("2026-11-18", "0.169.1"), "acpRegistry:dsh": ("2026-12-28", "0.3.0-rc.5")}
 
 
 def test_the_chat_rows_name_the_relay_and_carry_the_real_cli_measurement(monkeypatch):
-    """엔진 Chat 의 길(D661) - 특화 에이전트의 기반 드라이버 둘(계약 4.1 의 `baseDriver`)마다 한 줄이다. 실제 CLI 로 잰 줄만 `measured` 가 참이고(그 날 · CLI 판 ·
-    결과를 싣는다), 재지 않은 줄은 거짓이라 화면이 `Chat (not yet measured)` 를 단다(D661 6). 두 줄 모두 2026-11-18 에 쟀다 - 승인 카드가 호출보다 먼저 섰다."""
-    assert set(delivery.CHAT) == {"claudeAgent", "codex"} == set(MEASURED_CHAT)
+    """엔진 Chat 의 길(D661) - 특화 에이전트의 기반(계약 4.1 의 `baseDriver`, Nabla 가 띄우는 하네스면 `harness` 까지)마다 한 줄이다. 실제 CLI 로 잰 줄만 `measured` 가
+    참이고(그 날 · CLI 판 · 결과를 싣는다), 재지 않은 줄은 거짓이라 화면이 `Chat (not yet measured)` 를 단다(D661 6). 어느 줄이든 승인 카드가 호출보다 먼저 섰다."""
+    assert set(delivery.CHAT) == set(MEASURED_CHAT)
     for driver, row in delivery.CHAT.items():
         assert row["name"].startswith("Chat (") and "nabla-apps" in row["method"], driver
         checked, cli = MEASURED_CHAT[driver]

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { ACP_SESSION_MODE_OPTION_ID, acpProviderOptionDescriptors } from "./sessionConfig.ts";
+import {
+  ACP_SESSION_MODE_OPTION_ID,
+  acpProviderOptionDescriptors,
+  isAcpAskingModeId,
+} from "./sessionConfig.ts";
 
 describe("acpProviderOptionDescriptors", () => {
   it("maps non-model select options and excludes model and collaboration categories", () => {
@@ -98,6 +102,34 @@ describe("acpProviderOptionDescriptors", () => {
         currentValue: "workspace",
       },
     ]);
+  });
+
+  it("offers only the modes that a chat can pick, in both forms an agent has them", () => {
+    const ids = ["default", "auto", "https://example.com/modes#plan"];
+    const modeState = {
+      currentModeId: "auto",
+      availableModes: ids.map((id) => ({ id, name: id })),
+    };
+    const option = {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select" as const,
+      currentValue: "auto",
+      options: ids.map((value) => ({ value, name: value })),
+    };
+    for (const configOptions of [[], [option]]) {
+      const [menu] = acpProviderOptionDescriptors({
+        configOptions,
+        modeState,
+        offersMode: isAcpAskingModeId,
+      });
+      expect(menu?.type === "select" ? menu.options.map(({ id }) => id) : []).toEqual([
+        "default",
+        "https://example.com/modes#plan",
+      ]);
+      expect(menu).not.toHaveProperty("currentValue");
+    }
   });
 
   it("synthesizes a mode descriptor for agents without a mode config option", () => {

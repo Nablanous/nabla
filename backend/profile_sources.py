@@ -1307,10 +1307,10 @@ def match_submodel(
 
     text = str(submodel or "")
     raw = text.split("/")[-1]
-    m_paren = pr._TRAIL_PAREN.search(raw)
+    m_paren = pr._trailing_group(raw)
     embedded = pr.row_variant(raw) if m_paren else None
     if m_paren and embedded is not None:
-        raw = raw[:m_paren.start()]
+        raw = m_paren[0]
     norm = pr._norm(raw)
     is_alias = any(
         k in idx.aliases

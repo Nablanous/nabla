@@ -1,3 +1,4 @@
+import { NABLA_HARNESS_DRIVER, nablaHarnessIconUrl } from "@nabla-engine/contracts";
 import { BotIcon, UsersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -9,7 +10,17 @@ import { readNablaHost } from "./native/host";
 
 /** What a face is drawn from. An agent on a card may not be saved yet, so it has no instance. */
 type FacedAgent = Pick<NablaAgentIdentity, "agentId" | "name" | "driverKind"> &
-  Partial<Pick<NablaAgentIdentity, "kind" | "teamId" | keyof NablaAgentLook>>;
+  Partial<Pick<NablaAgentIdentity, "kind" | "teamId" | "harness" | keyof NablaAgentLook>> & {
+    /** On another computer: Nabla draws it as given, and never as its own agent of that id. */
+    readonly away?: boolean;
+  };
+
+/** The coding agent that a face's shared driver stands for: DeepSeek, not the driver's own logo. */
+const harnessOf = ({ driverKind, harness }: FacedAgent) =>
+  driverKind === NABLA_HARNESS_DRIVER ? (harness ?? null) : null;
+
+const harnessIconUrl = (agent: FacedAgent) =>
+  nablaHarnessIconUrl(harnessOf(agent) ?? "") ?? undefined;
 
 // A logo or a line icon reads larger than a face, so it stands a little smaller in the same slot.
 const markSize = (size: number) => Math.min(22, 2 * Math.round(size * 0.42));
@@ -61,7 +72,9 @@ function Face(props: {
 }) {
   const { agent, size } = props;
   const mark = markSize(size);
-  if (agent.kind === "team") return <TeamFace teamId={agent.teamId} size={size} />;
+  if (agent.kind === "team") {
+    return <TeamFace teamId={agent.away ? undefined : agent.teamId} size={size} />;
+  }
   if (agent.kind === "del") {
     return <EngineWordmark width={mark} height={mark} className="text-foreground" />;
   }
@@ -72,13 +85,14 @@ function Face(props: {
     <HostPicture>
       <HostFace
         agentId={agent.agentId}
-        driver={agent.driverKind}
+        driver={harnessOf(agent) ?? agent.driverKind}
         name={agent.name}
         profileIcon={agent.profileIcon ?? null}
         profileColor={agent.profileColor ?? null}
         profileHead={agent.profileHead ?? null}
         size={size}
         harness={props.harness}
+        away={agent.away === true}
         fallback={logo}
       />
     </HostPicture>
@@ -109,6 +123,7 @@ function BaseLogo(props: { readonly agent: FacedAgent; readonly size: number }) 
       <ProviderInstanceIcon
         driverKind={agent.driverKind}
         displayName={agent.name}
+        acpRegistryIconUrl={harnessIconUrl(agent)}
         className="z-auto size-full"
         iconClassName="size-full"
       />
@@ -135,7 +150,7 @@ export function HarnessMark(props: {
   return (
     <span
       aria-hidden="true"
-      data-nabla-harness={agent.driverKind}
+      data-nabla-harness={harnessOf(agent) ?? agent.driverKind}
       // A button sizes and pulls in the icons inside it, which would set the mark against the next word.
       className={cn(
         "inline-flex shrink-0 items-center self-center [&_svg]:mx-0!",
@@ -146,6 +161,7 @@ export function HarnessMark(props: {
         <ProviderInstanceIcon
           driverKind={agent.driverKind}
           displayName={agent.name}
+          acpRegistryIconUrl={harnessIconUrl(agent)}
           className="z-auto"
           iconClassName={cn("text-foreground", size === 16 ? "size-4" : "size-3")}
         />

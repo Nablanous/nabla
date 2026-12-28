@@ -1,5 +1,6 @@
 import {
   isNetworkPath,
+  stripTrailingSlashes,
   isWindowsAbsolutePath,
   workspaceRelativeFilePath,
 } from "@nabla-engine/shared/path";
@@ -24,7 +25,7 @@ export function markdownImageSourceFragment(source: string): string {
 
 function joinWorkspacePath(workspaceRoot: string, relativePath: string): string {
   const separator = isWindowsAbsolutePath(workspaceRoot) ? "\\" : "/";
-  const root = workspaceRoot.replace(/[\\/]+$/, "");
+  const root = stripTrailingSlashes(workspaceRoot, true);
   const path = relativePath.replace(/[\\/]/g, separator).replace(/^[\\/]+/, "");
   return `${root}${separator}${path}`;
 }

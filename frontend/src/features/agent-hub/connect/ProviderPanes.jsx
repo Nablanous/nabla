@@ -25,7 +25,8 @@ const GROUP = { subs: 'Coding agents', more: 'More coding agents', keys: 'API ke
 const TILE_GROUPS = ['subs', 'more', 'bots', 'keys', 'local']
 
 function PickRow({ entry, current, onPick }) {
-  const { brief, flip, menu: more } = entry
+  const { brief } = entry
+  const { flip, menu: more } = entry.quick || entry
   const items = [
     flip && { id: 'flip', label: flip.on ? 'Turn off' : 'Turn on', disabled: flip.busy, onSelect: () => flip.set(!flip.on) },
     ...(flip && more?.length ? [{ type: 'sep' }] : []),
@@ -100,12 +101,12 @@ function Detail({ entry, back }) {
 }
 
 /**
- * `entries` - 왼쪽에 서는 차례의 목록이다. 하나는 `{ id, group, listed, name, blurb, where, logo(size), brief: { word, tone, calm }, off, flip, menu, testId, agentId, about, state: { tone, lines }, action, body, board, links, pane(back) }` 이고
- *   listed 가 참이면 왼쪽 줄, 거짓이면 더하기 칸의 타일이다. pane 을 주면 상세 전체가 그것이다(로컬 모델).
+ * `entries` - 왼쪽에 서는 차례의 목록이다. 하나는 `{ id, group, listed, name, blurb, where, logo(size), brief: { word, tone, calm }, off, flip, menu, quick, testId, agentId, about, state: { tone, lines }, action, body, board, links, pane(back) }` 이고
+ *   listed 가 참이면 왼쪽 줄, 거짓이면 더하기 칸의 타일이다. pane 을 주면 상세 전체가 그것이다(로컬 모델). quick - 상세의 머리에는 없고 왼쪽 줄의 오른쪽 누름에만 서는 `{ flip, menu }`(하나뿐인 계정의 것이다).
  * `advanced` - Advanced 의 내용 · `ready` - 목록에 설 것을 모두 읽었다(아니면 맨 위에 `Checking` 이 선다) · `current` - 고른 id(`ADD` · `ADVANCED`, null 은 아직 없다) ·
- * `keep` - 숨긴 채 남길 상세의 id 들 · `view` - 좁은 창에서 보일 칸('list' | 'detail') · `onPick(id)` · `onBack()`
+ * `keep` - 숨긴 채 남길 상세의 id 들 · `view` - 좁은 창에서 보일 칸('list' | 'detail') · `onPick(id)` · `onBack()` · `adds` - 맨 위의 Add provider(본인의 다른 컴퓨터의 목록에는 없다)
  */
-export default function ProviderPanes({ entries, advanced = null, ready, current, keep = [], view, onPick, onBack }) {
+export default function ProviderPanes({ entries, advanced = null, ready, current, keep = [], view, onPick, onBack, adds = true }) {
   const wide = useWideSplit()
   const list = useRef(null)
   const canvas = useRef(null)
@@ -133,7 +134,7 @@ export default function ProviderPanes({ entries, advanced = null, ready, current
   const nav = (
     <>
       <nav ref={list} className="split-nav-body pt-2" aria-label="Your providers" data-testid="connect-list" onKeyDown={moveListFocus}>
-        {ready ? (
+        {ready ? adds && (
           <button type="button" className="list-row provider-pick" onClick={() => pick(ADD)} aria-current={current === ADD || tile ? 'true' : undefined} data-list-row-trigger data-testid="connect-add">
             <span className="provider-add-face"><IconPlus size={16} /></span>
             <span className="list-row-title">Add provider</span>

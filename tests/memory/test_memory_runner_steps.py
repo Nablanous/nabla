@@ -158,6 +158,26 @@ async def test_a_step_gets_the_memory_tools_only_where_they_can_start(monkeypatc
 
 
 @needs("backend.mcp")
+@pytest.mark.parametrize("model_id", ["claude-code", "codex", "kimi-acp", "dsh-acp"])
+async def test_every_agent_that_takes_tools_for_one_call_gets_memory_and_the_tools_made_in_studio(monkeypatch, tmp_path, model_id):
+    """도구를 받는 어댑터는 이름으로 적은 표다. 새 어댑터가 빠지면 그 에이전트의 단계는 조용히 기억과 도구 없이 돈다(DeepSeek, D880)."""
+    from types import SimpleNamespace
+
+    from _m2_helpers import MODELS, make_runner, node, team
+
+    from backend.mcp import model_bridge
+    from backend.memory.keys import MemoryKeys
+
+    session, entry = SimpleNamespace(capabilities={}, adapter=SimpleNamespace()), next(m for m in MODELS if m["id"] == model_id)
+    r = make_runner(team([node("n", "x")], [], "n"), tmp_path)
+    r.memory_keys, r.api_base = MemoryKeys(), "http://127.0.0.1:8123"
+    assert (await r._memory_mcp_prepare({"id": "n"}, entry, session))["command"]
+    monkeypatch.setattr(model_bridge, "for_call", lambda agent, **said: {"name": "nabla-tools", "for": agent, **said})
+    given = (await r._apply_model_tools({"id": "n", "agent_ref": "mine"}, entry, session))["_model_mcp"]
+    assert (given["for"], given["attached_only"]) == ("mine", False)
+
+
+@needs("backend.mcp")
 async def test_a_step_is_told_the_servers_own_address_next_to_the_bridge(monkeypatch, tmp_path):
     """어느 길로 붙을지는 어댑터가 정한다(D853) — 러너는 다리의 선언에 서버의 주소를 함께 싣고, 그 길이 없는 서버면 다리만 싣는다."""
     from types import SimpleNamespace

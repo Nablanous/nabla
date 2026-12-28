@@ -28,7 +28,7 @@ import * as ServerConfig from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as CodexInstallation from "../provider/CodexInstallation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { codexAgentConfig } from "./NablaAgentRegistry.ts";
+import { codexAgentConfig, harnessConfig } from "./NablaAgentRegistry.ts";
 import * as NablaConfig from "./NablaConfig.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
 import { pollNablaList } from "./NablaListPoll.ts";
@@ -39,6 +39,8 @@ const RegistryManifest = Schema.Struct({
   version: Schema.Literal(1),
   /** The `hub-*` provider instances this registry created. It removes no others. */
   instanceIds: Schema.Array(ProviderInstanceId),
+  /** The names this registry gave default instances. It takes no other name away. */
+  names: Schema.optionalKey(Schema.Record(ProviderInstanceId, Schema.String)),
 });
 const RegistryManifestJson = Schema.fromJsonString(RegistryManifest);
 const decodeManifest = Schema.decodeUnknownEffect(RegistryManifestJson);
@@ -125,6 +127,12 @@ const switchedOn = (instance: ProviderInstanceConfig): ProviderInstanceConfig =>
     : {}),
 });
 
+/** A default instance under the name its account has in Nabla, or back under its own (null). */
+const called = (instance: ProviderInstanceConfig, name: string | null): ProviderInstanceConfig => {
+  const { displayName: _displayName, ...unnamed } = instance;
+  return name === null ? unnamed : { ...unnamed, displayName: name };
+};
+
 /** Whether the default Codex instance is the engine's managed install (its sign-in Nabla never shares). */
 const managedDefaultCodex = (settings: Pick<ServerSettings, "providerInstances">): boolean => {
   const id = defaultInstanceIdForDriver(ProviderDriverKind.make("codex"));
@@ -188,12 +196,7 @@ const harnessInstance = (row: NablaEngineRow): ProviderInstanceConfig | undefine
         driver: row.driver,
         ...(row.displayName === null ? {} : { displayName: row.displayName }),
         enabled: row.enabled,
-        config: {
-          source: "local",
-          harness: row.harness,
-          commandPath: row.launch.command,
-          commandArgs: [...row.launch.args],
-        },
+        config: harnessConfig(row.harness, row.launch),
       };
 
 export const make = Effect.gen(function* () {
@@ -233,17 +236,31 @@ export const make = Effect.gen(function* () {
 
   const readManifest = fileSystem.readFileString(manifestPath).pipe(
     Effect.flatMap(decodeManifest),
-    Effect.map((manifest): ReadonlySet<ProviderInstanceId> => new Set(manifest.instanceIds)),
     Effect.catchTags({
       PlatformError: (error) =>
         error.reason._tag === "NotFound"
-          ? Effect.succeed<ReadonlySet<ProviderInstanceId>>(new Set())
+          ? Effect.succeed<typeof RegistryManifest.Type>({ version: 1, instanceIds: [] })
           : Effect.fail(error),
     }),
+    Effect.map((manifest) => ({
+      created: new Set<ProviderInstanceId>(manifest.instanceIds) as ReadonlySet<ProviderInstanceId>,
+      names: new Map(
+        Object.entries(manifest.names ?? {}).map(
+          ([instanceId, name]) => [ProviderInstanceId.make(instanceId), name] as const,
+        ),
+      ),
+    })),
   );
 
-  const writeManifest = (instanceIds: ReadonlySet<ProviderInstanceId>) =>
-    encodeManifest({ version: 1, instanceIds: [...instanceIds].toSorted() }).pipe(
+  const writeManifest = (
+    instanceIds: ReadonlySet<ProviderInstanceId>,
+    names: ReadonlyMap<ProviderInstanceId, string>,
+  ) =>
+    encodeManifest({
+      version: 1,
+      instanceIds: [...instanceIds].toSorted(),
+      ...(names.size === 0 ? {} : { names: Object.fromEntries(names) }),
+    }).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath: manifestPath, contents })),
     );
 
@@ -274,7 +291,7 @@ export const make = Effect.gen(function* () {
       has: (instanceId: ProviderInstanceId) =>
         Option.isNone(runningNow) || runningNow.value.has(instanceId),
     };
-    const created = yield* readManifest;
+    const { created, names } = yield* readManifest;
     const pending = new Map<ProviderInstanceId, boolean>();
     const applied = new Set<ProviderInstanceId>();
 
@@ -308,7 +325,8 @@ export const make = Effect.gen(function* () {
       );
     }
 
-    // Default and added instances: only their on/off switch, only when it differs.
+    // Default and added instances: only their on/off switch and the name the person gave a default
+    // instance's account in Nabla, each only when it differs.
     for (const row of listed.engines) {
       if (row.account === "second" || row.account === "harness") continue;
       // A bare `{driver}` of a driver without a default (acpRegistry) or of a driver this build
@@ -342,16 +360,33 @@ export const make = Effect.gen(function* () {
       }
       applied.add(row.instanceId);
       const instance = current ?? { driver: row.driver };
-      if (resolveProviderInstanceEnabled(instance) === row.enabled) continue;
-      if (staysOn(row.instanceId)) continue;
+      const switches =
+        resolveProviderInstanceEnabled(instance) !== row.enabled && !staysOn(row.instanceId);
+      const name = row.account === "default" ? row.displayName : null;
+      const given = names.get(row.instanceId);
+      // Without a name in Nabla only one that Nabla gave goes: any other is the person's own.
+      const renames =
+        name === null
+          ? given !== undefined && instance.displayName === given
+          : instance.displayName !== name;
+      if (!switches && !renames) continue;
       if (busy.has(row.instanceId)) {
-        pending.set(row.instanceId, row.enabled);
+        if (switches) pending.set(row.instanceId, row.enabled);
         continue;
       }
-      yield* write(row.instanceId, {
+      if (renames && name !== null) {
+        names.set(row.instanceId, name);
+        yield* writeManifest(created, names);
+      }
+      const next = renames ? called(instance, name) : instance;
+      const written = yield* write(row.instanceId, {
         operation: "upsert",
-        instance: row.enabled ? switchedOn(instance) : { ...instance, enabled: false },
+        instance: !switches ? next : row.enabled ? switchedOn(next) : { ...next, enabled: false },
       });
+      if (renames && name === null && written) {
+        names.delete(row.instanceId);
+        yield* writeManifest(created, names);
+      }
     }
 
     // Second accounts and harnesses: `hub-*` instances this registry creates, updates and removes.
@@ -399,7 +434,7 @@ export const make = Effect.gen(function* () {
 
     // Recorded before the settings write, so a crash between the two never strands an instance.
     const owned = new Set([...created, ...desired.keys()]);
-    if (owned.size !== created.size) yield* writeManifest(owned);
+    if (owned.size !== created.size) yield* writeManifest(owned, names);
 
     for (const [instanceId, instance] of desired) {
       const current = Object.hasOwn(settings.providerInstances, instanceId)
@@ -425,7 +460,9 @@ export const make = Effect.gen(function* () {
       }
       owned.delete(instanceId);
     }
-    if ([...created].some((instanceId) => !owned.has(instanceId))) yield* writeManifest(owned);
+    if ([...created].some((instanceId) => !owned.has(instanceId))) {
+      yield* writeManifest(owned, names);
+    }
 
     yield* Ref.set(state, { appliedRevision: listed.revision, listed: applied, pending });
   });

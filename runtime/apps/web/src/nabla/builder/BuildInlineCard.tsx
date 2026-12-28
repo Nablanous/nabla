@@ -50,7 +50,7 @@ export function BuildInlineCard(props: {
   const handlers: InlineCardHandlers = !card.open
     ? shown.status === "succeeded" && builder !== null
       ? { onTry: props.onTry }
-      : {}
+      : { onReopen: card.reopen }
     : shown.status === "pending"
       ? { onAction: save, onDismiss: cancellable ? cancel : undefined }
       : shown.status === "failed"

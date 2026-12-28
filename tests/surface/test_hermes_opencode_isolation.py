@@ -333,6 +333,38 @@ def test_a_settings_file_that_cannot_be_read_stops_a_sealed_run(monkeypatch, ws,
     assert (result.ok, result.error, started) == (False, "Fix opencode.jsonc in OpenCode's settings folder, because Nabla can't read it as JSON.", [])
 
 
+@pytest.mark.parametrize("entry, said", [(OPENCODE_ENTRY, "{}"), (OPENCODE_ACP, "acp: {}")], ids=["run", "acp"])
+def test_a_sealed_step_does_not_start_where_the_first_version_would_run_a_plugin(monkeypatch, ws, real, entry, said):
+    """1.x 의 격리 스위치는 작업 폴더의 플러그인을 막지 못한다(1.19.6 실측). 2.x 에는 정책으로 막고, 사람의 홈에서 도는 단계는 사람의 설정 그대로다."""
+    from backend import harness_capabilities, opencode_cli
+
+    plugin = ws / ".opencode" / "plugins" / "a.js"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("", encoding="utf-8")
+    started: list = []
+
+    async def run(args, *, env, **_kw):
+        started.append(env)
+        return ProcResult(0, "answer", "", 0.1, False)
+
+    async def spawn(*args, env, **_kw):
+        started.append(env)
+        raise OSError("not here")
+
+    monkeypatch.setattr(external_cli, "run_cli", run)
+    monkeypatch.setattr(acp.asyncio, "create_subprocess_exec", spawn)
+    adapter = (ExternalCLIAdapter if entry["adapter"] == "external" else AcpCLIAdapter)(entry)
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "1.19.6")
+    result = asyncio.run(adapter.call("p", dict(ISOLATED), ws))
+    assert (result.ok, result.error, started) == (False, said.format(opencode_cli.OLD_PLUGIN.format(path=plugin)), [])
+    asyncio.run(adapter.call("p", dict(INHERIT), ws))
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "2.6.7")
+    asyncio.run(adapter.call("p", dict(ISOLATED), ws))
+    mine, sealed = started
+    assert "OPENCODE_PURE" not in mine and "OPENCODE_CONFIG_CONTENT" not in mine
+    assert [rule["action"] for rule in json.loads(sealed["OPENCODE_CONFIG_CONTENT"])["policies"]] == ["plugin.use", "skill.use"]
+
+
 def test_a_settings_file_with_a_byte_order_mark_is_carried(real):
     (real["opencode_config"] / "opencode.jsonc").write_text('{ "enabled_providers": ["local"], "model": "local/a" }', encoding="utf-8-sig")
     env = isolation.isolation_env("opencode", env={**os.environ}, instance="n")

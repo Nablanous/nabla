@@ -84,6 +84,7 @@ const agents = [
     refusal: { code: "isolated_harness", message: "Build one that inherits its harness." },
   }),
   specialized("del", { delegatable: false, builtIn: true }),
+  specialized("on_deepseek", { baseDriver: "acpRegistry", harness: "dsh", delegatable: false }),
 ];
 const installed = [
   claude,
@@ -97,13 +98,20 @@ const installed = [
   { ...claude, agentId: "codex", refusal: { code: "signed_out", message: "Sign in to it." } },
   { ...claude, agentId: "opencode", instanceId: ProviderInstanceId.make("opencode") },
   { ...claude, agentId: "hermes", instanceId: ProviderInstanceId.make("hub-hermes") },
+  {
+    ...claude,
+    agentId: "deepseek",
+    instanceId: ProviderInstanceId.make("hub-deepseek"),
+    driver: ProviderDriverKind.make("acpRegistry"),
+  },
 ];
 
 const deepseek: NablaConnectable = {
   id: "dsh",
   name: "DeepSeek",
   also: ["DeepSeek Harness"],
-  worksIn: "chat_only",
+  worksIn: "chat",
+  personOnly: true,
   agentId: null,
   connected: false,
 };
@@ -605,6 +613,9 @@ it.layer(layer)("builder tools", (it) => {
     ],
     ["nabla_build_tools", makeTools],
     ["nabla_build_tools", { ...makeTools, targetId: "code_reviewer" }],
+    // An agent on DeepSeek does no work for a plan, and still gets tools and evals of its own.
+    ["nabla_build_tools", { ...makeTools, targetId: "on_deepseek" }],
+    ["nabla_build_evals", { ...evals, targetId: "on_deepseek" }],
     // Nabla checks the code again at the click, so a check that fails keeps no card away.
     ["nabla_build_tools", { ...makeTools, tools: [{ ...codeTool, code: "away" }] }],
     ["nabla_build_evals", evals],
@@ -662,6 +673,10 @@ it.layer(layer)("builder tools", (it) => {
       ),
     ],
     ["nabla_build_test", testOf([task], { evalId: "gear_tasks", baseVersion: 3 })],
+    // Nabla's own server runs these, so they can use an agent that only a person starts in Chat.
+    ["nabla_build_workflow", { ...workflow, steps: [{ ...step, agent: "deepseek" }] }],
+    ["nabla_build_swarm", { ...swarm, agents: ["claude", "on_deepseek"] }],
+    ["nabla_build_test", { ...savedTest, agent: "on_deepseek", compare: [{ agent: "deepseek" }] }],
     // The name on its row, its id, another name for it and any spelling of these.
     // One that Chat could not start, or has not finished trying, is not connected yet either.
     ...["DeepSeek", "dsh", "deepseek-harness", "chatgpt", "OpenCode", "hermes"].map(
@@ -882,6 +897,15 @@ it.layer(layer)("builder tools", (it) => {
       reviewedBy("isolated"),
     ],
     ["`del`", "nabla_build_team", reviewedBy("del")],
+    ...["deepseek", "on_deepseek"].flatMap(
+      (id): ReadonlyArray<[string, keyof typeof NablaToolkit.tools, Schema.Json]> => {
+        const inChat = `In Chat only the person gives \`${id}\` work for now`;
+        return [
+          [inChat, "nabla_build_team", reviewedBy(id)],
+          [inChat, "nabla_build_team", ledBy(id)],
+        ];
+      },
+    ),
     ["`codex` cannot lead the team. Sign in to it.", "nabla_build_team", ledBy("codex")],
     ["`switched_off` cannot lead the team", "nabla_build_team", ledBy("switched_off")],
     [
@@ -1072,7 +1096,7 @@ it.layer(layer)("builder tools", (it) => {
     // A name in another script is no name Nabla has.
     ["can't connect `딥시크`", "nabla_build_provider", { provider: "딥시크" }],
     [
-      "Claude Code is connected already and works in Chat. The person changes its account or key in",
+      "Claude Code is connected already and works in Chat and teams. The person changes its account or",
       "nabla_build_provider",
       { provider: "claude" },
     ],

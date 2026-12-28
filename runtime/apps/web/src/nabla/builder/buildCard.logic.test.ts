@@ -1,5 +1,6 @@
 import {
   MessageId,
+  NABLA_HARNESS_DRIVER,
   NablaInstanceId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -21,6 +22,7 @@ import {
 import {
   answerTo,
   buildCallOf,
+  type ChatModel,
   closedMembers,
   evalIdFor,
   flowColumns,
@@ -29,12 +31,13 @@ import {
   outcomeMark,
   outcomeText,
   placeAgent,
+  type PlacementRequest,
   placePicked,
   replyPrefix,
   resolveAgentPlacement,
   stepsInOrder,
 } from "./buildCard.logic";
-import { ASK_PREFIX, hideBuilderTurnFolds } from "./buildItem";
+import { ASK_PREFIX, AWAY_PREFIX, hideBuilderTurnFolds } from "./buildItem";
 import type { BuilderBase } from "./builderHost";
 
 const base = (id: string, driver: string, ready: boolean, models: Array<string>): BuilderBase => ({
@@ -234,10 +237,40 @@ describe("placeAgent & resolveAgentPlacement", () => {
     expect(placeAgent([signedOut, claude], "GPT 6", chat)).toBeNull();
     expect(resolveAgentPlacement([signedOut, claude], { model: "GPT 6" }, chat)).toEqual({
       ok: false,
-      blocked: { reason: "not_signed_in", title: "Sign in to codex first", action: "agents" },
+      blocked: {
+        reason: "not_signed_in",
+        title: "Sign in to codex first",
+        action: "agents",
+        signIn: "codex",
+      },
     });
 
     expect(placeAgent([signedOut], undefined, chat)).toBeNull();
+  });
+
+  it("names the installed agent that only needs a sign-in, and none where that isn't enough", () => {
+    const chat = { driver: "claudeAgent", model: "opus-5.5" };
+    const signedOut = { ...codex, ready: false };
+    const why = (bases: ReadonlyArray<BuilderBase>) => {
+      const placed = resolveAgentPlacement(bases, {}, chat);
+      return placed.ok ? null : placed.blocked;
+    };
+    expect(why([signedOut])).toMatchObject({ reason: "no_base", signIn: "codex" });
+    expect(why([{ ...claude, ready: false, disabled: true }, signedOut])).toMatchObject({
+      signIn: "codex",
+    });
+    // One that Nabla connects in a window of its own needs more than a sign-in.
+    for (const bases of [
+      [],
+      [{ ...signedOut, connect: "dsh" }],
+      [{ ...signedOut, disabled: true }],
+    ]) {
+      expect(why(bases)).toEqual({
+        reason: "no_base",
+        title: "Connect a provider first",
+        action: "agents",
+      });
+    }
   });
 
   it("lets the person's model leave the plan's provider, never the plan's own", () => {
@@ -313,7 +346,7 @@ describe("placeAgent & resolveAgentPlacement", () => {
       placePicked(all, { model: "opus-5.5", provider: "claude" }, "gemini-4-neon", chat),
     ).toMatchObject({ ok: true, placement: neon });
     expect(resolveAgentPlacement([], {}, chat)).toMatchObject({
-      blocked: { reason: "no_base", title: "Needs Claude Code, Codex or Antigravity" },
+      blocked: { reason: "no_base", title: "Connect a provider first" },
     });
   });
 
@@ -342,6 +375,170 @@ describe("placeAgent & resolveAgentPlacement", () => {
     expect(place("claude-studio", [claude, { ...studio, ready: false }])).toMatchObject({
       ok: false,
       blocked: { reason: "not_signed_in", title: "Sign in to Claude Code · Studio first" },
+    });
+  });
+
+  describe("on DeepSeek, which Nabla starts itself", () => {
+    const flash = "deepseek-official/deepseek-flash";
+    const pro = "deepseek-official/deepseek-v4-pro";
+    const deepseek: BuilderBase = {
+      id: "deepseek",
+      name: "DeepSeek",
+      driver: NABLA_HARNESS_DRIVER,
+      kind: "engine",
+      provider: "dsh",
+      ready: true,
+      personOnly: true,
+      connect: "dsh",
+      models: [
+        { id: flash, name: "DeepSeek V4.1 Flash" },
+        { id: pro, name: "DeepSeek V4 Pro" },
+      ],
+    };
+    const unconnected = { ...deepseek, ready: false };
+    const turnedOff = { ...deepseek, disabled: true };
+    // The key's own names for the same two models.
+    const key: BuilderBase = {
+      ...deepseekApi,
+      models: [
+        { id: "deepseek-flash", name: "DeepSeek V4.1 Flash" },
+        { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+      ],
+    };
+    const noKey = { ...key, ready: false };
+    const chat = { driver: "claudeAgent", model: "opus-5.5" };
+    const place = (bases: Array<BuilderBase>, plan: PlacementRequest, on: ChatModel = chat) =>
+      resolveAgentPlacement(bases, plan, on);
+    const onHarness = (model: string) => ({
+      ok: true,
+      placement: {
+        kind: "engine",
+        base: "deepseek",
+        driver: NABLA_HARNESS_DRIVER,
+        provider: "dsh",
+        model,
+        modelStatus: "confirmed",
+      },
+    });
+    const onKey = (model: string) => ({
+      ok: true,
+      placement: { kind: "api", base: "deepseek-api", provider: "deepseek", model },
+    });
+    const connectFirst = {
+      ok: false,
+      blocked: {
+        reason: "not_connected",
+        title: "Connect DeepSeek first",
+        action: "connect",
+        connect: { id: "dsh", name: "DeepSeek", driver: NABLA_HARNESS_DRIVER },
+      },
+    };
+    const takesNoWork = {
+      ok: false,
+      blocked: {
+        reason: "person_only",
+        title: "DeepSeek agents can't work for other agents yet",
+        action: "agents",
+      },
+    };
+
+    it("builds there under every name of it and of its models, also with DeepSeek's key saved", () => {
+      for (const bases of [
+        [claude, deepseek],
+        [claude, deepseek, key],
+      ]) {
+        for (const provider of [
+          "deepseek",
+          "DeepSeek",
+          "dsh",
+          "deepseek-harness",
+          "hub-deepseek",
+        ]) {
+          expect(place(bases, { provider })).toEqual(onHarness(flash));
+        }
+        for (const provider of ["deepseek", "DeepSeek Harness", undefined]) {
+          for (const model of [pro, "deepseek-v4-pro", "DeepSeek V4 Pro"]) {
+            expect(place(bases, { provider, model })).toEqual(onHarness(pro));
+          }
+        }
+      }
+    });
+
+    it("uses the key for what DeepSeek can't do in Chat yet, unless the plan names the harness", () => {
+      const plan = { provider: "deepseek", model: "deepseek-flash" };
+      const handedWork = { ...plan, delegatable: true };
+      for (const harness of [deepseek, unconnected]) {
+        const both = [claude, harness, key];
+        expect(place(both, handedWork)).toMatchObject(onKey("deepseek-flash"));
+        expect(place(both, { ...plan, model: "deepseek-r9" })).toMatchObject(onKey("deepseek-r9"));
+        expect(placePicked(both, handedWork, "deepseek-v4-pro", chat)).toMatchObject(
+          onKey("deepseek-v4-pro"),
+        );
+        for (const named of [{ provider: "dsh" }, { provider: "deepseek", model: pro }]) {
+          expect(place(both, { ...named, delegatable: true })).toEqual(takesNoWork);
+        }
+      }
+      expect(
+        place([claude, deepseek, key], { provider: "dsh", model: "deepseek-r9" }),
+      ).toMatchObject({ blocked: { title: "That model isn't available on DeepSeek" } });
+    });
+
+    it("uses the key while the person keeps the harness turned off", () => {
+      const off = [claude, turnedOff, key];
+      expect(place(off, { provider: "deepseek", model: "deepseek-flash" })).toMatchObject(
+        onKey("deepseek-flash"),
+      );
+      expect(place(off, { model: "DeepSeek V4 Pro" })).toMatchObject(onKey("deepseek-v4-pro"));
+      for (const [bases, plan] of [
+        [off, { provider: "dsh" }],
+        [[claude, turnedOff, noKey], { provider: "deepseek" }],
+      ] as const) {
+        expect(place([...bases], plan)).toMatchObject({
+          blocked: { title: "DeepSeek is turned off in Agent Hub" },
+        });
+      }
+    });
+
+    it("offers to connect it first, also with DeepSeek's key saved", () => {
+      for (const bases of [
+        [claude, unconnected],
+        [claude, unconnected, noKey],
+        [claude, unconnected, key],
+      ]) {
+        for (const plan of [
+          { provider: "deepseek" },
+          { provider: "deepseek", model: "deepseek-v4-pro" },
+          { provider: "DeepSeek Harness" },
+          { model: "DeepSeek V4 Pro" },
+          { model: "deepseek-flash" },
+          { model: pro },
+        ]) {
+          expect(place(bases, plan)).toEqual(connectFirst);
+        }
+        // Until then the person may put the agent on a model that is ready.
+        expect(placePicked(bases, { provider: "deepseek" }, "opus-5.5", chat)).toMatchObject({
+          placement: { base: "claude", model: "opus-5.5" },
+        });
+      }
+      // Work from other agents needs the key itself, which the person gives in Agent Hub.
+      expect(
+        place([claude, deepseek, noKey], { provider: "deepseek", delegatable: true }),
+      ).toMatchObject({ blocked: { reason: "key_missing" } });
+    });
+
+    it("comes up by itself only where the chat runs on it, or where nothing else is ready", () => {
+      const bases = [claude, deepseek];
+      const acp = (model: string) => ({ driver: NABLA_HARNESS_DRIVER, model });
+      expect(place(bases, {})).toMatchObject({ placement: { base: "claude" } });
+      expect(place(bases, {}, acp(pro))).toEqual(onHarness(pro));
+      // Another coding agent shares the driver, which doesn't make its chat one on DeepSeek.
+      expect(place(bases, {}, acp("kimi-k3"))).toMatchObject({ placement: { base: "claude" } });
+      expect(place(bases, { delegatable: true }, acp(pro))).toMatchObject({
+        placement: { base: "claude" },
+      });
+      expect(place([deepseek], {})).toEqual(onHarness(flash));
+      expect(place([deepseek], { delegatable: true })).toEqual(takesNoWork);
+      expect(place([unconnected], {})).toMatchObject({ blocked: { reason: "no_base" } });
     });
   });
 
@@ -757,33 +954,65 @@ describe("card replies", () => {
     expect(shown("typed")).toMatchObject([{ message: { text } }]);
   });
 
+  /** A card in the chat, and what became of it after these messages of the person's. */
+  const after = (tool: string, ...rows: ReadonlyArray<unknown>) =>
+    answerTo(
+      rows as never,
+      {
+        position: 3,
+        item: { id: "card-1", type: "dynamic_tool", status: "completed", toolName: tool },
+      } as never,
+    );
+  const said = (
+    position: number,
+    messageId: string,
+    item: Readonly<Record<string, unknown>> = {},
+  ) => ({
+    position,
+    item: {
+      type: "user_message",
+      messageId,
+      createdBy: "user",
+      creationSource: "web",
+      text: messageId,
+      ...item,
+    },
+  });
+  const own = `${replyPrefix("card-1")}1`;
+  const PLAN = "mcp__nabla-engine__nabla_build_agent";
+  const QUESTION = "mcp__nabla-engine__nabla_build_ask";
+
   it("closes a card on the person's next message, and knows its own reply among them", () => {
-    const card = { position: 3, item: { id: "card-1" } };
-    const said = (position: number, messageId: string, createdBy: "user" | "agent" = "user") => ({
-      position,
-      item: { type: "user_message", messageId, createdBy, text: messageId },
-    });
-    const own = `${replyPrefix("card-1")}1`;
-    const answer = (...rows: Array<unknown>) => answerTo(rows as never, card as never);
-    expect(answer(card, said(1, "before"))).toBeUndefined();
-    expect(answer(card, said(4, "from another agent", "agent"))).toBeUndefined();
-    expect(answer(card, said(4, own), said(6, "later"))).toBe(own);
-    expect(answer(card, said(4, `${replyPrefix("card-12")}1`))).toBeNull();
-    expect(answer(card, said(4, "make it bigger"), said(6, own))).toBe(own);
+    expect(after(PLAN, said(1, "before"))).toEqual({});
+    expect(after(PLAN, said(4, "from another agent", { createdBy: "agent" }))).toEqual({});
+    expect(after(PLAN, said(4, own), said(6, "later"))).toEqual({ reply: own });
+    const another = `${replyPrefix("card-12")}1`;
+    expect(after(PLAN, said(4, another))).toEqual({ closedBy: another });
+    expect(after(PLAN, said(4, "make it bigger"), said(6, own))).toEqual({ reply: own });
+    // The last message is the one the person opens a card again after.
+    expect(after(PLAN, said(4, "wait"), said(6, "one more"))).toEqual({ closedBy: "one more" });
   });
 
   it("leaves a card open while one of its parts asks the chat for what it needs", () => {
-    const card = { position: 3, item: { id: "card-1" } };
-    const said = (position: number, messageId: string) => ({
-      position,
-      item: { type: "user_message", messageId, createdBy: "user", text: messageId },
-    });
-    const own = `${replyPrefix("card-1")}1`;
     const asked = said(4, `${ASK_PREFIX}card-1:use_godot:1`);
-    const answer = (...rows: Array<unknown>) => answerTo(rows as never, card as never);
-    expect(answer(card, asked)).toBeUndefined();
-    expect(answer(card, asked, said(6, own))).toBe(own);
-    expect(answer(card, asked, said(6, "make it bigger"))).toBeNull();
+    expect(after(PLAN, asked)).toEqual({});
+    expect(after(PLAN, asked, said(6, own))).toEqual({ reply: own });
+    expect(after(PLAN, asked, said(6, "bigger"))).toEqual({ closedBy: "bigger" });
+  });
+
+  it("leaves a plan open on a message from where the person can't press it", () => {
+    const elsewhere = [
+      said(4, `${AWAY_PREFIX}1`),
+      said(4, "on a phone", { creationSource: "mobile" }),
+      said(4, "in a terminal", { creationSource: "server" }),
+      said(4, "/compact", { idleCompaction: "onReturn" }),
+    ];
+    for (const message of elsewhere) expect(after(PLAN, message)).toEqual({});
+    expect(after(PLAN, ...elsewhere, said(6, "here"))).toEqual({ closedBy: "here" });
+    expect(after(PLAN, ...elsewhere, said(6, own))).toEqual({ reply: own });
+    // Wherever it is written, a message answers what the agent asked.
+    expect(after(QUESTION, elsewhere[0])).toEqual({ closedBy: `${AWAY_PREFIX}1` });
+    expect(after(QUESTION, elsewhere[1])).toEqual({ closedBy: "on a phone" });
   });
 
   it("resolves AgentCard RuntimeMode options per driver and clamps safely without escalating", () => {

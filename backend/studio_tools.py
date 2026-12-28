@@ -390,7 +390,7 @@ def _pinned(ident: str, fields: ToolInput) -> dict[str, Any]:
     if fields.operation == script_tools.OPERATION:
         tests = [test.model_dump(exclude_none=True) for test in fields.tests]
         proof = None if (saved := saved_code(ident, fields)) is None else saved["proof"]
-        return {"tests": tests, "proof": proof or script_tools.prove(fields.expression, fields.tests)}
+        return {"tests": tests, "proof": proof or prove(ident, fields)}
     if fields.operation != "model":
         return {}
     try:
@@ -404,6 +404,25 @@ def _pinned(ident: str, fields: ToolInput) -> dict[str, Any]:
         raise skill_store.SkillError(str(exc)) from None
     digest = found.get("weights_digest")
     return {"model": local_models.ref_of(found), **({"weightsDigest": digest} if digest else {})}
+
+
+def prove(ident: str, fields: ToolInput) -> dict[str, int]:
+    """코드의 시험을 저장소 잠금 밖에서 돌린다. 저장이 어차피 거절할 것(겹친 이름 · 옛 판 · 붙일 수 없는 에이전트 · 경로나 키가 든 글)이면 코드를 돌리기 전에 거절한다."""
+    with repository_edit.transaction(write=False):
+        _refuse(ident, fields)
+    return script_tools.prove(fields.expression, fields.tests)
+
+
+def _refuse(ident: str, fields: ToolInput) -> None:
+    if problem := _word_problem(fields.name.strip(), fields.description.strip(), fields):
+        raise skill_store.SkillError(problem)
+    if isinstance(fields, ToolUpdate):
+        if _builder_doc(ident) is None:
+            _load(ident, fields.baseVersion)
+    elif has_standalone(ident) or _builder_doc(ident):
+        raise skill_store.SkillExists("A tool with this id already exists")
+    if fields.target_agent_id is not None:
+        studio_library.target(fields.target_agent_id)
 
 
 def saved_code(ident: str, fields: ToolInput) -> dict[str, Any] | None:
@@ -430,13 +449,12 @@ def check_payload(payload: dict[str, Any]) -> list[str]:
     base = data.pop("baseVersion", None)
     try:
         fields = ToolCreate.model_validate(data)
-        if fields.operation != script_tools.OPERATION:
-            raise skill_store.SkillError("Only a tool made of code is checked this way")
-        _check_words(fields.name.strip(), fields.description.strip(), fields)
     except ValidationError as exc:
         return [f"{'.'.join(map(str, error['loc'])) or 'tool'}: {error['msg']}" for error in exc.errors()[:6]]
-    except skill_store.SkillError as exc:
-        return [str(exc)]
+    if fields.operation != script_tools.OPERATION:
+        return ["Only a tool made of code is checked this way"]
+    if problem := _word_problem(fields.name.strip(), fields.description.strip(), fields):
+        return [problem]
     try:
         saved = read(fields.id)
     except (KeyError, skill_store.SkillError):
@@ -452,18 +470,20 @@ def check_payload(payload: dict[str, Any]) -> list[str]:
     return script_tools.problems(fields.expression, fields.tests)
 
 
-def _check_words(name: str, description: str, fields: ToolInput) -> None:
+def _word_problem(name: str, description: str, fields: ToolInput) -> Optional[str]:
     if not name or not description or re.search(r"[\x00-\x1f\x7f]", name + description):
-        raise skill_store.SkillError("Use a name and description on one line each")
+        return "Use a name and description on one line each"
     tests = json.dumps([test.model_dump(exclude_none=True) for test in fields.tests], ensure_ascii=False) if fields.tests else ""
     if "\x00" in fields.expression or skill_store.warnings_in("\n".join((name, description, fields.expression, tests))):
-        raise skill_store.SkillError("Remove credentials and local paths from this tool")
+        return "Remove credentials and local paths from this tool"
+    return None
 
 
 @repository_edit.serialized
 def _save(ident: str, fields: ToolInput, author: skill_origin.Author, pinned: dict[str, Any]) -> dict[str, Any]:
     name, description = fields.name.strip(), fields.description.strip()
-    _check_words(name, description, fields)
+    if problem := _word_problem(name, description, fields):
+        raise skill_store.SkillError(problem)
     if doc := _builder_doc(ident):
         if not isinstance(fields, ToolUpdate):
             raise skill_store.SkillExists("A tool with this id already exists")

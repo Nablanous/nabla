@@ -154,8 +154,9 @@ class WebEngine:
         self._by_session: dict[str, Tab] = {}          # 칸의 세션과 그 칸의 하위 프레임 세션
         self._by_target: dict[str, Tab] = {}
         self._floor: set[str] = set()                  # 브라우저가 처음 띄운 빈 페이지 — 마지막 칸을 닫아도 브라우저가 살게 남긴다
-        self._parked: dict[str, tuple[str, bool]] = {} # createTarget 의 답보다 먼저 붙은 대상
+        self._parked: dict[str, tuple[dict, str, bool]] = {} # createTarget 의 답보다 먼저 붙은 대상
         self._discard: set[str] = set()                # 닫으라고 보낸 대상 — 뒤늦게 붙어도 새 칸이 아니다
+        self._failed: set[str] = set()                 # 실패한 만들기가 준 주소 — 그 주소로 남은 페이지는 누구의 칸도 아니다
         self._awaiting: dict[str, asyncio.Future] = {}
         self._creating = 0
         self._dialogs: list[dict] = []
@@ -288,6 +289,7 @@ class WebEngine:
         self._by_target.clear()
         self._parked.clear()
         self._discard.clear()
+        self._failed.clear()
         for waiter in self._awaiting.values():
             if not waiter.done():
                 waiter.set_exception(CdpError("The browser engine closed"))
@@ -359,18 +361,19 @@ class WebEngine:
     async def _create_target(self, tab: Tab) -> None:
         process = await self._ensure_started()
         cdp = process.cdp
+        # 답이 실패여도 브라우저는 페이지를 만들었을 수 있다(#367). 만들 때마다 다른 주소를 주어, 그 페이지가 이미 붙었든 뒤늦게 붙든 알아보고 닫는다
+        url = f"about:blank#{secrets.token_hex(8)}"
         self._creating += 1
         try:
             # 창마다 칸 하나 — 한 창의 뒤쪽 칸은 그려지지 않아 구획 둘이 나란히 보일 수 없다
-            result = await cdp.call("Target.createTarget", {"url": "about:blank", "newWindow": True})
+            target = (await cdp.call("Target.createTarget", {"url": url, "newWindow": True}))["targetId"]
+            parked = self._parked.pop(target, None)
+        except (CdpError, asyncio.TimeoutError):
+            self._failed.add(url)
+            raise
         finally:
             self._creating -= 1
-        target = result["targetId"]
-        parked = self._parked.pop(target, None)
-        # 답을 기다리는 사이 맡긴 대상 가운데 내 것이 아닌 것(연 칸 표지가 없는 창)은 이제 새 칸으로 받는다
-        for other in [key for key in self._parked if self._creating == 0]:
-            session, waiting = self._parked.pop(other)
-            self._spawn(self._adopt({"targetId": other, "type": "page"}, session, waiting))
+            self._sort_parked()
         if tab not in self._tabs:
             self._close_target(target, attached=False)      # 기다리는 사이 사람이 칸을 닫았다
             raise CdpError("The web tab closed")
@@ -379,7 +382,7 @@ class WebEngine:
         waiter = asyncio.get_running_loop().create_future()
         self._awaiting[target] = waiter
         if parked is not None:
-            self._spawn(self._bring_up(tab, *parked))
+            self._spawn(self._bring_up(tab, *parked[1:]))
         try:
             await asyncio.wait_for(waiter, chromium.CALL_TIMEOUT_S)
         except (CdpError, asyncio.TimeoutError):
@@ -387,6 +390,28 @@ class WebEngine:
             if tab.target == target:
                 self._drop_target(tab)
             raise
+
+    def _sort_parked(self) -> None:
+        """만들기 하나가 끝날 때마다 맡긴 대상을 다시 가른다 — 실패한 만들기의 페이지는 닫는다. 나머지는 답을 기다리는 만들기가 있으면 다시 맡기고, 없으면
+        연 칸 표지가 없는 창(Ctrl 을 누르고 연 링크)이라 새 칸으로 받는다."""
+        held, self._parked = self._parked, {}
+        for info, session, waiting in held.values():
+            self._spawn(self._attached({"sessionId": session, "targetInfo": info, "waitingForDebugger": waiting}, None))
+
+    async def _left_over(self, cdp: chromium.Cdp, info: dict) -> bool:
+        """실패한 만들기가 남긴 페이지인가 — 만들 때 준 주소로 안다. 연 칸 표지나 주소가 비었다는 것으로는 모른다: Ctrl 을 누르고 연 링크의 창도 그렇게
+        붙는다(2026-12-29 실측, Chrome · Edge 159)."""
+        url = info.get("url")
+        if self._failed and not url:
+            # 붙는 순간에는 주소를 비워 보내고 곧 채우는 브라우저가 있다(chrome-headless-shell 156 실측)
+            try:
+                url = ((await cdp.call("Target.getTargetInfo", {"targetId": info.get("targetId")})).get("targetInfo") or {}).get("url")
+            except CdpError:
+                return False
+        if url not in self._failed:
+            return False
+        self._failed.discard(url)
+        return True
 
     def _close_target(self, target: str, *, attached: bool) -> None:
         """우리가 닫는 대상. 아직 붙지 않았으면 뒤늦은 붙음이 새 칸이 되지 않게 적어 둔다 — 이미 붙은 대상은 다시 붙지 않는다."""
@@ -416,11 +441,14 @@ class WebEngine:
                 self._discard.discard(target)
                 await self._wake(cdp, session, waiting, [])
                 return
+            if await self._left_over(cdp, info):
+                self._close_target(target, attached=True)
+                return
             tab = self._by_target.get(target)
             if tab is not None:
                 await self._bring_up(tab, session, waiting)
             elif self._creating > 0 and not info.get("openerId"):
-                self._parked[target] = (session, waiting)
+                self._parked[target] = (info, session, waiting)
             else:
                 await self._adopt(info, session, waiting)
         else:

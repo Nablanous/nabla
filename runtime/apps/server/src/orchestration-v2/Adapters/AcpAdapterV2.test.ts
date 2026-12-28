@@ -6938,7 +6938,7 @@ describe("AcpAdapterV2", () => {
   );
 
   it.effect(
-    "runs a chat's waiting and later commands once all are allowed, until its access changes",
+    "answers what waits and what comes later for the whole chat, until its access changes",
     () =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -6970,7 +6970,10 @@ describe("AcpAdapterV2", () => {
               Effect.sync(() => {
                 runtimeInput = input;
               }).pipe(Effect.andThen(makeRuntime(input))),
-            asksEveryTime: ({ toolCall }) => toolCall.kind === "execute",
+            chatAnswer: ({ toolCall }) =>
+              toolCall.kind === "execute" || toolCall.kind === "fetch"
+                ? { covers: toolCall.kind, label: `All of ${toolCall.kind}` }
+                : undefined,
           },
           selfInvocation,
         });
@@ -6996,15 +6999,23 @@ describe("AcpAdapterV2", () => {
         });
         const asks = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
         const settled = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const answers = new Map<string, ReadonlyArray<string> | undefined>();
         yield* runtime.events.pipe(
-          Stream.runForEach((event) =>
-            event.type === "runtime_request.updated"
+          Stream.runForEach((event) => {
+            if (event.type === "turn_item.updated" && event.turnItem.type === "approval_request") {
+              const { prompt, options } = event.turnItem;
+              answers.set(
+                prompt ?? "",
+                options?.map(({ decision, label }) => `${decision}: ${label}`),
+              );
+            }
+            return event.type === "runtime_request.updated"
               ? Queue.offer(
                   event.runtimeRequest.status === "pending" ? asks : settled,
                   event.runtimeRequest,
                 )
-              : Effect.void,
-          ),
+              : Effect.void;
+          }),
           Effect.forkScoped,
         );
         const start = Effect.fn(function* (ordinal: number, runtimeMode: RuntimeMode) {
@@ -7015,7 +7026,7 @@ describe("AcpAdapterV2", () => {
             .pipe(Effect.forkScoped);
         });
         // What comes first: the ask, or the answer nobody was asked for.
-        const run = Effect.fn(function* (name: string, kind: "execute" | "edit") {
+        const run = Effect.fn(function* (name: string, kind: "execute" | "edit" | "fetch") {
           if (requestPermission === undefined) return yield* Effect.die("no permission handler");
           const answered = yield* requestPermission(
             {
@@ -7023,6 +7034,7 @@ describe("AcpAdapterV2", () => {
               toolCall: { toolCallId: name, title: name, kind },
               options: [
                 { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+                { optionId: "allow-here", name: "Allow in this folder", kind: "allow_always" },
                 { optionId: "reject-once", name: "Reject", kind: "reject_once" },
               ],
             },
@@ -7040,7 +7052,13 @@ describe("AcpAdapterV2", () => {
         const firstTurn = yield* start(1, "approval-required");
         const readme = yield* run("README.md", "edit");
         const lint = yield* run("npm run lint", "execute");
+        const page = yield* run("example.com", "fetch");
         const test = yield* run("npm test", "execute");
+        // The answer that the session keeps stands in for the agent's own.
+        assert.deepEqual(
+          [answers.get("npm test"), answers.get("README.md")],
+          [["accept: Approve", "decline: Decline", "acceptForSession: All of execute"], undefined],
+        );
         const response = yield* runtime
           .respondToRuntimeRequest({ requestId: test.ask!.id, decision: "acceptForSession" })
           .pipe(Effect.forkScoped);
@@ -7054,6 +7072,7 @@ describe("AcpAdapterV2", () => {
           [lint.ask!.id, "resolved", "accept"],
         );
         assert.isUndefined(readme.answered.pollUnsafe());
+        assert.isUndefined(page.answered.pollUnsafe());
         const later = yield* run("git status", "execute");
         assert.isUndefined(later.ask);
         assert.deepEqual((yield* Fiber.join(later.answered)).outcome, allowed);

@@ -19,6 +19,13 @@ export function writeStored(key, value) {
   } catch { /* 저장소가 막혀 있으면 이번 창에서만 기억한다 */ }
 }
 
+/** `prefix` 로 시작하는 것들 `{키: 값}` - 한 기능이 남긴 것을 한꺼번에 살필 때다. 저장소가 막혀 있으면 빈 표다 */
+export function storedUnder(prefix) {
+  try {
+    return Object.fromEntries(Object.keys(localStorage).filter((key) => key.startsWith(prefix)).map((key) => [key, localStorage.getItem(key)]))
+  } catch { return {} }
+}
+
 // 같은 키를 여러 화면이 state 로 들고 있을 때 서로 맞춘다 — 창 안의 구독자 목록(같은 키의 두 인스턴스, 예: 두 창의 같은 보기).
 const listeners = new Map()   // key → Set<setter>
 

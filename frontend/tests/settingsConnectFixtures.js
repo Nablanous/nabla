@@ -23,7 +23,7 @@ export const CATALOG = {
       install: 'npm install -g --allow-scripts=@opencode/cli @opencode/cli', wsl_install: null },
     // 키로 도는 하네스(D880) - 아래의 KEYS 에 그 키가 이미 있어, 이 줄은 설치만 남은 사람의 것이다
     { id: 'dsh', name: 'DeepSeek', website: 'https://github.com/deepseek-ai/deepseek-harness', source: 'https://github.com/deepseek-ai/deepseek-harness', note: null,
-      works_in: 'chat_only', install: 'npm install -g @deepseek-ai/dsh', wsl_install: null },
+      works_in: 'chat', install: 'npm install -g @deepseek-ai/dsh', wsl_install: null },
     { id: 'devin', name: 'Devin', website: 'https://docs.devin.ai/cli', source: 'https://docs.devin.ai/cli', note: null, works_in: 'terminal', install: 'synthetic installer', wsl_install: null },
     // 구독 표에 없는 코딩 에이전트(D862) - 이 PC 의 명령이 있는 것, WSL 의 명령만 있는 것, 공식 안내만 있는 것이 하나씩이고, 띄울 길이 없는 행은 서버가 `works_in` 을 비운다
     { id: 'goose', name: 'Goose', website: 'https://goose-docs.ai/', source: 'https://goose-docs.ai/', note: null, works_in: 'terminal', install: null, wsl_install: 'synthetic unix installer' },

@@ -7,7 +7,7 @@ import { submodelChoices } from '../../lib/nodeFamily.js'
 import { conductorOf, isPool, poolMembers } from '../../lib/orchestration.js'
 import { modelName, modelParts } from '../../lib/swarmLabels.js'
 import { blankTeam, poolTeam } from '../../lib/teamDoc.js'
-import { baseAgentChoices, ceilingOf, ceilingsOn, chatModelId, modelChoicesFor, specializedBody } from '../agent-hub/engineAgent.js'
+import { baseAgentChoices, ceilingOf, ceilingsOn, chatModelId, modelChoicesFor, personOnly, specializedBody } from '../agent-hub/engineAgent.js'
 import { SUPPORTED_API_PROVIDERS, apiProviderByRowId, apiProviderSpec, canonicalProviderId } from './studioAgentOpener.js'
 
 export { baseAgentChoices }
@@ -18,7 +18,12 @@ const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]
 const trimmed = (v) => (typeof v === 'string' ? v.trim() : '')
 const exactModel = (v) => trimmed(v) || null
 
-const DRIVER = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity' }
+const DRIVER = { claude: 'claudeAgent', codex: 'codex', antigravity: 'antigravity', dsh: 'acpRegistry' }
+// Nabla 가 스스로 띄우는 하네스(D880)와 그 모델이 적힌 카탈로그 행. 아직 잇지 않은 PC 에서도 카드에 서고, 카드가 그 자리에서 이어 준다
+const OWN_HARNESS_MODELS = { dsh: 'dsh-acp' }
+// 그 하네스를 지금 시작할 수 없다는 거절 - 기본 에이전트의 스위치(`disabled`)나 엔진이 아직 뜨는 중이라는 말은 그것으로 지은 에이전트를 막지 않는다
+const CANT_START = new Set(['not_installed', 'key_missing', 'signed_out', 'cannot_start', 'engine_outdated'])
+const OWN_HARNESS_MODES = ['approval-required', 'auto-accept-edits', 'full-access']
 const HTTP_ADAPTER_FORMATS = new Set(['openai_compat', 'anthropic'])
 
 const apiModelRow = (models, spec) => {
@@ -34,8 +39,18 @@ const discontinuedModelIds = (row) => {
   return [...new Set(Object.keys(retired).map((id) => String(id || '').trim()).filter(Boolean))]
 }
 
-export function builderBases({ roster, models, engineAgents, statuses, apiKeys }) {
-  const engineBases = baseAgentChoices(roster, engineAgents, statuses).map((base) => {
+/** 카드가 새 에이전트의 자리로 고르는 목록(계약 6절 `BuilderBase`). `installed` 와 `connectable` 은 `GET /api/engine/agents` 의 답이다 */
+export function builderBases({ roster, models, engineAgents, statuses, apiKeys, installed = [], connectable = [] }) {
+  const here = baseAgentChoices(roster, engineAgents, statuses)
+  const unconnected = connectable.filter(({ id }) => Object.hasOwn(OWN_HARNESS_MODELS, id) && !here.some((base) => base.harness_id === id))
+    .map(({ id, name, agentId }) => ({ id: agentId || id, name, harness_id: id, engine: { model_id: OWN_HARNESS_MODELS[id] }, unconnected: true }))
+  const refusalOf = (id) => installed.find(({ agentId }) => agentId === id)?.refusal?.code
+  const ownHarness = (base) => (Object.hasOwn(OWN_HARNESS_MODELS, base.harness_id) ? {
+    ready: !base.unconnected && statuses[base.id]?.logged_in !== false && !CANT_START.has(refusalOf(base.id)),
+    supportedRuntimeModes: OWN_HARNESS_MODES, connect: base.harness_id,
+    ...(personOnly(connectable, base.harness_id) ? { personOnly: true } : {}),
+  } : {})
+  const engineBases = [...here, ...unconnected].map((base) => {
     const { entry, choices } = modelChoicesFor(models, base)
     const discontinued = discontinuedModelIds(entry)
     const retiredSet = new Set(discontinued.map((id) => id.toLowerCase()))
@@ -44,6 +59,7 @@ export function builderBases({ roster, models, engineAgents, statuses, apiKeys }
     return {
       id: base.id, name: base.name || base.id, driver: DRIVER[base.harness_id], kind: 'engine', provider: base.harness_id,
       ready: statuses[base.id]?.logged_in !== false,
+      ...ownHarness(base),
       ...(entry?.model_disabled === true ? { disabled: true } : {}),
       ...(discontinued.length ? { discontinued } : {}),
       models: [...activeChoices].sort((a, b) => (b === first) - (a === first))
@@ -93,6 +109,18 @@ export const studioTools = (agent) => (agent.items ?? [])
 export const studioToolIds = (agent) => (agent.items ?? [])
   .filter((item) => item.selected && item.kind === 'tool' && item.mode === 'attach' && item.id.startsWith('studio_tool_'))
   .map(({ id }) => id.slice('studio_tool_'.length))
+
+/** 카드의 계획에 든 글 - 다른 컴퓨터는 저장된 글을 돌려주지 않고 이것과 같은지만 답한다(D886, backend/away_agents.py 의 `check`) */
+export function plannedTexts(plan) {
+  const { name, description, instructions, newSkills = [], newTools = [] } = plan
+  const skills = newSkills.map(newSkillFields).map(({ icon, ...fields }) => [fields.name, { fields, icon }])
+  const templates = studioTools(plan).map(({ id, template, ...fields }) => ['studio_tool_' + id, { fields: { ...fields, procedure: template } }])
+  return {
+    agent: { name, description: description ?? '', instructions: instructions ?? '' },
+    skills: Object.fromEntries([...skills, ...templates]),
+    tools: Object.fromEntries(newTools.map((tool) => [tool.id, tool])),
+  }
+}
 
 // 늘 묻는 권한(approval-required)은 그 기반의 가장 좁은 상한이다
 const RUNTIME_MODE_CEILING = {

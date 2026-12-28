@@ -32,7 +32,8 @@ async function mountTerminal(page) {
   await expect(page.locator('#wl1-input-root .xterm-helper-textarea')).toBeAttached()
   await page.locator('#wl1-input-root > div').evaluate((view) => { view.style.cssText = 'height:600px;width:1000px;min-width:0;flex:1' })
   await expect.poll(() => Boolean(stream)).toBe(true)
-  return { frames, send: (data) => stream.send(JSON.stringify({ event: 'data', data })) }
+  return { frames, send: (data) => stream.send(JSON.stringify({ event: 'data', data })),
+    replay: (data) => stream.send(JSON.stringify({ event: 'snapshot', data })) }
 }
 
 function expectHeldBeforeData(frames, text) {
@@ -114,6 +115,58 @@ test('Ctrl+C copies the selection without reaching the program, and with nothing
   expect(await page.evaluate(() => window.__wl1Term.hasSelection())).toBe(false)   // 복사한 뒤 고른 글을 푼다
   await page.keyboard.press('Control+C')                                        // 고른 글이 없다 - 지금처럼 CLI 의 ^C
   await expect.poll(() => frames.filter((f) => f.event === 'data').map((f) => f.data)).toEqual(['\x03'])
+})
+
+// 터미널 속 프로그램의 복사(OSC 52) - 사람이 이 터미널에서 방금 눌렀을 때만 받는다. 되감은 옛 출력, 다른 곳을 보는 사람, 저절로 나온 글, 클립보드를 묻는 말은 아니다
+test('a program in the terminal copies only right after the person pressed there', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const { frames, send, replay } = await mountTerminal(page)
+  const copy = (text) => `\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`
+  // 이 표지가 화면에 서면 앞의 열은 이미 읽혔다
+  const settled = async (mark, deliver) => {
+    deliver(mark)
+    await expect.poll(() => page.evaluate(() => window.__wl1Term.buffer.active.getLine(0).translateToString(true))).toContain(mark)
+  }
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+  await page.evaluate(() => navigator.clipboard.writeText('before'))
+
+  await page.locator('#wl1-input-root .xterm').click()
+  await settled('old output', (mark) => replay(copy('from the history') + mark))
+  await settled('asked', (mark) => send(`\x1b]52;c;?\x07\r${mark}`))
+  await page.evaluate(() => { const other = document.createElement('input'); document.body.append(other); other.focus() })
+  await settled('elsewhere', (mark) => send(`${copy('not here')}\r${mark}`))
+  await page.locator('#wl1-input-root textarea').focus()
+  await page.evaluate(() => Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: false } }))
+  await settled('by itself', (mark) => send(`${copy('nobody pressed')}\r${mark}`))
+  expect(await clipboard()).toBe('before')
+  expect(frames.filter((f) => f.event === 'data' && f.data.includes(']52;'))).toEqual([])
+
+  await page.evaluate(() => { delete navigator.userActivation })
+  await page.keyboard.press('y')
+  send(copy('한글 yank'))
+  await expect.poll(clipboard).toBe('한글 yank')
+})
+
+test('Ctrl+C copies on an http address too, and keeps the selection when nothing could be copied', async ({ page }) => {
+  const { frames } = await mountTerminal(page)
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    document.addEventListener('copy', () => { window.__copied = document.activeElement.value })
+  })
+  await page.evaluate(() => new Promise((resolve) => window.__wl1Term.write('select me please', resolve)))
+  await page.locator('#wl1-input-root .xterm').click()
+  await page.evaluate(() => window.__wl1Term.select(0, 0, 9))
+  await page.keyboard.press('Control+C')
+  await expect.poll(() => page.evaluate(() => window.__copied)).toBe('select me')
+  await expect.poll(() => page.evaluate(() => window.__wl1Term.hasSelection())).toBe(false)
+  expect(await page.evaluate(() => document.activeElement.className)).toContain('xterm-helper-textarea')
+
+  await page.evaluate(() => { document.execCommand = () => false; window.__wl1Term.select(0, 0, 9) })
+  frames.length = 0
+  await page.keyboard.press('Control+C')
+  await page.keyboard.press('Shift+A')
+  await expect.poll(() => frames.some((f) => f.event === 'data' && f.data === 'A')).toBe(true)
+  expect(frames.filter((f) => f.data === '\x03')).toEqual([])
 })
 
 test('terminal mouse reports hold before their data and wheel holds too', async ({ page }) => {

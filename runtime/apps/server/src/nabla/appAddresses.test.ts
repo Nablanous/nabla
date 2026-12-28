@@ -139,8 +139,7 @@ describe("a browser started with these switches", () => {
       response.end("<title>app</title>");
     });
     other = await listen((request, response) => {
-      const to = new URL(request.url ?? "/", "http://other").searchParams.get("to");
-      if (to) response.writeHead(302, { location: to }).end();
+      if (request.url === "/redirect") response.writeHead(302, { location: app }).end();
       else response.setHeader("content-type", "text/html").end("<title>other</title>");
     });
     browser = await chromium.launch({
@@ -176,9 +175,7 @@ describe("a browser started with these switches", () => {
   });
 
   it("does not follow a redirect to the app", async () => {
-    await expect(page.goto(`${other}/?to=${encodeURIComponent(app)}`)).rejects.toThrow(
-      "ERR_NAME_NOT_RESOLVED",
-    );
+    await expect(page.goto(`${other}/redirect`)).rejects.toThrow("ERR_NAME_NOT_RESOLVED");
     expect(reached).toEqual([]);
   });
 

@@ -1,5 +1,6 @@
 // 어느 컴퓨터에서 돌릴지 고르는 단추(`[컴퓨터] 이름`)와 그 목록이다. 줄마다 핀(늘 이 컴퓨터로 시작한다)이 있고, 같은 계정의 다른 컴퓨터는 눌러서 바로 잇는다.
-// 기본은 Connect 의 컴퓨터 목록이고, `options` 를 주면 그 목록에서 고른다(루틴의 실행 자리). 생김새는 앱의 메뉴와 같다(D769) - 단추는 쉴 때 면이 없고, 줄은 `.menu-item` 이다.
+// 기본은 Connect 의 컴퓨터 목록이고, `options` 를 주면 그 목록에서 고른다(루틴의 실행 자리). 컴퓨터 목록에 `value` 를 주면 그 화면만의 고름이다(Providers) - 다른 화면과 함께 쓰는
+// 고름과 핀을 건드리지 않고, 이 앱이 직접 물을 수 있는 컴퓨터만 선다. 생김새는 앱의 메뉴와 같다(D769) - 단추는 쉴 때 면이 없고, 줄은 `.menu-item` 이다.
 import { useEffect, useRef, useState } from 'react'
 import StateWord from '../StateWord.jsx'
 import { IconCheck, IconPin, IconPlus, IconServer } from '../icons.jsx'
@@ -11,6 +12,8 @@ import {
   setSelectedHostId,
   useConnectHosts,
 } from '../../lib/connectHosts.js'
+import { onThisAccount } from '../../lib/ownComputer.js'
+import { useEscape } from '../../lib/useEscape.js'
 
 export default function HostSelector({
   heading = 'Run on',
@@ -22,36 +25,32 @@ export default function HostSelector({
   openInChatOnRemoteSelect = false,
   hideIfSingle = false,
   compact = false,
+  disabled = false,
   align = 'start',
   className = '',
   testId = 'host-selector',
 }) {
   const customMode = Array.isArray(options)
+  const own = !customMode && value !== null
   const connect = useConnectHosts(!customMode)
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const rootRef = useRef(null)
+  const triggerRef = useRef(null)
+  const close = () => {
+    setOpen(false)
+    setNotice('')
+  }
 
+  // 창 안에 선 고르기의 Esc 는 목록만 닫고 창은 둔다. 초점은 단추로 돌아온다
+  useEscape(() => { close(); triggerRef.current?.focus() }, { enabled: open, overlay: false })
   useEffect(() => {
     if (!open) return undefined
     const onDown = (event) => {
-      if (rootRef.current && !rootRef.current.contains(event.target)) {
-        setOpen(false)
-        setNotice('')
-      }
-    }
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        setOpen(false)
-        setNotice('')
-      }
+      if (rootRef.current && !rootRef.current.contains(event.target)) close()
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
   const items = customMode
@@ -64,7 +63,7 @@ export default function HostSelector({
         isSelf: false,
         raw: opt,
       }))
-    : connect.hosts.map((h) => ({
+    : connect.hosts.filter((h) => !own || h.isSelf || h.id === value || onThisAccount(h)).map((h) => ({
         id: h.id,
         label: h.label,
         subtitle: h.isSelf ? '' : (h.connected ? 'Connected' : h.online ? 'Online' : 'Offline'),
@@ -90,10 +89,14 @@ export default function HostSelector({
       return
     }
     const host = item.raw
-    if (host.isSelf) {
-      setSelectedHostId(host.id)
+    const picked = () => {
       onChange?.(host.id, host)
       setOpen(false)
+      if (own) triggerRef.current?.focus()               // 그 화면만의 고름은 화면이 그대로다 - 다른 고름은 Chat 이 열려 초점을 가져간다
+    }
+    if (host.isSelf) {
+      if (!own) setSelectedHostId(host.id)
+      picked()
       return
     }
     if (!host.connected) {
@@ -101,7 +104,7 @@ export default function HostSelector({
         setNotice(`${host.label} is offline.`)
         return
       }
-      const res = await connectSiblingHost(host)
+      const res = await connectSiblingHost(host, { select: !own })
       if (res.status === 'approval_required') {
         setNotice(
           res.verificationCode
@@ -114,16 +117,14 @@ export default function HostSelector({
         setNotice(res.error || `Could not connect to ${host.label}.`)
         return
       }
-      onChange?.(host.id, host)
-      setOpen(false)
+      picked()
       if (openInChatOnRemoteSelect && res.environmentId) {
         openEnvironmentInChat(res.environmentId, { label: res.label || host.label })
       }
       return
     }
-    setSelectedHostId(host.id)
-    onChange?.(host.id, host)
-    setOpen(false)
+    if (!own) setSelectedHostId(host.id)
+    picked()
     if (openInChatOnRemoteSelect && host.environmentId) {
       openEnvironmentInChat(host.environmentId, { label: host.label })
     }
@@ -142,11 +143,13 @@ export default function HostSelector({
   return (
     <div ref={rootRef} className={`relative inline-flex items-center ${className}`} data-testid={testId}>
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${heading}: ${activeItem.label}`}
         data-testid={`${testId}-trigger`}
+        disabled={disabled}
         onClick={() => setOpen((v) => !v)}
         className={`btn-ghost max-w-[15rem] min-w-0${compact ? ' btn-sm' : ''}`}
       >
@@ -168,7 +171,7 @@ export default function HostSelector({
               const selected = item.id === activeItem.id
               const pinned = activePin === item.id
               const busy = !customMode && connect.connectingId === item.id
-              const showPin = !customMode || typeof onPin === 'function'
+              const showPin = !own && (!customMode || typeof onPin === 'function')
               return (
                 <div
                   key={item.id}

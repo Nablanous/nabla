@@ -8,12 +8,13 @@ import { makeTestNablaHost } from "../../../test/nablaHost";
 import { act, render } from "../../../test/render";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { setNablaEmbedded } from "../nablaEmbedded";
-import { setNablaHost } from "../native/host";
+import { type NablaAgentIconProps, setNablaHost } from "../native/host";
 import { RoutineCard } from "./RoutineCard";
 
 vi.mock("../../state/environments", { spy: true });
 
 const THIS_PC = EnvironmentId.make("this-pc");
+const LAPTOP = EnvironmentId.make("laptop");
 const TASK = "Read the newest chapter of the thesis and list every claim without a source.";
 const OFF = {
   name: "Monday thesis check",
@@ -33,9 +34,13 @@ const OFF = {
   ],
 };
 
-/** A Nabla with this one Routine until the test is over; `tell` changes it as Nabla would. */
-function nablaWith(first: object) {
-  let now: object | null = first;
+/**
+ * A Nabla with this one Routine until the test is over; `tell` changes it as Nabla would. `on` is
+ * the computer it is on: this one, or the laptop, which this Nabla can ask.
+ */
+function nablaWith(first: object | null, on = THIS_PC) {
+  let now = first;
+  let trouble: string | null = null;
   const listeners = new Set<() => void>();
   const tell = (next: object | null) =>
     act(() => {
@@ -55,15 +60,43 @@ function nablaWith(first: object) {
     },
   };
   const elsewhere = { current: () => null, subscribe: () => () => {} };
+  const routines = {
+    follow: (id: string) => (id === "monday" ? source : elsewhere),
+    turnOn,
+    run,
+    trouble: () => trouble,
+  };
+  const none = { follow: () => elsewhere, turnOn: vi.fn(), run: vi.fn() };
+  const computers = [{ environmentId: LAPTOP, name: "Laptop" }];
+  const faces: Array<NablaAgentIconProps> = [];
   const host = makeTestNablaHost({
-    routines: { follow: (id) => (id === "monday" ? source : elsewhere), turnOn, run },
+    routines: on === THIS_PC ? routines : none,
+    ...(on === LAPTOP && {
+      computers: { current: () => computers, subscribe: () => () => {} },
+      routinesFor: (id) => (id === LAPTOP ? routines : null),
+      views: {
+        inbox: () => null,
+        tasks: () => null,
+        team: null,
+        agentIcon: (props) => {
+          faces.push(props);
+          return null;
+        },
+      },
+    }),
   });
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(THIS_PC);
   setNablaHost(host);
   setNablaEmbedded(true);
   return {
     host,
+    faces,
+    here: none,
     tell,
+    fail: (line: string | null) => {
+      trouble = line;
+      return tell(null);
+    },
     turnOn,
     run,
     [Symbol.dispose]() {
@@ -136,6 +169,48 @@ it("says on the card why it could not be turned on, and lets the person try agai
   await userEvent.click(card().getByRole("button", { name: "Turn on: Monday thesis check" }));
   await expect.element(card().getByRole("status")).toHaveTextContent("On");
   await expect.element(card().getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("turns on and starts a Routine of the person's other computer there, and says which", async () => {
+  using nabla = nablaWith(OFF, LAPTOP);
+  const openThread = vi.fn();
+  await using _screen = await render(chat("monday", openThread, LAPTOP));
+  await expect.element(card().getByText("Runs on Laptop")).toBeVisible();
+  // Nabla opens only this computer's Routines.
+  await expect.element(card().getByRole("button", { name: /^Open/ })).not.toBeInTheDocument();
+  expect(nabla.faces.length).toBeGreaterThan(0);
+  expect(nabla.faces.every(({ away }) => away === true)).toBe(true);
+
+  const off = "Couldn't turn on this routine: That computer is off or not connected";
+  nabla.turnOn.mockRejectedValueOnce(new Error(off));
+  await userEvent.click(card().getByRole("button", { name: "Turn on: Monday thesis check" }));
+  await expect.element(card().getByRole("alert")).toHaveTextContent(off);
+  await expect.element(card().getByText("Runs on Laptop")).toBeVisible();
+  await userEvent.click(card().getByRole("button", { name: "Turn on: Monday thesis check" }));
+  await expect.element(card().getByRole("status")).toHaveTextContent("On");
+  expect(nabla.turnOn.mock.calls).toEqual([["monday"], ["monday"]]);
+
+  await userEvent.click(card().getByRole("button", { name: "Run now: Monday thesis check" }));
+  expect(nabla.run.mock.calls).toEqual([["monday"]]);
+  await nabla.tell({ ...OFF, on: true, threadId: "thread-7" });
+  await userEvent.click(card().getByRole("button", { name: "Open chat" }));
+  expect(openThread.mock.calls).toEqual([["thread-7"]]);
+  expect(nabla.here.turnOn).not.toHaveBeenCalled();
+  expect(nabla.here.run).not.toHaveBeenCalled();
+  expect(nabla.host.openPlace).not.toHaveBeenCalled();
+});
+
+it("says in one line why it can't read a Routine of the other computer, until it can", async () => {
+  using nabla = nablaWith(null, LAPTOP);
+  await using screen = await render(chat("monday", vi.fn(), LAPTOP));
+  expect(screen.container.textContent).toBe("Saved a routine");
+  await nabla.fail("That computer is off or not connected");
+  expect(screen.container.textContent).toBe(
+    "Saved a routine · That computer is off or not connected",
+  );
+  await nabla.fail(null);
+  await nabla.tell(OFF);
+  await expect.element(card().getByText("Runs on Laptop")).toBeVisible();
 });
 
 it("is one quiet line for a deleted Routine and for one on another computer", async () => {

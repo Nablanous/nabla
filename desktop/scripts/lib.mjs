@@ -82,14 +82,16 @@ export function stageAppLayer(src, app, rules, platform = 'win32') {
 export function run(cmd, args, opts = {}) {
   const shown = [cmd, ...args].join(' ')
   console.log(`> ${shown}`)
-  const res = spawnSync(cmd, args, { stdio: 'inherit', shell: false, ...opts })
+  const { cwd, env, windowsVerbatimArguments, stdio = 'inherit', encoding } = opts
+  const res = spawnSync(cmd, args, { cwd, env, windowsVerbatimArguments, stdio, encoding, shell: false })
   if (res.error) throw res.error
   if (res.status !== 0) throw new Error(`command failed (${res.status}): ${shown}`)
   return res
 }
 
 export function capture(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, { encoding: 'utf8', shell: false, maxBuffer: 64 * 1024 * 1024, ...opts })
+  const { cwd, env, windowsVerbatimArguments, input } = opts
+  const res = spawnSync(cmd, args, { cwd, env, windowsVerbatimArguments, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, shell: false })
   if (res.error) throw res.error
   if (res.status !== 0) throw new Error(`command failed (${res.status}): ${cmd} ${args.join(' ')}\n${res.stderr}`)
   return res.stdout
@@ -710,7 +712,15 @@ export function gitLongPathsEnv(base) {
 
 // pnpm 실행 파일 — 준 경로(파일이나 폴더), 없으면 PATH 에서 `pnpm.exe` 다음 `pnpm.cmd`. 못 찾으면 null. 맥판을 짓는 Linux(D832)에서는 이름이 `pnpm` 이다.
 export function findPnpm(env, given, platform = process.platform) {
-  const names = platform === 'win32' ? ['pnpm.exe', 'pnpm.cmd'] : ['pnpm']
+  return findPackageManager('pnpm', env, given, platform)
+}
+
+export function findNpm(env, platform = process.platform) {
+  return findPackageManager('npm', env, undefined, platform)
+}
+
+function findPackageManager(tool, env, given, platform) {
+  const names = platform === 'win32' ? [`${tool}.exe`, `${tool}.cmd`] : [tool]
   const inDir = (dir) => names.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file)) ?? null
   if (given) {
     const full = path.resolve(given)
@@ -932,5 +942,9 @@ export function checkRuntimeSourceArchive(statementFile, pin, { expectedSha256 =
 // 따옴표를 걷으므로 줄 전체를 한 겹 더 싼다(node 의 shell: true 와 같은 꼴) — 그러지 않으면 빈칸이 든 경로(`C:\Program Files\nodejs\pnpm.cmd`)가 갈린다.
 export function commandLine(file, args) {
   if (!/\.cmd$/i.test(file)) return { cmd: file, args, opts: {} }
-  return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `""${file}" ${args.join(' ')}"`], opts: { windowsVerbatimArguments: true } }
+  // 따옴표 안에서도 %변수% 는 풀린다. ! 는 지연 확장을 꺼서 그대로 둔다.
+  if (/["%\r\n\0]/.test(file) || args.some((arg) => !/^[a-zA-Z0-9@_.,=/-]+$/.test(arg))) {
+    throw new Error('unsafe package manager command')
+  }
+  return { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/v:off', '/s', '/c', `""${file}" ${args.join(' ')}"`], opts: { windowsVerbatimArguments: true } }
 }

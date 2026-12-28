@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from backend import account_login, bot_callers, bot_identity, bot_pictures, owner_identity
+from backend import account_login, bot_callers, bot_identity, bot_pictures, own_computers, owner_identity
 from backend.api_auth import require_human, require_session
 from backend.automations import webhook
 from backend.connect_errors import ConnectError
@@ -56,6 +56,7 @@ async def app_manager(app) -> _ConnectManager:
                 mgr.host_runner.task_service = getattr(getattr(app.state, "manager", None), "task_service", None)
                 mgr.host_runner.app = app
                 mgr.host_runner.guests = owner_identity.current().guests(app)
+                mgr.host_runner.own = own_computers.Door(app)
                 mgr.host_runner.hooks = bot_pictures.Door(webhook.Door(app, mgr.store))
             app.state.connect_manager = mgr
             app.state.owns_connect_manager = True

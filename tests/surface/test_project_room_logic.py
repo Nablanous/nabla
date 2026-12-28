@@ -110,6 +110,8 @@ out({
 
 
 @pytest.mark.parametrize("markdown, want", [
+    ("<b>Hello</b> <em>there</em> and 1 < 2 > 0", "Hello there and 1 < 2 > 0"),
+    ("<str<i></i>ong>Hi</strong> <3", "Hi <3"),
     ("All 42 tests pass.\n\n- Moved the setup file\n- Replaced `jest.fn` with `vi.fn`", "All 42 tests pass.\n• Moved the setup file\n• Replaced jest.fn with vi.fn"),
     ("# Done\nThe **login** redirect\nnow keeps the query.\n\n1. Read the token\n   from the store\n2) Write it back",
      "Done\nThe login redirect now keeps the query.\n1. Read the token from the store\n2) Write it back"),

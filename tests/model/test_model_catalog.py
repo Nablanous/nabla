@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from backend import model_catalog as mc
-from backend import agent_profiles, assignment, availability, model_tasks, pricing, spend_gate, storage
+from backend import agent_profiles, assignment, availability, harness_acp, model_tasks, pricing, spend_gate, storage
 
 from _models import load_models
 from _paths import REPO_ROOT
@@ -76,7 +76,10 @@ def test_subscriptions_are_not_for_unattended_automation_and_metered_endpoints_n
             assert e["unattended_ok"] is False and e["metered"] is False, eid
             assert e["api_key_env"] is None, eid
         if e["metered"] is True:
-            assert e["auth_type"] == "api_key" and mc.env_name_problem(e["api_key_env"]) is None, eid
+            # Nabla 가 스스로 띄우는 하네스의 끝점은 키 이름을 여기 적지 않는다 - 그 이름은 코드의 표(`harness_acp`)에만 있고, 파일을 고쳐 다른 키를 부르게 할 수 없다(D880)
+            own = [harness_acp.get(h) for h, row in DOC["harnesses"].items() if eid in row["endpoints"]] if e["protocol"] == "native" else []
+            key_env = own[0].key if len(own) == 1 and own[0] is not None and e["api_key_env"] is None else e["api_key_env"]
+            assert e["auth_type"] == "api_key" and mc.env_name_problem(key_env) is None, eid
 
 
 def test_retired_models_are_marked_not_offered_and_unknown_stays_unknown():
@@ -767,7 +770,7 @@ def test_the_2026_11_05_image_input_research_is_in_the_catalog():
     assert ROWS["qwen-local"]["catalog"]["combos"]["qwen3:14b"]["images"] is None
     # 비용 문이 그림 한 장을 예약하는 값 — 벤더 문서가 밝힌 장당 최댓값이 있는 끝점만(Claude 비전 문서 4,784 · DeepSeek 비전 안내 1,024)
     said = {eid: e["image_tokens"] for eid, e in DOC["endpoints"].items() if "image_tokens" in e}
-    assert said == {"anthropic-api": 4784, "deepseek-openai": 1024}
+    assert said == {"anthropic-api": 4784, "deepseek-openai": 1024, "deepseek-harness": 1024}
     assert ROWS["claude-api"]["catalog"]["image_tokens"] == 4784 and ROWS["openai-api"]["catalog"]["image_tokens"] is None
 
 

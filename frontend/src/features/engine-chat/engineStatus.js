@@ -34,7 +34,8 @@ export function useEngineStatus(enabled = true) {
 /** 엔진의 특화 에이전트 목록을 다시 읽는다 - 바꾼 뒤(`PUT /api/engine/agents/{id}` · 만들기) 부른다 */
 export const refreshEngineAgents = () => agentsStore.refresh(true).catch(() => {})
 
-/** `{phase, agents, revision, error}` - 목록은 계약 4.1 의 줄(`agentId` · `enabled` · `delegatable` · `refusal` …)이다. 꼴이 틀린 답은 빈 목록이다.
+/** `{phase, agents, connectable, revision, error}` - 목록은 계약 4.1 의 줄(`agentId` · `enabled` · `delegatable` · `refusal` …)이고 `connectable` 은 이을 수 있는 공급자와 그것이
+ *  도는 곳이다. 꼴이 틀린 답은 빈 목록이다.
  *  `enabled` 가 참이 될 때마다 새로 읽는다(그 화면이 설 때의 값을 보인다) */
 export function useEngineAgents(enabled = true) {
   const state = useSyncExternalStore(agentsStore.subscribe, agentsStore.snapshot, agentsStore.snapshot)
@@ -43,6 +44,7 @@ export function useEngineAgents(enabled = true) {
   return {
     phase: state.phase,
     agents: Array.isArray(data?.agents) ? data.agents.filter((a) => a && typeof a === 'object' && typeof a.agentId === 'string') : [],
+    connectable: Array.isArray(data?.connectable) ? data.connectable : [],
     revision: data?.revision ?? null,
     error: state.error,
   }

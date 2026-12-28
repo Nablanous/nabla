@@ -5,7 +5,7 @@ import { removeAgent, removeSkill } from './cleanup.js'
 
 export const API = process.env.NABLA_API_URL ?? 'http://localhost:8000'
 export const MOCK = process.env.NABLA_MOCK_E2E === '1'
-export const uid = () => Math.random().toString(36).slice(2, 8)
+export const uid = () => crypto.randomUUID().slice(0, 6)
 
 /**
  * `test.describe` 안에서 한 번 부른다 - 시험마다 빈 장부로 시작하고, 끝에서 장부에 적힌 것을 지운다. 화면에서 만드는 것은 만들기 전에 `keep(종류, id)` 로 적어 둔다.

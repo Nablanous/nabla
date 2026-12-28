@@ -10,6 +10,7 @@ import { NablaApprovalActions } from "../ui";
 import { cardAnswers, type CardAnswers, type InlineCardHandlers } from "./cardAnswers";
 import { CardFoot } from "./CardFoot";
 import { CardName, type InlineCardText } from "./CardName";
+import { CardPlace } from "./CardPlace";
 import { cardText } from "./inlineCard.logic";
 import { useInlineCardCopy } from "./inlineCardCopy";
 
@@ -21,6 +22,8 @@ export interface InlineCardLook {
   readonly about?: string | undefined;
   /** What the agent runs on, whose logo stands before its model. */
   readonly driver?: ProviderDriverKind | null;
+  /** The coding agent behind a driver that several share, by its id in Nabla's catalog. */
+  readonly harness?: string | null;
   /** 저장 전에 고르는 값(모델 · 추론 강도 · 권한). 저장한 뒤에는 글로 남는다. */
   readonly controls?: ReactNode;
   /** What comes after the decision, such as a sign-in, in a few words beside it. */
@@ -33,6 +36,8 @@ export interface InlineCardLook {
   readonly warning?: string | undefined;
   /** 실패한 카드에 남는 까닭 한 줄. */
   readonly reason?: string | undefined;
+  /** The person's other computer that the card saves on, by name. Nothing for this computer. */
+  readonly computer?: string | undefined;
 }
 
 /**
@@ -73,9 +78,11 @@ export function NablaInlineCard({
           agentId: card.result?.agentId ?? card.id,
           name: card.title,
           driverKind: look.driver ?? null,
+          harness: look.harness ?? null,
           profileIcon: card.icon,
           profileColor: card.color ?? null,
           profileHead: card.head ?? null,
+          away: look.computer !== undefined,
         }
       : null;
   const name = (
@@ -95,6 +102,13 @@ export function NablaInlineCard({
   ) : line ? (
     <p className="px-2 text-xs wrap-anywhere text-muted-foreground">{line}</p>
   ) : null;
+  const saved = status === "succeeded";
+  const place =
+    look.computer === undefined || status === "declined" ? null : (
+      <CardPlace className="px-2">
+        {saved ? copy.on(look.computer) : copy.savesOn(look.computer)}
+      </CardPlace>
+    );
   const answers = (
     <Answers
       quiet={layout === "section"}
@@ -151,6 +165,7 @@ export function NablaInlineCard({
       ) : (
         <CardFoot answers={answers}>
           {layout === "group" ? <div className="flex min-w-0 pl-2">{name}</div> : null}
+          {place}
           {said}
         </CardFoot>
       )}
@@ -162,6 +177,7 @@ export function Answers({
   state,
   buttons,
   dismiss,
+  settled = false,
   quiet = false,
 }: CardAnswers & {
   /** An agent of a card that decides for all of them shows no word while the person hasn't. */
@@ -187,7 +203,13 @@ export function Answers({
         </span>
       ) : null}
       {main || dismiss ? (
-        <NablaApprovalActions approve={main} reject={dismiss} settled={state?.is === "done"}>
+        <NablaApprovalActions
+          // An Enter held on `Open again` must not go on to the decision that takes its place.
+          key={settled ? "again" : "decision"}
+          approve={main}
+          reject={dismiss}
+          settled={settled || state?.is === "done"}
+        >
           {rest.map((button) => (
             <Button key={button.label} variant="ghost" onClick={button.onClick}>
               {button.label}

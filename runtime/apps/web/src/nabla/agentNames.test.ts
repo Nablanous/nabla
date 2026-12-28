@@ -28,6 +28,7 @@ import {
   nablaThreadAgent,
   nablaThreadAgentName,
 } from "./agentNames";
+import { unlistedModelLabel } from "./unlistedModel";
 
 const decodeAgent = Schema.decodeSync(NablaEngineAgent);
 const CODEX = ProviderDriverKind.make("codex");
@@ -103,7 +104,7 @@ describe("agent names (interface 12c)", () => {
       name: "Gone reviewer",
       driverKind: CLAUDE,
     });
-    for (const baseDriver of ["claudeAgent", "codex", "antigravity", "localModel"]) {
+    for (const baseDriver of ["claudeAgent", "codex", "antigravity", "localModel", "acpRegistry"]) {
       const stopped = agent(goneId, "Gone reviewer", { baseDriver, enabled: false });
       expect(nablaAgentIdentity(goneId, undefined, [stopped])?.driverKind).toBe(baseDriver);
     }
@@ -121,6 +122,17 @@ describe("agent names (interface 12c)", () => {
     });
     const codexEntry = { displayName: "Codex", driverKind: CODEX };
     expect(nablaAgentIdentity(codex, codexEntry, agents)).toBeNull();
+  });
+
+  it("knows which coding agent Nabla starts for an agent, since they share one driver", () => {
+    const onDeepSeek = agent(reviewerId, "Reviewer", { baseDriver: "acpRegistry", harness: "dsh" });
+    expect(nablaAgentIdentity(reviewerId, undefined, [onDeepSeek])).toEqual({
+      ...faceless,
+      agentId: "m2_codex_reviewer",
+      name: "Reviewer",
+      driverKind: "acpRegistry",
+      harness: "dsh",
+    });
   });
 
   it("carries the face Nabla picked, also by a name this build does not know", () => {
@@ -377,5 +389,15 @@ describe("an agent that moved to another company (Nabla D848)", () => {
     expect(handoff(both, [now])).toEqual(both);
     const fromCodex = [on("gpt-6", codex), on("gpt-6")];
     expect(handoff(fromCodex, [run(3, "gpt-6"), now])).toEqual(fromCodex);
+  });
+});
+
+describe("unlistedModelLabel", () => {
+  it.each([
+    ["deepseek-official/deepseek-v4-pro", "DeepSeek V4 Pro"],
+    ["deepseek-official/deepseek-flash", "DeepSeek Flash"],
+    ["deepseek-v4-pro", "DeepSeek V4 Pro"],
+  ])("names a model of DeepSeek Harness as people do: %s", (model, name) => {
+    expect(unlistedModelLabel(model, ProviderDriverKind.make("acpRegistry"))).toBe(name);
   });
 });

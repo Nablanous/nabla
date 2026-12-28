@@ -11,8 +11,13 @@ const EXTRA_TOKEN_PATTERN =
 
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Digest|Token)\s+[A-Za-z0-9._~+/=-]+/giu;
 const URL_CRED_OR_SECRET_PARAM_PATTERN =
-  /\bhttps?:\/\/(?:[^\s/@]+:[^\s/@]+@|[^\s<>"']*[?&](?:x-(?:amz|goog)-(?:signature|security-token|credential|token)|(?:access|refresh|auth|id|session)[_-]?token|api[_-]?key|client[_-]?secret|signature|sig|token|secret|password|passwd|auth|key|session(?:[_-]?id)?|sid)=)/iu;
-const SENSITIVE_KEY_CORE = String.raw`(?:[\w.-]*(?:set-)?cookies?|[\w.-]*session(?:[_-]?ids?|[_-]?tokens?)?|(?:[\w.-]*[_-])?sid|csrf[_-]?tokens?|authorization|(?:[\w.-]*[_-])?auth|[\w.-]*(?:tokens?|secrets?|passwords?|passwd|(?:api|private|signing|access|secret)[_-]?keys?|credentials?|signatures?)(?:[_-]?\d+)?)`;
+  /\bhttps?:\/\/(?:[^\s/@][^\s/@:]*:[^\s/@]+@|[^\s<>"']*[?&](?:x-(?:amz|goog)-(?:signature|security-token|credential|token)|(?:access|refresh|auth|id|session)[_-]?token|api[_-]?key|client[_-]?secret|signature|sig|token|secret|password|passwd|auth|key|session(?:[_-]?id)?|sid)=)/iu;
+// The part of a name before its sensitive word is read from the first character of the name only.
+// Read again from each dot, a long row of dots (a progress bar) took time by the square of its
+// length and held up the whole server. A name without such a part also starts after a dot (`req.sid`).
+const KEY_HEAD = String.raw`(?<![\w.-])[\w.-]*`;
+const KEY_START = String.raw`(?<![\w-])`;
+const SENSITIVE_KEY_CORE = String.raw`(?:${KEY_HEAD}(?:set-)?cookies?|${KEY_HEAD}session(?:[_-]?ids?|[_-]?tokens?)?|(?:${KEY_HEAD}[_-]|${KEY_START})sid|${KEY_START}csrf[_-]?tokens?|${KEY_START}authorization|(?:${KEY_HEAD}[_-]|${KEY_START})auth|${KEY_HEAD}(?:tokens?|secrets?|passwords?|passwd|(?:api|private|signing|access|secret)[_-]?keys?|credentials?|signatures?)(?:[_-]?\d+)?)`;
 const SENSITIVE_JSON_CONTAINER_START = new RegExp(
   String.raw`(?:\\?["']${SENSITIVE_KEY_CORE}\\?["']|(?<![\w-])${SENSITIVE_KEY_CORE})\s*[:=]\s*[\[{]`,
   "giu",
@@ -45,10 +50,15 @@ const AUTH_HEADER_QUOTED_PATTERN =
   /((?:^|[\r\n]|(?<![\w"']))\bauthorization\s*:\s*(?:(?:Bearer|Basic|Digest|Token)\s+)?)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"[^\r\n]*|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'[^\r\n]*|$))/giu;
 const AUTH_HEADER_PATTERN =
   /((?:^|[\r\n]|(?<![\w"']))\bauthorization\s*:\s*(?:(?:Bearer|Basic|Digest|Token)\s+)?)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"[^\r\n]*|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'[^\r\n]*|$)|[^\r\n]+)/giu;
-const SESSION_KV_QUOTED_PATTERN =
-  /((?<![\w-])(?:[\w.-]*(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'|$))/giu;
-const SESSION_KV_PATTERN =
-  /((?<![\w-])(?:[\w.-]*(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|sid)\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'|$)|[^\s;,\r\n]+)/giu;
+const SESSION_KEY = String.raw`(?:${KEY_HEAD}(?:session(?:[_-]?ids?|[_-]?tokens?)?|cookies?|csrf[_-]?tokens?)|${KEY_START}sid)\s*[:=]\s*`;
+const SESSION_KV_QUOTED_PATTERN = new RegExp(
+  String.raw`(${SESSION_KEY})(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'|$))`,
+  "giu",
+);
+const SESSION_KV_PATTERN = new RegExp(
+  String.raw`(${SESSION_KEY})(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'|$)|[^\s;,\r\n]+)`,
+  "giu",
+);
 const GENERIC_SECRET_KV_QUOTED_PATTERN = new RegExp(
   String.raw`((?<![\w-])["']?${SENSITIVE_KEY_CORE}["']?\s*[:=]\s*)(?!["']?(?:\[REDACTED\]|<redacted>)["']?)(?:"(?:\\[\s\S]|[^"\\])*\\?(?:"|$)|'(?:\\[\s\S]|[^'\\])*\\?(?:'|$))`,
   "giu",
@@ -64,7 +74,7 @@ const CLI_SECRET_PATTERN =
 const SK_TOKEN_PATTERN = /\bsk-[A-Za-z0-9_-]{16,}\b/u;
 const HAS_ANSI_OR_C1_PATTERN = /[\x1b\x80-\x9f]/u;
 const ANSI_ESCAPE_PATTERN =
-  /(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|$)|[ -/]+[0-~]|[@-OQ-WY\\])|\x9b[0-9:;<=>?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|$)|[\x80-\x8f\x91-\x97\x99\x9a\x9c])/gu;
+  /(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|$)|[ -/]+[0-~]|[@A-OQ-WY\\])|\x9b[0-9:;<=>?]*[ -/]*[@-~]|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x07|\x1b\\|\x9c|(?=\x1b)|(?=\x9b)|$)|[\x80-\x8f\x91-\x97\x99\x9a\x9c])/gu;
 const INCOMPLETE_ANSI_SUFFIX_PATTERN =
   /(?:\x1b(?:\[[0-9:;<=>?]*[ -/]*|[\]PX^_][^\x07\x1b\x9b\x9c]*(?:\x1b)?|[ -/]+)?|\x9b[0-9:;<=>?]*[ -/]*|[\x90\x98\x9d\x9e\x9f][^\x07\x1b\x9b\x9c]*(?:\x1b)?)$/u;
 const ASCII_KEY_ESCAPE_PATTERN =
@@ -524,14 +534,14 @@ function redactEmbeddedJsonStrings(value: string, depth: number): string {
         i = scanned.end;
         if (!scanned.hasEmbeddedEscape) continue;
         const body = value.slice(start + 1, scanned.closed ? i - 1 : i);
-        const decodedSingle = body.replace(/\\'/gu, "'");
+        const decodedSingle = body.replace(/\\(['\\])/gu, "$1");
         const redactedInner = redactDiagnosticTextInternal(
           decodedSingle,
           Number.MAX_SAFE_INTEGER,
           depth + 1,
         );
         if (redactedInner === decodedSingle) continue;
-        const encoded = `'${redactedInner.replace(/'/gu, "\\'")}'`;
+        const encoded = `'${redactedInner.replace(/[\\']/gu, "\\$&")}'`;
         out += value.slice(cursor, start) + (scanned.closed ? encoded : encoded.slice(0, -1));
         cursor = i;
         continue;

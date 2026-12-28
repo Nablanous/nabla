@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from backend import _winexec, hostpath, proc_watch
+from backend import _winexec, hostpath, opencode_cli, proc_watch
 from backend.executor.adapters import cli_common
 
 #: 표준 오류 코드(공식 스키마의 `ErrorCode`)
@@ -102,8 +102,9 @@ class AcpConnection:
         if not argv or not argv[0]:
             raise AcpStartError("no command to start")
         try:
+            argv, env = await opencode_cli.launch_async(argv, env, cwd)              # 깔린 판의 말로 옮긴다. 격리를 지킬 수 없는 폴더면 여기서 멈춘다(D721)
             args = _winexec.resolve([hostpath.resolve_exe(argv[0]), *argv[1:]])
-        except _winexec.UnsafeShimError as exc:
+        except (ValueError, _winexec.UnsafeShimError) as exc:
             raise AcpStartError(str(exc)) from None
         problem = _winexec.command_line_problem(list(args))
         if problem:

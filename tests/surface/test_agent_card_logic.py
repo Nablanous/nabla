@@ -277,6 +277,8 @@ def test_a_specialized_agent_card_says_it_is_specialized_and_on_which_base(tmp_p
         ("specializedLine", [{"agentId": "sorter", "baseDriver": "localModel", "model": "ep_0123456789abcdef", "modelLabel": "Ticket sorter"}]),
         ("specializedLine", [{"agentId": "sorter", "baseDriver": "localModel", "model": "ep_0123456789abcdef", "modelLabel": "Ticket sorter"}, "RunPod 4090"]),
         ("specializedLine", [{"agentId": "writer", "baseDriver": "localModel", "model": "writer:4b"}]),
+        ("specializedLine", [{"agentId": "finder", "baseDriver": "acpRegistry", "harness": "dsh", "model": "deepseek-official/deepseek-v4-pro", "modelLabel": "DeepSeek V4 Pro"}]),
+        ("specializedLine", [{"agentId": "finder", "baseDriver": "acpRegistry", "harness": "somethingNew"}]),
     )
     assert out[0] == {"text": "On Claude Code", "title": "On Claude Code · claude-opus-4-5"}
     assert out[1] == {"text": "On Codex", "title": "On Codex"}
@@ -287,6 +289,9 @@ def test_a_specialized_agent_card_says_it_is_specialized_and_on_which_base(tmp_p
     assert out[6] == {"text": "On Labs", "title": "On Labs · Ticket sorter"}
     assert out[7] == {"text": "On RunPod 4090", "title": "On RunPod 4090 · Ticket sorter"}
     assert out[8] == {"text": "On this computer", "title": "On this computer · writer:4b"}
+    # Nabla 가 스스로 띄우는 하네스는 드라이버 하나를 함께 쓴다(D880) - 이름은 하네스의 것이다
+    assert out[9] == {"text": "On DeepSeek", "title": "On DeepSeek · DeepSeek V4 Pro"}
+    assert out[10] == {"text": "Custom agent", "title": "Custom agent"}
 
 
 def test_the_outer_name_drops_an_email_name_including_internationalized_domains(tmp_path):

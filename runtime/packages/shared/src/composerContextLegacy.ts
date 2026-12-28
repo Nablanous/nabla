@@ -19,14 +19,14 @@ export interface UpgradedLegacyContext {
 
 const PLACEHOLDER = "￼";
 const TRAILING_TERMINAL =
-  /\n*<terminal_context>\n((?:(?!\n<\/terminal_context>)[\s\S])*)\n<\/terminal_context>\s*$/;
+  /<terminal_context>\n((?:(?!\n<\/terminal_context>)[\s\S])*)\n<\/terminal_context>\s*$/;
 const TRAILING_ELEMENT =
-  /\n*<element_context>\n((?:(?!\n<\/element_context>)[\s\S])*)\n<\/element_context>\s*$/;
+  /<element_context>\n((?:(?!\n<\/element_context>)[\s\S])*)\n<\/element_context>\s*$/;
 const TRAILING_PREVIEW =
-  /\n*<preview_annotation>\n((?:(?!\n<\/preview_annotation>)[\s\S])*)\n<\/preview_annotation>\s*$/;
+  /<preview_annotation>\n((?:(?!\n<\/preview_annotation>)[\s\S])*)\n<\/preview_annotation>\s*$/;
 const REVIEW_OR_CONTEXT_BLOCK =
   /<review_comment\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\n[\s\S]*?\n<\/\2>/gm;
-const REVIEW_ATTRIBUTE = /([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g;
+const REVIEW_ATTRIBUTE = /(?<![a-zA-Z0-9_-])([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g;
 const REVIEW_FENCE = /(`{3,})([^\s`]*)[^\n]*\n([\s\S]*?)\n\1/g;
 const REVIEW_TOKEN = "\uE000";
 const LEGACY_MARKERS =
@@ -181,8 +181,16 @@ function previewRecord(body: string, index: number): PreviewAnnotationContextRec
   const page = read("Page: ");
   const pageIsUrl = /^https?:\/\//i.test(page);
   const elements: NonNullable<PreviewAnnotationContextRecord["elements"]>[number][] = [];
-  for (const match of body.matchAll(/<element_context>\n([\s\S]*?)\n<\/element_context>/g)) {
-    const entries = parseEntries(match[1] ?? "");
+  const opening = "<element_context>\n";
+  const closing = "\n</element_context>";
+  let offset = 0;
+  for (;;) {
+    const start = body.indexOf(opening, offset);
+    if (start === -1) break;
+    const end = body.indexOf(closing, start + opening.length);
+    if (end === -1) break;
+    offset = end + closing.length;
+    const entries = parseEntries(body.slice(start + opening.length, end));
     if (entries === null) return null;
     for (const entry of entries) {
       const record = elementRecord(entry, elements.length + 1);
@@ -263,7 +271,7 @@ function stripTrailing(
 ): { text: string; match: RegExpExecArray } | null {
   const match = pattern.exec(text);
   if (!match) return null;
-  return { text: text.slice(0, match.index).replace(/\n+$/, ""), match };
+  return { text: text.slice(0, match.index).replace(/(?<!\n)\n+$/, ""), match };
 }
 
 /** Review source can contain literal closing tags inside its dynamically sized code fence. */

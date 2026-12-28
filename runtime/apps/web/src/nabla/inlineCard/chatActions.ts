@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
 import {
   type EnvironmentId,
@@ -10,12 +9,11 @@ import { useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 
-import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { useLocalStorage, writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { NablaBuilder } from "../builder/builderHost";
 import { createBuilderActions } from "../builder/capabilityActions";
 import { openChatTakesActions } from "../builder/capabilityScope";
-import { readNablaHost } from "../native/host";
+import { readChatNabla, useChatNabla } from "../builder/chatNabla";
 import { createNablaAgentOpener } from "../openAgent";
 
 type Actions = ReturnType<typeof nablaCapabilityActions>;
@@ -24,8 +22,27 @@ export type CardHandle = ReturnType<Actions["proposal"]>;
 // 채팅 화면의 빌더에는 Studio 저장 경로(saveStudio)가 없다. 스킬·툴 항목은 Nabla 승인 요청으로 간다.
 const NO_STUDIO_TOOLS: ReadonlySet<string> = new Set();
 
-/** A card this device saw settle. Nabla records a decision but has no way to read it back. */
-export const StoredCard = Schema.NullOr(NablaCapabilityActionCard);
+/**
+ * A card this device saw settle. Nabla records a decision but has no way to read it back. Of a card of
+ * another computer's chat this keeps only how it ended: its words stay with that chat.
+ */
+const StoredCard = Schema.NullOr(
+  Schema.Union([
+    NablaCapabilityActionCard,
+    Schema.Struct({ ended: Schema.Literals(["succeeded", "declined"]) }),
+  ]),
+);
+
+const keptCard = (card: NablaCapabilityActionCard, away: boolean): typeof StoredCard.Type =>
+  away ? { ended: card.status === "succeeded" ? "succeeded" : "declined" } : card;
+
+/** The card as this device saw it settle, null before that, and the way to put it away here. */
+export function useStoredCard(key: string, display: NablaCapabilityActionCard, away: boolean) {
+  const [stored, store] = useLocalStorage(key, null, StoredCard);
+  const card: NablaCapabilityActionCard | null =
+    stored !== null && "ended" in stored ? { ...display, status: stored.ended } : stored;
+  return [card, (settled: NablaCapabilityActionCard) => store(keptCard(settled, away))] as const;
+}
 
 export const storedCardKey = (
   message: { readonly threadId: string; readonly messageId: string },
@@ -37,7 +54,7 @@ export const storedCardKey = (
 export interface ChatActions {
   readonly actions: Actions;
   readonly exposed: () => ReadonlySet<string>;
-  /** Nabla, when a press here can reach it: only on this computer, inside Nabla. */
+  /** Nabla, when a press here can reach the one of the computer the chat runs on. */
   readonly builder: NablaBuilder | null;
   /**
    * The handle for one card, kept by its storage key once pressed. A card not yet pressed gets a new
@@ -65,6 +82,7 @@ function chatActions(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   openAgent: (agentId: string) => void,
+  away: boolean,
 ): ChatActions {
   const owner = builder ?? NO_BUILDER;
   let threads = chats.get(owner);
@@ -78,7 +96,7 @@ function chatActions(
     openAgent,
     canWrite: () =>
       builder !== null &&
-      readNablaHost()?.builder === builder &&
+      readChatNabla(environmentId).builder === builder &&
       openChatTakesActions(environmentId, threadId),
   };
   const actions =
@@ -107,7 +125,7 @@ function chatActions(
       handle.subscribe(() => {
         const card = handle.current();
         if (card.status === "succeeded" || card.status === "declined") {
-          writeLocalStorageValue(key, card, null, StoredCard);
+          writeLocalStorageValue(key, keptCard(card, away), null, StoredCard);
         }
       });
       return handle;
@@ -120,8 +138,7 @@ function chatActions(
 /** This chat's actions, for a row of its timeline. */
 export function useChatActions(environmentId: EnvironmentId, threadId: ThreadId): ChatActions {
   const router = useRouter();
-  const primary = useAtomValue(primaryEnvironmentIdAtom);
-  const builder = environmentId === primary ? (readNablaHost()?.builder ?? null) : null;
+  const { builder, computer } = useChatNabla(environmentId);
   return chatActions(
     builder,
     environmentId,
@@ -131,6 +148,7 @@ export function useChatActions(environmentId: EnvironmentId, threadId: ThreadId)
       fresh: true,
       from: scopeThreadRef(environmentId, threadId),
     }),
+    computer !== null,
   );
 }
 

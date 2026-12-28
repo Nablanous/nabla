@@ -7,6 +7,7 @@ import {
   type NablaBuildTestInput,
   type NablaBuildToolName,
   type NablaEngineAgent,
+  MessageId,
   NablaInstanceId,
   type OrchestrationV2TurnItem,
 } from "@nabla-engine/contracts";
@@ -52,7 +53,7 @@ import {
   formatBuildAgentPrompt,
 } from "../openBuildDraft";
 import { replyPrefix } from "./buildCard.logic";
-import { ASK_PREFIX } from "./buildItem";
+import { ASK_PREFIX, AWAY_PREFIX } from "./buildItem";
 import type {
   BuilderBase,
   NablaBuilder,
@@ -955,25 +956,27 @@ it("says which member will work for other agents too, and lets it with the team"
   await expect.element(next).not.toBeInTheDocument();
 });
 
+const EVALS = {
+  question: "Add these checks to CAD Designer?",
+  target: "agent",
+  targetId: "cad_designer",
+  evals: [
+    {
+      id: "wall_check",
+      name: "Wall check",
+      icon: "ruler",
+      description: "Checks that every printed wall is thick enough.",
+      criteria: ["Walls are at least 2 mm."],
+    },
+  ],
+};
+
 it("opens the eval card's saved texts from a Details text button", async () => {
   using stack = new DisposableStack();
   const builder = makeTestBuilder();
   const router = await openCard(stack, "evals-details", builder, {
     tool: "nabla_build_evals",
-    input: {
-      question: "Add these checks to CAD Designer?",
-      target: "agent",
-      targetId: "cad_designer",
-      evals: [
-        {
-          id: "wall_check",
-          name: "Wall check",
-          icon: "ruler",
-          description: "Checks that every printed wall is thick enough.",
-          criteria: ["Walls are at least 2 mm."],
-        },
-      ],
-    },
+    input: EVALS,
   });
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(create).toBeVisible();
@@ -1103,7 +1106,7 @@ const deepseek: ProviderLook = {
   id: "dsh",
   name: "DeepSeek",
   icon: BoxIcon,
-  worksIn: "chat_only",
+  worksIn: "chat",
   agentId: null,
   connected: false,
   step: "install",
@@ -1122,7 +1125,7 @@ async function connectCard(
 ) {
   const seen = hostRead<ProviderLook>({ ...deepseek, ...look }, reads);
   const retry = vi.spyOn(seen, "retry");
-  const run = vi.fn<NablaProviderHost["run"]>(async () => null);
+  const run = vi.fn<NonNullable<NablaProviderHost["run"]>>(async () => null);
   const router = await openCard(
     stack,
     `connect-${name}`,
@@ -1145,7 +1148,9 @@ it("shows the exact install command and tells the agent once the provider works"
   const { router, run, now } = await connectCard(stack, "install");
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(connecting.getByText("npm install -g @deepseek-ai/dsh")).toBeVisible();
-  await expect.element(connecting.getByText("Works in Chat", { exact: true })).toBeVisible();
+  await expect
+    .element(connecting.getByText("Works in Chat and teams", { exact: true }))
+    .toBeVisible();
   expect(run).not.toHaveBeenCalled();
 
   // The person closes Nabla's window with the program installed and no key yet.
@@ -1165,10 +1170,14 @@ it("shows the exact install command and tells the agent once the provider works"
   close("hub-deepseek");
   await vi.waitFor(() =>
     expect(replies()).toEqual([
-      "✓ DeepSeek\nDeepSeek works in Chat now. Its agent id is hub-deepseek.",
+      "✓ DeepSeek\nDeepSeek works in Chat and teams now. Its agent id is hub-deepseek.",
     ]),
   );
-  expect(run.mock.calls).toEqual([["deepseek"], ["deepseek"]]);
+  // The window starts an install by itself only for the command that this card showed.
+  expect(run.mock.calls).toEqual([
+    ["deepseek", "npm install -g @deepseek-ai/dsh"],
+    ["deepseek", null],
+  ]);
   await expect.element(connecting.getByText("Connected", { exact: true })).toBeVisible();
   await expect.element(connecting.getByRole("button")).not.toBeInTheDocument();
 });
@@ -1178,11 +1187,11 @@ it("says that a provider works when the person connected it somewhere else", asy
   const { router, run, now } = await connectCard(stack, "elsewhere", { step: "signin" });
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(connecting.getByRole("button", { name: "Sign in" })).toBeVisible();
-  now({ step: null, connected: true, agentId: "hub-deepseek", worksIn: "chat" });
+  now({ step: null, connected: true, agentId: "hub-deepseek", worksIn: "chat_only" });
   await connecting.getByRole("button", { name: "Continue" }).click();
   await vi.waitFor(() =>
     expect(replies()).toEqual([
-      "✓ DeepSeek\nDeepSeek works in Chat and teams now. Its agent id is hub-deepseek.",
+      "✓ DeepSeek\nDeepSeek works in Chat now. Its agent id is hub-deepseek.",
     ]),
   );
   expect(run).not.toHaveBeenCalled();
@@ -2506,6 +2515,80 @@ it("stays closed while its reply waits in the queue", async () => {
   await expect.element(create).not.toBeInTheDocument();
 });
 
+/** Adds a message of the person's to the chat `openCard(name)` opened, after its card. */
+async function say(
+  name: string,
+  ordinal: number,
+  message: Partial<Extract<OrchestrationV2TurnItem, { type: "user_message" }>> = {},
+) {
+  const thread = threadWithHistory(`thread-build-${name}`, 1);
+  await emitThreadEvent(thread.id, {
+    type: "turn-item.updated",
+    payload: {
+      ...userItem(thread.id, thread.runs[0]!.id, `said-${ordinal}`, ordinal, "Make it bigger"),
+      ...message,
+    },
+  });
+}
+const openAgain = page.getByRole("button", { name: "Open again" });
+
+it("saves a plan the person opened again and answers for it", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const router = await openCard(stack, "reopened", builder, { input: { agents: [PLAIN_AGENT] } });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(create).toBeEnabled();
+  await say("reopened", 11);
+  await openAgain.click();
+  await create.click();
+  await vi.waitFor(() => expect(replies()).toEqual(["✓ CAD Designer"]));
+  expect(builder.saveAgent).toHaveBeenCalledTimes(1);
+  await expect.element(openAgain).not.toBeInTheDocument();
+});
+
+it("keeps a plan open while the person writes from where they can't press it", async () => {
+  using stack = new DisposableStack();
+  const router = await openCard(stack, "away", makeTestBuilder(), {
+    input: { agents: [PLAIN_AGENT] },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(create).toBeEnabled();
+  await say("away", 11, { messageId: MessageId.make(`${AWAY_PREFIX}1`), text: "From the laptop" });
+  await say("away", 12, { creationSource: "mobile", text: "From the phone" });
+  await expect.element(page.getByText("From the laptop")).toBeVisible();
+  await expect.element(page.getByText("From the phone")).toBeVisible();
+  await expect.element(create).toBeEnabled();
+  await expect.element(openAgain).not.toBeInTheDocument();
+});
+
+it("offers nothing to open again where the plan can't be pressed", async () => {
+  using stack = new DisposableStack();
+  const router = await openCard(stack, "elsewhere", makeTestBuilder(), {
+    input: { agents: [PLAIN_AGENT] },
+  });
+  setNablaHost(makeTestNablaHost({ builder: null }));
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const notHere = page.getByText("Open on this chat's computer");
+  await expect.element(notHere).toBeVisible();
+  await say("elsewhere", 11);
+  await expect.element(notHere).not.toBeInTheDocument();
+  await expect.element(openAgain).not.toBeInTheDocument();
+});
+
+it("leaves a question closed that a message answered", async () => {
+  using stack = new DisposableStack();
+  const router = await openCard(stack, "answered", makeTestBuilder(), {
+    tool: "nabla_build_ask",
+    input: { question: "How big?", choices: [{ label: "Small", icon: "box" }] },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const small = page.getByRole("button", { name: "Small" });
+  await expect.element(small).toBeVisible();
+  await say("answered", 11, { messageId: MessageId.make(`${AWAY_PREFIX}1`) });
+  await expect.element(small).not.toBeInTheDocument();
+  await expect.element(openAgain).not.toBeInTheDocument();
+});
+
 it("goes on with what was approved after its card left the page", async () => {
   using stack = new DisposableStack();
   const builder = makeTestBuilder();
@@ -2800,6 +2883,109 @@ it("puts an agent on Antigravity as the plan names it, without the app it can't 
     expect.any(Function),
   );
   expect(builder.apps.connect).not.toHaveBeenCalled();
+});
+
+const DEEPSEEK_BASE: BuilderBase = {
+  id: "deepseek",
+  name: "DeepSeek",
+  driver: "acpRegistry",
+  provider: "dsh",
+  ready: false,
+  personOnly: true,
+  connect: "dsh",
+  supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+  models: [
+    {
+      id: "deepseek-official/deepseek-flash",
+      name: "DeepSeek V4.1 Flash",
+      efforts: ["low", "max"],
+    },
+    { id: "deepseek-official/deepseek-v4-pro", name: "DeepSeek V4 Pro", efforts: ["low", "max"] },
+  ],
+};
+
+it("connects DeepSeek from the card of an agent for it, then makes the agent there", async () => {
+  using stack = new DisposableStack();
+  const base = makeTestBuilder();
+  const others = base.bases.current().data!;
+  const bases = hostRead<ReadonlyArray<BuilderBase>>([...others, DEEPSEEK_BASE]);
+  const run = vi.fn<NonNullable<NablaProviderHost["run"]>>(async () => {
+    bases.set({ phase: "ready", data: [...others, { ...DEEPSEEK_BASE, ready: true }] });
+    return "deepseek";
+  });
+  const connect = { look: () => hostRead(deepseek), run };
+  const builder = { ...base, bases, connect } satisfies NablaBuilder;
+  const agent = { ...PLAIN_AGENT, provider: "deepseek", model: "deepseek-v4-pro", effort: "max" };
+  const router = await openCard(stack, "on-deepseek", builder, { input: { agents: [agent] } });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("Connect DeepSeek first")).toBeVisible();
+  await expect.element(page.getByText("DeepSeek V4 Pro", { exact: true })).toBeVisible();
+  await expect.element(create).not.toBeInTheDocument();
+  expect(run).not.toHaveBeenCalled();
+
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  expect(run).toHaveBeenCalledExactlyOnceWith("dsh");
+  await expect.element(page.getByRole("button", { name: "Model: DeepSeek V4 Pro" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Effort: Max" })).toBeVisible();
+  await page.getByRole("button", { name: "Permissions: Auto-accept edits" }).click();
+  await expect.element(page.getByRole("menuitemradio", { name: "Supervised" })).toBeVisible();
+  await expect.element(page.getByRole("menuitemradio", { name: "Auto" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+
+  await create.click();
+  await vi.waitFor(() => expect(replies()).toEqual(["✓ CAD Designer"]));
+  expect(builder.saveAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "cad_designer" }),
+    expect.objectContaining({
+      base: "deepseek",
+      provider: "dsh",
+      model: "deepseek-official/deepseek-v4-pro",
+      effort: "max",
+    }),
+    expect.any(Function),
+  );
+});
+
+it("opens Agent Hub where this Nabla has no window that connects DeepSeek", async () => {
+  using stack = new DisposableStack();
+  const base = makeTestBuilder();
+  const builder = { ...base, bases: hostRead([...base.bases.current().data!, DEEPSEEK_BASE]) };
+  const agent = { ...PLAIN_AGENT, provider: "deepseek" };
+  const router = await openCard(stack, "no-connect-window", builder, {
+    input: { agents: [agent] },
+  });
+  const host = makeTestNablaHost({ builder });
+  setNablaHost(host);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  expect(host.openPlace).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ place: "agents" }),
+  );
+});
+
+it("keeps DeepSeek out of the models for an agent that takes work from others", async () => {
+  using stack = new DisposableStack();
+  const base = makeTestBuilder();
+  const ready = { ...DEEPSEEK_BASE, ready: true };
+  const builder = { ...base, bases: hostRead([...base.bases.current().data!, ready]) };
+  const input = {
+    agents: [
+      { ...PLAIN_AGENT, delegatable: true },
+      { ...PLAIN_AGENT, id: "critic", name: "Critic", provider: "dsh", delegatable: true },
+    ],
+  };
+  const router = await openCard(stack, "deepseek-delegatable", builder, { input });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(page.getByText("DeepSeek agents can't work for other agents yet"))
+    .toBeVisible();
+  await page.getByRole("button", { name: "CAD Designer Model: Claude Opus 4.6" }).click();
+  const models = page.getByRole("menuitemradio");
+  await expect.element(models.first()).toBeVisible();
+  expect(models.elements().map((option) => option.textContent)).toEqual([
+    "Claude Opus 4.6",
+    "Claude Sonnet 4.6",
+  ]);
 });
 
 it("makes the agents that can run and says on its own row why another can't", async () => {
@@ -4389,4 +4575,60 @@ it("follows a test on its card until the person has what did best", async () => 
   await expect.element(create).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Open agent" })).toBeVisible();
   expect(replies()).toEqual([]);
+});
+
+it.each([
+  ["nabla_build_agent", { agents: [PLAIN_AGENT] }, "Create"],
+  ["nabla_build_workflow", teamPlan.workflow, "Create"],
+  ["nabla_build_tools", toolsInput, "Create"],
+  ["nabla_build_evals", EVALS, "Create"],
+  ["nabla_build_swarm", swarmPlan, "Start"],
+  ["nabla_build_test", testCall, "Start"],
+  ["nabla_build_provider", { provider: "deepseek" }, "Install"],
+] as const)("opens %s again after another message closed it", async (tool, input, decide) => {
+  using stack = new DisposableStack();
+  const connect = {
+    look: () => hostRead(deepseek),
+    run: vi.fn<NonNullable<NablaProviderHost["run"]>>(async () => null),
+  };
+  const saveTool = vi.fn<NonNullable<NablaBuilder["saveTool"]>>(async () => {});
+  const saveEval = vi.fn<NablaBuilder["saveEval"]>(async () => {});
+  const { swarm } = makeTestSwarm();
+  const { test } = makeTestExam();
+  const builder = { ...makeTestBuilder(), connect, saveTool, saveEval, swarm, test };
+  const name = `again-${tool}`;
+  const router = await openCard(stack, name, builder, { tool, input });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const decision = page.getByRole("button", { name: decide, exact: true });
+  await expect.element(decision).toBeEnabled();
+
+  await say(name, 11);
+  await expect.element(openAgain).toBeVisible();
+  await expect.element(decision).not.toBeInTheDocument();
+
+  await openAgain.click();
+  await expect.element(decision).toBeEnabled();
+  await expect.element(openAgain).not.toBeInTheDocument();
+  // The second click of a double click lands on the decision that stands there now.
+  decision.element().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  expect(replies()).toEqual([]);
+  for (const save of [
+    builder.saveAgent,
+    builder.saveWorkflow,
+    saveTool,
+    saveEval,
+    swarm.start,
+    test.start,
+    connect.run,
+  ])
+    expect(save).not.toHaveBeenCalled();
+
+  await say(name, 12);
+  await expect.element(openAgain).toBeVisible();
+  await expect.element(decision).not.toBeInTheDocument();
+  // An Enter that is held down goes on to whatever then has the focus.
+  openAgain.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(decision).toBeEnabled();
+  expect(document.activeElement).not.toBe(decision.element());
 });

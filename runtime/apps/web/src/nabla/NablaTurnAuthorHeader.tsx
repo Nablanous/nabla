@@ -5,6 +5,7 @@ import { resolveProviderInstanceDisplayName } from "@nabla-engine/client-runtime
 import {
   defaultInstanceIdForDriver,
   isNablaInstanceId,
+  nablaHarnessOfIconUrl,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -109,12 +110,12 @@ export function useNablaTurnAuthor(
       ? null
       : { displayName: registeredName, driverKind: ProviderDriverKind.make(registeredDriver) };
   // An agent that moved ran its older turns on another company's CLI (Nabla D848).
-  const formerDriver = useAtomValue(
+  const former = useAtomValue(
     environmentPresentations.providersByEnvironmentAtom,
     (byEnvironment) => {
-      if (environmentId === null || instanceId === null || modelRaw === null) return null;
+      if (environmentId === null || instanceId === null || modelRaw === null) return undefined;
       const providers = byEnvironment.get(environmentId) ?? [];
-      return nablaFormerProvider(providers, { instanceId, model: modelRaw })?.driver ?? null;
+      return nablaFormerProvider(providers, { instanceId, model: modelRaw });
     },
   );
   const currentIdentity =
@@ -122,8 +123,12 @@ export function useNablaTurnAuthor(
       ? nablaAgentIdentity(instanceId, registeredEntry, agents)
       : null;
   const agentIdentity =
-    currentIdentity !== null && formerDriver !== null
-      ? { ...currentIdentity, driverKind: formerDriver }
+    currentIdentity !== null && former !== undefined
+      ? {
+          ...currentIdentity,
+          driverKind: former.driver,
+          harness: nablaHarnessOfIconUrl(former.iconUrl),
+        }
       : currentIdentity;
   const driverKind =
     agentIdentity !== null

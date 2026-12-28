@@ -299,6 +299,31 @@ async def test_a_diff_that_arrives_late_repaints_the_call_without_a_second_audit
     assert not {"detail", "action"} & set(repaint), "같은 편집을 감사에 두 번 싣지 않는다"
 
 
+async def test_a_title_that_comes_to_say_more_repaints_the_call_without_a_second_audit(tmp_path, ws):
+    """찾는 글이나 맡긴 일은 인자에서 읽는다. 뒤늦게 온 제목이 같은 것을 말해도 호출은 하나다. 명령이었다는 것을 뒤늦게 알면 그 명령을 다시 적는다."""
+    seen: list[dict] = []
+    res = await call(tmp_path, ws, {"turn": [
+        {"tool": {"toolCallId": "g1", "title": "grep", "kind": "search", "status": "pending", "rawInput": {"pattern": "needle"}}},
+        {"tool_update": {"toolCallId": "g1", "title": "grep needle", "status": "in_progress"}},
+        {"tool": {"toolCallId": "t1", "title": "Task", "kind": "other", "status": "pending", "rawInput": {"description": "look around"}}},
+        {"tool_update": {"toolCallId": "t1", "title": "Task: look around", "status": "in_progress"}},
+        {"tool": {"toolCallId": "x1", "title": "List", "status": "pending", "rawInput": {"command": "ls -a"}}},
+        {"tool_update": {"toolCallId": "x1", "kind": "execute", "status": "in_progress"}},
+        {"say": "ok\n"}]}, permission="full", on_progress=seen.append)
+    assert res.ok
+    tools = [event for event in seen if event["kind"] == "tool"]
+    assert [(event["call_id"], event["target"]) for event in tools if "detail" in event] == [("g1", "needle"), ("t1", "look around"), ("x1", ""), ("x1", "ls -a")]
+    assert [event["call_id"] for event in tools if event.get("_display_only")] == ["g1", "t1"]
+
+
+async def test_a_program_that_says_it_is_nablas_own_harness_gets_no_prompt(tmp_path, ws):
+    """제 스크립트로 띄운 하네스는 행의 글로는 모른다. 스스로 이름을 말하면 세션을 열기 전에 멈춘다 - 권한과 비용이 걸리지 않은 채다."""
+    res = await call(tmp_path, ws, {"initialize": {"agentInfo": {"name": "deepseek-harness-acp", "version": "0.3.0"}}, "turn": [{"say": "PONG\n"}]})
+    assert (res.ok, res.text) == (False, "")
+    assert res.error == "Teams and routines run DeepSeek only as Nabla's own DeepSeek model. Choose that one for this agent."
+    assert [row["method"] for row in received(tmp_path) if "method" in row] == ["initialize"]
+
+
 async def test_a_progress_callback_that_throws_does_not_kill_the_call(tmp_path, ws):
     def boom(_event):
         raise RuntimeError("display is gone")

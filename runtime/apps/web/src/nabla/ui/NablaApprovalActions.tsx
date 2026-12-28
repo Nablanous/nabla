@@ -77,7 +77,10 @@ function Choice({
       disabled={disabled}
       data-testid={testId}
       data-nabla-decides={decides ? "" : undefined}
-      onClick={onClick}
+      // The second click of a double click would decide what the first one only brought up.
+      onClick={(event) => {
+        if (event.detail < 2) onClick();
+      }}
     >
       {busy ? `${label.replace(/e$/, "")}ing…` : label}
     </Button>

@@ -205,7 +205,7 @@ def _run_command(argv: list[str], *, cwd: Optional[Path] = None, timeout: float 
     from backend.executor.adapters.cli_common import clean_env, run_sync
 
     try:
-        argv, env = opencode_cli.launch(argv, env if env is not None else clean_env())
+        argv, env = opencode_cli.launch(argv, env if env is not None else clean_env(), cwd)
         res = run_sync(argv, timeout=timeout, env=env, cwd=cwd)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return ""

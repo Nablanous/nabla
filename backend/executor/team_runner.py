@@ -2987,11 +2987,12 @@ class TeamRunner(SwarmHost):
     # ── 기억(D175) ──────────────────────────────────────────────────────
     # 노드의 기억 도구와, 세션을 시작할 때 하는 말(D796) — 도구가 붙은 노드에는 무엇을 찾을 수 있는지만 말하고, 도구 없이 이 PC 의 모델로 도는 노드에는 글을 싣고,
     # 도구 없이 이 PC 밖의 모델로 도는 노드에는 아무 말도 하지 않는다. 둘 다 저장소가 없으면(DB 미설정 · 불통) 아무 일도 하지 않는다 — 기억은 노드를 막지 않는다.
-    _MEMORY_MCP_ADAPTERS = ("claude_cli:ClaudeCLIAdapter", "codex_cli:CodexCLIAdapter", "acp_cli:AcpCLIAdapter")
+    # ACP 는 둘이다 - 등록된 ACP 서버와 Nabla 가 제 표로 띄우는 하네스(DeepSeek, D880)
+    _MEMORY_MCP_ADAPTERS = ("claude_cli:ClaudeCLIAdapter", "codex_cli:CodexCLIAdapter", "acp_cli:AcpCLIAdapter", "acp_cli:HarnessAcpAdapter")
     # Del 의 설계 턴은 OpenAI 호환 어댑터(OpenRouter)도 다리를 받는다(D581) — 그 어댑터는 도구 루프의 호스트라(D63) 다리를 플랫폼 도구와 한 묶음으로 띄운다.
     # 저장이 Codex 폴백에만 기대지 않게 한 owner 의 결정(2026-11-05)이다
     _DESIGN_MEMORY_MCP_ADAPTERS = _MEMORY_MCP_ADAPTERS + ("openai_compat:OpenAICompatAdapter",)
-    # 보통의 노드(D799) — Antigravity 는 다리만 받는다(앱 · 로컬 모델 도구의 다리는 위의 셋이 받는다). API 모델에는 다리 대신 찾기와 읽기 둘을 어댑터가 직접 준다
+    # 보통의 노드(D799) — Antigravity 는 다리만 받는다(앱 · 로컬 모델 도구의 다리는 위의 것들만 받는다). API 모델에는 다리 대신 찾기와 읽기 둘을 어댑터가 직접 준다
     _STEP_MEMORY_MCP_ADAPTERS = _MEMORY_MCP_ADAPTERS + ("antigravity_cli:AntigravityCLIAdapter",)
     _MEMORY_LOOKUP_ADAPTERS = ("openai_compat:OpenAICompatAdapter",)
 

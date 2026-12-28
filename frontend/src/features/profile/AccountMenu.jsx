@@ -86,7 +86,7 @@ function UpdateTag() {
 }
 
 /**
- * `status` 입구가 읽은 로그인 상태 · `member` 계정 세션인가 · `planLabel` 이 설치의 등급(`Pro` · `Free`, 모르면 빈 글) ·
+ * `status` 입구가 읽은 로그인 상태 · `member` 계정 세션인가 · `planLabel` 이 설치의 등급이나 관리자(`Free` · `Pro` · `Enterprise` · `Admin`, 모르면 빈 글, 읽는 중이면 null) ·
  * `presenceText` 지금 있는 사람 수의 글(상태 글 끝, 없으면 빈 글) ·
  * `sharingSection` Sign out 아래에 꽂는 공유 구역(서버 표시 · Who's here - 사람 여럿 모드에서 로그인한 세션만, 없으면 null) · `popover` / `onPopover` App 의 레일 팝오버 값 하나 ·
  * `buttonRef` 트리거 ref(Settings 를 닫고 다른 창을 열 때 App 이 이리로 포커스를 돌려 둔다) · 보조 탭: `auxTabs` `tab` `onGoAux(id)` `liveDot` `waitingCount`(Runs 줄의 점과 수) ·

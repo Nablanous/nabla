@@ -2,9 +2,8 @@
 // 안쪽 표면(에이전트 상세 · Usage 탭)은 가린 글로 서서 눈 단추를 눌러야 메일이 선다. 가린 동안에는 DOM 에도 없으므로 `page.content()` 전체로 잰다.
 // 실제 로그인 · 파일 · 모델 호출 없이 로스터 · 상태 · 사용량 응답을 흉내 낸다. 메일은 지어낸 값이다.
 import { test, expect } from './nablaTest.js'
-import { leaveConnectAdvanced, openConnectAdvanced, openConnectAgents, openSettingsSection, pickProvider, pickTab, railItem } from './frame.js'
+import { leaveConnectAdvanced, openAccountForm, openConnectAdvanced, openConnectAgents, openSettingsSection, pickProvider, pickTab, railItem } from './frame.js'
 import { engineRow, engineStatus, stubEngineAgents, stubEngineChat } from './engineFixture.js'
-import { openAddAgent } from './addAgent.js'
 import { backToHub, openAgentCard } from './agentHub.js'
 import { openAdvanced, stubAgentsTab } from './agentsTab.js'
 
@@ -424,24 +423,30 @@ test('paths and notes on the agent page that carry an email are hidden like any 
 // Agent Hub › Providers › Advanced 의 Installed tools - CLI 계정 하나(claude-work)의 폴더 · 로그인 조직은 서버가 준다.
 // 사용량이 만료면 Change folder 가 선다. 등록 · 다시 잇기는 보낸 본문만 모은다(로그인 카드는 열지 않는다 - `login: false`)
 const CLI_ACCOUNT = 'claude:agent-claude-work'
-async function stubCliAccount(page, { dir = 'C:\\Profiles\\work', org = null, expired = false } = {}) {
+async function stubCliAccount(page, { dir = 'C:\\Profiles\\work', org = null, email = null, expired = false } = {}) {
   const sent = { registered: [], relinked: [] }
   const catalog = () => ({ installed: [{
     id: 'claude', name: 'Claude Code', location: 'Windows', distro: null, path: 'C:\\Tools\\claude.exe', agent_id: 'claude',
     enabled: true, default: true, website: 'https://code.claude.com/docs/en/setup', accounts_supported: true,
     account_setup: { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\demo\\.claude-', login: false },
     agents: [{ id: 'claude-work', name: 'Claude Code · Work', enabled: true, default: false, account_explicit: true, relinkable: true,
-      account: { vendor: 'claude', label: 'Work', config_dir: dir, credentials_ref: `${dir}\\.credentials.json` } }],
+      account: { vendor: 'claude', label: 'Work', config_dir: dir, credentials_ref: `${dir}\\.credentials.json` } },
+    ...sent.registered.map(({ id, label, config_dir }) => ({ id, name: `Claude Code · ${label}`, title: label, enabled: true, default: false, account_explicit: true, relinkable: true,
+      account: { vendor: 'claude', label, config_dir } }))],
   }], available: [], distros: [], errors: [] })
   await page.route('**/api/agent-catalog**', (route) => {
     const req = route.request()
     const path = new URL(req.url()).pathname
-    if (req.method() === 'POST' && path.endsWith('/accounts')) sent.registered.push(req.postDataJSON())
+    if (req.method() === 'POST' && path.endsWith('/accounts')) {
+      const body = req.postDataJSON()
+      sent.registered.push(body)
+      return route.fulfill({ json: { ...catalog(), account_id: body.id } })      // 서버처럼 새 계정의 id 를 알린다 - 목록이 그 줄을 곧바로 세운다
+    }
     if (req.method() === 'PUT' && path.endsWith('/config_dir')) sent.relinked.push(req.postDataJSON())
     return route.fulfill({ json: catalog() })
   })
   await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: {
-    installed: true, logged_in: true, email: null, org, login_available: true } }))
+    installed: true, logged_in: true, email, org, login_available: true } }))
   const asOf = new Date().toISOString()
   await page.route('**/api/usage*', (route) => route.fulfill({ json: {
     as_of: asOf, providers: {}, local: { by_model: {}, by_agent: {}, days: [] },
@@ -459,6 +464,18 @@ async function openInstalledTools(page) {
   const setup = await openConnectAgents(page)
   const advanced = await openConnectAdvanced(setup)
   return { leave: () => leaveConnectAdvanced(setup), back: () => openConnectAdvanced(setup), accounts: advanced.getByTestId('accounts-claude') }
+}
+
+// Providers 의 Claude 상세에서 폴더를 고르는 등록 폼을 연다(D884). `leave` 는 Add provider 를 보러 가고 `back` 은 돌아온다 - 쓰던 폼은 그동안 숨은 채 남는다
+async function openFolderForm(page) {
+  await page.goto('/')
+  const setup = await openConnectAgents(page)
+  await pickProvider(setup, 'sub-claude')
+  const form = await openAccountForm(setup, 'claude')
+  return { setup, form, back: () => pickProvider(setup, 'sub-claude'), leave: async () => {
+    await setup.getByTestId('connect-add').click()
+    await expect(form).toBeHidden()
+  } }
 }
 
 const leaksOf = (page, emails) => async () => { const html = await page.content(); return emails.filter((m) => html.includes(m)) }
@@ -499,31 +516,30 @@ test('a CLI account whose folder or sign-in organization carries an email shows 
   expect(await leaks()).toEqual([])
 })
 
-test('an Add account draft whose label or folder holds an email leaves the DOM when Advanced or the tab is left, and Register sends the draft', async ({ page }) => {
+test('an Add account draft whose label or folder holds an email leaves the DOM when the provider or the tab is left, and Register sends the draft', async ({ page }) => {
   const DRAFT_EMAIL = 'draft-owner@example.test'
   const DIR_EMAIL = 'draft.folder@example.test'
   const draftDir = `C:\\Profiles\\${DIR_EMAIL}`
   const sent = await stubCliAccount(page)
   const leaks = leaksOf(page, [DRAFT_EMAIL, DIR_EMAIL])
-  const { leave, back, accounts } = await openInstalledTools(page)
-  const label = accounts.getByRole('textbox', { name: 'Account label', exact: true })
-  const folder = accounts.getByRole('textbox', { name: 'Config directory', exact: true })
-  await accounts.getByRole('button', { name: 'Add account' }).click()
+  const { leave, back, form } = await openFolderForm(page)
+  const label = form.getByRole('textbox', { name: 'Account label', exact: true })
+  const folder = form.getByRole('textbox', { name: 'Config directory', exact: true })
   await label.fill(DRAFT_EMAIL)
-  await accounts.getByTestId('account-form-advanced').locator('summary').click()
+  await form.getByTestId('account-form-advanced').locator('summary').click()
   await folder.fill(draftDir)
-  // Advanced 를 떠나면 메일이 든 칸이 그 자리에서 닫혀 가린 글로 선다 - 고친 글은 남는다
+  // 다른 것을 보러 가면 메일이 든 칸이 그 자리에서 닫혀 가린 글로 선다 - 고친 글은 남는다
   await leave()
   expect(await leaks()).toEqual([])
   await back()
   await expect(label).toHaveCount(0)
   await expect(folder).toHaveCount(0)
-  await expect(accounts.getByTestId('account-form-advanced').locator('.private-text[data-shown="false"]').first()).toBeVisible()
+  await expect(form.getByTestId('account-form-advanced').locator('.private-text[data-shown="false"]').first()).toBeVisible()
   // 다른 탭으로 가도 같다 - 다시 연 칸에는 고친 글이 그대로 있다
-  await accounts.getByRole('button', { name: 'Edit the label' }).click()
+  await form.getByRole('button', { name: 'Edit the label' }).click()
   await expect(label).toBeFocused()
   await expect(label).toHaveValue(DRAFT_EMAIL)
-  await accounts.getByRole('button', { name: 'Edit the folder' }).click()
+  await form.getByRole('button', { name: 'Edit the folder' }).click()
   await expect(folder).toHaveValue(draftDir)
   await railItem(page, 'Routines').click()
   await expect(page.getByTestId('automations-tab')).toBeVisible()
@@ -538,7 +554,7 @@ test('an Add account draft whose label or folder holds an email leaves the DOM w
   await expect(label).toHaveCount(0)
   await expect(folder).toHaveCount(0)
   // 등록은 가린 채인 초안을 그대로 보낸다
-  await accounts.getByRole('button', { name: 'Register account' }).click()
+  await form.getByRole('button', { name: 'Register account' }).click()
   await expect.poll(() => sent.registered.at(-1)).toMatchObject({ label: DRAFT_EMAIL, config_dir: draftDir })
   expect(await leaks()).toEqual([])
 })
@@ -584,82 +600,42 @@ test('a Change folder draft that holds an email leaves the DOM when Advanced or 
   expect(await leaks()).toEqual([])
 })
 
-test('an Add account folder whose address is a single atext character leaves the DOM when Advanced or the tab is left', async ({ page }) => {
+test('an Add account folder whose address is a single atext character leaves the DOM when the provider or the tab is left', async ({ page }) => {
   const draftDir = `C:\\Profiles\\${ATEXT_EMAIL}`
   await stubCliAccount(page)
   const leaks = leaksOf(page, [ATEXT_EMAIL])
-  const { leave, back, accounts } = await openInstalledTools(page)
-  const folder = accounts.getByRole('textbox', { name: 'Config directory', exact: true })
-  await accounts.getByRole('button', { name: 'Add account' }).click()
-  await accounts.getByRole('textbox', { name: 'Account label', exact: true }).fill('Work')
-  await accounts.getByTestId('account-form-advanced').locator('summary').click()
+  const { leave, back, form } = await openFolderForm(page)
+  const folder = form.getByRole('textbox', { name: 'Config directory', exact: true })
+  await form.getByRole('textbox', { name: 'Account label', exact: true }).fill('Work')
+  await form.getByTestId('account-form-advanced').locator('summary').click()
   await folder.fill(draftDir)
   await leave()
   expect(await leaks()).toEqual([])
   await back()
   await expect(folder).toHaveCount(0)
-  await accounts.getByRole('button', { name: 'Edit the folder' }).click()
+  await form.getByRole('button', { name: 'Edit the folder' }).click()
   await expect(folder).toHaveValue(draftDir)
   await railItem(page, 'Routines').click()
   await expect(page.getByTestId('automations-tab')).toBeVisible()
   expect(await leaks()).toEqual([])
 })
 
-// Add another account 로 이미 로그인된 폴더를 더한다 - 새 에이전트의 상태(점검 줄이 읽는 것)는 `status` 다
-async function addSignedInAccount(page, status) {
-  const sent = await stubCliAccount(page)
-  await page.route('**/api/registry/roster/scan*', (route) => route.fulfill({ json: [{ id: 'claude', name: 'Claude Code', status: 'in_roster',
-    account_setup: { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\demo\\.claude-', login: false } }] }))
-  await page.route('**/api/registry/roster', (route) => route.fulfill({ json: [
-    { id: 'claude', name: 'Claude Code', runtime: 'cli', provider_id: 'claude', engine: { command: 'claude' } },
-    ...(sent.registered.length ? [{ id: 'claude-work', name: 'Claude Code · Work', runtime: 'cli', provider_id: 'claude', engine: { command: 'claude' } }] : []),
-  ] }))
-  await page.route('**/api/registry/roster/adopt-all', (route) => route.fulfill({ json: { added: [], errors: [] } }))
-  await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: { installed: true, logged_in: true, key: 'not_needed', ...status } }))
-  await page.goto('/')
-  await railItem(page, 'Agent Hub').click()
-  const dialog = await openAddAgent(page, 'account')
-  await dialog.getByTestId('catalog-add-account-claude').click()
-  const form = dialog.getByTestId('catalog-account-form-claude')
-  await form.getByRole('textbox', { name: 'Account label', exact: true }).fill('Work')
+test('after an account is added, its line hides the email and does not repeat it as an organization', async ({ page }) => {
+  const LINE_EMAIL = 'panel.owner@example.test'
+  const sent = await stubCliAccount(page, { org: `${LINE_EMAIL}'s Organization`, email: LINE_EMAIL })
+  const { setup, form } = await openFolderForm(page)
+  await form.getByRole('textbox', { name: 'Account label', exact: true }).fill('Home')
   await form.getByTestId('account-form-advanced').locator('summary').click()
   await form.getByRole('checkbox', { name: 'Use an existing folder that is already signed in' }).check()
-  await form.getByRole('textbox', { name: 'Config directory', exact: true }).fill('C:\\Profiles\\work')
+  await form.getByRole('textbox', { name: 'Config directory', exact: true }).fill('C:\\Profiles\\home')
   await form.getByRole('button', { name: 'Register account' }).click()
   await expect.poll(() => sent.registered.length).toBe(1)
-  return dialog
-}
-
-test('Add another account: after registering, the sign-in line and the health check hide the email and an organization named after it', async ({ page }) => {
-  const PANEL_EMAIL = 'panel.owner@example.test'
-  const dialog = await addSignedInAccount(page, { email: PANEL_EMAIL, org: `${PANEL_EMAIL}'s Organization`,
-    readiness: { state: 'ready', reason: `Signed in as ${PANEL_EMAIL}` } })
-  // 이미 로그인된 폴더의 상태 줄 - 메일도, 메일로 지은 조직 이름도 가린 글이다. 바로 아래 점검 줄에는 서버 문장이 없다
-  const signedIn = dialog.getByTestId('catalog-account-signed-in-claude')
-  await expect(signedIn).toContainText("'s Organization")
-  await expect(dialog.getByTestId('agent-health')).toHaveText('ReadyCheck again')
-  expect(await page.content()).not.toContain(PANEL_EMAIL)
-  await expect(signedIn.locator('.private-text[data-shown="false"]')).toHaveCount(2)
-})
-
-test('Add another account: a failed chat names itself, keeps the reason in Details and opens the agent', async ({ page }) => {
-  const dialog = await addSignedInAccount(page, { readiness: { state: 'failing', source: 'turn', reason: 'Last chat turn failed: exit code 1' } })
-  const health = dialog.getByTestId('agent-health')
-  await expect(health.getByTestId('agent-health-title')).toHaveText('Its last chat failed')
-  const reason = health.getByText('Last chat turn failed: exit code 1')
-  await expect(reason).toBeHidden()
-  await health.getByText('Details').click()
-  await expect(reason).toBeVisible()
-  await health.getByRole('button', { name: 'Open agent' }).click()
-  await expect(dialog).toHaveCount(0)
-  await expect(page.getByTestId('agent-detail-header')).toContainText('Claude Code · Work')
-})
-
-test('Add another account: a tool that is missing can be installed in the same place', async ({ page }) => {
-  const dialog = await addSignedInAccount(page, { installed: false, setup: { harness_id: 'claude', install: 'npm install -g claude' } })
-  await expect(dialog.getByTestId('agent-health-title')).toHaveText('Not installed on this computer')
-  await dialog.getByTestId('agent-health').getByRole('button', { name: 'Install' }).click()
-  await expect(dialog.getByTestId('install-card')).toBeVisible()
+  // 이미 로그인된 폴더의 계정 줄 - 메일은 가린 글이고, 그 메일로 지은 조직 이름은 되풀이하지 않는다
+  const meta = setup.getByTestId('connect-account-claude-home-meta')
+  await expect(meta).toContainText('Signed in as')
+  await expect(meta.locator('.private-text[data-shown="false"]')).toHaveCount(1)
+  await expect(meta).not.toContainText('Organization')
+  expect(await page.content()).not.toContain(LINE_EMAIL)
 })
 
 test('a Test connection answer and command line that carry an email stay hidden in its collapsed Details, and leaving the tab takes a revealed one out of the DOM', async ({ page }) => {

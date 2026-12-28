@@ -20,6 +20,10 @@ describe("path helpers", () => {
   });
 
   it("normalizes a bare Windows drive root the same as one with a trailing separator", () => {
+    const separators = "/".repeat(50_000);
+    expect(normalizeProjectPathForDispatch("/root" + separators + "a\\///")).toBe(
+      "/root" + separators + "a\\",
+    );
     expect(normalizeProjectPathForDispatch("C:")).toBe("C:\\");
     expect(normalizeProjectPathForComparison("C:")).toBe("c:\\");
     expect(normalizeProjectPathForComparison("C:")).toBe(normalizeProjectPathForComparison("C:\\"));

@@ -53,12 +53,12 @@ def _fail(exc: MemoryRequestError) -> HTTPException:
 
 def conflict_response(exc: MemoryConflict) -> JSONResponse:
     """CAS 409 — 호출자가 다시 읽고 판단하도록 지금 판을 싣는다(PRD §8)."""
-    return JSONResponse({"detail": str(exc), **({"current_version": exc.current_version} if exc.current_version is not None else {})}, status_code=409)
+    return JSONResponse({"detail": exc.detail, **({"current_version": exc.current_version} if exc.current_version is not None else {})}, status_code=409)
 
 
 def locked_response(exc: MemoryLocked) -> JSONResponse:
     """잠근 기억의 403(D785) — `code` 가 있어야 도구 다리가 "읽게 해 달라고 청할 수 있는 거절" 을 다른 거절과 가른다(`task_delegation.http_error_code`)."""
-    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=exc.status)
+    return JSONResponse({"detail": exc.detail, "code": exc.code}, status_code=exc.status)
 
 
 def _auth(request: Request) -> dict[str, Any]:

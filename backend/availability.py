@@ -587,7 +587,16 @@ def login_evidence(entry: dict[str, Any], *, fresh: bool = False, probe: bool = 
             return None, "auth_probe"
     auth_file = entry.get("auth_file")
     if auth_file:
-        return Path(str(auth_file)).expanduser().is_file(), "auth_file"
+        from backend import safepath
+        from backend.accounts import store as accounts
+
+        raw = str(auth_file)
+        if "\0" in raw or safepath.network_path(raw):
+            return False, "auth_file"
+        path = Path(raw).expanduser()
+        if os.name == "nt" and accounts.leads_to_network(path):
+            return False, "auth_file"
+        return path.is_file(), "auth_file"
     return None, "none"
 
 
@@ -608,12 +617,15 @@ def _cli_block(entry: dict[str, Any], agent: Optional[dict[str, Any]], snap: Age
     if snap.auth.source == "endpoint_key":
         if snap.logged_in is False:
             name = entry["endpoint"].get("api_key_env")
-            return ("API key not configured" if cached_only else
+            return ("API key not configured" if cached_only or model_catalog.env_name_problem(name) else
                     f"No API key (add {name} to your .env or in Settings › API keys)")
         return ""
-    if snap.auth.source == "harness_key" and snap.logged_in is False:
-        name = getattr(harness_acp.by_command(entry.get("command")), "key", None)
-        return "API key not configured" if cached_only or not name else f"No API key (add {name} in Agent Hub › Providers)"
+    if snap.auth.source == "harness_key":
+        # 팀에서는 하네스가 아니라 Nabla 가 그 키로 요청을 보낸다(D880) - 하네스 자신의 로그인만 있으면(모름) Chat 은 되어도 팀은 안 된다
+        harness = harness_acp.by_command(entry.get("command"))
+        if snap.logged_in is False or (harness is not None and not harness_acp.nabla_key(harness)):
+            name = getattr(harness, "key", None)
+            return "API key not configured" if cached_only or not name else f"No API key (add {name} in Agent Hub › Providers)"
     if snap.unavailable_reason == "signed_out":
         if cached_only:
             return "Sign in required"
@@ -711,6 +723,8 @@ def _check_api(entry: dict[str, Any]) -> tuple[bool, str]:
             return False, "Models in Labs don't use an API key"
         return True, "Local API available"
     if key_env:
+        if model_catalog.env_name_problem(key_env):
+            return _unreadable("api_key_env")
         if not os.environ.get(key_env):
             # 키를 넣는 자리(S19) — Settings 의 칸은 재시작 없이 먹는다. 손으로 고친 .env 는 기동 때만 읽힌다(`env.load_env`)
             return False, f"No API key (add {key_env} in Settings › API keys)"

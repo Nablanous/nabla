@@ -1,13 +1,11 @@
+import { replaceDelimitedText } from "@nabla-engine/shared/String";
 import type { PullRequestActivity, PullRequestDetail } from "@nabla-engine/contracts";
 import type { ReviewGuideGenerationInput } from "@nabla-engine/provider-core/server/textGeneration";
 
 const SETTLED_REMARK_CHARS = 200;
 
 function oneLine(text: string): string {
-  const flat = text
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const flat = replaceDelimitedText(text, "<!--", "-->").replace(/\s+/g, " ").trim();
   return flat.length > SETTLED_REMARK_CHARS ? `${flat.slice(0, SETTLED_REMARK_CHARS)}…` : flat;
 }
 

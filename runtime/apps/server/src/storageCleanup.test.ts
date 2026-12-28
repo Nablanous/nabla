@@ -3945,7 +3945,7 @@ it.effect("counts settled days from when auto-settle ran, not from the activity 
         outcome: "removed",
         reason: "Settled for 3 days",
       });
-    }).pipe(Effect.provide(CommandReceiptStore.layer), Effect.provide(Sqlite.layerMemory)),
+    }).pipe(Effect.provide(CommandReceiptStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)))),
   ),
 );
 

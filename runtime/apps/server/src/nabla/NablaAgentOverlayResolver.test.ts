@@ -258,7 +258,7 @@ describe("NablaAgentOverlayResolver", () => {
     },
   );
 
-  it.effect.each(["claudeAgent", "codex", "antigravity", "localModel"])(
+  it.effect.each(["claudeAgent", "codex", "antigravity", "localModel", "acpRegistry"])(
     "leaves the mode open for an agent without a ceiling, on %s",
     (baseDriver) => {
       const { layer } = makeResolver(() =>
@@ -461,6 +461,12 @@ describe("NablaAgentOverlayResolver", () => {
     { name: "server", listed: {}, latest: { serverUrl: "http://127.0.0.1:47600" } },
     { name: "model", listed: {}, latest: { model: "claude-opus-5-5" } },
     { name: "models", listed: {}, latest: { allowedModels: [] } },
+    { name: "coding agent", listed: { harness: "dsh" }, latest: { harness: "other" } },
+    {
+      name: "launch",
+      listed: { launch: { command: "python", args: ["old"] } },
+      latest: { launch: { command: "python", args: ["new"] } },
+    },
     {
       name: "refusal, now gone",
       listed: { refusal: { code: "off", message: "Off." } },
@@ -541,6 +547,36 @@ describe("NablaAgentOverlayResolver", () => {
         code: "model_not_allowed",
         message: "Code reviewer runs only on Ticket sorter.",
       });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("names an agent's DeepSeek model as a person knows it in a refusal", () => {
+    const { layer } = makeResolver(() => Effect.succeed({ ...overlay, readOnly: true }));
+    return Effect.gen(function* () {
+      const model = "deepseek-official/deepseek-v4-pro";
+      const onDeepSeek = {
+        ...agent,
+        baseDriver: "acpRegistry",
+        harness: "dsh",
+        model,
+        allowedModels: [model],
+      };
+      yield* listAgents("agents-1", [{ ...onDeepSeek, modelLabel: "DeepSeek V4 Pro" }]);
+      const resolver = yield* NablaAgentOverlayResolver.NablaAgentOverlayResolver;
+      const policy = yield* resolveFor({ model });
+      // What makes the agent read-only reaches its adapter.
+      expect(yield* resolver.overlayFor({ threadId, runtimePolicy: policy })).toMatchObject({
+        readOnly: true,
+      });
+      const other = "deepseek-official/deepseek-flash";
+      expect((yield* resolveFor({ model: other }).pipe(Effect.flip)).message).toBe(
+        "Code reviewer runs only on DeepSeek V4 Pro.",
+      );
+      // A name Nabla could not show leaves the provider's own.
+      yield* listAgents("agents-2", [{ ...onDeepSeek, modelLabel: null }]);
+      expect((yield* resolveFor({ model: other }).pipe(Effect.flip)).message).toBe(
+        `Code reviewer runs only on ${model}.`,
+      );
     }).pipe(Effect.provide(layer));
   });
 

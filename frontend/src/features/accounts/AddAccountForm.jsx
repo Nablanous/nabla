@@ -1,5 +1,5 @@
-// Claude Code · Codex · Kimi Code 계정 등록 공용 폼(D173 · D187 · D198 · D721).
-// Settings › Agents 와 Agents › Add agent 의 행이 같은 폼을 쓴다. 자격 값은 받지 않고 폴더 경로만 저장한다.
+// 폴더를 고르는 계정 등록 폼(D173 · D187 · D721) - Claude Code · Codex · Kimi Code 의 계정 목록 끝에 선 `Add account` 옆의 ⋯ 가 편다(D884, ConnectSettings.jsx). 자격 값은 받지 않고
+// 폴더 경로만 저장한다.
 // 기본은 **새 폴더**다 — 비어 있지 않은 기존 폴더는 서버가 거절한다(쓰던 프로필 `~/.claude-personal` 같은 폴더에 Login 이 덮어쓰지
 // 않게). 이미 로그인된 폴더를 그대로 쓰려면 `Use an existing folder` 를 켠다 — 그때는 제안 폴더를 채우지 않고 `existing: true` 를 보낸다.
 // D640 — 묻는 것은 이름(Account label) 하나다. 아이디와 새 폴더는 그 이름에서 짓고(`accountDraft.js` - 서버 `setup_hint` 의 머리), 폴더 · 기존 폴더 쓰기 ·
@@ -16,7 +16,7 @@ import { ACCOUNT_ID_RE, accountEnvName, suggestAccountId, suggestConfigDir } fro
 const NEEDS_ADVANCED = /folder|directory|account id|agent id/i
 
 /** `onDirtyChange(dirty)` - 보내지 않은 초안(이름표 · 손댄 폴더 · 아이디)이 있는가. 폼을 칸으로 띄운 쪽이 다른 칸으로 옮기기 전에 묻는다(D492). 폼이 내려가면 false */
-export default function AddAccountForm({ vendor, vendorName, setup = null, busy = false, onSubmit, onCancel = null, onDirtyChange = null }) {
+export default function AddAccountForm({ vendor, vendorName, setup = null, onSubmit, onCancel, onDirtyChange = null }) {
   const { roster } = useLiveRegistry()
   const [label, setLabel] = useState('')
   const [directory, setDirectory] = useState('')
@@ -36,7 +36,6 @@ export default function AddAccountForm({ vendor, vendorName, setup = null, busy 
 
   const takenIds = (roster || []).map((a) => a.id)
   const env = setup?.env || accountEnvName(vendor)
-  const disabled = busy || submitting
   const draftDir = (text, useExisting = existing) => (useExisting ? '' : suggestConfigDir(setup?.dir_prefix, text))
 
   const onLabelChange = (e) => {
@@ -55,7 +54,7 @@ export default function AddAccountForm({ vendor, vendorName, setup = null, busy 
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (inFlight.current || disabled) return
+    if (inFlight.current) return
     // 손대지 않은 칸은 지금의 목록 · 이름으로 다시 짓는다
     const finalId = idTouched ? id.trim() : suggestAccountId(vendor, label, takenIds)
     const finalDir = dirTouched ? directory.trim() : draftDir(label)
@@ -100,7 +99,7 @@ export default function AddAccountForm({ vendor, vendorName, setup = null, busy 
   return (
     <form className="space-y-2" onSubmit={handleSubmit}>
       <label className="text-xs text-dim block">Account label
-        {/* 폼은 Add account 를 눌렀을 때만 펼쳐진다(Settings · Add agent 둘 다) — 펼치면 곧 칠 칸으로 간다: Enter 로 열고, 이름을 치고, Enter 로 등록(D518) */}
+        {/* 폼은 사람이 눌렀을 때만 펼쳐진다 — 펼치면 곧 칠 칸으로 간다: Enter 로 열고, 이름을 치고, Enter 로 등록(D518) */}
         <PrivateInput className="input w-full text-sm" aria-label="Account label" editLabel="Edit the label" required maxLength={80} autoFocus
           value={label} onChange={onLabelChange} placeholder={vendorName ? `${vendorName} account label (e.g. Work)` : 'Work'} />
       </label>
@@ -113,7 +112,7 @@ export default function AddAccountForm({ vendor, vendorName, setup = null, busy 
               onChange={(e) => { setDirTouched(true); setDirectory(e.target.value) }} />
           </label>
           <label className="text-xs text-dim flex items-center gap-1.5">
-            <input type="checkbox" checked={existing} disabled={disabled}
+            <input type="checkbox" checked={existing} disabled={submitting}
               aria-label="Use an existing folder that is already signed in" onChange={onExistingChange} />
             Use an existing folder that is already signed in
           </label>
@@ -131,14 +130,10 @@ export default function AddAccountForm({ vendor, vendorName, setup = null, busy 
       </p>
       {err && <div role="alert" className="text-xs text-err"><PrivateInline text={err} /></div>}
       <div className="flex items-center gap-2">
-        <button className="btn-primary btn-sm" disabled={disabled} type="submit">
+        <button className="btn-primary btn-sm" disabled={submitting} type="submit">
           {submitting ? 'Registering…' : 'Register account'}
         </button>
-        {onCancel && (
-          <button className="btn-secondary btn-sm" disabled={disabled} type="button" onClick={onCancel}>
-            Cancel
-          </button>
-        )}
+        <button className="btn-secondary btn-sm" disabled={submitting} type="button" onClick={onCancel}>Cancel</button>
       </div>
     </form>
   )

@@ -31,7 +31,8 @@ import logging
 import re
 from typing import Any, NamedTuple, Optional
 
-from backend import chat_engine, chat_next_plan, graph_util, orchestration, permissions, roster, storage
+from backend import chat_engine, chat_harness_agents, chat_next_plan, graph_util, orchestration, permissions, roster, storage
+from backend.accounts import names
 from backend.chat_engine import EngineAgent, EngineError, _refusal, _text
 from backend.textcut import cut_at_token
 
@@ -397,19 +398,22 @@ class _Members:
         doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
         if not isinstance(doc, dict):
             return None, str(ref or node.get("id")), "its agent is gone from Agent Hub", None, None
-        name = _text(doc.get("name"), 120) or doc["id"]
+        cls = roster.agent_class(doc)
+        # 계정은 CLI 의 이름으로 부른다 - 사람이 붙인 이름을 실으면 그 이름을 바꿀 때마다 도는 팀장의 세션이 다시 열린다(D884)
+        name = _text(names.program(doc) if cls == roster.BASE else doc.get("name"), 120) or doc["id"]
         if doc.get("enabled") is False:
             return None, name, "it is turned off in Agent Hub", None, None
         if node.get("harness_mode") == ISOLATED:
             return None, name, "this team runs it in an isolated harness, and Nabla never turns isolation off", None, None
         if _network_off(node, struct):
             return None, name, "this team turns its network access off, and chat cannot hold an agent to that yet", None, None
-        cls = roster.agent_class(doc)
         own_mode: Optional[str] = None
         if cls == roster.CUSTOM:
             item = self.specialized.get(doc["id"])
             if item is None or item.refusal is not None:
                 return None, name, (item.refusal["message"] if item is not None and item.refusal else "chat cannot run it"), None, None
+            if chat_harness_agents.only_person(item.summary) is not None:
+                return None, name, "only a person can start it for now", None, None
             if not item.summary["delegatable"]:
                 return None, name, "its delegation is off. Turn on Allow delegation for it in Agent Hub", None, None
             declared, own, own_mode, instance, model = item.ceiling, item.ceiling, item.summary["runtimeModeCeiling"], item.summary["instanceId"], item.summary["model"]

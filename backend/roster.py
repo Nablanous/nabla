@@ -575,7 +575,8 @@ def with_harness(doc: dict[str, Any]) -> dict[str, Any]:
     row = harness_row(doc, entry, command_of(doc))                 # 하네스 조인은 한 번 — 표시명과 `/` 목록이 같은 행을 읽는다
     from backend import agent_pictures, chat_local_agents
     local = chat_local_agents.runs_on(doc, entry)
-    return {**doc, **agent_pictures.profile(doc), **_harness_fields(row), "base_version": repository_edit.version_of(doc),
+    caps = {"capabilities": {**doc["capabilities"], "permission": "enforced"}} if isinstance(doc.get("capabilities"), dict) and _on_own_harness(entry) else {}
+    return {**doc, **caps, **agent_pictures.profile(doc), **_harness_fields(row), "base_version": repository_edit.version_of(doc),
             "chat_commands": chat_commands_of(row),
             "effective_harness_mode": default_harness_mode(doc),
             "effective_transport": default_transport(doc),
@@ -1101,7 +1102,6 @@ def exists(agent_id: str) -> bool:
     return p is not None and (p.is_file() or get_agent(agent_id) is not None)
 
 
-@repository_edit.serialized
 def apply_memory_provider_default(row: dict[str, Any], previous: Optional[dict[str, Any]] = None) -> None:
     """저장할 에이전트에 기존 기억 공급자나 신규 사용자 에이전트의 기본값을 적용한다."""
     if row.get("memory_provider") is not None:
@@ -1114,6 +1114,7 @@ def apply_memory_provider_default(row: dict[str, Any], previous: Optional[dict[s
         row["memory_provider"] = DEFAULT_MEMORY_PROVIDER
 
 
+@repository_edit.serialized
 def save_agent(doc: dict[str, Any], *, base_version: str | None = None, spec_write: bool = False,
                relink: bool = False, pending_slot: bool = False) -> dict[str, Any]:
     """생성·수정. 내장 편은 UI 에서 못 고친다 — `models.json` 과 같은 규칙.
@@ -1171,6 +1172,43 @@ def save_agent(doc: dict[str, Any], *, base_version: str | None = None, spec_wri
 
     usage.notify_poll_config_changed()
     return row
+
+
+@repository_edit.serialized
+def rename_agent(agent_id: str, name: str, label: str) -> dict[str, Any]:
+    """저장된 등록의 이름만 바꿔 쓴다(D884) - 계정 파일이면 그 이름표(`account.label`)도 함께다. 이름의 규칙은 `accounts.names.rename` 이 정한다.
+
+    `save_agent` 를 지나지 않는다 - 그 길은 켜진 계정을 저장할 때마다 벤더 CLI 에 누구인지 다시 묻고, 다른 계정의 로그인이 끝나 있으면 저장을 거절한다. 이름은 누구인지를 바꾸지 않는다."""
+    from backend import usage
+    from backend.accounts import store as accounts
+
+    doc = get_agent(agent_id)
+    if doc is None:
+        raise ValueError("Unknown account registration")
+    row = {**doc, "name": name}
+    held = accounts.get(agent_id) is not None and isinstance(doc.get("account"), dict)
+    if held:
+        row["account"] = {**doc["account"], "label": label}
+    errs = validate_agent(row)
+    if errs:
+        raise ValueError("; ".join(errs))
+    p = accounts.path(agent_id) if held else agent_path(agent_id)
+    if p is None:
+        raise ValueError("Unknown account registration")
+    if held:
+        _write_atomic(p, row)
+    else:
+        _save_roster(p, row)
+    usage.notify_poll_config_changed()
+    return row
+
+
+def named_like(row: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """`other` 의 이름과 이름표를 입힌 `row` 의 사본(D884) - `rename_agent` 가 바꾸는 칸 둘이다."""
+    out = {**row, "name": other.get("name")}
+    if isinstance(row.get("account"), dict) and isinstance(other.get("account"), dict):
+        out["account"] = {**row["account"], "label": other["account"].get("label")}
+    return out
 
 
 def _keep_origin(row: dict[str, Any], prev: dict[str, Any]) -> None:
@@ -1269,8 +1307,8 @@ def _not_deleted(agent_id: str, exc: Exception) -> AgentNotDeleted:
     if isinstance(exc, chat_engine.EngineError):
         return AgentNotDeleted(f"'{agent_id}' was not deleted: {exc.message.rstrip('.')}. {exc.hint or 'Fix or remove that file, then delete again'}")
     logging.getLogger("nabla.roster").warning(
-        "could not clear chat engine settings for %s (%s)",
-        agent_id, type(exc).__name__,
+        "could not clear chat engine settings (%s)",
+        type(exc).__name__,
     )
     return AgentNotDeleted(f"'{agent_id}' was not deleted. Try again.")
 
@@ -1329,8 +1367,8 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
     except OSError as exc:
         import logging
         logging.getLogger("nabla.roster").warning(
-            "could not validate managed registration path for %s (%s)",
-            agent_id, type(exc).__name__,
+            "could not validate managed registration path (%s)",
+            type(exc).__name__,
         )
         raise AgentNotDeleted("Could not finish removing this account's local files. Try again.") from None
 
@@ -1389,7 +1427,7 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
                 failures.append(label)
                 import logging
                 logging.getLogger("nabla.roster").warning(
-                    "could not restore %s for %s (%s)", label, agent_id, type(exc).__name__,
+                    "could not restore %s (%s)", label, type(exc).__name__,
                 )
 
         if pending_cleared and had_pending:
@@ -1486,7 +1524,7 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
         _restore_sidecars()
         import logging
         logging.getLogger("nabla.roster").warning(
-            "could not clean managed storage for %s (%s)", agent_id, type(exc).__name__,
+            "could not clean managed storage (%s)", type(exc).__name__,
         )
         raise AgentNotDeleted("Could not finish removing this account's local files. Try again.") from None
 
@@ -1506,7 +1544,7 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
             cleanup_pending = True
             import logging
             logging.getLogger("nabla.roster").warning(
-                "account removed; could not finish %s for %s (%s)", label, agent_id, type(exc).__name__,
+                "account removed; could not finish %s (%s)", label, type(exc).__name__,
             )
 
     committed = False
@@ -1533,7 +1571,7 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
         cleanup_pending = True
         import logging
         logging.getLogger("nabla.roster").warning(
-            "registration removed; unlink did not finish cleanly for %s (%s)", agent_id, type(exc).__name__,
+            "registration removed; unlink did not finish cleanly (%s)", type(exc).__name__,
         )
         if is_account:
             with usage._account_config_guard:
@@ -1563,15 +1601,24 @@ def permission_enforced(doc: Any) -> bool:
     `unenforced` 면 거짓이고, 그 에이전트에게 권한은 프롬프트의 부탁일 뿐이다. 위임의 자동 수락과 집행 표시(`backend/tasks.py`)가
     읽는다."""
     caps = doc.get("capabilities") if isinstance(doc, dict) else None
-    return isinstance(caps, dict) and caps.get("permission") == "enforced"
+    return isinstance(caps, dict) and (caps.get("permission") == "enforced" or _on_own_harness(declared_entry(doc)))
 
 
-def _enforces_permission(entry: dict[str, Any], adapter: str) -> bool:
-    """권한 다이얼을 세 단 모두 강제하는가. ACP 엔트리(D135)는 에이전트마다 달라 선언(`acp.permission_levels`)이 말한다."""
+def _on_own_harness(entry: Optional[dict[str, Any]]) -> bool:
+    """Nabla 가 스스로 띄우는 하네스(D880)의 행인가 - 권한은 그 표가 건다. 0.7.6 까지의 등록은 팀에서 돌지 않아 `unenforced` 로 적혔다. 적힌 말이 아니라 지금의 답을 쓴다."""
+    from backend import harness_acp
+
+    return harness_acp.of_entry(entry) is not None
+
+
+def enforces_permission(entry: dict[str, Any]) -> bool:
+    """이 실행 선언이 권한 다이얼을 세 단 모두 강제하는가 - 새 등록의 `capabilities.permission` 이 이것이다. ACP 엔트리(D135)는 에이전트마다 달라 어댑터의
+    답(`acp.permission_levels` 의 선언, 표의 하네스는 늘 강제)을 읽고, 나머지는 벤더 플래그로 넘기는 어댑터인가로 가른다(D94)."""
+    adapter = entry.get("adapter") or entry.get("command") or ""
     if adapter == "acp":
-        spec = entry.get("acp") if isinstance(entry.get("acp"), dict) else {}
-        levels = spec.get("permission_levels") if isinstance(spec.get("permission_levels"), dict) else {}
-        return all(levels.get(name) == "enforced" for name in ("full", "edits", "plan"))
+        from backend.executor.adapters import permission_enforcement
+
+        return all(permission_enforcement(entry, name) == "enforced" for name in ("full", "edits", "plan"))
     return adapter in ("claude", "codex", "grok", "agy")
 
 
@@ -1591,7 +1638,6 @@ def from_model_entry(entry: dict[str, Any], *, source: str = "form") -> dict[str
     from datetime import datetime
 
     mid = entry["id"]
-    adapter = entry.get("adapter") or entry.get("command") or ""
     hermes_prof = hermes_profile_of_model(entry)
     display = hermes_display_name(hermes_prof, entry.get("name"), mid) if hermes_prof else (entry.get("name") or mid)
     doc: dict[str, Any] = {
@@ -1614,7 +1660,7 @@ def from_model_entry(entry: dict[str, Any], *, source: str = "form") -> dict[str
             "workspace": "optional" if entry.get("agentic") else "none",
             # 권한 다이얼을 벤더 플래그로 실제로 넘기는 어댑터만 enforced.
             # `external` 은 다이얼을 통째로 무시하고 API 는 파일시스템이 없다(D94).
-            "permission": "enforced" if _enforces_permission(entry, adapter) else "unenforced",
+            "permission": "enforced" if enforces_permission(entry) else "unenforced",
         },
         "auth": {},
         # 등록 폼(Command · HTTP · ACP)이 지은 편은 기반이다 — 만든 길이 표지를 찍는다(D172 §5.5 · D195)
@@ -1838,9 +1884,18 @@ def _resolve_hermes_profile_home(
     from backend.hermes_import import discovery
 
     if env_home and not env_home.startswith("/"):
-        cand = Path(env_home)
-        if cand.is_dir() and not cand.is_symlink():
-            return cand, cand
+        from backend.accounts import store as accounts
+
+        if safepath.network_path(env_home):
+            return None, Path("profiles") / profile
+        home = Path(os.path.normpath(env_home))
+        if home.is_absolute():
+            # 프로필 폴더를 바로 적었거나, Hermes 의 집을 적고 프로필은 `--profile` 로 골랐다 - Hermes 도 이렇게 찾는다
+            cand = safepath.child_entry(home.parent if home.parent.name.lower() == "profiles" else home / "profiles", profile)
+            if cand is None or accounts.leads_to_network(cand):
+                return None, Path("profiles") / profile
+            if not cand.is_symlink() and not cand.parent.is_symlink() and cand.is_dir():
+                return cand, cand
 
     if roots is not None:
         cand_roots = [Path(r) for r in roots]
@@ -1856,9 +1911,9 @@ def _resolve_hermes_profile_home(
 
     for root in cand_roots:
         profiles_dir = root / "profiles"
-        pdir = profiles_dir / profile
+        pdir = safepath.child_entry(profiles_dir, profile)
         try:
-            if pdir.is_dir() and not pdir.is_symlink() and not profiles_dir.is_symlink():
+            if pdir is not None and not profiles_dir.is_symlink() and not pdir.is_symlink() and pdir.is_dir():
                 return pdir, pdir
         except OSError:
             continue
@@ -1875,33 +1930,26 @@ def _run_hermes_gateway_status(
     timeout: float = 10.0,
 ) -> dict[str, Any]:
     """`hermes --profile <profile> gateway status` 를 실행해 게이트웨이 응답을 확인한다(모델 호출 0)."""
+    import logging
     import subprocess
-    from backend import _winexec
-    from backend.executor.adapters.cli_common import clean_env
+    from backend import _winexec, api_errors
+    from backend.executor.adapters.cli_common import clean_env, run_sync
     from backend.hermes_import import probe as hermes_probe
 
     env = clean_env()
     env["HERMES_HOME"] = str(profile_dir)
     argv = [binary, "--profile", profile, "gateway", "status"]
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            env=env,
-            creationflags=_winexec.NO_WINDOW,
-        )
+        proc = run_sync(argv, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return {"ok": False, "returncode": -1, "output": "", "error": "Hermes gateway status timed out"}
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, _winexec.UnsafeShimError) as exc:
+        logging.getLogger("nabla.roster").warning("Hermes gateway status did not start (%s): %s", type(exc).__name__, api_errors.redact_log_text(str(exc)))
         return {
             "ok": False,
             "returncode": -1,
             "output": "",
-            "error": f"Could not run Hermes gateway status: {hermes_probe.safe_text(exc, 200)}",
+            "error": "Nabla couldn't run Hermes gateway status. Check the Hermes installation.",
         }
 
     combined = "\n".join(part.strip() for part in (proc.stdout or "", proc.stderr or "") if part and part.strip())
@@ -1930,6 +1978,21 @@ def _run_hermes_gateway_status(
     return {"ok": True, "returncode": 0, "output": safe_out, "error": None}
 
 
+def _hermes_program(cmd: str) -> Optional[str]:
+    """연결 시험이 부를 Hermes. 이름만 적었으면 깔린 것, 경로를 적었으면 바로 그 파일이다 - 저장하기 전에 되는지 보는 시험이라 아직 등록하지 않은
+    경로도 잰다. 그 자리에 실행 파일이 없으면 없다고 답하고 깔린 다른 Hermes 로 대신 재지 않는다. 다른 컴퓨터로 이어지는 경로는 열지 않는다(D438)."""
+    from backend import harness_catalog
+    from backend.accounts import store as accounts
+    from backend.hermes_import import probe as hermes_probe
+
+    if safepath.plain_name(cmd):
+        return harness_catalog.installed_path(cmd) or hermes_probe.hermes_command()
+    path = Path(cmd)
+    if not path.is_absolute() or safepath.network_path(cmd) or accounts.leads_to_network(path):
+        return None
+    return harness_catalog.installed_path(cmd)
+
+
 def check_hermes_health(
     target: dict[str, Any],
     *,
@@ -1938,8 +2001,9 @@ def check_hermes_health(
     run_gateway: Optional[Any] = None,
 ) -> dict[str, Any]:
     """유료 모델 호출 없이 Hermes 실행 파일·프로필·config.yaml·게이트웨이 응답을 검증한다."""
+    import logging
     import time
-    from backend import harness_catalog
+    from backend import api_errors
     from backend.hermes_import import probe as hermes_probe
 
     t0 = time.monotonic()
@@ -1970,16 +2034,7 @@ def check_hermes_health(
             "command": None,
         }
 
-    if which is not None:
-        binary = which(cmd)
-    else:
-        binary = harness_catalog.installed_path(cmd)
-        if not binary:
-            cand_bin = Path(cmd)
-            if cand_bin.is_absolute() and cand_bin.is_file():
-                binary = str(cand_bin)
-            else:
-                binary = hermes_probe.hermes_command()
+    binary = which(cmd) if which is not None else _hermes_program(cmd)
 
     if not binary:
         return {
@@ -2049,10 +2104,13 @@ def check_hermes_health(
             raise ValueError("config.yaml must contain key: value settings")
         summary = hermes_probe.config_summary(profile_dir)
     except (OSError, ValueError) as exc:
+        logging.getLogger("nabla.roster").warning("Hermes config.yaml check failed (%s): %s", type(exc).__name__, api_errors.redact_log_text(str(exc)))
+        problem = ("Nabla couldn't read config.yaml. Check the file permissions." if isinstance(exc, OSError)
+                   else "Check that config.yaml contains valid settings in UTF-8.")
         return {
             "ok": False,
             "stage": "config",
-            "error": f"Hermes profile '{profile}' has an invalid config.yaml: {hermes_probe.safe_text(exc, 200)}",
+            "error": problem,
             "binary": binary,
             "profile": profile,
             "home": str(profile_dir),

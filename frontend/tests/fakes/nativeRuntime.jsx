@@ -75,7 +75,7 @@ export function startNativeRuntime(host) {
     early: async () => { record('early', null); return (window.__FAKE_RUNTIME__ || {}).remembered === true },
     ready: async () => { if (!fake.signedIn) await signInOnce() },
     reconnect: async () => { fake.signedIn = false; await signInOnce() },
-    openAgent: (agentId) => record('openAgent', agentId),
+    openAgent: (agentId, options) => record('openAgent', options ? { agentId, ...options } : agentId),
     openBuildAgent: async (draft, options) => {
       if (options?.signal?.aborted) return { ok: false, reason: 'cancelled' }
       record('openBuildAgent', draft)
@@ -93,6 +93,7 @@ export function startNativeRuntime(host) {
       return result || { ok: true, draftId: 'fake-prompt-draft' }
     },
     openThread: (threadId) => { record('openThread', threadId); go(null) },
+    openEnvironment: (environmentId, options) => { record('openEnvironment', { environmentId, ...options }); go(null) },
     openView: (view) => { record('openView', view); if (!(window.__FAKE_RUNTIME__ || {}).ignoreViews) go(view) },
     projectCreated: (payload) => record('projectCreated', payload),
     openProject: (payload) => record('openProject', payload),

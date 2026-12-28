@@ -37,6 +37,7 @@ class InventoryError(Exception):
 
     def __init__(self, message: str, *, returncode: Optional[int] = None, diagnostic: str = ""):
         super().__init__(message)
+        self.detail = message
         self.returncode = returncode
         self.diagnostic = diagnostic
 
@@ -129,7 +130,7 @@ class Ctx:
             return path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError as e:
             diag = f"Could not read {self.label(path)}: {type(e).__name__}"
-            _log.warning("harness inventory read failed (%s): %s", self.agent_id, diag)
+            _log.warning("harness inventory read failed (%s)", type(e).__name__)
             raise InventoryError("Could not read config file.", diagnostic=diag) from None
 
     def read_json(self, path: Path) -> Any:

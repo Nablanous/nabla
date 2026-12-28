@@ -1,6 +1,7 @@
 """Runtime 몰(R01·R05·R07·R08·R09·R12) Python 소스 쪽 기술 문구 제거·원문 보존 회귀 시험."""
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 
@@ -15,6 +16,43 @@ from backend.terminal import session as term_session
 
 
 # ── 공통 경계 (R12) ──────────────────────────────────────────────────────────
+def test_fixed_messages_are_selected_without_rendering_the_exception():
+    class Unprintable(Exception):
+        def __str__(self):
+            raise AssertionError("The exception itself must stay private")
+
+    choice = "This account is not connected."
+    assert api_errors.known_detail(Unprintable(choice), choice, fallback="Try again.") == choice
+    assert api_errors.known_detail(Unprintable("internal reason"), choice, fallback="Try again.") == "Try again."
+
+
+def test_our_own_refusals_keep_their_words_and_recovery_fields():
+    """우리가 지은 거절 문장은 짧든 길든, `token` 같은 낱말이 있든 그대로 낸다 - 기술 원문을 가리는 거름은 남의 예외에만 건다."""
+    from backend import pa_wake, spend_gate
+    from backend.memory import api as memory_api
+    from backend.memory.models import MemoryConflict, MemoryLocked
+
+    for detail in ("This OAuth token is no longer active", "Read it again, then send your change with the new version. " * 6):
+        denied = spend_gate.SpendError(409, "reservation_differs", detail, reserved_usd_milli=42).body()
+        assert denied == {"detail": detail, "code": "reservation_differs", "reserved_usd_milli": 42}
+        wake = pa_wake.Refused(403, "forbidden", detail, reason="host_not_allowed").body()
+        assert wake == {"detail": detail, "code": "forbidden", "reason": "host_not_allowed"}
+        conflict = memory_api.conflict_response(MemoryConflict(detail, current_version=4))
+        assert conflict.status_code == 409 and json.loads(conflict.body) == {"detail": detail, "current_version": 4}
+        locked = memory_api.locked_response(MemoryLocked(detail))
+        assert locked.status_code == 403 and json.loads(locked.body) == {"detail": detail, "code": "locked"}
+
+
+def test_an_error_that_is_not_ours_keeps_its_reason_in_the_log(caplog):
+    class Ours(Exception):
+        detail = "This account is not connected."
+
+    assert api_errors.own_detail(Ours("internal reason"), fallback="Try again.") == "This account is not connected."
+    with caplog.at_level(logging.WARNING):
+        assert api_errors.own_detail(OSError("private diagnostic, password=hunter2-secret"), fallback="Try again.", context="model test") == "Try again."
+    assert "model test failed (OSError): private diagnostic" in caplog.text and "hunter2-secret" not in caplog.text
+
+
 def test_safe_api_detail_keeps_domain_copy_and_sanitizes_technical_strings(caplog):
     log = logging.getLogger("test.api_errors")
     assert api_errors.safe_api_detail(

@@ -93,4 +93,4 @@ To leave, open the menu at the top of the list and select **Leave organizationâ€
 - Free includes one invited person. When they leave or you remove them, you can invite someone else. More people need Nabla Pro, and **Upgrade your plan** opens the website.
 - Everything between the computers is encrypted from end to end. Nabla Connect, the service that connects them, cannot read it.
 - In a shared session, others see file paths outside the project's folder as `[path]`. This prevents accidents, but someone who may run your agents can still ask for those paths.
-- To reach your own second computer, use [Your computers](computers.md) instead.
+- Your own other computers need no invitation. They show your organizations by themselves. See [Your computers](computers.md#open-an-organization-from-another-computer).

@@ -382,15 +382,35 @@ def test_the_first_prompt_starts_with_the_fixed_head_and_carries_the_agents_spec
 
 
 def test_a_prompt_that_cannot_fit_the_command_line_is_refused_before_launch(fake_roster, monkeypatch):
-    from backend import _winexec
+    from backend import _winexec, hostpath
 
     seen = []
-    monkeypatch.setattr(_winexec, "command_line_problem", lambda argv: seen.append(argv) or ("too long" if len(argv[-1]) > 10 else None))
+    monkeypatch.setattr(hostpath, "resolve_exe", lambda name: name)             # 이 PC 에 깔린 자리를 찾지 않는다
+    monkeypatch.setattr(_winexec, "command_line_problem", lambda argv, **_: seen.append(argv) or ("too long" if len(argv[-1]) > 10 else None))
     assert handoffs.prompt_problem("claude", "short", bypass=False) is None
     assert seen[-1] == ["claude", "short"]
     assert "too long" in handoffs.prompt_problem("claude", "a much longer prompt", bypass=True)
     assert seen[-1] == ["claude", "--dangerously-skip-permissions", "a much longer prompt"]
     assert "typing" in handoffs.prompt_problem("kimi", "x", bypass=False)
+
+
+def test_a_wsl_agent_is_measured_as_it_starts_inside_wsl(fake_roster, monkeypatch):
+    """WSL 의 CLI 는 `wsl.exe` 로 뜨고 Windows 의 턴 훅을 받지 않는다 - 재는 명령도 그렇다. 실행 파일을 모르면 띄우기 전에 거절한다."""
+    from backend import _winexec, agent_catalog, hostpath
+
+    seen = []
+    monkeypatch.setenv("NABLA_API_BASE", "http://127.0.0.1:8123")
+    monkeypatch.setattr(hostpath, "resolve_exe", lambda name: name)
+    monkeypatch.setattr(_winexec, "command_line_problem", lambda argv, **_: seen.append(argv) and None)
+    assert handoffs.prompt_problem("claude", "short", bypass=False) is None
+    assert seen[-1][0] == "claude" and "http://127.0.0.1:8123" in seen[-1][2]    # Windows 의 claude 는 턴 훅과 함께 잰다
+    row = AGENTS["claude"][1]
+    monkeypatch.setitem(AGENTS, "claude", ({"id": "claude", "engine": {"wsl_distro": "Ubuntu", "command": "/usr/bin/claude"}}, row))
+    assert handoffs.prompt_problem("claude", "short", bypass=False) is None
+    assert seen[-1] == ["wsl.exe", "-d", "Ubuntu", "--exec", "/usr/bin/claude", "short"]
+    monkeypatch.setitem(AGENTS, "claude", ({"id": "claude", "engine": {"wsl_distro": "Ubuntu"}}, row))
+    monkeypatch.setattr(agent_catalog, "_wsl_paths", lambda distro, commands: ({}, None))
+    assert "no terminal to open" in handoffs.prompt_problem("claude", "short", bypass=False)
 
 
 # ── 라우터 근거 ───────────────────────────────────────────────────────────────

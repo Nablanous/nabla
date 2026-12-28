@@ -57,15 +57,19 @@ const OPEN_COMPUTERS = {
   onClick: () => void openInNabla({ place: "settings", section: "connect" }),
 };
 
-/** `/nabla/environment/$environmentId`, one computer's page; a new id starts it over. */
+/** `/nabla/environment/$environmentId`, one computer's page; a new id or thread starts it over. */
 export function NablaEnvironmentRoute() {
   const { environmentId } = useParams({ from: NABLA_ENVIRONMENT_ROUTE_ID });
-  const { invalid } = useSearch({ from: NABLA_ENVIRONMENT_ROUTE_ID });
+  const { invalid, thread = null } = useSearch({ from: NABLA_ENVIRONMENT_ROUTE_ID });
   const id = invalid === true ? null : readEnvironmentRequestId(environmentId);
   return id === null ? (
     <NablaEnvironmentRequestRefused />
   ) : (
-    <NablaEnvironmentPage key={id} environmentId={id} />
+    <NablaEnvironmentPage
+      key={JSON.stringify([id, thread])}
+      environmentId={id}
+      requestedThreadId={thread}
+    />
   );
 }
 
@@ -117,11 +121,18 @@ function NablaEnvironmentRequestRefused() {
 }
 
 /**
- * The computer Nabla asked the Chat to show: it opens that computer's latest conversation, else
- * lists its projects to start one in. Until the computer has connected and synced the page only
- * says so: it has no composer, so no message can leave for this or any other computer meanwhile.
+ * The computer Nabla asked the Chat to show: it opens the conversation Nabla named there, else that
+ * computer's latest one, else lists its projects to start one in. Until the computer has connected
+ * and synced the page only says so: it has no composer, so no message can leave for this or any
+ * other computer meanwhile.
  */
-function NablaEnvironmentPage({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function NablaEnvironmentPage({
+  environmentId,
+  requestedThreadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly requestedThreadId: string | null;
+}) {
   const router = useRouter();
   const handleNewThread = useNewThreadHandler();
   const { scratchWorkspaceRootFor, openScratchProject } = useScratchProject();
@@ -153,6 +164,7 @@ function NablaEnvironmentPage({ environmentId }: { readonly environmentId: Envir
       projects,
     },
     timedOut,
+    requestedThreadId,
   );
   const waiting = open.kind === "waiting";
   const openThreadId = open.kind === "thread" ? open.threadId : null;
@@ -171,7 +183,7 @@ function NablaEnvironmentPage({ environmentId }: { readonly environmentId: Envir
     return () => clearTimeout(timer);
   }, [waiting]);
 
-  // oxlint-disable-next-line engine/no-unreasoned-state-sync -- shows the computer's latest conversation once its threads have synced, unless the user already left
+  // oxlint-disable-next-line engine/no-unreasoned-state-sync -- shows the conversation asked for, or the computer's latest, once its threads have synced, unless the user already left
   useEffect(() => {
     if (openThreadId === null || !isStillHere()) return;
     void router.navigate({

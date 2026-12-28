@@ -51,7 +51,7 @@ test.describe('the sign-in card against a real backend and a fake CLI', () => {
     await expectSignedOut(setup)                                             // 샌드박스 홈에 표지가 없으니 로그인 전이다
     return setup
   }
-  const signInButton = (setup) => setup.getByTestId('connect-sub-claude-action')
+  const signInButton = (setup) => setup.getByTestId('connect-account-claude-action')
   const expectSignedOut = async (setup) => {
     await expect(signInButton(setup)).toHaveText('Sign in', { timeout: 20_000 })
     await expect(setup.getByTestId('connect-pick-sub-claude')).toContainText('Signed out')

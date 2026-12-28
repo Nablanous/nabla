@@ -42,7 +42,7 @@ def _problem(exc: Exception) -> JSONResponse:
     if isinstance(exc, pa_wake.Refused):
         return _refused(exc)
     if isinstance(exc, pa_wake.StateError):
-        return JSONResponse({"detail": str(exc), "code": "conflict"}, status_code=409)
+        return JSONResponse({"detail": pa_wake.STATE_UNREADABLE, "code": "conflict"}, status_code=409)
     if isinstance(exc, TimeoutError):
         return JSONResponse({"detail": "Personal agent wake settings are busy — try again", "code": "conflict"}, status_code=409)
     if isinstance(exc, credentials.CredentialError):

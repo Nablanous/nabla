@@ -20,6 +20,7 @@ import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 
 import * as PtyAdapter from "@nabla-engine/shared/PtyAdapter";
 import * as ProviderAuthFlow from "@nabla-engine/provider-core/server/providerAuthFlow";
+import { isNablaHarness } from "./nablaHarness.ts";
 import { normalizeAcpRegistryAuthMethods, normalizeAcpRegistryWebUrl } from "./probe.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
@@ -165,20 +166,23 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
     }),
   );
 
-  const methods = Option.isSome(coordinator)
-    ? coordinator.value
-        .runBackgroundProbe(agentKey, discoverMethods)
-        .pipe(
-          Effect.flatMap((result) =>
-            Effect.fromOption(result, () =>
-              failure(
-                "methods",
-                "Sign-in discovery was interrupted by an active provider session. Try again.",
+  // Nabla: an agent that Nabla starts signs in through Agent Hub, so nothing starts it to ask how.
+  const methods = isNablaHarness(options.settings)
+    ? Effect.succeed([])
+    : Option.isSome(coordinator)
+      ? coordinator.value
+          .runBackgroundProbe(agentKey, discoverMethods)
+          .pipe(
+            Effect.flatMap((result) =>
+              Effect.fromOption(result, () =>
+                failure(
+                  "methods",
+                  "Sign-in discovery was interrupted by an active provider session. Try again.",
+                ),
               ),
             ),
-          ),
-        )
-    : discoverMethods;
+          )
+      : discoverMethods;
 
   const runTerminal = Effect.fnUntraced(function* (
     resolved: AcpRegistrySupport.ResolvedAcpRegistryAgent,

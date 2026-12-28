@@ -18,11 +18,12 @@ const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 pub const UPGRADE_URL: &str = "https://nablanous.com/?upgrade=1";
 const SIGN_IN_URL_MAX: usize = 4096;
 
-/// (정확한 호스트, 정확한 경로) — 백엔드 `agent_installers.LOGIN_FLOWS` 의 `pages` 를 모두 모은 것(D640). 백엔드 · 화면과 같은 표다.
-pub const SIGN_IN_PAGES: [(&str, &str); 10] = [
+/// (정확한 호스트, 정확한 경로) — 백엔드 `agent_installers.LOGIN_FLOWS`(D640)와 `AWAY_LOGINS`(D883)의 `pages` 를 모두 모은 것. 백엔드 · 화면과 같은 표다.
+pub const SIGN_IN_PAGES: [(&str, &str); 11] = [
     ("claude.com", "/cai/oauth/authorize"),
     ("claude.ai", "/oauth/authorize"),
     ("auth.openai.com", "/oauth/authorize"),
+    ("auth.openai.com", "/codex/device"),
     ("www.kimi.ai", "/code/authorize_device"),
     ("www.kimi.com", "/code/authorize_device"),
     ("github.com", "/login/device"),

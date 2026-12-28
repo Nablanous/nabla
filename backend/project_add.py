@@ -621,7 +621,8 @@ class ProjectAddManager:
                 except projects.ProjectError:
                     raise ProjectAddError("Set this project's default branch") from None
             if "github_status" not in settings:
-                is_github = key.startswith("github.com/")
+                host, separator, _ = key.partition("/")
+                is_github = bool(separator) and host == "github.com"
                 settings["github_status"] = bool(is_github and (
                     plan.github_available or (await github_status())["available"]))
         return settings

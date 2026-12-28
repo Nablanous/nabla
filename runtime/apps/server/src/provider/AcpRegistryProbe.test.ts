@@ -499,8 +499,8 @@ describe("ACP Registry probe", () => {
           : null;
       // `deepseek-v4-flash`, the model a new session starts on, is not in the catalog.
       expect(probe.models.map((model) => [model.id, model.name, levels(model)])).toEqual([
-        ["deepseek-official/deepseek-flash", "DeepSeek-V4.1-Flash", ["off", "high"]],
-        ["deepseek-official/deepseek-v4-pro", "DeepSeek-V4-Pro", ["off", "high", "max"]],
+        ["deepseek-official/deepseek-flash", "DeepSeek V4.1 Flash", ["off", "high"]],
+        ["deepseek-official/deepseek-v4-pro", "DeepSeek V4 Pro", ["off", "high", "max"]],
       ]);
       expect(probe.currentModelId).toBe("deepseek-official/deepseek-flash");
       expect(probe.models[0]?.reasoningEffort).toEqual(probe.configOptions[0]);

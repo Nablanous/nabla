@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@nabla-engine/shared/path";
 import {
   isLocalLoopbackHost,
   isPrivateNetworkHost,
@@ -178,7 +179,7 @@ function routeAddressKey(route: ConnectionRoute): string | null {
   const profile = Option.getOrNull(route.profile);
   switch (profile?._tag) {
     case "BearerConnectionProfile":
-      return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
+      return `bearer:${stripTrailingSlashes(profile.httpBaseUrl)}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
     default:
@@ -269,26 +270,24 @@ export function mergeLearnedRoutes(input: {
     reported.set(url.origin, url);
     if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
   }
-  const normalized = (url: string) => url.replace(/\/+$/, "");
   const known = new Set(
     saved.flatMap((route) => {
       const url = routeHttpBaseUrl(route);
-      return url === null || isLearned(route) ? [] : [normalized(url)];
+      return url === null || isLearned(route) ? [] : [stripTrailingSlashes(url)];
     }),
   );
   const kept = saved.flatMap((route): ReadonlyArray<ConnectionRoute> => {
-    const url = routeHttpBaseUrl(route);
+    const base = routeHttpBaseUrl(route);
+    const url = base === null ? null : stripTrailingSlashes(base);
     if (!isLearned(route)) {
       return [
-        url === null || !reported.has(normalized(url))
-          ? route
-          : withNetwork(route, tailscaleOrigins.has(normalized(url))),
+        url === null || !reported.has(url) ? route : withNetwork(route, tailscaleOrigins.has(url)),
       ];
     }
-    if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
-    if (sendsTokenInClear(saved, route, tailscaleOrigins.has(normalized(url)))) return [];
-    known.add(normalized(url));
-    return [withNetwork(route, tailscaleOrigins.has(normalized(url)))];
+    if (url === null || !reported.has(url) || known.has(url)) return [];
+    if (sendsTokenInClear(saved, route, tailscaleOrigins.has(url))) return [];
+    known.add(url);
+    return [withNetwork(route, tailscaleOrigins.has(url))];
   });
   let next: ReadonlyArray<ConnectionRoute> = kept;
   for (const url of reported.values()) {

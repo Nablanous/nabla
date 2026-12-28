@@ -161,6 +161,28 @@ def test_split_emails_cuts_a_server_sentence_into_text_and_email_parts(tmp_path)
         assert "".join(part.get("text", part.get("email", "")) for part in got) == (text or "")   # 조각을 이으면 원문이다
 
 
+def test_a_quote_at_the_very_start_and_a_long_text_are_read_in_a_moment(tmp_path):
+    """주소는 `@` 에서 거꾸로 찾는다. 짝이 없는 따옴표에서 멈추고, `@` 가 없는 긴 낱말을 글자마다 다시 읽지 않는다 - 고치기 전에는 아래 긴 글 하나에
+    1분이 넘게 걸려 화면이 멈췄다(`_js` 는 60초를 기다린다)."""
+    size = 400_000
+    bs = chr(92)
+    cases = [
+        ('"@example.test', [{"text": '"@example.test'}]),
+        ('""@example.test', [{"text": '""@example.test'}]),
+        ('"a\n b"@example.test', [{"text": '"a\n b"@example.test'}]),          # 따옴표 글은 줄을 넘지 않는다
+        (f'"a b{bs}"@example.test', [{"text": f'"a b{bs}"@example.test'}]),     # 닫는 따옴표가 이스케이프되면 닫히지 않는다
+        ('x@a.test"b c"@example.test', [{"email": "x@a.test"}, {"email": '"b c"@example.test'}]),
+        ("a@b.test@example.test", [{"email": "a@b.test"}, {"text": "@example.test"}]),
+        ("a" * size, [{"text": "a" * size}]),
+        ("QUJDRA+/" * (size // 8) + " a@example.test", [{"text": "QUJDRA+/" * (size // 8) + " "}, {"email": "a@example.test"}]),
+        ('"@example.test' + "a" * size, [{"text": '"@example.test' + "a" * size}]),
+        ("a@example.test" + "." * size + "b", [{"email": "a@example.test"}, {"text": "." * size + "b"}]),
+    ]
+    out = _js(tmp_path, *[("splitEmails", [text]) for text, _ in cases])
+    for (text, want), got in zip(cases, out):
+        assert got == want, text[:60]
+
+
 def test_split_emails_keeps_addresses_in_config_paths_whole(tmp_path):
     """설정 폴더 경로가 든 글(MCP & plugins 의 대상 · 오류 · 툴팁, Instructions 의 경로) - 경로 속 주소는 한 메일 조각에 통째로 들고, 백틱이 낀 주소
     (`work`@…`)도 가림 밖으로 새지 않는다. 사용자 영역 글자(U+E000)가 든 경로는 그대로 글이다. 옛 방법 줄(`labelRuns`)이 재던 경계를 그 줄 없이 잰다."""

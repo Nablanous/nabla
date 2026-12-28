@@ -24,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import type { NablaOverlay } from "@nabla-engine/contracts";
 import * as EffectAcpClient from "@nabla-engine/effect-acp/client";
 import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
@@ -150,9 +151,10 @@ export interface AcpSessionRuntimeOptions {
   }) => unknown;
   /** Disable only for non-interactive discovery that must surface auth-required immediately. */
   readonly authenticateOnAuthRequired?: boolean;
+  /** Nabla: a failure here ends the start before any session opens. */
   readonly onInitialized?: (
     result: EffectAcpSchema.InitializeResponse,
-  ) => Effect.Effect<void, never>;
+  ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
@@ -1105,6 +1107,37 @@ export interface AcpSessionActivationOptions {
   readonly mcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpMcpServers?: ReadonlyArray<EffectAcpSchema.McpServer>;
+}
+
+/** Nabla: a specialized agent's stdio servers (interface 4.2) as ACP servers. */
+export const overlayMcpServers = (
+  overlay: Pick<NablaOverlay, "mcpServers">,
+): ReadonlyArray<EffectAcpSchema.McpServer & { readonly name: string }> =>
+  Object.entries(overlay.mcpServers).map(([name, server]) => ({
+    name,
+    command: server.command,
+    args: [...server.args],
+    env: Object.entries(server.env).map(([key, value]) => ({ name: key, value })),
+  }));
+
+/**
+ * Nabla: the lists with an agent's servers beside the engine's. A session takes one list: the ACP
+ * or HTTP one when the agent offers that and it is not empty, else the stdio one, so the servers
+ * join every list it could take and no empty list is filled.
+ */
+export function withOverlayServers<Lists extends AcpSessionActivationOptions>(
+  lists: Lists,
+  servers: ReadonlyArray<EffectAcpSchema.McpServer>,
+): Lists {
+  if (servers.length === 0) return lists;
+  const joined = (list: ReadonlyArray<EffectAcpSchema.McpServer>) =>
+    list.length > 0 ? [...list, ...servers] : list;
+  return {
+    ...lists,
+    mcpServers: [...(lists.mcpServers ?? []), ...servers],
+    ...(lists.acpMcpServers === undefined ? {} : { acpMcpServers: joined(lists.acpMcpServers) }),
+    ...(lists.httpMcpServers === undefined ? {} : { httpMcpServers: joined(lists.httpMcpServers) }),
+  };
 }
 
 export class AcpSessionRuntime extends Context.Service<

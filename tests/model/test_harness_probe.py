@@ -344,6 +344,10 @@ def test_opencode_2_is_tested_the_way_it_runs(reg_hermes, monkeypatch):
     calls = _fake(monkeypatch, [(None, ProcResult(0, hp.PROBE_TOKEN, "", 0.1))])
     assert asyncio.run(hp.probe_agent_async("opencode"))["ok"]
     assert calls == [["opencode", "run", "--standalone", "--archived", hp.PROBE_TASK]]       # 이 에이전트는 격리로 돈다
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "1.19.6")
+    first = _fake(monkeypatch, [(None, ProcResult(0, hp.PROBE_TOKEN, "", 0.1))])
+    assert asyncio.run(hp.probe_agent_async("opencode"))["ok"] and first == [["opencode", "run", hp.PROBE_TASK]]
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "2.6.7")
     saved = roster.get_agent("opencode")
     assert saved["engine"]["headless"]["args"] == ["run", "{prompt}"]
     # 2.x 가 받지 못하는 설정은 부르지 않고 무엇을 고를지 말한다

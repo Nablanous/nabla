@@ -31,6 +31,31 @@ export function readEnvironmentRequestId(value: unknown): EnvironmentId | null {
     : null;
 }
 
+// The same bound the handle's `openThread` takes.
+const MAX_THREAD_ID_LENGTH = 512;
+
+/** The conversation a request names on its computer, or null for that computer's latest. */
+export function readEnvironmentThreadId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  return id.length > 0 && id.length <= MAX_THREAD_ID_LENGTH && !CONTROL_CHARACTER.test(id)
+    ? id
+    : null;
+}
+
+/**
+ * The page's search: `invalid` when Nabla asked for a computer with an id the Chat cannot open, so
+ * the page says so, and `thread` for the conversation it asked for on that computer.
+ */
+export function readEnvironmentPageSearch(raw: Record<string, unknown>): {
+  readonly invalid?: true;
+  readonly thread?: string;
+} {
+  if (raw.invalid === true) return { invalid: true };
+  const thread = readEnvironmentThreadId(raw.thread);
+  return thread === null ? {} : { thread };
+}
+
 interface RouteMatchLike {
   readonly routeId: string;
   readonly params: object;
@@ -251,15 +276,15 @@ function environmentProjects<Project extends NablaEnvironmentProject>(
 }
 
 /**
- * What the Chat shows for the computer Nabla asked for: its latest conversation, else its projects
- * to start one in, else that it has none. Until it is listed, connected and synced the Chat waits
- * (no composer, so nothing can be sent), and after `timedOut` it says why it cannot open it. It
- * never answers with another computer, this one included: that is how a first message went astray.
+ * What the Chat shows for the computer Nabla asked for: the conversation it named, else its latest
+ * one, else its projects, else that it has none. Until that computer has synced it waits with no
+ * composer, then (`timedOut`) says why. It never answers with another one, this one included.
  */
 export function decideEnvironmentOpen<Project extends NablaEnvironmentProject>(
   environmentId: EnvironmentId,
   state: NablaEnvironmentState<Project>,
   timedOut: boolean,
+  requestedThreadId: string | null = null,
 ): NablaEnvironmentOpen<Project> {
   const wait = (reason: NablaEnvironmentUnavailable): NablaEnvironmentOpen<Project> =>
     timedOut ? { kind: "unavailable", reason, detail: state.error } : { kind: "waiting" };
@@ -281,6 +306,8 @@ export function decideEnvironmentOpen<Project extends NablaEnvironmentProject>(
       return wait("timeout");
   }
   if (!state.live) return wait("timeout");
+  // One that computer no longer has shows as missing there, never as another conversation.
+  if (requestedThreadId !== null) return { kind: "thread", threadId: requestedThreadId };
   const thread = mostRecentEnvironmentThread(environmentId, state.threads);
   if (thread !== null) return { kind: "thread", threadId: thread.id };
   const projects = environmentProjects(environmentId, state.projects);
@@ -327,6 +354,8 @@ export interface NablaEnvironmentRequest {
   /** Null when the request named no computer the Chat can open; its page then says so. */
   readonly environmentId: EnvironmentId | null;
   readonly label: string | null;
+  /** A conversation on that computer to open instead of its latest. */
+  readonly threadId?: string;
 }
 
 const CHAT_ROUTE_ID = "/_chat";

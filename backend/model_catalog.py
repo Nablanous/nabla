@@ -756,8 +756,10 @@ def _merge_user_inner(doc: dict, user: dict, problems: list[str]) -> dict:
                 problems.append(f"endpoint '{eid}': {'; '.join(errs[:3])}; skipped")
                 continue
             doc = cand
-        except (RegistrationError, TypeError, AttributeError, KeyError, ValueError) as exc:
-            problems.append(f"endpoint '{eid}': {exc}; skipped")
+        except RegistrationError as exc:
+            problems.append(f"endpoint '{eid}': {exc.detail}; skipped")
+        except (TypeError, AttributeError, KeyError, ValueError):
+            problems.append(f"endpoint '{eid}': check the address, key name and model settings; skipped")
     return doc
 
 
@@ -778,7 +780,7 @@ def load(*, builtin_path: Optional[Path] = None, user_path: Optional[Path] = Non
             return _remember(key, Catalog(dict(_EMPTY), [f"the built-in catalog could not be read: {exc.__class__.__name__}"]))
         errs = validate(builtin)
         if errs:
-            _log.warning("model catalog invalid: %s", "; ".join(errs[:5]))
+            _log.warning("model catalog invalid (%d problems)", len(errs))
             return _remember(key, Catalog(dict(_EMPTY), [f"the built-in catalog is invalid: {errs[0]}"]))
         for e in builtin["endpoints"].values():
             e["origin"] = "builtin"
@@ -829,6 +831,16 @@ def _rate(price: Optional[dict]) -> Optional[dict[str, Any]]:
         out["steps"] = [{"from": s["from"], **_rates_of(s), **({"tiers": _tiers_of(s["tiers"])} if "tiers" in s else {})}
                         for s in price["steps"]]
     return out
+
+
+def harness_price(harness: str, model: Optional[str]) -> Optional[dict[str, Any]]:
+    """표의 하네스(`harness_acp`)가 이 모델을 부를 때의 단가표(`pricing.table_for` 의 모양) - 그 하네스 자신의 API 의 것이고, 카탈로그가 모르면 None 이다(D880)."""
+    cat = load(use_user=False)
+    endpoint = next(iter((cat.harnesses.get(harness) or {}).get("endpoints") or []), "")
+    combo = cat.combo(harness, endpoint, model) if model else None
+    rates = _rate(combo["price"]) if combo is not None and combo["status"] != "retired" else None
+    peak = (cat.endpoints.get(endpoint) or {}).get("peak")
+    return {"currency": "USD", "catalog": True, **rates, **({"peak": copy.deepcopy(peak)} if peak else {})} if rates else None
 
 
 def _summary(c: dict) -> dict[str, Any]:
@@ -1075,7 +1087,9 @@ def runs_grok(entry: Any) -> bool:
     """구독 CLI `grok` 으로 도는 행인가 - 명령을 전체 경로나 `grok.exe` 로 적은 행도 같다."""
     if not isinstance(entry, dict) or entry.get("interface") != "cli" or endpoint_of(entry) is not None:
         return False
-    return re.fullmatch(r"(?:.*[\\/])?grok(?:\.(?:exe|cmd|bat|ps1))?", str(entry.get("command") or "").strip(), re.IGNORECASE) is not None
+    command = str(entry.get("command") or "").strip()
+    binary = command.replace("\\", "/").rsplit("/", 1)[-1]
+    return "\n" not in command and re.fullmatch(r"grok(?:\.(?:exe|cmd|bat|ps1))?", binary, re.IGNORECASE) is not None
 
 
 def outside_plan(entry: Any, submodel: Any) -> Optional[str]:
@@ -1127,6 +1141,10 @@ def config_dir_for(entry: Any) -> Optional[Path]:
 # ── 끝점 등록(사용자 파일) ──────────────────────────────────────────────────
 class RegistrationError(ValueError):
     """등록 요청이 거절됐다 — 사용자가 읽는 문구(영어)."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.detail = message
 
 
 def _loopback(base_url: str) -> bool:

@@ -1,6 +1,7 @@
 import {
   isNablaHubInstanceId,
   isNablaInstanceId,
+  isPersonAddedAgent,
   NABLA_HARNESS_DRIVER,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
@@ -24,12 +25,6 @@ export type EngineSetupView =
   | { readonly kind: "outside" };
 
 const CURSOR_NOT_IN_BUILD = "Cursor is not available in this build.";
-
-/** Whether a person added this agent themselves. It keeps its own rules about when it asks. */
-export const isPersonAddedAgent = (
-  provider: Pick<ServerProvider, "driver" | "instanceId"> | undefined,
-): boolean =>
-  provider?.driver === NABLA_HARNESS_DRIVER && !isNablaHubInstanceId(provider.instanceId);
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

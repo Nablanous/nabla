@@ -18,6 +18,7 @@ from backend.automations import authoring, proposals, store, team_routines, webh
 from backend.chat_engine import EngineError
 from backend.executor.adapters.cli_common import clean_env, run_sync
 from backend.hermes_import import discovery, service
+from backend.run_manager import RunRefused
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -333,6 +334,8 @@ def enabled(ident: str, body: Enabled, proof: dict = Depends(require_human)):
 async def run(ident: str, request: Request, body: Seen | None = None, proof: dict = Depends(require_human)):
     try:
         return await request.app.state.routine_scheduler.fire(ident, seen=body.seen if body else None)
+    except RunRefused:
+        raise                   # 비용 문의 답(승인을 기다린다 · 상한을 못 건다)은 앱의 처리기가 옮긴다 - 까닭을 "실패했다" 로 바꾸지 않는다
     except EngineError as exc:
         raise HTTPException(409, exc.message) from None
     except (ValueError, OSError, RuntimeError) as exc:
@@ -340,6 +343,8 @@ async def run(ident: str, request: Request, body: Seen | None = None, proof: dic
 
 
 def change_original(ident, action):
+    if action not in ("pause", "resume"):
+        raise ValueError("Choose pause or resume")
     # 같은 Routine의 실행과 전환을 교차시키지 않는다. 성공 장부가 확정된 뒤에만 열린다. 정의를 쓰는 다른 길(켜기/끄기 · 삭제 · 가져오기)과도 같은 차례의 잠금으로 줄을 선다 -
     # 원본을 바꾸는 동안 들어온 켜기를 옛 사본으로 덮지 않는다.
     with store.definitions_lock(), filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=0):
@@ -367,11 +372,17 @@ def change_original(ident, action):
         env = clean_env()
         for key in ('HERMES_YOLO_MODE', 'HERMES_ACCEPT_HOOKS'):
             env.pop(key, None)
-        env['HERMES_HOME'] = source['home']
-        args = [source['command'], 'cron', action, source['job_id']]
-        if source['host'] == 'wsl':
-            args = ['wsl.exe', '-d', source['distro'], '--exec', 'env', '-u', 'HERMES_YOLO_MODE',
-                    '-u', 'HERMES_ACCEPT_HOOKS', 'HERMES_HOME=' + source['home'], *args]
+        # 지금 깔린 Hermes 를 부른다 - 바인딩의 것은 가져올 때의 자리라 Hermes 를 새로 깔면 옛 경로다. 지금 못 찾으면 그 기억한 자리로 부른다.
+        command = found.get('command') or source.get('command')
+        if not command:
+            raise ValueError('Hermes was not found on this computer; check its installation before switching')
+        if not isinstance(job['id'], str) or not job['id'] or job['id'].startswith('-') or '\0' in job['id']:
+            raise ValueError('Invalid Hermes cron id')
+        env['HERMES_HOME'] = found['home']
+        args = [command, 'cron', action, job['id']]
+        if found['host'] == 'wsl':
+            args = ['wsl.exe', '-d', found['distro'], '--exec', 'env', '-u', 'HERMES_YOLO_MODE',
+                    '-u', 'HERMES_ACCEPT_HOOKS', 'HERMES_HOME=' + found['home'], *args]
         timed_out = False
         try:
             outcome = run_sync(args, timeout=15, env=env)

@@ -86,14 +86,12 @@ export default function DevicesStep({ link, onAnswered, onComputer }) {
   const using = answer === 'yes' || account.signedIn
   const answered = answer === 'no' || (using && account.signedIn)
   useEffect(() => { onAnswered(answered) }, [answered, onAnswered])
-  // 누른 단추가 다음 내용과 바뀌며 사라져도 초점은 이 칸에 남는다
-  const moved = useRef(false)
-  const go = (change) => { moved.current = true; change() }
+  // 누른 단추가 다음 내용과 바뀌며 사라져도 초점은 이 칸에 남는다. 누름은 ref 가 아니라 상태로 센다 - ref 면 앞선 그리기의 늦은 effect 가 단추가 바뀌기도 전에 그 표지를 써 버린다
+  const [moves, setMoves] = useState(0)
+  const go = (change) => { setMoves((count) => count + 1); change() }
   useEffect(() => {
-    if (!moved.current) return
-    moved.current = false
-    if (!bodyRef.current.contains(document.activeElement)) bodyRef.current.focus({ preventScroll: true })
-  })
+    if (moves && !bodyRef.current.contains(document.activeElement)) bodyRef.current.focus({ preventScroll: true })
+  }, [moves])
   const add = (key, text) => setLinked((rows) => [...rows.filter((row) => row.key !== key), { key, text }])
 
   const share = () => go(() => { setView('share'); if (!host.on) host.turnOn() })

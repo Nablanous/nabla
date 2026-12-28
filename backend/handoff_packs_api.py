@@ -31,7 +31,7 @@ def _http(exc: tasks.TaskError) -> HTTPException:
 
 
 def _stale_manager_response(exc: tasks.StaleManagerRevision) -> JSONResponse:
-    return JSONResponse({"detail": str(exc), "manager_revision": exc.current}, status_code=409)
+    return JSONResponse({"detail": tasks.MANAGER_STALE, "manager_revision": exc.current}, status_code=409)
 
 
 async def _read_bounded_json(request: Request) -> Any:

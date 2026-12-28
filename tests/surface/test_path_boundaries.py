@@ -13,10 +13,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from starlette.testclient import TestClient
 
-from backend import (assistant_threads, chat_engine_teams, cli, engine_threads, folders, projects, roster, safepath, script_tools, sessions,
-                     storage, tasks)
+from backend import (assistant_threads, chat_engine_teams, cli, engine_threads, folders, projects, roster, runs_api, safepath, script_tools,
+                     sessions, storage, tasks, workspace)
 from backend.chat_engine import EngineError
 from backend.executor.prompt_composer import compose_prompt
 from backend.main import create_app
@@ -294,6 +295,8 @@ _OPENERS = {
     "team run from a chat": lambda raw, here: chat_engine_teams.workspace_ref({"allow": {"workspace_roots": [{"name": "work", "path": str(here)}]}}, raw),
     "file for a tool": lambda raw, here: script_tools.with_files([{"name": "file", "kind": "file"}], {"file": raw}, here),
     "project setup file": lambda raw, here: cli._read_project_setup(raw + ".json"),
+    "folder of a run": lambda raw, here: workspace.check_run_workspace({"policy": {"workspace": "optional"}}, raw),
+    "file of a run": lambda raw, here: runs_api._resolve_attachments([raw]),
 }
 
 
@@ -317,7 +320,7 @@ def test_a_path_on_another_computer_is_refused_before_it_is_opened(place, spelli
     if os.name != "nt" and place in ("folder picker", "new folder") and spelling not in ("plain", "extended"):
         pytest.skip("POSIX 의 //x 는 평범한 경로다")
     head, sep = _ON_A_SERVER[spelling]
-    with pytest.raises((ValueError, EngineError, tasks.Invalid)) as refused:
+    with pytest.raises((ValueError, EngineError, tasks.Invalid, HTTPException)) as refused:
         _OPENERS[place](head + sep.join(("audit.invalid", "share", "x")), tmp_path)
     assert "audit.invalid" not in str(refused.value) or place == "file for a tool"      # 도구는 받은 이름을 부른 쪽에 그대로 돌려준다
 
@@ -332,3 +335,43 @@ def test_a_connections_folder_on_another_computer_is_never_opened(spelling, neve
                                  "\\work", "/work", "\\?\\x", "C:\\??\\UNC\\x", "UNC\\server\\share", "", " "])
 def test_a_path_on_this_computer_is_not_taken_for_another_one(raw):
     assert not safepath.network_path(raw)
+
+
+@pytest.mark.parametrize("suffix", ["/other", "\\other", "/../other", ":stream", "\x00", None])
+def test_child_refuses_non_leaf_suffix_before_touching_disk(tmp_path, monkeypatch, suffix):
+    monkeypatch.setattr(safepath, "_no_link_at", lambda *_: pytest.fail("unsafe name reached lstat"))
+    monkeypatch.setattr(safepath, "_resolved", lambda *_: pytest.fail("unsafe name reached resolve"))
+    assert safepath.child(tmp_path, "safe", suffix) is None
+
+
+def test_child_keeps_relative_base_and_unicode_filename():
+    base = Path("relative") / "folder"
+    assert safepath.child_entry(base, "가나다", ".json") == base / "가나다.json"
+    assert safepath.child_entry(Path("."), "한글 이름.md") == Path("한글 이름.md")
+
+
+def test_auth_probe_only_checks_local_files(tmp_path, monkeypatch):
+    from backend import availability
+
+    config = tmp_path / "auth"
+    config.touch()
+    assert availability.login_evidence({"auth_file": str(config)}) == (True, "auth_file")
+    monkeypatch.setattr(Path, "is_file", lambda *_: pytest.fail("network file stat"))
+    for path in (r"\\audit.invalid\share\auth", "//audit.invalid/share/auth", r"\??\UNC\audit.invalid\share\auth"):
+        assert availability.login_evidence({"auth_file": path}) == (False, "auth_file")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive mappings")
+def test_local_looking_network_drive_is_refused_before_resolve(tmp_path, monkeypatch):
+    from backend import availability
+    from backend.accounts import store
+
+    monkeypatch.setattr(store, "_drive_is_remote", lambda path: True)
+    monkeypatch.setattr(Path, "resolve", lambda *_args, **_kwargs: pytest.fail("network path resolved"))
+    with pytest.raises(EngineError):
+        engine_threads.check_workspace({"path": str(tmp_path)})
+    with pytest.raises(folders.FolderError):
+        folders.list_dir(str(tmp_path))
+    with pytest.raises(projects.ProjectError):
+        projects._local_path(str(tmp_path))
+    assert availability.login_evidence({"auth_file": str(tmp_path)}) == (False, "auth_file")

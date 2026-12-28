@@ -4,6 +4,8 @@
 tailnet 신원으로는 열리지 않는다 - 정책이 `none` · `auto` · `all` 어느 쪽이어도 같다. 기본값(승인 Off)에서 일반 `require_human` 만 걸면 토큰이 통과하는 것을 이 시험이 잡는다.
 등록 · 임시 폴더 없이 문만 잰다(없는 계정이라 통과한 요청은 400 으로 끝난다) - 실제 등록 · 저장은 `test_agent_accounts.py` 가 세션으로 잰다.
 """
+import os
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -13,7 +15,8 @@ from backend.main import create_app
 pytestmark = pytest.mark.no_api_auth
 TOKEN = "nabla-test-api-token-0123456789abcdefghijklm"
 URL = "/api/agent-catalog/accounts/no-such-account/config_dir"
-BODY = {"config_dir": "C:/profiles/anywhere", "existing": True}
+# 폴더의 모양을 계정보다 먼저 본다 - 시험이 도는 운영체제의 절대 경로라야 "없는 계정" 까지 간다
+BODY = {"config_dir": "C:/profiles/anywhere" if os.name == "nt" else "/profiles/anywhere", "existing": True}
 TAILNET = {"Authorization": "", "Tailscale-User-Login": "me@example.test", "X-Forwarded-For": "100.64.1.2"}
 
 

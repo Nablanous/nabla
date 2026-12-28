@@ -24,7 +24,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { grokSessionMeta, isGrokBuild } from "./adapter.ts";
+import { grokSessionMeta } from "./adapter.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
@@ -37,10 +37,12 @@ import {
   isAcpRegistryCacheValid,
   updateAcpRegistryEnrichmentCache,
 } from "./driver.ts";
+import { isGrokBuild, makeSharedProbes, NablaSharedProbes } from "./nablaHarness.ts";
 import {
   acpRegistryAdvertisesModelCatalog,
   acpRegistryProbeResult,
   normalizeAcpRegistryLiveConfiguration,
+  probeAcpRegistryConfiguration,
 } from "./probe.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
@@ -898,7 +900,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "initialize") {
     send({
       id,
-      result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [], agentInfo: { name: "fake", version: "1.5.9" } },
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {},
+        authMethods: [],
+        agentInfo: { name: process.argv[3] ?? "fake", version: process.argv[4] ?? "1.5.9" },
+      },
     });
   } else if (method === "session/new") {
     const modelIds = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -926,6 +933,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 const driverLayer = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
+  Layer.provideMerge(Layer.sync(NablaSharedProbes, makeSharedProbes)),
   Layer.provideMerge(AcpRegistryRuntimeCoordinator.layer),
   Layer.provideMerge(IdAllocator.layer),
   Layer.provideMerge(McpProviderSessions.layer),
@@ -1056,6 +1064,66 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
     }),
   );
 
+  it.effect("knows an agent that Nabla makes ask by its command, its name and its version", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, '["model"]');
+      const asksFirst = (commandPath: string, name: string, version: string) =>
+        checkAcpRegistryProviderStatus(
+          {
+            ...identity,
+            settings: decodeSettings({ source: "local", commandPath }),
+            cwd: directory,
+            environment: {},
+          },
+          probeAcpRegistryConfiguration,
+        ).pipe(
+          Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+            ...catalogWithInspection({
+              status: "ready",
+              agentId: commandPath,
+              version: null,
+              distribution: "local",
+            }),
+            resolve: () =>
+              Effect.succeed({
+                distribution: "local" as const,
+                spawn: { command: process.execPath, args: [agentPath, modelsPath, name, version] },
+              }),
+          }),
+          Effect.map((snapshot) => [snapshot.status, snapshot.asksFirst]),
+        );
+      expect(yield* asksFirst("gemini", "gemini-cli", "0.74.1")).toEqual(["ready", true]);
+      expect(yield* asksFirst("gemini", "gemini-cli", "0.36.0")).toEqual(["ready", false]);
+      expect(yield* asksFirst("my-agent", "gemini-cli", "0.74.1")).toEqual(["ready", false]);
+      // Not yet started, only the agents that never ask are known.
+      const unstarted = (commandPath: string) =>
+        checkAcpRegistryProviderReadiness({
+          ...identity,
+          settings: decodeSettings({ source: "local", commandPath }),
+          environment: {},
+        }).pipe(
+          Effect.provideService(
+            AcpRegistrySupport.AcpRegistryCatalog,
+            catalogWithInspection({
+              status: "ready",
+              agentId: commandPath,
+              version: null,
+              distribution: "local",
+            }),
+          ),
+          Effect.map((snapshot) => snapshot.asksFirst),
+        );
+      expect(yield* unstarted("gemini")).toBeUndefined();
+      expect(yield* unstarted("my-agent")).toBe(false);
+    }),
+  );
+
   it.effect("reads the models of DeepSeek Harness also while a chat with it starts", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1114,6 +1182,101 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         Option.some(["deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro"]),
       );
     }),
+  );
+
+  // oxlint-disable-next-line engine/no-test-timeout-or-unreasoned-skip -- Starts and ends two real processes, over 5 seconds on Windows.
+  it.effect(
+    "starts DeepSeek Harness once to read the models of every agent on it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+        const agentPath = path.join(directory, "agent.mjs");
+        const modelsPath = path.join(directory, "models.json");
+        yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+        const offers = (names: ReadonlyArray<string>) =>
+          fileSystem.writeFileString(
+            modelsPath,
+            JSON.stringify(names.map((name) => JSON.stringify(["deepseek-official", name]))),
+          );
+        yield* offers(["deepseek-flash", "deepseek-v4-pro"]);
+        let starts = 0;
+        const create = (id: string, displayName: string) =>
+          AcpRegistryDriver.create({
+            instanceId: ProviderInstanceId.make(id),
+            displayName,
+            enabled: true,
+            environment: [],
+            config: decodeSettings({
+              source: "local",
+              harness: "dsh",
+              commandPath: "shared-agent",
+            }),
+          }).pipe(
+            Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+              ...catalogWithInspection({
+                status: "ready",
+                agentId: "agent",
+                version: null,
+                distribution: "local",
+              }),
+              resolve: () =>
+                Effect.sync(() => {
+                  starts += 1;
+                  return {
+                    distribution: "local" as const,
+                    spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+                  };
+                }),
+            }),
+          );
+        // An instance reads the models when it is made, so no refresh calls that off here.
+        const readsModels = Effect.fn("readsModels")(function* (
+          instance: Effect.Success<ReturnType<typeof create>>,
+          expected: string,
+        ) {
+          const has = (snapshot: ServerProvider) =>
+            snapshot.models.some(({ slug }) => slug === expected);
+          const read = yield* instance.snapshot.streamChanges.pipe(
+            Stream.filter(has),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          const current = yield* instance.snapshot.getSnapshot;
+          return has(current) ? current : Option.getOrThrow(yield* Fiber.join(read));
+        });
+
+        const instances = yield* Effect.forEach(
+          [
+            ["hub-deepseek", "DeepSeek"],
+            ["nabla-one", "One"],
+            ["nabla-two", "Two"],
+          ] as const,
+          ([id, displayName]) => create(id, displayName),
+        );
+        const read = yield* Effect.forEach(
+          instances,
+          (instance) => readsModels(instance, "deepseek-official/deepseek-v4-pro"),
+          { concurrency: "unbounded" },
+        );
+        expect(read.map(({ instanceId, displayName }) => [instanceId, displayName])).toEqual([
+          ["hub-deepseek", "DeepSeek"],
+          ["nabla-one", "One"],
+          ["nabla-two", "Two"],
+        ]);
+        expect(starts).toBe(1);
+
+        // A person who checks one again gets a real answer.
+        yield* offers(["deepseek-v5"]);
+        const [own] = instances;
+        yield* own?.invalidateCaches ?? Effect.void;
+        yield* own?.snapshot.refresh ?? Effect.void;
+        if (own !== undefined) yield* readsModels(own, "deepseek-official/deepseek-v5");
+        expect(starts).toBe(2);
+      }),
+    // It starts a real process twice, which a busy computer does slowly.
+    20_000,
   );
 
   it.effect("keeps options learned for each model across a refresh", () =>

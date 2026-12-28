@@ -26,6 +26,8 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from backend import http_guard
@@ -86,9 +88,33 @@ def is_relay(scope: dict[str, Any]) -> bool:
     return scope.get(_RELAY_KEY) is _RELAY
 
 
+_DEVICE_KEY = "nabla.device"
+
+
+@dataclass(frozen=True)
+class Device:
+    """이 컴퓨터 앞의 사람이 `Remote access` 로 승인한 본인의 다른 컴퓨터(D883). 누구인지는 `jkt`(터널의 악수가 확인한 기기 열쇠의 지문)로만 가린다 - id 와 이름은 그 컴퓨터가 스스로 말한
+    것이다. `let_in` 은 그 승인이 지금도 그대로인지 다시 본다. 답을 보낸 뒤에도 이어지는 일(로그인)이 부른다."""
+
+    jkt: str
+    device_id: str
+    label: str
+    let_in: Callable[[], bool] = field(compare=False, repr=False)
+
+
+def mark_device(scope: dict[str, Any], device: Device) -> dict[str, Any]:
+    """본인의 다른 컴퓨터가 터널로 한 부탁이라고 적는다 - 승인을 방금 확인한 처리기(`own_computers`)만 부른다. 값이 이 프로세스의 객체라 네트워크로 들어온 요청은 흉내 낼 수 없다."""
+    return {**scope, _DEVICE_KEY: device}
+
+
+def device(scope: dict[str, Any]) -> Device | None:
+    found = scope.get(_DEVICE_KEY)
+    return found if isinstance(found, Device) else None
+
+
 def is_lan(scope: dict[str, Any]) -> bool:
-    """다른 기기에서 온 요청인가 - LAN 리스너의 표식 머리가 있거나(값은 안 본다) TCP 상대가 리스너의 출발 주소거나, 릴레이로 왔다(D780)."""
-    if is_relay(scope) or any(name.lower() == _MARKER_BYTES for name, _ in scope.get("headers") or []):
+    """다른 기기에서 온 요청인가 - LAN 리스너의 표식 머리가 있거나(값은 안 본다) TCP 상대가 리스너의 출발 주소거나, 릴레이로 왔다(D780 · D883)."""
+    if is_relay(scope) or device(scope) is not None or any(name.lower() == _MARKER_BYTES for name, _ in scope.get("headers") or []):
         return True
     return peer(scope) == LISTENER_SOURCE
 

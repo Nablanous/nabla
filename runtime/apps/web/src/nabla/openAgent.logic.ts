@@ -168,8 +168,8 @@ export function loweredMode(mode: RuntimeMode | null, agent: NablaEngineAgent): 
 }
 
 /**
- * The projects the opener picks from: only the engine's own environment runs Nabla agents and
- * has the agent list the opener checks, so a last project used elsewhere counts as none.
+ * The projects the opener picks from: those of the environment whose agent list it checks, which is
+ * the only one that has the agent, so a last project used elsewhere counts as none.
  */
 export function engineProjectCandidates<Project extends { readonly environmentId: EnvironmentId }>(
   projects: ReadonlyArray<Project>,

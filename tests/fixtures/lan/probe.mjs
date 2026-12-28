@@ -70,7 +70,7 @@ function exchange({ raw, kind }) {
     const timer = setTimeout(() => finish({ timeout: true }), spec.timeoutMs ?? 8000)
     const socket = kind === 'plain'
       ? net.connect({ host: spec.bind, port: spec.port })
-      : tls.connect({ host: spec.bind, port: spec.port, rejectUnauthorized: false, servername: 'lan-test.invalid' })
+      : tls.connect({ host: spec.bind, port: spec.port, ca: spec.cert ? readFileSync(spec.cert) : undefined, servername: 'lan-test.invalid' })
     function finish(extra) {
       if (settled) return
       settled = true

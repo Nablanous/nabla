@@ -13,6 +13,18 @@ const KO_LABEL: Readonly<Record<string, string>> = {
   Unavailable: "사용할 수 없음",
 };
 
+const koBlocked = (block: AgentPlacementBlocked) =>
+  ({
+    no_base: "먼저 제공업체를 연결해 주세요",
+    not_signed_in: "먼저 로그인해 주세요",
+    not_connected: `${block.connect?.name ?? "제공업체"} 연결이 필요합니다`,
+    key_missing: "Agent Hub에서 연결해 주세요",
+    unsupported_provider: "지원하지 않는 제공업체입니다",
+    model_unavailable: "이 모델을 사용할 수 없습니다",
+    missing_model: "모델을 선택해 주세요",
+    person_only: "다른 에이전트의 일은 아직 맡지 못합니다",
+  })[block.reason];
+
 /** When a Routine starts next, in this computer's time. */
 const routineTime = (locale: string, at: Date) =>
   new Intl.DateTimeFormat(locale, {
@@ -33,6 +45,7 @@ const COPY = {
     checkEffort: "Choose an available effort",
     retry: "Retry",
     waiting: "Waiting",
+    reopen: "Open again",
     unconfirmed: "Unconfirmed",
     structure: { team: "Team", workflow: "Workflow" },
     sendReply: "Send reply",
@@ -72,12 +85,15 @@ const COPY = {
     fix: "Fix",
     fixing: "Fixing…",
     requests: {
-      install: (tool: string) => `Install ${tool} on this computer`,
+      install: (tool: string, computer = "this computer") => `Install ${tool} on ${computer}`,
       connect: (app: string, agent: string) => `Connect ${app} to ${agent}`,
       replace: (part: string) => `Find something to use instead of ${part}`,
     },
     askFailed: "Couldn't send it to the chat",
     notHere: "Open on this chat's computer",
+    savesOn: (computer: string) => `Saves on ${computer}`,
+    on: (computer: string) => `On ${computer}`,
+    runsOn: (computer: string) => `Runs on ${computer}`,
     signIn: "Sign in",
     signInNext: (apps: ReadonlyArray<string>) =>
       apps.length === 1 ? `${apps[0]} needs a sign-in` : `${apps.length} apps need a sign-in`,
@@ -87,6 +103,13 @@ const COPY = {
     openAgentHub: "Open Agent Hub",
     loadFailed: "Couldn't load models",
     blocked: (block: AgentPlacementBlocked) => block.title,
+    /** The same for the person's other computer, where what it asks for has to happen. */
+    blockedThere: ({ reason, title }: AgentPlacementBlocked, computer: string) =>
+      reason === "person_only"
+        ? title
+        : title.endsWith(" first")
+          ? `${title.slice(0, -" first".length)} on ${computer} first`
+          : `${title} on ${computer}`,
     loadingApps: "Loading apps",
     skipApps: "Skip apps",
     servers: "MCP servers",
@@ -119,6 +142,7 @@ const COPY = {
     leadsOnly: (name: string) => `${name} takes no work from other agents yet`,
     tools: {
       tested: "Tested on this computer, then saved",
+      testedThere: "Tested on that computer, then saved",
       testing: "Testing…",
       goesTo: (name: string) => `For ${name}`,
       has: (text: string) => `has ${text}`,
@@ -151,6 +175,7 @@ const COPY = {
       left: (percent: number) => `${percent}% left`,
       metered: "Pay per use",
       billing: "How do you pay for it?",
+      billingThere: "Say how you pay for it on that computer",
       subscription: "Subscription or free",
       billingFailed: "Couldn't save it. Try again",
       more: (count: number) => `${count} more`,
@@ -167,6 +192,8 @@ const COPY = {
       loadFailed: "Couldn't load the agents",
       lookFailed: "Couldn't load this swarm",
       approve: "Approve the cost in the Inbox, then try again",
+      approveOn: (computer: string) =>
+        `Approve the cost in the Inbox on ${computer}, then try again`,
       openInbox: "Open Inbox",
       open: "Open",
       openRun: (title: string) => `Open ${title}`,
@@ -190,6 +217,12 @@ const COPY = {
         cpu: "This computer is busy, so fewer agents work at once",
         memory: "This computer is low on memory, so fewer agents work at once",
         commit: "This computer is low on memory, so fewer agents work at once",
+      },
+      slowedThere: {
+        waiting: "It starts by itself when that computer has room",
+        cpu: "That computer is busy, so fewer agents work at once",
+        memory: "That computer is low on memory, so fewer agents work at once",
+        commit: "That computer is low on memory, so fewer agents work at once",
       },
       states: {
         paused: "Paused",
@@ -298,6 +331,7 @@ const COPY = {
     checkEffort: "추론 강도를 다시 선택해 주세요",
     retry: "다시 시도",
     waiting: "대기 중",
+    reopen: "다시 열기",
     unconfirmed: "확인 불가",
     structure: { team: "팀", workflow: "워크플로" },
     sendReply: "답장 보내기",
@@ -337,12 +371,15 @@ const COPY = {
     fix: "해결",
     fixing: "해결하는 중…",
     requests: {
-      install: (tool: string) => `이 컴퓨터에 ${tool} 설치해 주세요`,
+      install: (tool: string, computer = "이 컴퓨터") => `${computer}에 ${tool} 설치해 주세요`,
       connect: (app: string, agent: string) => `${agent}에 ${app} 연결해 주세요`,
       replace: (part: string) => `${part} 대신 쓸 것을 찾아 주세요`,
     },
     askFailed: "채팅으로 보내지 못했습니다",
     notHere: "이 채팅이 있는 컴퓨터에서 열어 주세요",
+    savesOn: (computer: string) => `${computer}에 저장`,
+    on: (computer: string) => `${computer}에 있음`,
+    runsOn: (computer: string) => `${computer}에서 실행`,
     signIn: "로그인",
     signInNext: (apps: ReadonlyArray<string>) =>
       apps.length === 1 ? `${apps[0]} 로그인 필요` : `앱 ${apps.length}개 로그인 필요`,
@@ -351,15 +388,9 @@ const COPY = {
     usesCredits: "크레딧 사용",
     openAgentHub: "Agent Hub 열기",
     loadFailed: "모델을 불러오지 못했습니다",
-    blocked: (block: AgentPlacementBlocked) =>
-      ({
-        no_base: "Claude Code 또는 Codex가 필요합니다",
-        not_signed_in: "먼저 로그인해 주세요",
-        key_missing: "Agent Hub에서 연결해 주세요",
-        unsupported_provider: "지원하지 않는 제공업체입니다",
-        model_unavailable: "이 모델을 사용할 수 없습니다",
-        missing_model: "모델을 선택해 주세요",
-      })[block.reason],
+    blocked: koBlocked,
+    blockedThere: (block: AgentPlacementBlocked, computer: string) =>
+      block.reason === "person_only" ? koBlocked(block) : `${computer}: ${koBlocked(block)}`,
     loadingApps: "앱 목록을 불러오는 중",
     skipApps: "앱 없이 진행",
     servers: "MCP 서버",
@@ -392,6 +423,7 @@ const COPY = {
     leadsOnly: (name: string) => `${name}: 아직 다른 에이전트의 일을 맡지 않습니다`,
     tools: {
       tested: "이 컴퓨터에서 시험한 뒤 저장합니다",
+      testedThere: "그 컴퓨터에서 시험한 뒤 저장합니다",
       testing: "시험하는 중…",
       goesTo: (name: string) => `${name}에 추가`,
       has: (text: string) => `${text} 포함`,
@@ -424,6 +456,7 @@ const COPY = {
       left: (percent: number) => `${percent}% 남음`,
       metered: "쓴 만큼 결제",
       billing: "어떻게 결제하나요?",
+      billingThere: "그 컴퓨터에서 결제 방식을 골라 주세요",
       subscription: "구독 또는 무료",
       billingFailed: "저장하지 못했습니다. 다시 눌러 주세요",
       more: (count: number) => `${count}개 더 보기`,
@@ -440,6 +473,7 @@ const COPY = {
       loadFailed: "에이전트를 불러오지 못했습니다",
       lookFailed: "스웜을 불러오지 못했습니다",
       approve: "Inbox에서 비용을 승인한 뒤 다시 눌러 주세요",
+      approveOn: (computer: string) => `${computer}의 Inbox에서 비용을 승인한 뒤 다시 눌러 주세요`,
       openInbox: "Inbox 열기",
       open: "열기",
       openRun: (title: string) => `${title} 열기`,
@@ -462,6 +496,12 @@ const COPY = {
         cpu: "이 컴퓨터가 바빠서 적은 수로 일합니다",
         memory: "이 컴퓨터의 메모리가 모자라 적은 수로 일합니다",
         commit: "이 컴퓨터의 메모리가 모자라 적은 수로 일합니다",
+      },
+      slowedThere: {
+        waiting: "그 컴퓨터에 자리가 나면 스스로 시작합니다",
+        cpu: "그 컴퓨터가 바빠서 적은 수로 일합니다",
+        memory: "그 컴퓨터의 메모리가 모자라 적은 수로 일합니다",
+        commit: "그 컴퓨터의 메모리가 모자라 적은 수로 일합니다",
       },
       states: {
         paused: "일시 중지됨",

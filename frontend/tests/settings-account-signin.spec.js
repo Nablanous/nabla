@@ -1,5 +1,5 @@
-// 기존 Settings 계정 설정은 Agent Hub 의 Advanced 에 있다. 계정별 로그인 상태와 사용량,
-// 등록 후 같은 줄에서 이어지는 로그인 카드를 가짜 API 와 로그인 터미널로 확인한다.
+// 기존 Settings 계정 설정은 Agent Hub 의 Advanced 에 있다. 계정별 로그인 상태와 사용량, 같은 줄에서 이어지는 로그인 카드를 가짜 API 와 로그인 터미널로 확인한다.
+// 계정을 더하는 곳은 여기가 아니라 Providers 의 계정 목록이다(D884 - agent-add-account.spec.js).
 import { test, expect } from './nablaTest.js'
 import { stubConnect } from './settingsConnectFixtures.js'
 import { stubLoginTerminal } from './login-terminal.js'
@@ -66,85 +66,6 @@ test('each account shows its sign-in, its usage bar and a Login while signed out
   await expect(pane).toHaveCount(0, { timeout: 10_000 })
   await expect.poll(() => term.closed.length).toBeGreaterThanOrEqual(1)
   await expectSignedInAs(accounts.getByTestId('account-signin-claude-work'), 'work@example.test')    // 설정 창은 그대로 남아 있다
-})
-
-test('registering a new-folder account in Settings goes straight to its sign-in card', async ({ page }) => {
-  const term = await stubLoginTerminal(page)
-  const agents = [{ id: 'claude', name: 'Claude Code', enabled: true, default: true, account_explicit: false, account: null }]
-  const posts = []
-  await page.route('**/api/agent-catalog**', (route) => {
-    if (route.request().method() === 'POST') {
-      const body = route.request().postDataJSON()
-      posts.push(body)
-      agents.push({ id: body.id, name: `Claude Code · ${body.label}`, enabled: true, default: false, account_explicit: true,
-        account: { vendor: 'claude', label: body.label, config_dir: body.config_dir } })
-    }
-    return route.fulfill({ json: { installed: [{
-      id: 'claude', name: 'Claude Code', location: 'Windows', distro: null, path: 'C:\\Tools\\claude.exe', agent_id: 'claude',
-      enabled: true, default: true, website: 'https://code.claude.com/docs/en/setup', accounts_supported: true,
-      account_setup: { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\demo\\.claude-', login: true }, agents }], available: [], distros: [], errors: [] } })
-  })
-  await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: { installed: true, logged_in: false, email: null, login_available: true } }))
-  await page.route('**/api/usage*', (route) => route.fulfill({ json: { as_of: new Date().toISOString(), providers: {}, local: { by_model: {}, by_agent: {}, days: [] }, accounts: [], agents: [] } }))
-  await page.goto('/')
-  // D670 - 계정 줄(옛 Settings › Agents)은 Agent Hub › Connect agents 의 설치된 도구다(계정 메뉴를 거치지 않는다 - D710)
-  const setup = await openConnectAgents(page)
-  await openConnectAdvanced(setup)
-  const accounts = page.getByTestId('accounts-claude')
-  await accounts.getByRole('button', { name: 'Add account', exact: true }).click()
-  await expect(accounts.getByLabel('Config directory', { exact: true })).toBeHidden()         // 묻는 것은 이름 하나다
-  await accounts.getByLabel('Account label', { exact: true }).fill('Work')
-  await accounts.getByRole('button', { name: 'Register account', exact: true }).click()
-  await expect(accounts.getByTestId('sign-in-card')).toBeVisible({ timeout: 15000 })
-  await expect.poll(() => term.opened.map((o) => o.id), { timeout: 15000 }).toEqual(['claude-work'])
-  expect(posts).toEqual([{ id: 'claude-work', label: 'Work', config_dir: 'C:\\Users\\demo\\.claude-work' }])
-})
-
-// 1차 교차 검토 P2 - Settings 의 등록 거절(폴더 충돌)은 폼 안에 서고 Advanced 를 편다. 맨 위 배너로 삼키면 폼이 실패를 몰라 같은 폴더를 다시 보낸다.
-test('a folder the server refuses in Settings opens Advanced with the reason inside the form', async ({ page }) => {
-  const term = await stubLoginTerminal(page)
-  const agents = [{ id: 'claude', name: 'Claude Code', enabled: true, default: true, account_explicit: false, account: null }]
-  const posts = []
-  const taken = 'C:\\Users\\demo\\.claude-work'
-  await page.route('**/api/agent-catalog**', (route) => {
-    if (route.request().method() === 'POST') {
-      const body = route.request().postDataJSON()
-      posts.push(body)
-      if (body.config_dir === taken) {
-        return route.fulfill({ status: 400, json: { detail: 'This folder already exists and is not empty, so it may hold another sign-in. Choose a new folder.' } })
-      }
-      agents.push({ id: body.id, name: `Claude Code · ${body.label}`, enabled: true, default: false, account_explicit: true,
-        account: { vendor: 'claude', label: body.label, config_dir: body.config_dir } })
-    }
-    return route.fulfill({ json: { installed: [{
-      id: 'claude', name: 'Claude Code', location: 'Windows', distro: null, path: 'C:\\Tools\\claude.exe', agent_id: 'claude',
-      enabled: true, default: true, website: 'https://code.claude.com/docs/en/setup', accounts_supported: true,
-      account_setup: { env: 'CLAUDE_CONFIG_DIR', dir_prefix: 'C:\\Users\\demo\\.claude-', login: true }, agents }], available: [], distros: [], errors: [] } })
-  })
-  await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: { installed: true, logged_in: false, email: null, login_available: true } }))
-  await page.route('**/api/usage*', (route) => route.fulfill({ json: { as_of: new Date().toISOString(), providers: {}, local: { by_model: {}, by_agent: {}, days: [] }, accounts: [], agents: [] } }))
-  await page.goto('/')
-  // D670 - 계정 줄(옛 Settings › Agents)은 Agent Hub › Connect agents 의 설치된 도구다(계정 메뉴를 거치지 않는다 - D710)
-  const setup = await openConnectAgents(page)
-  await openConnectAdvanced(setup)
-  const accounts = page.getByTestId('accounts-claude')
-  await accounts.getByRole('button', { name: 'Add account', exact: true }).click()
-  await accounts.getByLabel('Account label', { exact: true }).fill('Work')
-  await accounts.getByRole('button', { name: 'Register account', exact: true }).click()
-  await expect.poll(() => posts.length).toBe(1)
-  // 까닭은 폼 안에 서고, 고칠 칸이 있는 Advanced 가 펴진다. 로그인 카드로 넘어가지 않는다
-  await expect(accounts.getByRole('alert')).toContainText('This folder already exists')
-  await expect(accounts.getByTestId('account-form-advanced')).toHaveAttribute('open', '')
-  const folder = accounts.getByLabel('Config directory', { exact: true })
-  await expect(folder).toBeVisible()
-  await expect(folder).toHaveValue(taken)
-  await expect(page.getByTestId('agent-catalog').locator(':scope > [role="alert"]')).toHaveCount(0)    // 맨 위 배너로 가지 않았다
-  expect(term.opened).toEqual([])
-  // 다른 폴더로 고쳐 다시 보내면 등록되고 그 계정의 로그인 카드로 이어진다
-  await folder.fill('C:\\Users\\demo\\.claude-work-2')
-  await accounts.getByRole('button', { name: 'Register account', exact: true }).click()
-  await expect(accounts.getByTestId('sign-in-card')).toBeVisible({ timeout: 15000 })
-  expect(posts.map((p) => p.config_dir)).toEqual([taken, 'C:\\Users\\demo\\.claude-work-2'])
 })
 
 // 1차 교차 검토 P1 - 데스크톱 창의 `window.open` 은 웹 칸이 되고(D193) 셸은 그 주소를 탭 파일에 적으며 칸을 보이려고 Settings 를 닫는다(그 안의 로그인 창과 CLI 가 끝난다).

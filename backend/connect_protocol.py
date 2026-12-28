@@ -107,6 +107,7 @@ ENGINE_ACCOUNT_PROOF_TYP = "nabla-connect-engine-account+jwt"
 PC_HOME_AUDIENCE = "nabla-" "pc-home"
 PC_HOME_BIND_PROOF_TYP = f"{PC_HOME_AUDIENCE}-bind+jwt"
 GUEST_PROOF_TYP = "nabla-connect-guest+jwt"
+ACCOUNT_ROLE_PROOF_TYP = "nabla-connect-account-role+jwt"
 PC_HOME_BIND_PREFIX = "Bearer nbhb1."
 PC_HOME_PREFIX = "Bearer nbh1."
 # Response header the Relay adds when a computer accepted a gateway-signed request (D870): that computer's registered
@@ -1898,6 +1899,21 @@ def verify_pc_home_bind_proof(
     return claims
 
 
+def _relay_signing_key(relay_jwks: Mapping[str, Any], kid: Any) -> ed25519.Ed25519PublicKey:
+    entry = next(
+        (
+            key for key in relay_jwks.get("keys", ())
+            if isinstance(key, Mapping) and key.get("kid") == kid and key.get("kty") == "OKP"
+            and key.get("crv") == "Ed25519" and key.get("alg") in (None, "EdDSA") and key.get("use") in (None, "sig")
+            and isinstance(key.get("x"), str)
+        ),
+        None,
+    )
+    if entry is None:
+        raise ProtocolError("unknown Relay signing key kid", code="unknown_kid")
+    return ed25519_public_key_from_b64(entry["x"])
+
+
 # ── Guest identity proof (D780) ───────────────────────────────────────────────
 
 GUEST_PROOF_TTL_S = 60
@@ -1960,21 +1976,11 @@ def verify_guest_proof(
         raise ProtocolError("unreadable guest proof header", code="malformed_proof") from exc
     if header.get("typ") != GUEST_PROOF_TYP or header.get("alg") != "EdDSA":
         raise ProtocolError("invalid guest proof header", code="invalid_typ")
-    entry = next(
-        (
-            key for key in relay_jwks.get("keys", ())
-            if isinstance(key, Mapping) and key.get("kid") == header.get("kid") and key.get("kty") == "OKP"
-            and key.get("crv") == "Ed25519" and key.get("alg") in (None, "EdDSA") and key.get("use") in (None, "sig")
-            and isinstance(key.get("x"), str)
-        ),
-        None,
-    )
-    if entry is None:
-        raise ProtocolError("unknown Relay signing key kid", code="unknown_kid")
+    relay_key = _relay_signing_key(relay_jwks, header.get("kid"))
     try:
         claims = jwt.decode(
             token,
-            ed25519_public_key_from_b64(entry["x"]),
+            relay_key,
             algorithms=["EdDSA"],
             audience=expected_device_id,
             issuer=expected_issuer.rstrip("/"),
@@ -2000,6 +2006,89 @@ def verify_guest_proof(
     ):
         raise ProtocolError("invalid guest proof claims", code="invalid_claims")
     return claims
+
+
+# ── Account role proof (D882) ─────────────────────────────────────────────────
+
+ACCOUNT_ROLE_AUDIENCE = "nabla"
+ACCOUNT_ROLES = ("admin",)
+ACCOUNT_ROLE_PROOF_TTL_S = 30 * 86400
+ACCOUNT_ROLE_CLOCK_SKEW_S = 86400
+_ACCOUNT_ID_RE = re.compile(r"[!-~]{1,255}")
+
+
+@dataclass(frozen=True)
+class AccountRole:
+    """What the Relay said an account is."""
+
+    user_id: str
+    role: str
+    issued_at: int
+    expires_at: int
+
+    def valid_at(self, now: float) -> bool:
+        return self.issued_at - ACCOUNT_ROLE_CLOCK_SKEW_S <= now < self.expires_at
+
+
+def sign_account_role_proof(
+    relay_priv_key: ed25519.Ed25519PrivateKey,
+    kid: str,
+    issuer: str,
+    *,
+    user_id: str,
+    role: str,
+    now: float | None = None,
+) -> str:
+    """Relay EdDSA proof: this account has this role in the service. It names the account by its id, never by its address."""
+    if role not in ACCOUNT_ROLES or not isinstance(user_id, str) or not _ACCOUNT_ID_RE.fullmatch(user_id):
+        raise ProtocolError("invalid account role claims", code="invalid_claims")
+    issued_at = int(time.time()) if now is None else int(now)
+    payload = {
+        "iss": issuer.rstrip("/"),
+        "aud": ACCOUNT_ROLE_AUDIENCE,
+        "sub": user_id,
+        "role": role,
+        "iat": issued_at,
+        "exp": issued_at + ACCOUNT_ROLE_PROOF_TTL_S,
+    }
+    headers = {"typ": ACCOUNT_ROLE_PROOF_TYP, "alg": "EdDSA", "kid": kid}
+    return jwt.encode(payload, relay_priv_key, algorithm="EdDSA", headers=headers)
+
+
+def read_account_role_proof(token: str, relay_jwks: Mapping[str, Any], *, expected_issuer: str) -> AccountRole:
+    """Strictly check who signed an account role proof and what it says.
+
+    A computer keeps the answer and reads it again and again, so the time is not looked at here: ask ``valid_at`` each time.
+    """
+    if not isinstance(token, str) or not token or len(token) > 8192:
+        raise ProtocolError("invalid account role proof token", code="malformed_proof")
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError as exc:
+        raise ProtocolError("unreadable account role proof header", code="malformed_proof") from exc
+    if header.get("typ") != ACCOUNT_ROLE_PROOF_TYP or header.get("alg") != "EdDSA":
+        raise ProtocolError("invalid account role proof header", code="invalid_typ")
+    relay_key = _relay_signing_key(relay_jwks, header.get("kid"))
+    try:
+        claims = jwt.decode(
+            token,
+            relay_key,
+            algorithms=["EdDSA"],
+            audience=ACCOUNT_ROLE_AUDIENCE,
+            issuer=expected_issuer.rstrip("/"),
+            options={
+                "verify_exp": False, "verify_nbf": False, "verify_iat": False,
+                "require": ["iss", "aud", "sub", "role", "iat", "exp"],
+            },
+        )
+    except jwt.PyJWTError as exc:
+        raise ProtocolError("account role proof verification failed", code="invalid_proof") from exc
+    user_id, role, iat, exp = claims["sub"], claims["role"], claims["iat"], claims["exp"]
+    if type(iat) is not int or type(exp) is not int or not 0 < exp - iat <= ACCOUNT_ROLE_PROOF_TTL_S:
+        raise ProtocolError("invalid account role proof lifetime", code="invalid_claims")
+    if role not in ACCOUNT_ROLES or not isinstance(user_id, str) or not _ACCOUNT_ID_RE.fullmatch(user_id):
+        raise ProtocolError("invalid account role proof claims", code="invalid_claims")
+    return AccountRole(user_id, role, iat, exp)
 
 
 # ── X25519 & Mint Credential E2EE Envelope ────────────────────────────────────
@@ -2631,7 +2720,7 @@ def decode_json_payload(payload: bytes) -> dict[str, Any]:
     """Decode a UTF-8 JSON object from an inner stream frame payload."""
     try:
         parsed = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # Also a number or a nesting that Python refuses to read.
         raise ProtocolError("inner JSON payload invalid", code="invalid_frame") from exc
     if not isinstance(parsed, dict):
         raise ProtocolError("inner JSON payload must be an object", code="invalid_frame")
@@ -3002,6 +3091,7 @@ __all__ = [
     "MINT_ASSERTION_TYP",
     "CLIENT_MINT_PROOF_TYP",
     "ENGINE_ACCOUNT_PROOF_TYP",
+    "ACCOUNT_ROLE_PROOF_TYP",
     "PC_HOME_BIND_PROOF_TYP",
     "PC_HOME_BIND_PREFIX",
     "MAX_PC_HOME_BIND_PROOF_TTL_S",
@@ -3099,6 +3189,9 @@ __all__ = [
     "guest_body_digest",
     "sign_guest_proof",
     "verify_guest_proof",
+    "AccountRole",
+    "sign_account_role_proof",
+    "read_account_role_proof",
     # X25519 & Mint E2EE envelope + Host Mint Response signature
     "generate_x25519_keypair",
     "x25519_public_key_bytes",

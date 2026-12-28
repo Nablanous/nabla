@@ -266,3 +266,16 @@ def test_a_cwd_the_caller_gave_is_never_removed(tmp_path):
 
     asyncio.run(go())
     assert mine.is_dir(), "호출자가 준 cwd(사용자 폴더·러너 스크래치)를 지웠다"
+
+
+def test_cleanup_only_removes_a_direct_terminal_scratch_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(term.hostpath, "scratch_root", lambda: tmp_path)
+    mine = tmp_path / "nabla-term-1234abcd"
+    other = tmp_path / "other"
+    nested = other / mine.name
+    nested.mkdir(parents=True)
+    mine.mkdir()
+    term._remove_scratch(other)
+    term._remove_scratch(nested)
+    term._remove_scratch(mine)
+    assert nested.is_dir() and not mine.exists()

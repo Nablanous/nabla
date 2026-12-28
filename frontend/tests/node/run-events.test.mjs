@@ -201,3 +201,14 @@ test('a burst during a pending trace read causes one final read, unless disposed
     assert.deepEqual(seen, disposed ? [] : [true, false])
   }
 })
+
+
+test('a node id that matches a prototype property has only its own state', async () => {
+  const { resolveNodeSnapshot, snapshotRecordForNode } = await import('../../src/lib/liveState.js')
+  for (const id of ['__proto__', 'constructor', 'toString', 'normal']) {
+    const events = { [id]: { state: 'running' } }
+    assert.equal(snapshotRecordForNode({}, id), null)
+    assert.equal(resolveNodeSnapshot({}, events, {}, id).state, 'running')
+    assert.equal(resolveNodeSnapshot({ [id]: { state: 'done' } }, events, {}, id).state, 'done')
+  }
+})

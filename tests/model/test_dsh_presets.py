@@ -284,3 +284,22 @@ def test_verify_says_so_when_dsh_is_absent(root, monkeypatch, tmp_path):
     monkeypatch.setattr(dp, "_dsh_exe", lambda: None)
     out = dp.verify(tmp_path / "x.yml")
     assert out["ok"] is False and "PATH" in out["reason"]
+
+
+def test_a_dsh_timeout_keeps_command_arguments_out_of_both_responses(monkeypatch, tmp_path):
+    import subprocess
+
+    from backend import harness
+    from backend.executor.adapters import cli_common
+
+    def timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(cli_common, "run_sync", timeout)
+    monkeypatch.setattr(dp, "_dsh_exe", lambda: "private-path")
+    monkeypatch.setattr(harness, "dsh_path", lambda: "private-path")
+    monkeypatch.setattr(harness, "_STACK_CACHE", {})
+    verified = dp.verify(tmp_path / "x.yml", task="private-task")
+    stack = harness.plugin_stack()
+    assert not verified["ok"] and not stack["available"] and verified["code"] is None
+    assert verified["reason"] == stack["reason"] and "time" in verified["reason"] and "private" not in verified["reason"]

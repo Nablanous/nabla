@@ -219,7 +219,9 @@ def test_catalog_defaults_are_offered_current_and_quota_safe():
     chosen = {m["id"]: (m.get("default_submodel"), m.get("default_effort")) for m in MODELS if m.get("default_submodel")}
     assert chosen == {"claude-code": ("claude-opus-5-6", "medium"), "codex": ("gpt-6.3-astra", "medium"),
                       "kimi": ("kimi-code/k3", "high"), "grok-cli": ("grok-4.7", "high"),
-                      "antigravity": ("Gemini 4 Hydrogen (High)", None)}
+                      "antigravity": ("Gemini 4 Hydrogen (High)", None),
+                      # 하네스 자신의 기본이다(D880) - 격리 노드가 도는 `cli_model` 과 같다
+                      "dsh-acp": ("deepseek-official/deepseek-flash", "high")}
 
 
 def test_a_bad_default_is_refused_at_registration():

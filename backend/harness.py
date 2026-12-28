@@ -281,8 +281,10 @@ def plugin_stack(profile: str = DSH_PROFILE, *, refresh: bool = False) -> dict[s
         val = {"available": bool(plugins), "profile": profile, "plugins": plugins,
                "reason": "" if plugins else (r.stderr or "dsh returned no plugins").strip()[:400]}
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        from backend import dsh_presets
+
         val = {"available": False, "profile": profile, "plugins": [],
-               "reason": f"could not run dsh: {exc}"}
+               "reason": dsh_presets.launch_problem(exc)}
     _STACK_CACHE[key] = {"at": time.time(), "val": val}
     return val
 

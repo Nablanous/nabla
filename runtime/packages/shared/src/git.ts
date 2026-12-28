@@ -9,7 +9,7 @@ import type {
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
-import { foldLatinDiacritics } from "./path.ts";
+import { foldLatinDiacritics, stripTrailingSlashes } from "./path.ts";
 
 export const WORKTREE_BRANCH_PREFIX = "nabla-engine";
 /**
@@ -30,17 +30,13 @@ const TEMP_WORKTREE_BRANCH_PATTERN = new RegExp(
 );
 
 export function sanitizeBranchFragment(raw: string): string {
-  const normalized = foldLatinDiacritics(raw)
-    .trim()
-    .toLowerCase()
-    .replace(/['"`]/g, "")
-    .replace(/^[./\s_-]+|[./\s_-]+$/g, "");
+  const normalized = foldLatinDiacritics(raw).trim().toLowerCase().replace(/['"`]/g, "");
 
   const branchFragment = normalized
     .replace(/[^a-z0-9/_-]+/g, "-")
     .replace(/\/+/g, "/")
     .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
+    .replace(/^[./_-]+|(?<![./_-])[./_-]+$/g, "")
     .slice(0, 64)
     .replace(/[./_-]+$/g, "");
 
@@ -57,7 +53,7 @@ export function formatGeneratedBranchName(raw: string, naming?: BranchNamingOpti
       part
         .replace(/[^a-zA-Z0-9_-]+/g, "-")
         .replace(/-+/g, "-")
-        .replace(/^-+|-+$/g, ""),
+        .replace(/^-|-$/g, ""),
     )
     .filter(Boolean)
     .join("/");
@@ -156,7 +152,7 @@ export function canonicalRepositoryPath(path: string): string {
 }
 
 function lowerCaseRemote(value: string, dropSuffix = stripGitSuffix): string {
-  return dropSuffix(value.trim().replace(/\/+$/g, "")).toLowerCase();
+  return dropSuffix(stripTrailingSlashes(value.trim())).toLowerCase();
 }
 
 /**
@@ -279,9 +275,9 @@ export function isBareGitConfig(configText: string): boolean {
   for (const rawLine of gitConfigLines(configText)) {
     let line = rawLine.trim();
     // Git accepts the first setting on the section header's own line.
-    const header = /^\[\s*([^\]]*?)\s*\](.*)$/.exec(line);
+    const header = /^\[([^\]]*)\](.*)$/.exec(line);
     if (header !== null) {
-      inCore = header[1]!.toLowerCase() === "core";
+      inCore = header[1]!.trim().toLowerCase() === "core";
       line = header[2]!.trim();
     }
     if (!inCore) continue;
@@ -311,7 +307,7 @@ export function parseOriginUrlFromGitConfig(configText: string): string | null {
       continue;
     }
     if (section === null) continue;
-    const match = /^url\s*=\s*(.*)$/i.exec(line);
+    const match = /^url\s*=(.*)$/i.exec(line);
     if (!match) continue;
     const url = parseGitConfigValue(match[1] ?? "");
     if (url.length === 0) continue;

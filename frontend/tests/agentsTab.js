@@ -153,7 +153,6 @@ export async function stubAgentsTab(page, { roster, statuses = {}, usageAgents =
   await page.route('**/api/registry/roster/adopt-all', (r) => { calls.adoptAll += 1; return r.fulfill({ json: { added: [], skipped: [], errors: [], disabled_models: [] } }) })
   // 빈 로스터를 흉내 내도 첫 실행 창(D740)이 Agents 탭을 가리지 않게 기록은 끝낸 사람이다 - 쓰지 않은 인스턴스의 서버는 창을 열라고 답한다
   await page.route('**/api/onboarding', (r) => r.fulfill({ json: ONBOARDING_DONE }))
-  await page.route('**/api/registry/roster/scan*', (r) => r.fulfill({ json: [] }))
   await page.route('**/api/registry/setup', (r) => r.fulfill({ json: {} }))
   await page.route('**/api/runs/active', (r) => r.fulfill({ json: [] }))
   await page.route('**/api/registry/roster/*/probe', (r) => { calls.probes += 1; return r.fulfill({ status: 500, json: { detail: 'no probes in this spec' } }) })

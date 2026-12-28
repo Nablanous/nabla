@@ -198,9 +198,6 @@ import { LinkPullRequestDialogHost } from "./pullRequest/LinkPullRequestDialog";
 import { GuestPendingMessages } from "./chat/GuestShareControls";
 import { useDeviceState } from "~/state/device";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
-import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
-import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
-import { useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
@@ -1290,12 +1287,6 @@ export default function ChatView(props: ChatViewProps) {
     activeEnvironment: activeEnvironmentOption,
     canPickEnvironment: hasMultipleEnvironments,
   });
-  const addProjectTargets = useAddProjectTargets(activeProject, logicalProjectEnvironments);
-  const showComposerHost =
-    activeThread !== undefined &&
-    activeProject !== null &&
-    logicalProjectEnvironments.length > 0 &&
-    (showComposerEnvironmentIndicator || addProjectTargets.length > 0 || !isServerThread);
 
   const pullRequestLinking = usePullRequestLinking(environmentId);
   // Best effort: the thread already exists, so a failed link is only logged.
@@ -3933,46 +3924,6 @@ export default function ChatView(props: ChatViewProps) {
                             )}
                           </div>
                         </ComposerSurface.Host>
-                        {showComposerHost &&
-                        !showComposerContextStrip &&
-                        activeThread &&
-                        activeProject ? (
-                          <div
-                            className="pointer-events-auto flex items-center gap-1.5 pt-2 pl-1"
-                            data-testid="composer-standalone-host-bar"
-                          >
-                            <BranchToolbarEnvironmentSelector
-                              standalone
-                              autoEnvironmentLabel={autoEnvironmentLabel}
-                              onAutoEnvironment={
-                                draftId &&
-                                !envLocked &&
-                                canAutoBalanceEnvironments &&
-                                loadBalancingSettings.loadBalancingEnabled
-                                  ? onAutoEnvironmentStable
-                                  : undefined
-                              }
-                              envLocked={envLocked}
-                              environmentId={activeThread.environmentId}
-                              availableEnvironments={logicalProjectEnvironments}
-                              {...(canChangeEnvironment
-                                ? { onEnvironmentChange: onEnvironmentChangeStable }
-                                : {})}
-                              {...(addProjectTargets.length > 0
-                                ? {
-                                    onAddToMachine: () =>
-                                      openAddProjectToMachine({
-                                        projectRef: scopeProjectRef(
-                                          activeThread.environmentId,
-                                          activeProject.id,
-                                        ),
-                                        targetEnvironmentId: null,
-                                      }),
-                                  }
-                                : {})}
-                            />
-                          </div>
-                        ) : null}
                         <div className="min-h-0">
                           <div
                             data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
@@ -3981,7 +3932,10 @@ export default function ChatView(props: ChatViewProps) {
                             {showComposerContextStrip && (
                               <div className="pointer-events-auto">
                                 <BranchToolbar
-                                  showEnvironmentSelector={showComposerHost}
+                                  // A new chat names its computer even when there is only one.
+                                  showEnvironmentSelector={
+                                    !isServerThread && logicalProjectEnvironments.length > 0
+                                  }
                                   forceNewWorktree={multipleModelSelections !== null}
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}

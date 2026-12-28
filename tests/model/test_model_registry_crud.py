@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -580,3 +581,88 @@ process.stdout.write(JSON.stringify({ afterFirst, afterSecond, raceChecks }))
     }
     form_src = (frontend / "src" / "components" / "ExternalAgentForm.jsx").read_text(encoding="utf-8")
     assert "queryAddressRef" in form_src and "baseUrlRef" not in form_src
+
+
+def test_the_hermes_test_runs_the_typed_program_before_it_is_saved(tmp_path, monkeypatch):
+    """저장하기 전에 되는지 보는 시험이다 - 경로를 적었으면 아직 등록하지 않았어도 바로 그 파일을, 이름만 적었으면 깔린 것을 잰다."""
+    from backend import harness_catalog, roster
+
+    installed, typed = tmp_path / "installed" / "hermes.exe", tmp_path / "custom" / "hermes.exe"
+    typed.parent.mkdir()
+    typed.write_text("program", encoding="utf-8")
+    typed.chmod(0o755)
+    found = harness_catalog.installed_path
+    monkeypatch.setattr(harness_catalog, "installed_path", lambda cmd: str(installed) if cmd == "hermes" else found(cmd))
+    monkeypatch.setattr(roster, "model_rows", lambda: [])
+
+    def tested(command):
+        answer = roster.check_hermes_health({**HERMES, "command": command}, roots=[tmp_path])
+        return answer["stage"], answer["binary"]
+
+    assert tested(str(typed)) == ("profile", str(typed))
+    assert tested("hermes") == ("profile", str(installed))
+    assert tested(str(tmp_path / "gone" / "hermes.exe")) == ("binary", None)            # 없는 자리를 깔린 다른 Hermes 로 재지 않는다
+
+
+@pytest.mark.parametrize("place", ["share", "mapped drive"])
+def test_the_hermes_test_never_opens_a_program_on_another_computer(tmp_path, monkeypatch, place):
+    from backend import harness_catalog, roster
+    from backend.accounts import store as accounts
+
+    typed = tmp_path / "hermes.exe"
+    typed.write_text("program", encoding="utf-8")
+    monkeypatch.setattr(accounts, "_drive_is_remote", lambda path: place == "mapped drive")
+    monkeypatch.setattr(harness_catalog, "installed_path", lambda cmd: pytest.fail(f"opened {cmd}"))
+    command = str(typed) if place == "mapped drive" else r"\\server.example\tools\hermes.exe"
+    assert roster.check_hermes_health({**HERMES, "command": command}, roots=[tmp_path])["stage"] == "binary"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="HERMES_HOME is looked up on this computer only when it is a Windows path")
+def test_a_hermes_home_may_be_the_root_or_a_profile_folder(tmp_path):
+    """`--profile` 로 고른 프로필은 `HERMES_HOME` 이 Hermes 의 집이든 어느 프로필 폴더든 그 집의 프로필 폴더다."""
+    from backend import roster
+
+    root, elsewhere = tmp_path / "Hermes", tmp_path / "usual"
+    profile = root / "profiles" / "personal"
+    profile.mkdir(parents=True)
+    (elsewhere / "profiles" / "personal").mkdir(parents=True)
+    for home in (root, profile, root / "profiles" / "other"):
+        assert roster._resolve_hermes_profile_home("personal", env_home=str(home), roots=[elsewhere]) == (profile, profile)
+    usual = elsewhere / "profiles" / "personal"
+    for home in (str(tmp_path / "gone"), "~\\.hermes\\profiles\\personal"):             # 이 PC 에서 풀 수 없는 집은 늘 보던 자리에서 찾는다
+        assert roster._resolve_hermes_profile_home("personal", env_home=home, roots=[elsewhere]) == (usual, usual)
+    assert roster._resolve_hermes_profile_home("personal", env_home=r"\\server.example\Hermes", roots=[elsewhere])[0] is None
+
+
+@pytest.mark.parametrize("stage", ["gateway", "config"])
+def test_hermes_health_preserves_the_failure_stage_without_exception_details(tmp_path, monkeypatch, caplog, stage):
+    from backend import roster
+
+    profile = tmp_path / "profiles" / "personal"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("{}", encoding="utf-8")
+
+    def fail(*args, **kwargs):
+        raise OSError("private diagnostic")
+
+    if stage == "config":
+        monkeypatch.setattr("backend.hermes_import.probe.config_summary", fail)
+    monkeypatch.setattr("backend.executor.adapters.cli_common.run_sync", fail)
+    with caplog.at_level("WARNING", logger="nabla.roster"):
+        result = roster.check_hermes_health(HERMES, roots=[tmp_path], which=lambda _: "hermes")
+    assert result["ok"] is False and result["stage"] == stage and result["error"]
+    assert "private diagnostic" not in str(result) and "private diagnostic" in caplog.text      # 까닭은 서버 로그에 남는다
+
+
+def test_hermes_gateway_probe_uses_the_shared_cli_launcher(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from backend import roster
+    from backend.executor.adapters import cli_common
+
+    def fake(args, *, timeout, env):
+        assert args == ["hermes", "--profile", "personal", "gateway", "status"]
+        assert env["HERMES_HOME"] == str(tmp_path)
+        return SimpleNamespace(returncode=0, stdout="running", stderr="")
+
+    monkeypatch.setattr(cli_common, "run_sync", fake)
+    assert roster._run_hermes_gateway_status("hermes", "personal", tmp_path)["ok"]

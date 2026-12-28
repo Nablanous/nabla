@@ -43,7 +43,13 @@ import {
   isolateDeepSeekProbe,
   tryDeepSeekModels,
 } from "./deepseekAcp.ts";
-import { harnessExitCause, harnessStartError, isNablaHarness } from "./nablaHarness.ts";
+import {
+  askingAgent,
+  offeredModes,
+  harnessExitCause,
+  harnessStartError,
+  isNablaHarness,
+} from "./nablaHarness.ts";
 import * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
 
 const MAX_AUTH_METHODS = 32;
@@ -223,6 +229,7 @@ export function normalizeAcpRegistryLiveConfiguration(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
   modeState?: Parameters<typeof acpProviderOptionDescriptors>[0]["modeState"],
   modelState?: EffectAcpSchema.SessionModelState | null,
+  offersMode?: (id: string) => boolean,
 ): AcpRegistryLiveConfiguration {
   const modelOption = findModelConfigOption(configOptions);
   const currentModelId =
@@ -251,7 +258,7 @@ export function normalizeAcpRegistryLiveConfiguration(
     );
     return reasoningEffort === undefined ? model : { ...model, reasoningEffort };
   });
-  const descriptors = acpProviderOptionDescriptors({ configOptions, modeState });
+  const descriptors = acpProviderOptionDescriptors({ configOptions, modeState, offersMode });
   const modelOptionIds = new Set(
     configOptions
       .filter((option) => option.category === "thought_level" || option.category === "model_config")
@@ -397,6 +404,8 @@ export interface AcpRegistryConfigurationProbeResult {
   readonly probe: AcpRegistryProbeResult;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
+  /** Nabla: the agent is one that Nabla makes ask in a chat below full access (D881). */
+  readonly asksFirst?: boolean;
 }
 
 export type AcpRegistryConfigurationProbe<Requirements = never> = (
@@ -577,6 +586,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         (yield* Ref.get(configOptionsRef)) ?? (yield* runtime.getConfigOptions),
         (yield* runtime.getModeState) ?? parseSessionModeState(started.sessionSetupResult),
         started.sessionSetupResult.models,
+        offeredModes(input.settings),
       );
       const liveConfiguration = isDeepSeekHarness(input.settings)
         ? deepSeekConfiguration(
@@ -590,6 +600,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       return {
         resolved,
         started,
+        answer: askingAgent(input.settings)?.answers(started.initializeResult),
         commands: yield* Ref.get(commandsRef),
         liveConfiguration,
       };
@@ -622,6 +633,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       ),
       slashCommands: result.commands.slashCommands,
       skills: result.commands.skills,
+      ...(result.answer === undefined ? {} : { asksFirst: result.answer === "asks" }),
     };
   },
 );

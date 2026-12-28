@@ -11,8 +11,9 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from backend import api_errors, chat_engine_remote, ingress, owner_identity, project_add, project_pictures, project_room, project_sessions, projects, workspace
-from backend.api_auth import require_human, require_session
+from backend import (api_errors, chat_engine_remote, ingress, owner_identity, project_add, project_pictures, project_room, project_sessions, projects, storage,
+                     task_board, workspace)
+from backend.api_auth import own_device, require_human, require_session
 from backend.chat_engine import EngineError
 
 router = APIRouter()
@@ -127,10 +128,26 @@ def _engine_fail(exc: EngineError) -> JSONResponse:
 
 
 def _owner_only(request: Request) -> None:
-    """주인의 자격(토큰 · 브라우저 세션 · D180 tailnet)만 - 계정 세션 · 연결 열쇠는 이 문을 쓰지 않는다(능력 표가 먼저 닫는다)."""
+    """주인의 자격(토큰 · 브라우저 세션 · D180 tailnet · 본인의 다른 컴퓨터 D885)만 - 계정 세션 · 연결 열쇠는 이 문을 쓰지 않는다(능력 표가 먼저 닫는다)."""
     auth = getattr(request.state, "nabla_auth", None) or {}
-    if auth.get("kind") not in ("session", "token", "tailnet"):
+    if auth.get("kind") not in ("session", "token", "tailnet") and own_device(request) is None:
         raise EngineError(403, "owner_only", "Only this computer's owner can manage project sessions")
+
+
+def _shown(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """부탁한 쪽에 보이는 프로젝트. 본인의 다른 컴퓨터에 여는 것은 조직의 방이라(D885) 조직에 든 것만이다 - 판정은 보드와 같은 한 곳이고, 모르면 아무것도 보이지 않는다."""
+    if own_device(request) is None:
+        return rows
+    places = task_board.read_scopes(storage.root()).places
+    return [row for row in rows if row.get("project_id") in places]
+
+
+def _asked(request: Request, project_id: str) -> dict[str, Any]:
+    """부탁한 그 프로젝트. 보이지 않는 것은 없는 것과 같게 답한다."""
+    project = project_sessions.project_or_404(project_id)
+    if not _shown(request, [project]):
+        raise EngineError(404, "project_not_found", "Project not found; use nabla projects list")
+    return project
 
 
 #: 쓰는 길(New session · Message · Stop · Archive · Restore)이 이 PC 밖에서 왔을 때의 말
@@ -154,7 +171,9 @@ def _here(request: Request, message: str = NOT_HERE) -> None:
 def _here_or_remote_owner(request: Request, message: str = NOT_HERE) -> None:
     """이 PC 의 루프백, 또는 원격 Chat(D667) · 단일 출처(D685 M2) 허용 목록을 지난 주인의 tailnet 브라우저 세션만 연다.
     기본(원격 Chat 꺼짐)은 `_here` 와 똑같이 403 `loopback_only` 다. LAN · 미허용 로그인 · Bearer 토큰 · 관리 모드는
-    `chat_engine_remote.remote_embed_origin` 이 그대로 거절한다."""
+    `chat_engine_remote.remote_embed_origin` 이 그대로 거절한다. 승인된 본인의 다른 컴퓨터는 이 PC 의 Chat 을 이미 쓰므로(D870) 여기도 연다(D885)."""
+    if own_device(request) is not None:
+        return
     try:
         _here(request, message)
         return
@@ -179,7 +198,7 @@ def project_session_counts(request: Request):
     """목록의 Sessions 칸 - 보이는 프로젝트마다 엔진 스레드의 `{working, waiting, total, lastActivityAt}`(10초 동안 같은 답)."""
     try:
         _owner_only(request)
-        return project_sessions.session_counts(projects.list_projects())
+        return project_sessions.session_counts(_shown(request, projects.list_projects()))
     except EngineError as exc:
         return _engine_fail(exc)
     except projects.ProjectError as exc:
@@ -251,7 +270,8 @@ def save_project_picture(project_id: str, request: Request, body: Any = Body(Non
         project = project_sessions.project_or_404(project_id)
         return {"project_id": project["project_id"], "picture": project_pictures.save(project, args["picture"])}
     except project_pictures.PictureError as exc:
-        return _engine_fail(EngineError(400, "invalid_picture", str(exc)))
+        detail = api_errors.known_detail(exc, "That project can't hold a picture", fallback=project_pictures.HINT)
+        return _engine_fail(EngineError(400, "invalid_picture", detail))
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -262,7 +282,7 @@ async def project_room_read(project_id: str, request: Request, after: str = Quer
     """Workspace 의 방 `{cursor, engine, sessions}`(D766). `after` 가 지금과 같으면 바뀔 때까지 `wait_ms` 를 기다리고, 그대로면 `{cursor, unchanged: true}` 다."""
     try:
         _owner_only(request)
-        project = await asyncio.to_thread(project_sessions.project_or_404, project_id)
+        project = await asyncio.to_thread(_asked, request, project_id)
         return await project_room.read(project, after=after, wait_ms=wait_ms, gone=request.is_disconnected)
     except EngineError as exc:
         return _engine_fail(exc)
@@ -273,7 +293,7 @@ def project_session_list(project_id: str, request: Request):
     """그 프로젝트 폴더의 엔진 스레드 `{state, message, rows, archived, truncated}` - state off 는 Chat 이 이 PC 에 설정되지 않았다는 뜻이다."""
     try:
         _owner_only(request)
-        return project_sessions.engine_sessions(project_sessions.project_or_404(project_id))
+        return project_sessions.engine_sessions(_asked(request, project_id))
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -284,9 +304,10 @@ def project_session_create(project_id: str, request: Request, body: Any = Body(N
     try:
         _owner_only(request)
         _here_or_remote_owner(request)
-        require_human(request)
+        if own_device(request) is None:         # 본인의 다른 컴퓨터는 그 창에서 사람이 누른 것만 부탁한다(`computers_api` 의 `require_session`)
+            require_human(request)
         args = _object(body, {"agent", "where", "text", "requestKey"})
-        return project_sessions.create(project_sessions.project_or_404(project_id), agent=args.get("agent"), where=args.get("where") or "root",
+        return project_sessions.create(_asked(request, project_id), agent=args.get("agent"), where=args.get("where") or "root",
                                        text=args.get("text"), request_key=args.get("requestKey"))
     except EngineError as exc:
         return _engine_fail(exc)
@@ -297,7 +318,7 @@ def project_session_detail(project_id: str, thread_id: str, request: Request):
     """서랍 - 그 줄 · 마지막 run 셋의 끝 글(잘라서) · 기다리는 요청 수."""
     try:
         _owner_only(request)
-        return project_sessions.peek(project_sessions.project_or_404(project_id), thread_id)
+        return project_sessions.peek(_asked(request, project_id), thread_id)
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -309,7 +330,7 @@ def project_session_stop(project_id: str, thread_id: str, request: Request, body
         _owner_only(request)
         _here_or_remote_owner(request)
         args = _object(body, {"requestKey"})
-        return project_sessions.stop(project_sessions.project_or_404(project_id), thread_id, request_key=args.get("requestKey"))
+        return project_sessions.stop(_asked(request, project_id), thread_id, request_key=args.get("requestKey"))
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -323,9 +344,9 @@ def project_session_archive(project_id: str, thread_id: str, request: Request, b
         _owner_only(request)
         _here_or_remote_owner(request)
         args = _object(body, {"archived", "requestKey"})
-        if args.get("archived") is False:
+        if args.get("archived") is False and own_device(request) is None:       # 다른 컴퓨터의 것은 그 창에서 사람이 눌렀다(`project_session_create`)
             require_human(request)
-        return project_sessions.archive(project_sessions.project_or_404(project_id), thread_id, archived=args.get("archived"),
+        return project_sessions.archive(_asked(request, project_id), thread_id, archived=args.get("archived"),
                                         request_key=args.get("requestKey"))
     except EngineError as exc:
         return _engine_fail(exc)
@@ -337,9 +358,10 @@ def project_session_message(project_id: str, thread_id: str, request: Request, b
     try:
         _owner_only(request)
         _here_or_remote_owner(request)
-        require_human(request)
+        if own_device(request) is None:         # 다른 컴퓨터의 것은 그 창에서 사람이 눌렀다(`project_session_create`)
+            require_human(request)
         args = _object(body, {"text", "requestKey"})
-        return project_sessions.message(project_sessions.project_or_404(project_id), thread_id, text=args.get("text"),
+        return project_sessions.message(_asked(request, project_id), thread_id, text=args.get("text"),
                                         request_key=args.get("requestKey"))
     except EngineError as exc:
         return _engine_fail(exc)
@@ -350,7 +372,7 @@ def project_overview(project_id: str, request: Request):
     """Overview 의 수 `{sessions: {working, waiting, total, lastActivityAt} | null, sessionsState, spend: {tokens, usd}, lastActivityAt}`."""
     try:
         _owner_only(request)
-        return project_sessions.overview(project_sessions.project_or_404(project_id))
+        return project_sessions.overview(_asked(request, project_id))
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -360,7 +382,7 @@ def project_activity(project_id: str, request: Request):
     """Activity - 이 프로젝트의 기록 `{rows: [{id, at, kind, text, agent, person, threadId, taskId}], sessions}`, 새로운 것부터."""
     try:
         _owner_only(request)
-        return project_sessions.activity(project_sessions.project_or_404(project_id))
+        return project_sessions.activity(_asked(request, project_id))
     except EngineError as exc:
         return _engine_fail(exc)
 

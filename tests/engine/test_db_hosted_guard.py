@@ -167,3 +167,8 @@ def test_the_context_is_transaction_local():
     sql = str(hosted_db._CONTEXT_SQL)
     assert sql.count("true)") == 3 and "false" not in sql
     assert "request.jwt.claims" in sql and "request.jwt.claim.sub" in sql
+
+
+def test_pooler_name_must_begin_at_a_host_label():
+    assert hosted_db.connect_args("postgresql://notpooler.supabase.com:6543/postgres") == {"sslmode": "require"}
+    assert hosted_db.connect_args("postgresql://pooler.supabase.com:6543/postgres")["prepare_threshold"] is None

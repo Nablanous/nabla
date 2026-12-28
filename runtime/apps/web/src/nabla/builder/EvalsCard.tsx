@@ -1,21 +1,23 @@
 import type { NablaBuildEvalsInput } from "@nabla-engine/contracts";
 
 import { CardFoot } from "../inlineCard/CardFoot";
+import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
 import { evalIdFor, labelsIn, outcomeText, toggled } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
-import { BuildFrame, BuildTexts, ChoiceList, Note } from "./parts";
-import type { BuildCardState } from "./useBuildCard";
+import { BuildFrame, BuildTexts, ChoiceList, Note, placeOf } from "./parts";
+import { type BuildCardState, problemLine } from "./useBuildCard";
 
 export function EvalsCard(props: {
   readonly input: NablaBuildEvalsInput;
   readonly card: BuildCardState;
 }) {
   const { input, card } = props;
-  const { builder, problem } = card;
+  const copy = useInlineCardCopy();
+  const { builder, computer, problem } = card;
   const names = input.evals.map((item) => item.name);
-  const picked =
-    card.reply === null ? (card.picked ?? new Set(names)) : labelsIn(card.reply, names);
+  const made = card.reply === null ? null : labelsIn(card.reply, names);
+  const picked = made ?? card.picked ?? new Set(names);
   const save = async (host: NablaBuilder) => {
     const evals = input.evals
       .filter((item) => picked.has(item.name))
@@ -34,6 +36,8 @@ export function EvalsCard(props: {
   return (
     <BuildFrame
       tool="nabla_build_evals"
+      reopen={card.reopen}
+      place={computer && placeOf(copy, computer, made)}
       foot={
         card.open ? (
           <CardFoot
@@ -71,9 +75,9 @@ export function EvalsCard(props: {
         onPick={card.open && !card.busy ? (name) => card.pick(toggled(picked, name)) : undefined}
       />
       {!card.open ? null : run === undefined ? (
-        <Note title="Open on this chat's computer" />
+        <Note title={copy.notHere} />
       ) : problem === null ? null : (
-        <NablaErrorState title={problem.title} onRetry={card.resend ?? run} />
+        <NablaErrorState title={problemLine(problem)} onRetry={card.resend ?? run} />
       )}
     </BuildFrame>
   );

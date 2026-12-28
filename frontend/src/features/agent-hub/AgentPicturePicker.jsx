@@ -32,11 +32,14 @@ export async function saveAgentPicture(id, picture) {
   refreshRegistry(true).catch(() => {})
 }
 
-/** 아직 만들지 않은 에이전트의 얼굴 - 얼굴은 적는 이름과 설명(`words`)을 따라가고 머리와 색은 처음 그대로다. 사람이 고르면 바꾼 것만 고른 대로 굳는다. `chosen` 은 고른 것이고 없으면 null 이다 */
-export function useNewFace(words) {
-  const [body] = useState(() => freeBody(otherFaces()))
+/** 아직 만들지 않은 에이전트의 얼굴 - 얼굴은 적는 이름과 설명(`words`)을 따라가고 머리와 색은 처음 그대로다. 사람이 고르면 바꾼 것만 고른 대로 굳는다. `chosen` 은 고른 것이고 없으면 null 이다.
+ *  `there` 는 본인의 다른 컴퓨터에 만들 때(D886) 그 컴퓨터의 이름과 거기 있는 얼굴들 `{ id, faces }` 이다 - 머리와 색은 그것들과 갈리고, 올린 사진은 이 PC 의 길로만 저장되므로 그린 얼굴로 선다 */
+export function useNewFace(words, there = null) {
+  const place = there?.id ?? null
+  const [drawn, setDrawn] = useState(() => ({ place, body: freeBody(there?.faces ?? otherFaces()) }))
+  if (drawn.place !== place) setDrawn({ place, body: freeBody(there?.faces ?? otherFaces()) })
   const [chosen, setChosen] = useState(null)
-  const face = chosen?.image ? chosen : { icon: roleOf(words), ...body, ...chosen }
+  const face = chosen?.image && !there ? chosen : { icon: roleOf(words), ...drawn.body, ...(chosen?.image ? null : chosen) }
   const pick = (next) => {
     const changed = Object.entries(next).filter(([part, value]) => value !== face[part])
     if (changed.length) setChosen(next.image ? next : { ...(chosen?.image ? null : chosen), ...Object.fromEntries(changed) })
@@ -66,8 +69,8 @@ function Choices({ label, ids, nameOf, value, columns, size = 'face', className,
   )
 }
 
-/** `agent` - 얼굴 옆 하네스 로고의 에이전트 문서 · `picture` - 지금 얼굴 · `onPick(얼굴)` */
-export default function AgentPicturePicker({ agent, picture, size = FACE, onPick }) {
+/** `agent` - 얼굴 옆 하네스 로고의 에이전트 문서 · `picture` - 지금 얼굴 · `photos` - 사진도 올릴 수 있는가 · `onPick(얼굴)` */
+export default function AgentPicturePicker({ agent, picture, size = FACE, photos = true, onPick }) {
   const { open, setOpen, close, triggerRef, panelRef } = usePopover('[aria-pressed="true"]')
   const [problem, setProblem] = useState('')
   const [picked, setPicked] = useState(null)                 // 고른 얼굴 - 저장을 기다리지 않고 바로 선다. 사진 위에서 고른 머리와 색은 얼굴을 고를 때까지 여기서 기다린다
@@ -146,7 +149,7 @@ export default function AgentPicturePicker({ agent, picture, size = FACE, onPick
             <div className="menu-sep" />
             <div className="grid grid-cols-2 gap-1">
               <Button variant="ghost" size="sm" icon={IconShuffle} onClick={() => save({ icon: anyOf(LOOKS), color: anyOf(COLORS), head: anyOf(HEADS) })}>Shuffle</Button>
-              <Button variant="ghost" size="sm" icon={IconUpload} onClick={() => fileRef.current.click()}>Upload photo</Button>
+              {photos && <Button variant="ghost" size="sm" icon={IconUpload} onClick={() => fileRef.current.click()}>Upload photo</Button>}
             </div>
             <input ref={fileRef} type="file" accept="image/*" hidden onChange={upload} data-testid="agent-picture-file" />
             {problem && <p role="alert" className="px-2 py-1 text-xs text-err contain-inline-size">{problem}</p>}

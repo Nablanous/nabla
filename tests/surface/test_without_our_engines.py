@@ -11,7 +11,7 @@ import sys
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from backend import chat_engine, cli, eval_runs_api, optional_modules, storage, swarm
+from backend import chat_engine, cli, eval_runs_api, ingress, optional_modules, own_computers, storage, swarm
 from backend.chat_engine import EngineError
 from backend.main import create_app
 
@@ -102,12 +102,20 @@ async def test_a_card_in_the_conversation_learns_why_it_cannot_start(tmp_path, m
     folder = tmp_path / "scratch"
     folder.mkdir()
     card = {"thread": fake.web_thread(str(folder), "Type the API"), "item": "toolu_01Card"}
-    async with AsyncClient(transport=ASGITransport(app=create_app(), client=("127.0.0.1", 50000)), base_url="http://127.0.0.1:8100") as c:
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 50000)), base_url="http://127.0.0.1:8100") as c:
         started = await c.post("/api/engine/swarms", json={**card, "goal": "Type the whole API", "swarm": {"agents": ["claude"]}})
         assert (started.status_code, started.json()["detail"]) == (400, swarm.ABSENT)
         tested = await c.post("/api/engine/tests", json={**card, "eval": "e1", "agent": "claude"})
         assert (tested.status_code, tested.json()["detail"]) == (404, eval_runs_api.ABSENT)
         assert (await c.get("/api/engine/swarms", params=card)).json()["run"] is None
+    # 본인의 다른 컴퓨터에서 누른 같은 카드(D886)도 같은 까닭을 듣는다
+    asked = own_computers._Asked(app, ingress.Device("laptop-key", "dev_laptop", "Laptop", lambda: True))
+    async with AsyncClient(transport=ASGITransport(app=asked), base_url="http://127.0.0.1", headers={"Authorization": ""}) as laptop:
+        assert (await laptop.post("/api/chat-cards/crew", json={"task": "Build it"})).json() == {"workers": [], "defaults": {}, "plan": None, "refused": swarm.ABSENT}
+        assert (await laptop.post("/api/chat-cards/test-plan", json={"eval": "e1", "agent": "claude"})).json() == {"plan": None, "refused": eval_runs_api.ABSENT}
+        started = await laptop.post("/api/chat-cards/swarm", json={**card, "goal": "Type the whole API", "swarm": {"agents": ["claude"]}})
+        assert (started.status_code, started.json()) == (400, {"detail": swarm.ABSENT})
     assert not (root / "inbox" / "chat-swarms").exists()
 
 

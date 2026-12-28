@@ -1778,7 +1778,11 @@ const make = Effect.gen(function* () {
       options = [...selections.values()];
     }
     return {
-      modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+      modelSelection: yield* NablaDelegation.selectionForAgents(
+        { instanceId, model, ...(options === undefined ? {} : { options }) },
+        inheritedSelection,
+        input.providers,
+      ),
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
   });
@@ -2736,7 +2740,7 @@ const make = Effect.gen(function* () {
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
             models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
+              const options = NablaDelegation.optionsForAgents(provider, model);
               return {
                 id: model.slug,
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()

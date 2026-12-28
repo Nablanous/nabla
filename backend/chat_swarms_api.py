@@ -84,6 +84,83 @@ def _folder_note(raw: str) -> str:
             "into your own working folder and hand it over in your answer.") if filled else ""
 
 
+class CardRuns:
+    """카드가 시작한 것을 읽고 시작하는 한 벌. 이 컴퓨터의 카드와 본인의 다른 컴퓨터가 누르는 카드(`away_runs`, D886)가 함께 쓴다 - 자물쇠가 하나라 두 컴퓨터에서 같은 카드를 눌러도
+    run 은 하나다."""
+
+    def __init__(self, manager: Any) -> None:
+        self._manager = manager
+        self._starting: dict[str, asyncio.Lock] = {}
+        self._unsaved: dict[str, dict[str, Any]] = {}           # 시작했는데 적지 못한 것 — 디스크가 찼어도 같은 카드가 둘을 띄우지 않는다
+
+    async def record(self, thread: str, item: str) -> Optional[dict[str, Any]]:
+        """그 카드가 시작한 것의 기록. 아직 시작하지 않았으면 None."""
+        key = _key(thread, item)
+        return await asyncio.to_thread(chat_swarms.read, key) or self._unsaved.get(key)
+
+    async def _seen(self, thread: str, item: str) -> Optional[dict[str, Any]]:
+        rec = await self.record(thread, item)
+        if rec is None:
+            return None
+        run = await asyncio.to_thread(chat_swarms.finished_run, self._manager, rec["run_id"])
+        docs = await swarm_api.documents(self._manager, rec["run_id"], whole=bool(rec.get("exam")))
+        return await asyncio.to_thread(chat_swarms.view, rec, run, docs[-1:])
+
+    async def look(self, thread: str, item: str) -> dict[str, Any]:
+        """카드의 스웜 `{run}` — 시작하지 않았으면 `{run: null, git, permission}` 이다. 시작한 뒤에는 엔진에 묻지 않는다(카드가 몇 초마다 부른다)."""
+        if (page := await self._seen(thread, item)) is not None:
+            return {"run": page}
+        place = await asyncio.to_thread(_place, thread)
+        return {"run": None, "git": place["git"], "permission": place["permission"]}
+
+    async def _once(self, thread: str, item: str, launch: Callable[[], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]) -> dict[str, Any]:
+        """카드 하나에 run 하나 — 이미 시작했으면 그것을 돌려준다. `launch` 는 시작하고 (적을 것, 시작의 답)을 낸다."""
+        key = _key(thread, item)
+        async with self._starting.setdefault(key, asyncio.Lock()):
+            if (page := await self._seen(thread, item)) is not None:
+                return {"run": page, "warnings": []}
+            rec, got = await launch()
+            rec, warnings = {"thread": thread, "item": item, "run_id": got["run_id"], **rec}, got["warnings"]
+            try:
+                await asyncio.to_thread(chat_swarms.note, **rec)
+            except OSError:
+                self._unsaved[key] = {"goal": "", **rec}
+                warnings = [*warnings, "Nabla could not write this down, so its result will not come back to this chat by itself. Open it in Runs."]
+            return {"run": await self._seen(thread, item), "warnings": warnings, **({"swarm": got["swarm"]} if "swarm" in got else {})}
+
+    async def start_swarm(self, body: ChatSwarmStart, *, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
+        """카드의 Start — `{run, warnings, swarm?}`. 누가 눌렀는지는 부른 라우트가 먼저 보고, 정말 시작하기 바로 앞에 다시 볼 것이 있으면 `recheck` 로 준다(`Launchers.team_run`)."""
+        goal = body.goal.strip()
+        if not goal or len(goal) > GOAL_MAX:
+            raise HTTPException(400, f"Say what the swarm should do, in at most {GOAL_MAX:,} characters")
+
+        async def launch() -> tuple[dict[str, Any], dict[str, Any]]:
+            place = await asyncio.to_thread(_place, body.thread)
+            title = chat_swarms.title_of(body.swarm.title, goal)
+            spec = body.swarm.model_copy(update={"title": title})
+            # 조사는 대개 웹에서 한다 - 이 모드만 Nabla 가 네트워크를 막아 두므로(D402) 연다. 나머지는 여느 실행과 같다
+            req = RunRequest(query="\n\n".join(p for p in (goal, place["note"]) if p), swarm=spec, permission=body.permission,
+                             network=True if body.permission == "research" else None, workspace=place["folder"] if place["git"] else None, workspace_branch=False)
+            got = await self._manager.launchers.team_run(req, origin=chat_swarms.origin(body.thread, body.item), about=goal, **({"recheck": recheck} if recheck else {}))
+            return {"title": title, "goal": goal, "experts": [e.name for e in body.swarm.experts]}, got
+        return await self._once(body.thread, body.item, launch)
+
+    async def start_test(self, body: ChatTestStart, *, recheck: Optional[Callable[[], None]] = None) -> dict[str, Any]:
+        """시험 카드의 Start — `{run, warnings}`. 답은 저마다 빈 폴더에서 하므로 그 대화의 폴더는 쓰지 않는다."""
+        async def launch() -> tuple[dict[str, Any], dict[str, Any]]:
+            got = await eval_runs_api.begin(self._manager, body, origin=chat_swarms.origin(body.thread, body.item), recheck=recheck)
+            return {"title": got["title"], "exam": got["id"]}, got
+        return await self._once(body.thread, body.item, launch)
+
+
+def runs_of(manager: Any) -> CardRuns:
+    """이 앱의 `CardRuns` 하나 - 라우터가 둘이어도 같은 것이다."""
+    found = getattr(manager, "card_runs", None)
+    if found is None:
+        found = manager.card_runs = CardRuns(manager)
+    return found
+
+
 def make_router(manager: Any) -> APIRouter:
     @asynccontextmanager
     async def reporting(_app: Any) -> AsyncIterator[None]:
@@ -96,77 +173,29 @@ def make_router(manager: Any) -> APIRouter:
             await reports.close()
 
     router = APIRouter(lifespan=reporting)
-    starting: dict[str, asyncio.Lock] = {}
-    unsaved: dict[str, dict[str, Any]] = {}                     # 시작했는데 적지 못한 것 — 디스크가 찼어도 같은 카드가 둘을 띄우지 않는다
+    runs = runs_of(manager)
 
-    async def seen(key: str) -> Optional[dict[str, Any]]:
-        rec = await asyncio.to_thread(chat_swarms.read, key) or unsaved.get(key)
-        if rec is None:
-            return None
-        run = await asyncio.to_thread(chat_swarms.finished_run, manager, rec["run_id"])
-        docs = await swarm_api.documents(manager, rec["run_id"], whole=bool(rec.get("exam")))
-        return await asyncio.to_thread(chat_swarms.view, rec, run, docs[-1:])
-
-    async def once(thread: str, item: str, launch: Callable[[], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]) -> dict[str, Any]:
-        """카드 하나에 run 하나 — 이미 시작했으면 그것을 돌려준다. `launch` 는 시작하고 (적을 것, 시작의 답)을 낸다."""
-        key = _key(thread, item)
-        async with starting.setdefault(key, asyncio.Lock()):
-            if (page := await seen(key)) is not None:
-                return {"run": page, "warnings": []}
-            rec, got = await launch()
-            rec, warnings = {"thread": thread, "item": item, "run_id": got["run_id"], **rec}, got["warnings"]
-            try:
-                await asyncio.to_thread(chat_swarms.note, **rec)
-            except OSError:
-                unsaved[key] = {"goal": "", **rec}
-                warnings = [*warnings, "Nabla could not write this down, so its result will not come back to this chat by itself. Open it in Runs."]
-            return {"run": await seen(key), "warnings": warnings, **({"swarm": got["swarm"]} if "swarm" in got else {})}
+    async def answered(asked: Awaitable[dict[str, Any]]) -> Any:
+        try:
+            return await asked
+        except EngineError as exc:
+            return JSONResponse(exc.body(), status_code=exc.status)
 
     @router.get("/engine/swarms")
     async def chat_swarm(thread: str, item: str):
-        """카드의 스웜 `{run}` — 시작하지 않았으면 `{run: null, git, permission}` 이다. 시작한 뒤에는 엔진에 묻지 않는다(카드가 몇 초마다 부른다)."""
-        try:
-            key = _key(thread, item)
-            if (page := await seen(key)) is not None:
-                return {"run": page}
-            place = await asyncio.to_thread(_place, thread)
-            return {"run": None, "git": place["git"], "permission": place["permission"]}
-        except EngineError as exc:
-            return JSONResponse(exc.body(), status_code=exc.status)
+        """카드의 스웜이 어디까지 왔는가(`CardRuns.look`)."""
+        return await answered(runs.look(thread, item))
 
     @router.post("/engine/swarms")
     async def start_chat_swarm(body: ChatSwarmStart, request: Request):
         """카드의 Start — `{run, warnings, swarm?}`. 같은 카드로 이미 시작했으면 새로 시작하지 않고 그 run 을 돌려준다."""
         require_session(request)
-        goal = body.goal.strip()
-        if not goal or len(goal) > GOAL_MAX:
-            raise HTTPException(400, f"Say what the swarm should do, in at most {GOAL_MAX:,} characters")
-
-        async def launch() -> tuple[dict[str, Any], dict[str, Any]]:
-            place = await asyncio.to_thread(_place, body.thread)
-            title = chat_swarms.title_of(body.swarm.title, goal)
-            spec = body.swarm.model_copy(update={"title": title})
-            # 조사는 대개 웹에서 한다 - 이 모드만 Nabla 가 네트워크를 막아 두므로(D402) 연다. 나머지는 여느 실행과 같다
-            req = RunRequest(query="\n\n".join(p for p in (goal, place["note"]) if p), swarm=spec, permission=body.permission,
-                             network=True if body.permission == "research" else None, workspace=place["folder"] if place["git"] else None, workspace_branch=False)
-            got = await manager.launchers.team_run(req, origin=chat_swarms.origin(body.thread, body.item), about=goal)
-            return {"title": title, "goal": goal, "experts": [e.name for e in body.swarm.experts]}, got
-        try:
-            return await once(body.thread, body.item, launch)
-        except EngineError as exc:
-            return JSONResponse(exc.body(), status_code=exc.status)
+        return await answered(runs.start_swarm(body))
 
     @router.post("/engine/tests")
     async def start_chat_test(body: ChatTestStart, request: Request):
-        """시험 카드의 Start — `{run, warnings}`. 답은 저마다 빈 폴더에서 하므로 그 대화의 폴더는 쓰지 않는다."""
+        """시험 카드의 Start — `{run, warnings}`."""
         require_session(request)
-
-        async def launch() -> tuple[dict[str, Any], dict[str, Any]]:
-            got = await eval_runs_api.begin(manager, body, origin=chat_swarms.origin(body.thread, body.item))
-            return {"title": got["title"], "exam": got["id"]}, got
-        try:
-            return await once(body.thread, body.item, launch)
-        except EngineError as exc:
-            return JSONResponse(exc.body(), status_code=exc.status)
+        return await answered(runs.start_test(body))
 
     return router

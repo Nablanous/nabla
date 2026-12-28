@@ -109,13 +109,27 @@ def _no_link_at(base: Path, leaf: str) -> bool:
     return (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) and not reparse
 
 
+def child_entry(base: Path, name: Any, suffix: str = "") -> Optional[Path]:
+    """디스크를 건드리기 전의 한 조각 검사. 링크 자체를 검사할 때만 직접 쓰고, 열 때는 child 를 쓴다."""
+    if not plain_name(name) or not isinstance(suffix, str) or any(c in _BAD_CHARS for c in suffix):
+        return None
+    # 접미사까지 합친 경로가 같은 폴더 바로 밑이어야 한다. 비슷한 이름의 이웃 폴더와 구분한다.
+    prefix = os.path.join(os.path.abspath(base), "")
+    path = os.path.normpath(os.path.join(prefix, name + suffix))
+    if not path.startswith(prefix):
+        return None
+    leaf = path[len(prefix):]
+    if not plain_name(leaf) or leaf != name + suffix:
+        return None
+    return Path(base) / leaf
+
+
 def child(base: Path, name: Any, suffix: str = "") -> Optional[Path]:
     """`base/<name><suffix>` — 이름이 한 조각이고 해석된 경로가 `base` 안일 때만. 아니면 None."""
-    if not plain_name(name):
+    p = child_entry(base, name, suffix)
+    if p is None:
         return None
-    leaf = f"{name}{suffix}"
-    p = Path(base) / leaf
-    if not any(c in _BAD_CHARS for c in suffix) and _no_link_at(base, leaf):
+    if _no_link_at(base, p.name):
         return p
     return p if inside(base, p) else None
 

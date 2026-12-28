@@ -58,10 +58,10 @@ function TeamRunPane(props) {
 
 /** 에이전트의 얼굴 - Agent Hub 와 같은 부품이라 어디서나 같은 그림이다(D769). 아직 저장하지 않은 에이전트는 카드가 든 얼굴(`profileIcon` · `profileColor` · `profileHead`)과 그것이 돌
  *  드라이버로 그린다. 28px 이상의 얼굴은 하네스 로고를 들고, 그보다 작거나 `harness={false}` 인 자리는 런타임이 이름 뒤에 로고를 세운다. 얼굴이 없으면 런타임이 넘긴 로고
- *  (`fallback`)를 그대로 세운다 - 한 목록의 로고는 모두 같은 그림, 같은 크기다(D843) */
-function AgentIconView({ agentId, driver = null, profileIcon = null, profileColor = null, profileHead = null, size = 18, harness = true, fallback = null }) {
+ *  (`fallback`)를 그대로 세운다 - 한 목록의 로고는 모두 같은 그림, 같은 크기다(D843). `away` 는 본인의 다른 컴퓨터의 에이전트다 - 이 PC 에 같은 id 가 있어도 다른 에이전트라 찾지 않는다(D886) */
+function AgentIconView({ agentId, driver = null, profileIcon = null, profileColor = null, profileHead = null, size = 18, harness = true, away = false, fallback = null }) {
   const { roster } = useLiveRegistry()
-  const saved = Array.isArray(roster) ? roster.find((a) => a && a.id === agentId) || null : null
+  const saved = !away && Array.isArray(roster) ? roster.find((a) => a && a.id === agentId) || null : null
   const agent = facedAgent(saved, { agentId, driver, profileIcon, profileColor, profileHead })
   return <AgentAvatar agent={agent} agentRef={agent ? null : (driver || agentId)} size={size} harness={harness} fallback={fallback} />
 }

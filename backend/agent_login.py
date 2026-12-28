@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from backend import _winexec, harness_catalog, hostpath, model_catalog, opencode_cli, repository_edit, roster
-from backend.agent_installers import LOGIN_COMMANDS, LOGIN_FLOWS, LOGOUT_COMMANDS
+from backend.agent_installers import AWAY_LOGINS, LOGIN_COMMANDS, LOGIN_FLOWS, LOGOUT_COMMANDS
 
 if TYPE_CHECKING:
     from backend.terminal.session import TerminalSession
@@ -62,6 +62,14 @@ _DEFAULT_PROFILES = {
 }
 
 
+class NotOpened(ValueError):
+    """로그인을 띄우지 않은 우리 까닭. 화면은 `detail` 을 그대로 보인다(`api_errors.own_detail`)."""
+
+    def __init__(self, detail: str):
+        super().__init__(detail)
+        self.detail = detail
+
+
 @dataclass(frozen=True)
 class LoginPlan:
     """띄우기 직전의 모양 — 시험이 argv·cwd·env 를 읽는 자리이고, 라우트가 스레드에서 계획·열기를 수행한다."""
@@ -76,12 +84,14 @@ class LoginPlan:
     sign_in: dict[str, Any] = field(default_factory=dict)
     # 계획과 개통 사이에 삭제 또는 다른 등록으로 바뀌면 거절할 기준 판이다.
     registration_version: str | None = None
+    # 이 명령이 화면에 찍는 것(`LOGIN_FLOWS` 의 꼴). 비었으면 벤더 표의 것이다 - 다른 기기에서 시작한 로그인(D883)은 명령이 달라 찍는 것도 다르다
+    flow: dict[str, Any] = field(default_factory=dict)
 
 
-def sign_in_kind(vendor: str) -> dict[str, Any]:
+def sign_in_kind(vendor: str, flow: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """카드의 모양 — `page`(승인 페이지를 찾아 넘긴다) · `menu`(터미널 안의 메뉴) · `terminal`(아직 확인하지 못한 CLI — 터미널을 편다).
     `pages` 는 화면이 단추를 켜기 전에 한 번 더 대 보는 허용 목록이다(서버가 이미 거른 주소만 오지만 두 겹으로 둔다)."""
-    flow = LOGIN_FLOWS.get(vendor) or {}
+    flow = flow or LOGIN_FLOWS.get(vendor) or {}
     pages = [list(page) for page in flow.get("pages") or ()]
     kind = "page" if pages else "menu" if flow.get("menu") else "terminal"
     return {"kind": kind, "pages": pages, "code": bool(flow.get("code")), "paste": bool(flow.get("paste"))}
@@ -114,6 +124,8 @@ _NOT_CONTINUATION = re.compile(
 _URL_TAIL = ".,;:!?)]}'\""
 # 장치 코드 — `code` 낱말 뒤의 `XXXX-XXXX`(kimi: `enter code: …`, GitHub: `one-time code: …`, grok: `code in your browser:` 다음 줄). 주소 안의 `user_code=` 는 낱말 경계가 없어 걸리지 않는다
 _DEVICE_CODE = re.compile(r"(?i:\bcode(?: in your browser)?\b)[^A-Za-z0-9]{1,12}([A-Z0-9]{4}-[A-Z0-9]{4})\b")
+# 뒷자리가 넷이나 다섯인 코드(`"code": "long"`) — codex 는 `one-time code (expires in 15 minutes)` 다음 줄에 `XXXX-XXXXX` 를 찍는다. 다섯째 글자가 다음 조각에 올 수 있어 코드 뒤의 글자까지 본다
+_LONG_DEVICE_CODE = re.compile(r"(?i:\bcode\b)(?:[ \t]*\([^()\n]{1,60}\))?[^A-Za-z0-9]{1,12}([A-Z0-9]{4}-[A-Z0-9]{4,5})(?=[^A-Za-z0-9])")
 
 
 def page_on_list(url: Any, pages: Any) -> Optional[str]:
@@ -163,12 +175,14 @@ class PromptWatcher:
     줄바꿈이 아직 없다)은 다음 조각을 기다린다 — 조각 경계에서 잘린 주소를 넘기지 않게. `cols` 는 세션을 연 터미널 폭이다 - 그 폭에서 접혀 줄바꿈으로 갈린 주소를
     잇는다(`_unwrapped`)."""
 
-    def __init__(self, vendor: str, cols: Optional[int] = None):
-        flow = LOGIN_FLOWS.get(vendor) or {}
+    def __init__(self, vendor: str, cols: Optional[int] = None, flow: Optional[dict[str, Any]] = None):
+        flow = flow or LOGIN_FLOWS.get(vendor) or {}
         self.vendor = vendor
         self._cols = cols if isinstance(cols, int) and cols > 0 else None
-        self._on = bool(flow.get("pages"))
+        self._pages = flow.get("pages") or ()
+        self._on = bool(self._pages)
         self._code = bool(flow.get("code"))
+        self._code_shape = _LONG_DEVICE_CODE if flow.get("code") == "long" else _DEVICE_CODE
         self._paste = flow.get("paste")
         self._rejected = flow.get("rejected") or ()
         choose = flow.get("choose")
@@ -189,7 +203,7 @@ class PromptWatcher:
             url = self._unwrapped(text, match)
             if url is None:
                 break                                   # 접힌 다음 줄이 아직 다 오지 않았다
-            found = sign_in_page(self.vendor, url.rstrip(_URL_TAIL))
+            found = page_on_list(url.rstrip(_URL_TAIL), self._pages)
             if found:
                 return found
         return None
@@ -227,7 +241,7 @@ class PromptWatcher:
             return None
         code = before.get("code")
         if self._code and not code:
-            hit = _DEVICE_CODE.search(text)
+            hit = self._code_shape.search(text)
             code = hit.group(1) if hit else None
         paste = bool(before.get("paste")) or self._paste is True or bool(self._paste and self._paste.lower() in text.lower())
         found = {"url": url, "code": code, "paste": paste}
@@ -267,6 +281,12 @@ def command_for(doc: dict) -> tuple[str, tuple[str, ...]] | None:
     """실행 argv는 고정 표에서만 고른다."""
     hid = _local_harness(doc)
     return (hid, LOGIN_COMMANDS[hid][0]) if hid in LOGIN_COMMANDS else None
+
+
+def away_command_for(doc: dict) -> tuple[str, tuple[str, ...], dict[str, Any]] | None:
+    """본인의 다른 기기에서 시작한 로그인(D883)의 (벤더, 고정 argv, 그 명령이 찍는 것) - 다른 기기에서 끝낼 수 없는 CLI 면 None."""
+    hid = _local_harness(doc)
+    return (hid, *AWAY_LOGINS[hid]) if hid in AWAY_LOGINS else None
 
 
 def available(doc: dict, logged_in: Optional[bool]) -> bool:
@@ -311,30 +331,44 @@ def profile_env(doc: dict, vendor: str) -> dict[str, str]:
         if name in env:
             has_env = True
             if not local_path(env[name]):
-                raise ValueError("Login profile must use an absolute local path")
+                raise NotOpened("Login profile must use an absolute local path")
     if not has_env:
         home = Path.home()
         for rel in _DEFAULT_PROFILES.get(vendor, ()):
             if not local_path(str(home / rel)):
-                raise ValueError("Login profile must use an absolute local path")
+                raise NotOpened("Login profile must use an absolute local path")
     return env
 
 
-def plan(doc: dict) -> LoginPlan:
+def plan(doc: dict, *, away: bool = False) -> LoginPlan:
     """고정 표 + 계정 프로필로 띄울 모양을 만든다. 파일·레지스트리를 읽으므로 블로킹이다(라우트는 스레드에서 부른다).
+    `away` 는 본인의 다른 기기에서 시작한 로그인(D883)이다 — 승인이 다른 기기의 브라우저에서 끝나는 명령을 고르고, 아무도 없는 이 컴퓨터에 브라우저를 띄우지 말라고 이른다
+    (그 말을 듣지 않는 CLI 는 창을 하나 연다. 승인은 거기서 하지 않으므로 그대로 둬도 된다).
 
     CLI 를 찾기 전에 저장된 PATH 를 다시 읽는다(`hostpath.refresh_path`, 셸이 스위치를 줄 때만 돈다) — 연결의 셸 · 셸 모드와 같다. 앱을 켠 채 깐 CLI 가
     카드에는 Login 으로 서는데(`login_available` 은 깔림을 보지 않는다) 창은 "Install … first" 로 끝나던 자리다(D640)."""
-    selected = command_for(doc)
-    if not selected:
-        raise ValueError("No documented local login command is available for this agent")
-    vendor, fixed = selected
+    flow: dict[str, Any] = {}
+    if away:
+        found = away_command_for(doc)
+        if not found:
+            raise NotOpened("Sign in to this one on that computer")
+        vendor, fixed, flow = found
+    else:
+        selected = command_for(doc)
+        if not selected:
+            raise NotOpened("No documented local login command is available for this agent")
+        vendor, fixed = selected
     hostpath.refresh_path()
     # manifest의 command·args·카탈로그의 사용자 오버라이드는 실행하지 않는다.
     path = harness_catalog.installed_path(fixed[0])
     if not path:
-        raise ValueError("Install this agent's official CLI before signing in")
-    argv, env = opencode_cli.launch([path, *fixed[1:]], profile_env(doc, vendor))
+        raise NotOpened("Install this agent's official CLI before signing in")
+    env = profile_env(doc, vendor)
+    if away:
+        from backend.executor.adapters.cli_common import no_browser_env
+
+        env = {**no_browser_env(env), "NO_OPEN_BROWSER": "1"}        # 뒤의 것은 cursor 의 이름이다
+    argv, env = opencode_cli.launch([path, *fixed[1:]], env)
     words = (fixed[0], *argv[1:])
     cwd = Path.home()
     if Path(path).suffix.lower() in {".cmd", ".bat"}:
@@ -348,11 +382,11 @@ def plan(doc: dict) -> LoginPlan:
             cwd = Path(os.environ["SystemRoot"]) / "System32"
             argv = [str(cwd / "cmd.exe"), "/d", "/v:off", "/c", " ".join(words)]
     if not local_path(str(cwd)):
-        raise ValueError("Sign-in needs a local working folder (a network drive, or a link to a network share, is not supported)")
+        raise NotOpened("Sign-in needs a local working folder (a network drive, or a link to a network share, is not supported)")
     agent_id = str(doc.get("id") or "")
     return LoginPlan(agent_id=agent_id, vendor=vendor, argv=tuple(argv), cwd=cwd, env=env,
-                     label=f"Sign in · {doc.get('name') or agent_id}", sign_in=sign_in_kind(vendor),
-                     registration_version=repository_edit.version_of(doc))
+                     label=f"Sign in · {doc.get('name') or agent_id}", sign_in=sign_in_kind(vendor, flow),
+                     registration_version=repository_edit.version_of(doc), flow=flow)
 
 
 def frame_logging_on() -> bool:
@@ -426,7 +460,7 @@ def start(login: LoginPlan, *, cols: int | None = None, rows: int | None = None,
     from backend.terminal import session as term
 
     if frame_logging_on():
-        raise ValueError("Sign-in is off while the server logs at debug level — that log would record what you type")
+        raise NotOpened("Sign-in is off while the server logs at debug level — that log would record what you type")
     current = roster.get_agent(login.agent_id)
     if current is None:
         raise KeyError(login.agent_id)
@@ -440,6 +474,6 @@ def start(login: LoginPlan, *, cols: int | None = None, rows: int | None = None,
     return term.open_session(
         list(login.argv), cwd=login.cwd, env=dict(login.env), label=login.label,
         cols=cols, rows=rows or term.DEFAULT_ROWS, login=login.agent_id,
-        login_watch=PromptWatcher(login.vendor, cols=cols), sign_in=dict(login.sign_in or sign_in_kind(login.vendor)),
+        login_watch=PromptWatcher(login.vendor, cols=cols, flow=login.flow), sign_in=dict(login.sign_in or sign_in_kind(login.vendor)),
         on_login_finished=lambda: _login_finished(login, on_finished),
         **({"loop": loop} if loop is not None else {}))

@@ -13,10 +13,15 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
+import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 
+import {
+  isNablaHarnessStartError,
+  NablaHarnessStartError,
+} from "@nabla-engine/provider-core/server/failure";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@nabla-engine/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
@@ -55,9 +60,10 @@ import {
 } from "../../nabla/antigravityAgentOverlay.ts";
 import {
   antigravityAnswers,
-  antigravityAsksEveryTime,
+  antigravityChatAnswer,
   antigravityRunsUnasked,
   describeAntigravityApproval,
+  type AntigravityQuestions,
 } from "../../nabla/antigravityApproval.ts";
 import { continueAfterDecline } from "../../nabla/antigravityDecline.ts";
 import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolver.ts";
@@ -67,6 +73,7 @@ import {
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
 } from "@nabla-engine/provider-acp/server/adapter";
+import { acpPolicyAsks } from "@nabla-engine/provider-acp/server/clientPolicy";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
@@ -93,7 +100,7 @@ export interface AntigravityAdapterV2Options {
   readonly makeRuntime: (
     input: Omit<AntigravityAcpRuntimeInput, "spawn" | "childProcessSpawner">,
   ) => Effect.Effect<
-    AcpSessionRuntime.AcpSessionRuntime["Service"],
+    AcpSessionRuntime.AcpSessionRuntime["Service"] & AntigravityQuestions,
     EffectAcpErrors.AcpError | ProviderSetupError,
     Scope.Scope
   >;
@@ -154,6 +161,8 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterV2Options & AntigravityFlavorServices,
 ): AcpAdapterV2Flavor {
   const { profileDirectory } = options;
+  // Nabla: a program that cannot ask ran here, so a chat that lowers its access starts a new one.
+  let someCannotAsk = false;
   const antigravityClientFileRoots = (cwd: string | null) =>
     cwd === null ? [options.host.paths.attachmentsDir] : [cwd, options.host.paths.attachmentsDir];
   // Nabla: a specialized agent's overlay, from the policy its admitted start marked (interface 9).
@@ -203,17 +212,27 @@ export function makeAntigravityAcpAdapterFlavor(
       // Nabla: a declined request ends the CLI's turn without a word; the agent goes on without it.
       const runtime = { ...native, ...continueAfterDecline(native) };
       // Nabla: a release that drops the appended system prompt would run the agent without its
-      // instructions, so every activation checks it, a reload after a restart too.
-      const carriesOverlay = (started: AcpSessionRuntime.AcpSessionRuntimeStartResult) =>
-        overlayNeedsSystemPrompt(overlay) &&
-        !antigravityAppendsSystemPrompt(started.initializeResult)
-          ? Effect.fail(
+      // instructions, and one that cannot ask would act without a word below full access. So every
+      // activation checks both, a reload after a restart too.
+      const mayRun = (started: AcpSessionRuntime.AcpSessionRuntimeStartResult) => {
+        const { initializeResult } = started;
+        const cannotAsk = native.cannotAsk?.(initializeResult);
+        if (cannotAsk !== undefined) someCannotAsk = true;
+        const refusal =
+          overlayNeedsSystemPrompt(overlay) && !antigravityAppendsSystemPrompt(initializeResult)
+            ? ANTIGRAVITY_OVERLAY_NOT_CARRIED
+            : acpPolicyAsks(input.runtimePolicy)
+              ? cannotAsk
+              : undefined;
+        return refusal === undefined
+          ? Effect.succeed(started)
+          : Effect.fail(
               new EffectAcpErrors.AcpTransportError({
-                detail: ANTIGRAVITY_OVERLAY_NOT_CARRIED,
-                cause: started.initializeResult.agentInfo ?? null,
+                detail: refusal,
+                cause: new NablaHarnessStartError({ reason: refusal, retryable: false }),
               }),
-            )
-          : Effect.succeed(started);
+            );
+      };
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       // Served reads are reported from the read handler, so they take turns with agent updates.
@@ -257,14 +276,14 @@ export function makeAntigravityAcpAdapterFlavor(
               sessionId,
               activation && withAntigravityOverlayServers(activation, overlayServers),
             )
-            .pipe(Effect.flatMap(carriesOverlay)),
+            .pipe(Effect.flatMap(mayRun)),
         resumeSession: (sessionId, activation) =>
           runtime
             .resumeSession(
               sessionId,
               activation && withAntigravityOverlayServers(activation, overlayServers),
             )
-            .pipe(Effect.flatMap(carriesOverlay)),
+            .pipe(Effect.flatMap(mayRun)),
         forkSession: (sessionId, activation, meta) =>
           runtime
             .forkSession(
@@ -272,10 +291,10 @@ export function makeAntigravityAcpAdapterFlavor(
               activation && withAntigravityOverlayServers(activation, overlayServers),
               meta,
             )
-            .pipe(Effect.flatMap(carriesOverlay)),
+            .pipe(Effect.flatMap(mayRun)),
         start: () =>
           runtime.start().pipe(
-            Effect.flatMap(carriesOverlay),
+            Effect.flatMap(mayRun),
             Effect.tap((started) => options.onSessionStarted?.(started, input.cwd) ?? Effect.void),
           ),
       } satisfies typeof runtime;
@@ -298,8 +317,13 @@ export function makeAntigravityAcpAdapterFlavor(
     sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
     makeRuntime,
     // Nabla: the overlay rides on the process, so a new agent revision starts a new one.
-    runtimeKeyForPolicy: ({ agentProfile }) =>
-      agentProfile === undefined ? undefined : `${agentProfile.id}@${agentProfile.revision}`,
+    runtimeKeyForPolicy: (policy) => {
+      const { agentProfile } = policy;
+      const asks = someCannotAsk && acpPolicyAsks(policy) ? "asks" : undefined;
+      return agentProfile === undefined
+        ? asks
+        : `${agentProfile.id}@${agentProfile.revision}${asks ?? ""}`;
+    },
     buildAttachmentPrompt: ({
       text,
       attachments,
@@ -338,6 +362,8 @@ export function makeAntigravityAcpAdapterFlavor(
     }),
     sessionModeForPolicy: (policy) => antigravityPermissionMode(policy.runtimeMode),
     runtimeModeForSessionMode: antigravityRuntimeModeForSessionMode,
+    // Nabla: in the CLI's `auto` and `accept-edits` even the hook's question gets no person.
+    asksInDefaultModeOnly: true,
     clientFileSystem: {
       readTextFile: (request, cwd) =>
         readAntigravityClientTextFile({
@@ -349,7 +375,7 @@ export function makeAntigravityAcpAdapterFlavor(
     },
     // Nabla: the CLI can't remember an allowed command, so the engine offers and keeps that answer.
     approvalOptions: antigravityAnswers,
-    asksEveryTime: antigravityAsksEveryTime,
+    chatAnswer: antigravityChatAnswer,
     // Nabla: a question names the command, file or tool; reading Nabla itself needs none.
     describeApproval: describeAntigravityApproval,
     permissionDisposition: (_policy, request) =>
@@ -367,7 +393,10 @@ export function makeAntigravityAcpAdapterFlavor(
     supportsImagePrompts: true,
     // ACP 1.3.0 treats /compact as ordinary model input.
     supportsCompaction: false,
-    requiresSignIn: isAntigravitySignInRequiredError,
+    // Nabla: a refusal of its own waits for a person too, so its reason shows without more tries.
+    requiresSignIn: (cause) =>
+      isAntigravitySignInRequiredError(cause) ||
+      (Predicate.hasProperty(cause, "cause") && isNablaHarnessStartError(cause.cause)),
     // Antigravity can leave a prompt open without updates, including when a backgrounded
     // command stalls indefinitely (e.g. cloud-placeholder scans). Approvals pause indefinitely,
     // while completely silent open tools are bounded so turns cannot hang for hours.

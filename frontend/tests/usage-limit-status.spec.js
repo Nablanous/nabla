@@ -176,7 +176,6 @@ const RUN_DETAILS = {
 test('Agent Hub rows carry no limit badge or email, and the agent page shows the usage_limited badge, the local reset time and a hidden email', async ({ page }) => {
   await page.route('**/api/registry/roster', r => r.fulfill({ json: AGENTS }))
   await page.route('**/api/registry/roster/adopt-all', r => r.fulfill({ json: { added: [], errors: [] } }))
-  await page.route('**/api/registry/roster/scan*', r => r.fulfill({ json: [] }))
   await page.route('**/api/registry/setup', r => r.fulfill({ json: {} }))
   await page.route('**/api/registry/roster/*/status*', r => {
     const id = new URL(r.request().url()).pathname.split('/').at(-2)

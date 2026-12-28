@@ -4,10 +4,17 @@ import {
   LEGACY_ENGINE_MCP_SERVER_ALIASES,
   LEGACY_ENGINE_TOOL_PREFIX,
   NABLAENGINE_MCP_TOOL_NAMES,
+  parseQualifiedMcpToolName,
   resolveEngineMcpSummaryAction,
   resolveEngineMcpToolDefinition,
   resolveEngineMcpToolPresentation,
 } from "./engineMcpToolPresentation.ts";
+
+it("preserves separators inside tool names and rejects incomplete or multiline labels", () => {
+  expect(parseQualifiedMcpToolName("MCP__a__b__c")).toEqual({ server: "a", tool: "b__c" });
+  expect(parseQualifiedMcpToolName("mcp__a__")).toBeNull();
+  expect(parseQualifiedMcpToolName("mcp__a__b\nc")).toBeNull();
+});
 
 describe("resolveEngineMcpToolPresentation", () => {
   it("recognizes every Nabla tool across provider prefixes and completion suffixes", () => {

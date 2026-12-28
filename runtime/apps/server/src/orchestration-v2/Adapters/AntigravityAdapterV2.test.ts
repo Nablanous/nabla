@@ -13,10 +13,12 @@ import {
   RunId,
   ThreadId,
   type NablaOverlay,
+  type RuntimeMode,
 } from "@nabla-engine/contracts";
 import { resolveSelfInvocation } from "@nabla-engine/shared/nodeRuntime";
 import { nablaBuilderCardsOf } from "@nabla-engine/shared/nablaCapabilityCards";
 import { htmlRenderFromToolItem } from "@nabla-engine/shared/toolOutput";
+import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -34,6 +36,7 @@ import { ChildProcessSpawner } from "effect/process";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
 import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 
+import { knownProviderFailureMessage } from "@nabla-engine/provider-core/server/failure";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@nabla-engine/provider-testing/TestProviderHost";
@@ -43,6 +46,7 @@ import { normalizeAntigravitySessionUpdate } from "../../provider/acp/Antigravit
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import { ANTIGRAVITY_OVERLAY_NOT_CARRIED } from "../../nabla/antigravityAgentOverlay.ts";
+import type { AntigravityQuestions } from "../../nabla/antigravityApproval.ts";
 import { AFTER_DECLINE_PROMPT } from "../../nabla/antigravityDecline.ts";
 import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolver.ts";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
@@ -1095,8 +1099,8 @@ describe("AntigravityAdapterV2 subagent reads", () => {
   );
 });
 
-describe("AntigravityAdapterV2 runtime mode ceiling", () => {
-  const modesSetFor = (pickedMode: string) =>
+describe("AntigravityAdapterV2 picked session modes", () => {
+  const modesSetFor = (pickedMode: string, ceiling?: RuntimeMode) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const path = yield* Path.Path;
@@ -1146,17 +1150,18 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
           runtimeMode: "approval-required",
           interactionMode: "default",
           cwd: process.cwd(),
-          maxRuntimeMode: "auto-accept-edits",
+          ...(ceiling === undefined ? {} : { maxRuntimeMode: ceiling }),
         }),
       });
       return modesSet;
     }).pipe(Effect.provide(layerSession), Effect.scoped);
 
-  it.effect("does not apply a picked session mode above the policy ceiling", () =>
+  // No menu offers one, but the agent's own model can write it into its chat.
+  it.effect("does not apply one in which it would stop asking", () =>
     Effect.gen(function* () {
       assert.deepEqual(yield* modesSetFor("yolo"), ["default"]);
-      // A mode under the ceiling is still the user's to pick.
-      assert.deepEqual(yield* modesSetFor("auto_edit"), ["default", "auto_edit"]);
+      assert.deepEqual(yield* modesSetFor("auto_edit"), ["default"]);
+      assert.deepEqual(yield* modesSetFor("auto_edit", "auto-accept-edits"), ["default"]);
     }),
   );
 });
@@ -1506,8 +1511,12 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
   // overlay by its revision; a turn without a revision runs on the basic instance.
   const agentTurns = (
     agentVersion: string,
-    turns: ReadonlyArray<{ readonly revision?: number; readonly served?: NablaOverlay }>,
-    options: { readonly linkedToNabla?: boolean } = {},
+    turns: ReadonlyArray<{
+      readonly revision?: number;
+      readonly served?: NablaOverlay;
+      readonly runtimeMode?: RuntimeMode;
+    }>,
+    options: { readonly linkedToNabla?: boolean; readonly cannotAsk?: string } = {},
   ) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1546,8 +1555,9 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
-            Effect.map((runtime): RuntimeService => ({
+            Effect.map((runtime): RuntimeService & AntigravityQuestions => ({
               ...runtime,
+              cannotAsk: () => options.cannotAsk,
               prompt: (request) =>
                 Queue.offer(prompts, request).pipe(Effect.andThen(runtime.prompt(request))),
             })),
@@ -1565,9 +1575,9 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "nabla-engine-ag-overlay-",
       });
-      const policyFor = (revision: number | undefined) =>
+      const policyFor = ({ revision, runtimeMode = "full-access" }: (typeof turns)[number] = {}) =>
         ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
+          runtimeMode,
           interactionMode: "default",
           cwd: workspace,
           ...(revision === undefined ? {} : { agentProfile: { id: "gemini_helper", revision } }),
@@ -1593,7 +1603,7 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
           threadId,
           providerSessionId: ProviderSessionId.make("provider-session-antigravity-overlay"),
           modelSelection,
-          runtimePolicy: policyFor(turns[0]?.revision),
+          runtimePolicy: policyFor(turns[0]),
         });
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         yield* session.events.pipe(
@@ -1603,11 +1613,11 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
         const providerThread = yield* session.ensureThread({
           threadId,
           modelSelection,
-          runtimePolicy: policyFor(turns[0]?.revision),
+          runtimePolicy: policyFor(turns[0]),
         });
         const now = yield* DateTime.now;
-        for (const [index, { revision }] of turns.entries()) {
-          const runtimePolicy = policyFor(revision);
+        for (const [index, next] of turns.entries()) {
+          const runtimePolicy = policyFor(next);
           const turn = session.startTurn({
             appThread: {
               createdBy: "user",
@@ -1658,7 +1668,7 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
             }),
           );
           exits.push(exit);
-          if (Exit.isFailure(exit)) return;
+          if (Exit.isFailure(exit) && options.cannotAsk === undefined) return;
         }
       });
       const opened = yield* Effect.exit(run);
@@ -1823,6 +1833,44 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       assert.deepEqual(exits.map(Exit.isSuccess), [true, false]);
       assert.include(String(exits[1]), ANTIGRAVITY_OVERLAY_NOT_CARRIED.replace(/\.$/u, ""));
       assert.equal(requests.filter((request) => request.method === "session/prompt").length, 1);
+    }),
+  );
+
+  it.effect("runs a program that cannot ask in Full access only, before and after a change", () =>
+    Effect.gen(function* () {
+      const cannotAsk = "Update Antigravity to 1.5.27 or later, or choose Full access.";
+      const full = { runtimeMode: "full-access" } as const;
+      const asks = { runtimeMode: "approval-required" } as const;
+      const edits = { runtimeMode: "auto-accept-edits" } as const;
+      const starts = (requests: ReadonlyArray<{ readonly method?: string }>) =>
+        requests.filter((request) => request.method === "initialize").length;
+      const prompts = (requests: ReadonlyArray<{ readonly method?: string }>) =>
+        requests.filter((request) => request.method === "session/prompt").length;
+
+      const reason = (exit: Exit.Exit<unknown, unknown> | undefined) =>
+        exit !== undefined && Exit.isFailure(exit)
+          ? knownProviderFailureMessage(exit.cause)
+          : undefined;
+
+      for (const first of [asks, edits]) {
+        const { exits, requests } = yield* agentTurns("1.4.5", [first], { cannotAsk });
+        assert.deepEqual(exits.map(reason), [cannotAsk]);
+        // Shown at once: starting it again changes nothing.
+        const stopped = exits[0] && Exit.isFailure(exits[0]) && Cause.squash(exits[0].cause);
+        assert.propertyVal(stopped, "requiresSignIn", true);
+        assert.equal(prompts(requests), 0);
+      }
+
+      // The second refusal matters: a chat must not slip through because the first one stopped.
+      const lowered = yield* agentTurns("1.4.5", [full, asks, asks, edits, full], { cannotAsk });
+      assert.deepEqual(lowered.exits.map(Exit.isSuccess), [true, false, false, false, true]);
+      assert.deepEqual(lowered.exits.slice(1, 4).map(reason), [cannotAsk, cannotAsk, cannotAsk]);
+      assert.equal(prompts(lowered.requests), 2);
+
+      // A program that asks keeps its process when the access changes, as it always did.
+      const able = yield* agentTurns("1.4.5", [full, asks, edits, full]);
+      assert.deepEqual(able.exits.map(Exit.isSuccess), [true, true, true, true]);
+      assert.equal(starts(able.requests), 1);
     }),
   );
 

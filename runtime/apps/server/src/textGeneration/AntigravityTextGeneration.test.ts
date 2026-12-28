@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
@@ -21,6 +22,7 @@ import type * as AcpSchema from "@nabla-engine/effect-acp/compat";
 import { expect } from "vite-plus/test";
 
 import type * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
+import { prepareAntigravityAskHook } from "../nabla/antigravityApproval.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
 
 import {
@@ -564,6 +566,18 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       expect(fixture.state.workspaces.length).toBe(available ? 1 : 0);
       yield* fixture.assertCleaned;
     }),
+  );
+
+  it.effect("starts a helper beside Nabla's own hook, which only makes a tool ask", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture();
+      const geminiHome = fixture.profileDirectory;
+      yield* prepareAntigravityAskHook({ geminiHome, platform: "linux" }, undefined);
+      expect(yield* isAntigravityTextGenerationAvailable(geminiHome)).toBe(true);
+      const result = yield* fixture.textGeneration.generateThreadTitle(fixture.titleInput);
+      expect(result).toEqual({ title: "Repair login" });
+      yield* fixture.assertCleaned;
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect("does not launch during sign-out or before sign-in", () =>

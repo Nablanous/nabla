@@ -1483,7 +1483,7 @@ def test_an_endpoint_delete_removes_nothing_while_its_agent_cannot_be_deleted(cl
 
 
 def test_create_builds_on_a_codex_base_as_the_form_offers(client):
-    """Agent Hub 의 만들기 창은 Codex 기본 에이전트도 기반으로 내놓는다(계약 5절 - Claude Code · Codex 와 그 계정, `engineAgent.js` 의 `BASE_HARNESSES`).
+    """Agent Hub 의 만들기 창은 Codex 기본 에이전트도 기반으로 내놓는다(계약 5절 - Claude Code · Codex · Antigravity 와 그 계정, DeepSeek, `engineAgent.js` 의 `BASE_HARNESSES`).
     같은 본문으로 만든 편은 엔진의 codex 드라이버로 서고 켜진 채다."""
     made = client.post("/api/engine/agents", headers=session(client), json={
         "name": "Codex reviewer", "description": "", "baseAgent": "codex", "model": None, "instructions": "You review diffs.", "skills": [],

@@ -446,6 +446,22 @@ test('a provider that leaves this computer keeps what was typed, and the form st
   await expect(form.getByTestId('specialized-create')).toBeDisabled()
 })
 
+test('a DeepSeek without its key stands in the menu with what is missing, and the menu leads to Providers', async ({ page }) => {
+  const deepseek = { id: 'deepseek', name: 'DeepSeek', harness_id: 'dsh', harness_name: 'DeepSeek Harness', agent_class: 'base', runtime: 'cli', engine: { command: 'dsh', model_id: 'dsh-acp' } }
+  const noKey = { installed: true, logged_in: false, snapshot: { auth: { source: 'harness_key' } } }                    // 로그인이 아니라 키로 도는 공급자다(D880)
+  await openHub(page, { roster: () => [...ROSTER, deepseek], statuses: (id) => (id === 'deepseek' ? noKey : { installed: true, logged_in: true }) })
+  const form = await openManualNewAgentForm(page)
+  await expect(form.getByTestId('specialized-base')).toContainText('Claude Code')
+  await form.getByTestId('specialized-base').click()
+  const row = page.getByTestId('specialized-base-deepseek')
+  await expect(row).toHaveText('DeepSeek · Key missing')
+  await expect(row).toBeDisabled()
+  await expect(row).toHaveAttribute('title', 'Add its key under Providers first')
+  await page.getByRole('menuitem', { name: 'Open Providers', exact: true }).click()
+  await expect(form).toHaveCount(0)
+  await expect(page.getByTestId('agent-hub-connect')).toBeVisible()
+})
+
 const OLLAMA = 'http://127.0.0.1:11434/v1'
 const localModel = (id, extra = {}) => ({ ref: `ollama:${id}`, id, display_name: id, server_kind: 'ollama', base_url: OLLAMA, role: 'agent', agent_capable: true, supports_tools: true,
   capabilities: ['completion', 'tools'], efforts: [], ...extra })

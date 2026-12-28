@@ -193,7 +193,8 @@ const MEMBER_ACTIONS = new Set(['settings'])
 const noDesignPlans = () => 0
 const { useCount: useDesignPlanCount = noDesignPlans } = extensionSlot('assistant')?.inbox || {}
 // 받는 주인의 허락을 기다리는 조직 메시지의 수(D676 - `team` 슬롯의 `inbox`, M2) - Inbox 의 Messages to allow 구역에 서므로 알약이 함께 센다. 슬롯이 없는 판에는 읽기도 수도 없다
-const { useCount: useOrgMessageCount = noDesignPlans } = extensionSlot('team').inbox || {}
+const { inbox: orgInbox, forgetKept } = extensionSlot('team')
+const { useCount: useOrgMessageCount = noDesignPlans } = orgInbox || {}
 // 에이전트가 잠근 기억을 읽게 해 달라고 청한 수(D785 - `people` 슬롯의 `inbox`) - Inbox 의 Locked memory 구역에 서므로 Inbox 의 수와 Needs you 가 함께 센다
 const { useCount: useMemoryRequestCount = noDesignPlans } = extensionSlot('people').inbox || {}
 
@@ -379,6 +380,7 @@ function AppContent() {
   // 숨은 화면은 그대로 산다(앱은 덮개 아래에 그대로다) - 멤버는 그 화면으로 가는 길이 없고, 거기서 도는 읽기는 입구가 꽂은 거름이 보내지 않는다. 주인이 다시 들어오면 레일만 넓어진다
   useEffect(() => {
     if (!member) return
+    forgetKept()          // 주인이 다른 컴퓨터의 조직을 보며 이 브라우저에 남긴 것(D885)
     setStudio(hidden)
     setLabs(hidden)
     setPalette(false)
@@ -629,9 +631,10 @@ function AppContent() {
     else if (computer) openChat(computer.environmentId, { label: computer.label })
     else if (project) leaveSettings(() => { showNablaChat(); go('chat'); openProjectInChat(project) })
   }
-  // Agent Hub · Studio 의 에이전트 상세 `Chat`(엔진이 그 에이전트를 돌릴 때만 선다) - 런타임이 선 뒤 그 에이전트를 연다(features/engine-chat/openRequest.js)
-  const openAgentInChat = (agentId) => leaveSettings(() => {
-    if (typeof agentId === 'string' && agentId) requestOpenAgent(agentId)
+  // Agent Hub · Studio 의 에이전트 상세 `Chat`(엔진이 그 에이전트를 돌릴 때만 선다) - 런타임이 선 뒤 그 에이전트를 연다(features/engine-chat/openRequest.js). `where` 는 다른 컴퓨터에
+  // 방금 만든 에이전트의 자리 `{ environmentId }` 다(D886)
+  const openAgentInChat = (agentId, where) => leaveSettings(() => {
+    if (typeof agentId === 'string' && agentId) requestOpenAgent(agentId, where)
     openChat()
   })
   // Tasks · Inbox 의 `Open in Chat`(D651 3단계) - 부탁은 `openInChat` 이 놓았다(features/engine-chat/engineStatus.js). 여기는 Chat 탭으로 가서 엔진 칸을 보이기만 한다.
@@ -678,7 +681,11 @@ function AppContent() {
   }
   // 개인 에이전트를 붙이는 길(D813) - 프로젝트를 맡길 에이전트가 없을 때 그 창이 부른다
   const [setupRequest, setSetupRequest] = useState(null)
-  const openProviders = (id = null) => leaveSettings(() => { setSetupRequest({ id: typeof id === 'string' ? id : null, nonce: Date.now() }); goSidebar('agents', { keep: true }) })
+  // `computer` 는 본인의 다른 컴퓨터의 계정 하나다(D883 - `{ environmentId, agentId }`)
+  const openProviders = (id = null, computer = null) => leaveSettings(() => {
+    setSetupRequest({ id: typeof id === 'string' ? id : null, computer, nonce: Date.now() })
+    goSidebar('agents', { keep: true })
+  })
   const openAgentPage = (id, asked = null) => {
     if (!id) return
     leaveSettings(() => {
@@ -780,8 +787,9 @@ function AppContent() {
     if (place.place === 'settings') { openSettings(place.section || null); return }
     // 아래의 길은 저마다 Settings 를 닫는다(저장하지 않은 작업이 있으면 먼저 묻는다)
     if (place.place === 'agents') {
-      // 모르는 에이전트 id 는 목록을 연다
-      if (place.agentId && roster.some((a) => a?.id === place.agentId)) openAgentPage(place.agentId, place)
+      // 다른 컴퓨터의 계정은 Providers 가 그 컴퓨터에서 연다. 모르는 에이전트 id 는 목록을 연다
+      if (place.environmentId) openProviders(null, { environmentId: place.environmentId, agentId: place.agentId })
+      else if (place.agentId && roster.some((a) => a?.id === place.agentId)) openAgentPage(place.agentId, place)
       else if (recovering) return false
       else goSidebar('agents')
     } else if (place.place === 'teams') openInOrg(place.teamId)

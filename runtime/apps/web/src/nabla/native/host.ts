@@ -21,7 +21,10 @@ export interface NablaTitlebarState {
 export interface NablaAgentIconProps {
   /** Nabla looks the agent up by this id first, so the face it is saved with wins. */
   readonly agentId: string;
-  /** Its harness: the logo in the face's corner, and the face of an agent that has none. */
+  /**
+   * Its harness: the logo in the face's corner, and the face of an agent that has none. The
+   * engine's driver, or the id in Nabla's catalog of a coding agent that Nabla starts, as `dsh`.
+   */
   readonly driver?: string | null;
   readonly name?: string;
   /** The face of an agent Nabla has not saved. A name Nabla does not know reads as a default. */
@@ -34,6 +37,8 @@ export interface NablaAgentIconProps {
    * something else sits in that corner. Default true.
    */
   readonly harness?: boolean;
+  /** The agent is on another computer: one with the same id here is not it (Nabla D886). */
+  readonly away?: boolean;
   /** Drawn for an agent that has no face, so its logo is the same as beside a default agent. */
   readonly fallback?: ReactNode;
 }
@@ -100,6 +105,11 @@ export interface NablaRoutines {
   readonly turnOn: (routineId: string) => Promise<void>;
   /** Starts it once, now. */
   readonly run: (routineId: string) => Promise<void>;
+  /**
+   * Why a Routine couldn't be read, in one line for the person; null where nothing is known. It
+   * changes with what `follow` gives. Missing in an older host.
+   */
+  readonly trouble?: (routineId: string) => string | null;
 }
 
 /**
@@ -120,16 +130,26 @@ export interface NablaHost {
   readonly orgMessages: NablaHostSource<unknown>;
   /** Personal-assistant bot threads shown in the Chat sidebar (`readNablaBotChatsPayload`). */
   readonly botChats?: NablaHostSource<unknown>;
+  /** The person's other computers whose Nabla this one can ask (`readNablaComputers`). */
+  readonly computers?: NablaHostSource<unknown>;
   readonly titlebar: NablaHostSource<NablaTitlebarState>;
   /** This page is the quick window (D841): one conversation, without the thread list or its header. */
   readonly quick?: boolean;
   readonly views: NablaHostViews;
   /** What the chat's builder cards read and save; null where Nabla has no such cards. */
   readonly builder: NablaBuilder | null;
+  /**
+   * The same for a chat on another of the person's computers (Nabla D886): it reads that computer and
+   * saves there. Null for a computer Nabla can't ask. It lacks what is done in front of that computer
+   * only, such as a provider's install. Missing in an older host.
+   */
+  readonly builderFor?: (environmentId: string) => NablaBuilder | null;
   /** What the chat's cards of team runs follow (`readNablaTeamRun`). */
   readonly teamRuns?: NablaTeamRuns | null;
   /** What the chat's cards of Routines follow and press (`readNablaRoutine`). */
   readonly routines?: NablaRoutines | null;
+  /** The same for a chat on another of the person's computers, as `builderFor` is of `builder`. */
+  readonly routinesFor?: (environmentId: string) => NablaRoutines | null;
   /** Opens one of Nabla's places; the runtime asks, Nabla decides. */
   readonly openPlace: (place: NablaOpenRequest, onRecovered?: () => void) => void | boolean;
   /** The Inbox or Tasks page the chat shows, or null. */

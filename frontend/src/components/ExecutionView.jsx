@@ -112,8 +112,9 @@ export default function ExecutionView({
     [structure],
   )
   const live = useMemo(() => {
-    const m = {}
-    const bump = (k) => (m[k] = m[k] || {})
+    // 노드 id 가 constructor, __proto__ 같은 이름이어도 자기 상태만 쓴다.
+    const m = Object.create(null)
+    const bump = (k) => (m[k] ??= {})
     // '#'=스포너 인스턴스 절단(기존) → '.'=조직 prefix 흡수(신규). 조직 블록이 있는 구조는
     // 노드 id 에 '.' 이 금지되므로(validator 예약) prefix 매칭이 안전하다.
     const base = (n) => {
@@ -126,7 +127,7 @@ export default function ExecutionView({
     // inner 키는 인스턴스(#i) 포함 원본 id — 스폰 워커들이 한 키로 뭉개지지 않게(적대리뷰).
     const innerMark = (b, innerKey, st, settled) => {
       const c = bump(b)
-      c.inner = c.inner || {}
+      c.inner ??= Object.create(null)
       c.inner[innerKey] = st
       c.status = aggregateInnerStatus(c.inner, settled)
     }

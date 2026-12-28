@@ -366,7 +366,7 @@ test.describe('first-run window', () => {
     const statuses = { deepseek: key(false) }
     const keys = (saved) => ({ ...KEYS, keys: KEYS.keys.map((row) => (row.env === 'DEEPSEEK_API_KEY' ? { ...row, configured: saved, source: saved ? 'keyring' : null } : row)) })
     const { state, table } = world({ found: [{ ...agent('deepseek', 'DeepSeek'), harness_id: 'dsh' }], statuses, hermes: HERMES_ABSENT, local: [],
-      catalog: { ...NOTHING_CATALOG, installed: [{ ...installed('dsh', 'DeepSeek'), agent_id: 'deepseek', works_in: 'chat_only' }],
+      catalog: { ...NOTHING_CATALOG, installed: [{ ...installed('dsh', 'DeepSeek'), agent_id: 'deepseek', works_in: 'chat' }],
         available: NOTHING_CATALOG.available.filter((row) => row.id !== 'dsh') } })
     const saved = []
     table['GET /api/settings/api-keys'] = () => json(keys(saved.length > 0))
@@ -620,6 +620,25 @@ test.describe('first-run window', () => {
     await page.keyboard.press('Enter')
     await expect(box).toBeVisible()
     expect(state.writes).toEqual([])
+  })
+
+  test('answering the moment the question appears keeps the keyboard in the question too', async ({ page }) => {
+    const { table } = world()
+    await stubApi(page, table)
+    // 물음이 그려진 바로 그 순간에 누른다 - 그 그리기의 뒷일(effect)이 아직 남아 있는 때다
+    await page.addInitScript(() => {
+      new MutationObserver((_changes, observer) => {
+        const no = document.querySelector('[data-testid="first-run-devices-no"]')
+        if (!no) return
+        observer.disconnect()
+        no.focus()
+        no.click()
+      }).observe(document, { childList: true, subtree: true })
+    })
+    await openApp(page)
+    const box = firstRun(page)
+    await expect(box.getByTestId('first-run-devices-none')).toBeVisible()
+    await expect(box.getByTestId('first-run-devices')).toBeFocused()
   })
 
   test('a root that already has agents never opens it on its own, even when the record still asks', async ({ page }) => {

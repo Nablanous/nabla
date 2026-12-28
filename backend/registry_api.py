@@ -13,7 +13,7 @@ from fastapi import Request, APIRouter, HTTPException, Query
 
 from backend.api_auth import require_human
 
-from backend import read_scope, repository_edit, roster, spend_diagnostic, storage
+from backend import api_errors, read_scope, repository_edit, roster, spend_diagnostic, storage
 
 
 router = APIRouter()
@@ -235,8 +235,11 @@ async def probe_model(entry: dict[str, Any], request: Request = None):
             return await COST_DOOR.run(entry, gate) if gate.get("press") else gate
     try:
         adapter = build_adapter(entry)
-    except (ValueError, NotImplementedError) as e:
-        return {"ok": False, "error": str(e), "stage": "adapter"}
+    except NotImplementedError:
+        return {"ok": False, "error": "Nabla can't test this type of model.", "stage": "adapter"}
+    except ValueError as exc:
+        return {"ok": False, "stage": "adapter",
+                "error": api_errors.own_detail(exc, fallback="Check the model's connection settings and try again.", context="model test")}
     node = {"id": "probe", "model": {"id": entry.get("id")},
             "role_prompt": "간결히 답하라", "output_contract": "prose"}
     try:
@@ -247,8 +250,12 @@ async def probe_model(entry: dict[str, Any], request: Request = None):
         with scratch_workspace("model-probe") as ws:
             res = await adapter.call("Reply with the single word: OK",
                                      node, ws, timeout=90.0)
-    except Exception as e:  # noqa: BLE001 — 프로브 실패가 서버를 죽이면 안 된다
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", "stage": "call"}
+    except TimeoutError:
+        return {"ok": False, "error": "The model didn't answer in time.", "stage": "call"}
+    except Exception as exc:  # noqa: BLE001 — 프로브 실패가 서버를 죽이면 안 된다
+        return {"ok": False, "stage": "call",
+                "error": api_errors.own_detail(exc, context="model test",
+                                               fallback="Nabla couldn't finish the test. Check the model's settings and connection, then try again.")}
     return {
         "ok": bool(res.ok), "error": res.error, "stage": "call",
         "text": (res.text or "")[:400], "seconds": round(res.duration, 2),

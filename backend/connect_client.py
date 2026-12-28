@@ -63,10 +63,12 @@ from backend import (
     connect_pairing,
     connect_guest,
     connect_hooks,
+    connect_own,
     connect_protocol as cp,
     engine_delegation,
     engine_forward,
     http_guard,
+    ingress,
     loopback_peer,
 )
 from backend.connect_errors import ConnectError
@@ -91,6 +93,7 @@ _DIRECT_PROBE_TIMEOUT_S = 1.5
 _HTTP_RELAY_TIMEOUT_S = 20.0
 _HTTP_STREAM_TIMEOUT_S = 120.0
 _PIECE_WAIT_S = 0.01  # 작은 조각은 이만큼만 기다렸다가 보낸다. 몰려 온 것은 한 프레임에 모인다
+_PIECE_HOLD_S = 0.05  # 쉬지 않고 오는 작은 조각도 이보다 오래 모아 두지 않는다
 _HANDSHAKE_TIMEOUT_S = 10.0
 _DIRECT_REPROBE_INTERVAL_S = 60.0
 _PKCE_LOGIN_TTL_S = 300.0
@@ -1309,19 +1312,21 @@ class _GuardedAsgiSend:
 async def _pieces(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     """Pass a body on as it arrives, in pieces of at most one frame. httpx's own `chunk_size` keeps everything until a piece is full,
     so an event stream would arrive only when it ends."""
-    held, coming = bytearray(), None
+    held, coming, until, clock = bytearray(), None, 0.0, asyncio.get_running_loop().time
     try:
         while True:
             if coming is None:
                 coming = asyncio.ensure_future(anext(chunks, None))
             if held:
-                await asyncio.wait({coming}, timeout=_PIECE_WAIT_S)
-                if not coming.done():
+                await asyncio.wait({coming}, timeout=max(0.0, min(_PIECE_WAIT_S, until - clock())))
+                if not coming.done() or clock() >= until:
                     yield bytes(held)
                     held.clear()
             chunk, coming = await coming, None
             if chunk is None:
                 break
+            if not held:
+                until = clock() + _PIECE_HOLD_S
             held += chunk
             while len(held) >= cp.STREAM_CHUNK_BYTES:
                 yield bytes(held[: cp.STREAM_CHUNK_BYTES])
@@ -2536,6 +2541,7 @@ class _HostHttpStream:
     body_bytes: int = 0
     ended: bool = False
     task: asyncio.Task[None] | None = None
+    question: connect_own.Question | None = None  # for this app itself, not for its chat engine (D883)
 
 
 @dataclass
@@ -2743,6 +2749,7 @@ class HostTunnelRunner:
         self._guest_tasks: dict[str, asyncio.Task[Any]] = {}
         self.hooks: connect_hooks.HookHandler | None = None          # 바깥 서비스의 요청을 받는 쪽(D824). None 이면 문이 열리지 않는다
         self.hooks_open = False
+        self.own: connect_own.Handler | None = None                  # 본인의 다른 컴퓨터가 이 앱에 직접 하는 부탁을 받는 쪽(D883). None 이면 이 문을 모르는 옛 판처럼 답한다
         self._hook_key = b""
         self._hook_requests: dict[str, _ArrivingHook | None] = {}    # None 은 처리기에 넘긴 것
         self._mcp_issuer: str | None = None
@@ -2863,6 +2870,17 @@ class HostTunnelRunner:
 
     def _is_client_allowed_for_tunnel(self, client_jkt: str) -> bool:
         return self._get_tunnel_client_jwk(client_jkt) is not None
+
+    def _lets_in(self, client_jkt: str) -> bool:
+        """Whether this computer is on for others, and a person here lets that one in with Remote access. It can lose that with a session still open."""
+        return (self._task is not None and not self._task.done()
+                and self._is_client_allowed_for_tunnel(client_jkt) and not self.store.may_only_delegate(client_jkt))
+
+    def _own_device(self, client_jkt: str) -> ingress.Device | None:
+        """The computer behind a session, while this one lets it in."""
+        row = self.store.get_approved_client(client_jkt) if self._lets_in(client_jkt) else None
+        return (ingress.Device(client_jkt, str(row["client_device_id"]), str(row["client_label"]), partial(self._lets_in, client_jkt))
+                if row is not None else None)
 
     def _confirm_provisional_via_tunnel(self, client_jkt: str) -> bool:
         if not self._is_client_allowed_for_tunnel(client_jkt):
@@ -4056,7 +4074,7 @@ class HostTunnelRunner:
                                 owner_user_id=owner_user_id,
                             )
                     elif isinstance(msg, (bytes, bytearray)):
-                        await self._handle_session_binary(bytes(msg))
+                        await self._take_session_frame(bytes(msg))
             finally:
                 if self._ws is ws:
                     self._last_relay_ack = None
@@ -5104,6 +5122,18 @@ class HostTunnelRunner:
 
     # ── E2EE Binary Frame Demux & Local Engine Forwarding ─────────────────────
 
+    async def _take_session_frame(self, raw: bytes) -> None:
+        """A frame that trips this app ends the session it came in. The link to the Relay carries every other computer too."""
+        try:
+            await self._handle_session_binary(raw)
+        except (OSError, ConnectionClosed):
+            raise
+        except Exception:  # noqa: BLE001
+            _log.warning("connect host could not take a frame, so it ends that session", exc_info=True)
+            sess = self._sessions.get(raw[: cp.SESSION_UUID_BYTES])
+            if sess is not None:
+                self._end_session(sess, "invalid_frame")
+
     async def _handle_session_binary(self, raw: bytes) -> None:
         try:
             session_uuid, payload = cp.unpack_session_frame(raw)
@@ -5217,6 +5247,10 @@ class HostTunnelRunner:
                 return
             try:
                 head = cp.decode_json_payload(inner_payload)
+                question = connect_own.question_in(head) if self.own is not None else None
+                if question is not None:
+                    sess.http_streams[stream_id] = _HostHttpStream(question.method, question.path, [], question=question)
+                    return
                 method = str(head.get("method") or "GET").upper()
                 if method not in cp.ALLOWED_TUNNEL_HTTP_METHODS:
                     raise cp.ProtocolError(f"disallowed HTTP method {method!r}", code="invalid_method")
@@ -5234,13 +5268,14 @@ class HostTunnelRunner:
                 await self._send_stream_rst(sess, stream_id, "invalid_stream_state", "unexpected HTTP body frame")
                 return
             chunk_len = len(inner_payload)
+            limit = cp.MAX_HTTP_BODY_BYTES if hs.question is None else connect_own.REQUEST_MAX
             if (
-                hs.body_bytes + chunk_len > cp.MAX_HTTP_BODY_BYTES
+                hs.body_bytes + chunk_len > limit
                 or sess.buffered_body_bytes + chunk_len > cp.MAX_TUNNEL_BUFFER_BYTES
             ):
                 sess.pop_http_stream_if(stream_id, hs)
                 sess.release_body_budget(hs)
-                await self._send_stream_rst(sess, stream_id, "body_too_large", "HTTP request body exceeds 16 MiB buffer limit")
+                await self._send_stream_rst(sess, stream_id, "body_too_large", f"HTTP request body exceeds {limit // 1024 ** 2} MiB buffer limit")
                 return
             hs.body_chunks.append(inner_payload)
             hs.body_bytes += chunk_len
@@ -5253,7 +5288,7 @@ class HostTunnelRunner:
                 await self._send_stream_rst(sess, stream_id, "invalid_stream_state", "unexpected HTTP end frame")
                 return
             hs.ended = True
-            hs.task = self._spawn(self._forward_http_stream(sess, stream_id, hs))
+            hs.task = self._spawn((self._forward_http_stream if hs.question is None else self._answer_own_computer)(sess, stream_id, hs))
             hs.task.add_done_callback(
                 lambda _t, s=sess, sid=stream_id, h=hs: (
                     s.release_body_budget(h),
@@ -5328,6 +5363,25 @@ class HostTunnelRunner:
             )
         except Exception:  # noqa: BLE001
             pass
+
+    async def _answer_own_computer(self, sess: _HostTunnelSession, stream_id: int, hs: _HostHttpStream) -> None:
+        """본인의 다른 컴퓨터가 이 앱에 직접 부탁했다(D883). 승인은 악수 때가 아니라 지금 다시 본다 - 세션이 열린 채로 거두어졌을 수 있다."""
+        body = b"".join(hs.body_chunks)
+        hs.body_chunks.clear()
+        try:
+            assert self.own is not None and hs.question is not None
+            found = await connect_own.answer(self.own, self._own_device(sess.client_jkt), hs.question, body)
+            for frame in connect_own.answer_frames(stream_id, found):
+                await sess.flowing.wait()
+                await self._send_session_encrypted(sess, frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            await self._send_stream_rst(sess, stream_id, "question_failed", type(exc).__name__)
+        finally:
+            body = b""
+            sess.release_body_budget(hs)
+            sess.pop_http_stream_if(stream_id, hs)
 
     async def _forward_http_stream(self, sess: _HostTunnelSession, stream_id: int, hs: _HostHttpStream) -> None:
         body: bytes = b""
@@ -5673,6 +5727,11 @@ class _ClientRelayTunnel:
     @property
     def is_open(self) -> bool:
         return self._ws is not None and self._cipher is not None and self._reader_task is not None and not self._reader_task.done()
+
+    @property
+    def connection(self) -> object | None:
+        """What tells this connection from the next one. The other computer may have been updated in between."""
+        return self._ws
 
     def _spawn_bg(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
@@ -6063,6 +6122,7 @@ class LocalDeviceProxy:
         self._serve_task: asyncio.Task[None] | None = None
         self._reprobe_task: asyncio.Task[None] | None = None
         self._relay_tunnel: _ClientRelayTunnel | None = None
+        self.line = connect_own.Line(self._get_or_create_relay_tunnel)  # to the app there, always over the Relay: a direct address leads to its chat engine only (D883)
         self._direct_websockets: set[Any] = set()
         self._last_direct_probe_diagnostic: dict[str, Any] | None = None
         self._route_lock = asyncio.Lock()
@@ -7338,6 +7398,9 @@ class ConnectManager:
             pass
         await self._sync_host_runner()
         await self._restore_saved_proxies()
+        role = asyncio.create_task(self._ask_role_once())       # nobody waits for it: the app opens at once
+        self._refresh_tasks.add(role)
+        role.add_done_callback(self._refresh_tasks.discard)
 
     def _bump_device_generation(self, device_id: str) -> int:
         next_gen = self._device_generation.get(device_id, 0) + 1
@@ -7720,7 +7783,19 @@ class ConnectManager:
         # Save synchronously in the same event-loop turn as the epoch/count check above so
         # logout()'s synchronous clear_auth() can never be overtaken by a late refresh write.
         self.store.save_auth(norm_url, updated)
+        if "role_proof" in doc or not self.store.role_known():      # a relay that cannot tell now changes nothing
+            self.store.save_role_proof(_role_proof(doc))
         return updated
+
+    async def _ask_role_once(self) -> None:
+        """A sign-in from before D882 was never told its role. Renew it once, so that an admin does not wait for the next renewal."""
+        try:
+            relay_url = self.store.get_settings()["relay_url"]
+            auth = None if self.store.role_known() else await asyncio.to_thread(self.store.load_auth, relay_url)
+            if auth is not None:
+                await self._refresh_auth_if_possible(relay_url, rejected=auth["access_token"])
+        except Exception as exc:  # noqa: BLE001 - the next renewal tells it
+            _log.info("connect: could not ask for this account's role (%s)", type(exc).__name__)
 
     async def _require_access_token(self, relay_url: str | None = None) -> tuple[str, str, dict[str, Any]]:
         stop_epoch = self._stop_epoch
@@ -7870,11 +7945,12 @@ class ConnectManager:
             raise ConnectError(502, "invalid_relay_response", "Relay poll returned no access token")
 
         auth_mode = await self._detect_relay_auth_mode(pending.relay_url)
+        profile = account_profile({**doc, "auth_mode": auth_mode})
+        pending.logout_epoch = await self._sign_out_former(pending.relay_url, profile, pending.logout_epoch)
         if self._stopping_count > 0 or self._stop_epoch != pending.stop_epoch:
             raise ConnectError(503, "connect_shutting_down", "Connect manager is shutting down")
         if self._logging_out_count > 0 or self._logout_epoch != pending.logout_epoch:
             raise ConnectError(401, "not_signed_in", "Signed out during sign-in")
-        profile = account_profile({**doc, "auth_mode": auth_mode})
         self.store.save_auth(
             pending.relay_url,
             {
@@ -7886,6 +7962,7 @@ class ConnectManager:
                 "relay_url": pending.relay_url,
             },
         )
+        self.store.save_role_proof(_role_proof(doc))
         self._bring_back()
         # First-time sign-in with no explicit host_enabled preference registers this computer
         # on the user's account so same-account PCs and Remote MCP can discover it immediately.
@@ -7917,6 +7994,20 @@ class ConnectManager:
             "relay_url": pending.relay_url,
             "auth_mode": auth_mode,
         }
+
+    async def _sign_out_former(self, relay_url: str, account: Mapping[str, Any], logout_epoch: int) -> int:
+        """Another account signs in here: first end what the former one had open, as signing out does, or whoever signed in could reach the computers of
+        somebody else. Signing in again as the same account keeps every connection. Returns the logout epoch that the sign-in goes on with."""
+        former = self.store.load_auth(relay_url)
+        if former is None:                                          # signed out, so nothing is open, or signed in on another relay
+            another = any(not proxy.direct_only for proxy in self._proxies.values())
+        else:
+            user_id = (former.get("account") or {}).get("user_id")
+            another = not user_id or user_id != account.get("user_id")
+        if not another or self._logout_epoch != logout_epoch:       # somebody signed out meanwhile: this sign-in is over, and the caller says so
+            return logout_epoch
+        await asyncio.shield(self.logout())                         # to the end, also when the screen that asked goes away
+        return logout_epoch + 2
 
     def _bring_back(self) -> None:
         """Somebody signed in here: a computer that was removed from an account on another computer is reachable again."""
@@ -7981,6 +8072,7 @@ class ConnectManager:
         if not isinstance(doc, dict) or not doc.get("access_token"):
             raise ConnectError(502, "invalid_relay_response", "Relay returned no access token")
 
+        logout_epoch = await self._sign_out_former(target_relay, doc.get("account") or {}, logout_epoch)
         if self._stopping_count > 0 or self._stop_epoch != stop_epoch:
             raise ConnectError(503, "connect_shutting_down", "Connect manager is shutting down")
         if self._logging_out_count > 0 or self._logout_epoch != logout_epoch:
@@ -7996,6 +8088,7 @@ class ConnectManager:
                 "relay_url": target_relay,
             },
         )
+        self.store.save_role_proof(_role_proof(doc))
         self._bring_back()
         await self._sync_host_runner()
         if self._stopping_count > 0 or self._stop_epoch != stop_epoch:
@@ -8330,6 +8423,13 @@ class ConnectManager:
             **({"relay_error_code": relay_error} if relay_error and relay_error != "not_signed_in" else {}),
             **({"sign_in_expired": True} if expired else {}),
         }
+
+    async def ask_computer(self, device_id: str, question: connect_own.Question, body: bytes = b"") -> connect_own.Answer:
+        """본인의 다른 컴퓨터의 앱에 부탁하고 그 답을 그대로 돌려준다(D883). 여기서 이미 이어 둔 컴퓨터에만 묻는다."""
+        proxy = self._proxies.get(device_id)
+        if proxy is None or proxy.direct_only:
+            raise ConnectError(409, "not_connected", "Connect to that computer first")
+        return await proxy.line.ask(question, body)
 
     async def delete_device(self, device_id: str) -> dict[str, Any]:
         self._begin_device_teardown(device_id)
@@ -9438,6 +9538,12 @@ def _sent_code(resp: httpx.Response) -> str:
     except (ValueError, KeyError, TypeError):
         return ""
     return sent if isinstance(sent, str) else ""
+
+
+def _role_proof(doc: Mapping[str, Any]) -> str:
+    """What the relay said this account is in the service (D882). Whoever uses it checks the signature."""
+    proof = doc.get("role_proof")
+    return proof if isinstance(proof, str) and len(proof) <= 8192 else ""
 
 
 def _relay_error(resp: httpx.Response, code: str, message: str) -> ConnectError:

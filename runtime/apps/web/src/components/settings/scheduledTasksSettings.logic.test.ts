@@ -16,9 +16,10 @@ import type {
 } from "../../sidebarProjectGrouping";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 
-import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
 import {
   scheduledTaskDefaultModel,
+  scheduledTaskInstances,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
   scheduleFromDraft,
@@ -417,6 +418,24 @@ describe("scheduled task model defaults", () => {
       }),
     ).toEqual(environmentSelection);
   });
+});
+
+it("offers no agent that only a person can start, but shows the one of a chat", () => {
+  const named = (instanceId: string, driver: string) =>
+    ({ instanceId, snapshot: { instanceId, driver } }) as unknown as ProviderInstanceEntry;
+  const entries = [
+    named("claudeAgent", "claudeAgent"),
+    named("nabla-writer", "claudeAgent"),
+    named("hub-deepseek", "acpRegistry"),
+    named("nabla-bug_finder", "acpRegistry"),
+    named("kimi_acp", "acpRegistry"),
+  ];
+  expect(scheduledTaskInstances(entries, false).map(({ instanceId }) => instanceId)).toEqual([
+    "claudeAgent",
+    "nabla-writer",
+    "kimi_acp",
+  ]);
+  expect(scheduledTaskInstances(entries, true)).toBe(entries);
 });
 
 it("rejects dedupe templates without a request placeholder", () => {

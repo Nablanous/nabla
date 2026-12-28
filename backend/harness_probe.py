@@ -638,7 +638,7 @@ class _Runner:
         if self.outfile.exists():
             self.outfile.unlink()
         try:
-            argv, env = await opencode_cli.launch_async(argv, self.env)
+            argv, env = await opencode_cli.launch_async(argv, self.env, self.workspace)
         except ValueError as error:
             raise ProbeError(str(error)) from error
         try:
@@ -748,7 +748,7 @@ async def probe_agent_async(agent_id: str) -> dict[str, Any]:
     if not command:
         raise ProbeError("Agent is not configured. Check agent settings.")
     if not harness_catalog.installed_path(command):
-        _log.warning("agent probe command missing (agent=%s): %s", agent_id, api_errors.redact_log_text(command))
+        _log.warning("agent probe command missing")
         raise ProbeError("Agent is unavailable. Install it and try again.")
 
     kind = family_of(command)
@@ -916,7 +916,7 @@ async def _probe_acp(doc: dict[str, Any], entry: dict[str, Any]) -> dict[str, An
             doc["last_probe"]["version"] = str(out["version"])
         doc.setdefault("capabilities", {})["supports_session"] = bool(reopen)
         doc.setdefault("surface", "headless")
-    roster.save_agent(doc)
+    _save_measured(doc)
     return out
 
 
@@ -957,6 +957,17 @@ async def cli_version(command: str, env: dict[str, str], cwd: Path) -> Optional[
     return await asyncio.to_thread(read_version, command, env, cwd)
 
 
+def _save_measured(doc: dict[str, Any]) -> None:
+    """잰 것을 적는다. 재는 동안 이름만 바뀌었으면(D884) 새 이름 위에 적고, 다른 것이 바뀌었으면 저장이 거절한다."""
+    from backend import repository_edit
+
+    with repository_edit.transaction():
+        now = roster.get_agent(doc["id"])
+        if now is not None and repository_edit.version_of(roster.named_like(now, doc)) == doc.get("base_version"):
+            doc = {**roster.named_like(doc, now), "base_version": repository_edit.version_of(now)}
+        roster.save_agent(doc)
+
+
 def _record_failure(doc: dict[str, Any], out: dict[str, Any]) -> None:
     doc["last_probe"] = {"at": datetime.now().isoformat(timespec="seconds"), "ok": False,
                          "seconds": out.get("seconds"), "answer": None,
@@ -964,7 +975,7 @@ def _record_failure(doc: dict[str, Any], out: dict[str, Any]) -> None:
     if isinstance(out.get("usage_limit"), dict):
         doc["last_probe"]["status"] = USAGE_LIMITED_STATUS
         doc["last_probe"]["usage_limit"] = _persisted_usage_limit(out["usage_limit"])
-    roster.save_agent(doc)
+    _save_measured(doc)
 
 
 def _record_success(doc: dict[str, Any], out: dict[str, Any]) -> None:
@@ -977,7 +988,7 @@ def _record_success(doc: dict[str, Any], out: dict[str, Any]) -> None:
                          "warnings": list(out.get("warnings") or [])}
     if out.get("version"):
         doc["last_probe"]["version"] = out["version"]          # 이 실측을 낸 CLI 의 판(D130)
-    roster.save_agent(doc)
+    _save_measured(doc)
     # 카탈로그에서 들인 에이전트면 그 행도 같이 굳힌다 — scan() 이 `installed_measured` 를 낸다.
     if (doc.get("provenance") or {}).get("source") == "harness-catalog":
         row = next((r for r in harness_catalog.rows()

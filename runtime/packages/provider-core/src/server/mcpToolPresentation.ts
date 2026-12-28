@@ -1,5 +1,8 @@
 import type { ToolActivityIcon, ToolActivitySource } from "@nabla-engine/contracts";
-import { resolveEngineMcpToolDefinition } from "@nabla-engine/shared/engineMcpToolPresentation";
+import {
+  parseQualifiedMcpToolName,
+  resolveEngineMcpToolDefinition,
+} from "@nabla-engine/shared/engineMcpToolPresentation";
 
 export function normalizeMcpText(value: unknown, maxLength = 160): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -35,9 +38,9 @@ export function mcpToolPresentation(input: {
   const source =
     typeof input.source === "object" && input.source !== null ? input.source : undefined;
   const qualified =
-    typeof input.toolName === "string" ? /^mcp__(.+?)__(.+)$/i.exec(input.toolName) : null;
-  const server = normalizeMcpText(input.serverName ?? qualified?.[1] ?? input.serverDisplayName);
-  const tool = normalizeMcpText(qualified?.[2] ?? input.toolName);
+    typeof input.toolName === "string" ? parseQualifiedMcpToolName(input.toolName) : null;
+  const server = normalizeMcpText(input.serverName ?? qualified?.server ?? input.serverDisplayName);
+  const tool = normalizeMcpText(qualified?.tool ?? input.toolName);
   if (server && tool && resolveEngineMcpToolDefinition(`${server}.${tool}`)) return {};
   const title =
     normalizeMcpText(input.title) ??

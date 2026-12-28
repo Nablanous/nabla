@@ -3,6 +3,7 @@ import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@nabla-engine/client-runtime/environment";
 import {
+  EnvironmentId,
   MessageId,
   NablaInstanceId,
   ProviderDriverKind,
@@ -28,6 +29,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 // The thread/draft routes load ChatView lazily; importing it keeps its transform out of timeouts.
 import "~/components/ChatView";
+import type { EnvironmentOption } from "~/components/BranchToolbar.logic";
 import { ComposerEffortColumn } from "~/components/chat/ComposerModelEffort";
 import { ComposerPrimaryActions } from "~/components/chat/ComposerPrimaryActions";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -69,6 +71,18 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
+
+/** Other computers that hold the chat's project, for the case that sets them. */
+const otherComputers = vi.hoisted(() => ({ list: [] as EnvironmentOption[] }));
+vi.mock(import("~/hooks/useLogicalProjectEnvironments"), async (original) => {
+  const { useLogicalProjectEnvironments } = await original();
+  return {
+    useLogicalProjectEnvironments: (...input) => {
+      const own = useLogicalProjectEnvironments(...input);
+      return otherComputers.list.length === 0 ? own : [...own, ...otherComputers.list];
+    },
+  };
+});
 
 const EFFORT_CAPABILITIES = createModelCapabilities({
   optionDescriptors: [
@@ -438,7 +452,6 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
         if (insideNabla) {
           // The strip names the computer; the card keeps the draft's one Permissions control.
           await expect.element(strip).toMatchTextContent("Render scenarios");
-          expect(document.querySelector('[data-testid="composer-standalone-host-bar"]')).toBeNull();
           const visiblePermButtons = Array.from(
             document.querySelectorAll<HTMLElement>('button[aria-label^="Permissions:"]'),
           ).filter((button) => getComputedStyle(button).display !== "none");
@@ -506,6 +519,60 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
       }
     },
   );
+
+  it("names the computer only while it can be picked: a started chat has nothing under its card", async () => {
+    using stack = new DisposableStack();
+    setupNabla(stack, { insideNabla: true });
+    await using _viewport = await setViewport(1280, 800);
+
+    const started = threadWithHistory("de5-on-two-computers", 1);
+    stack.use(
+      installFakeEnvironment([started], { providers: [CODEX_WITH_EFFORT, CLAUDE_WITH_EFFORT] }),
+    );
+    refreshFakeServerConfig();
+    appAtomRegistry.refresh(environmentShell.stateAtom(ENVIRONMENT_ID));
+    otherComputers.list = [
+      {
+        environmentId: EnvironmentId.make("laptop"),
+        projectId: PROJECT_ID,
+        label: "Laptop",
+        isPrimary: false,
+        machine: "laptop",
+      },
+    ];
+    stack.defer(() => {
+      otherComputers.list = [];
+    });
+
+    const draftId = DraftId.make("draft-de5-on-two-computers");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+    const draftRouter = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await draftRouter.load();
+    {
+      await using _draftApp = await render(<AppRoot router={draftRouter} />, { router: false });
+      const pill = page.getByTestId("composer-host-pill");
+      await expect.element(pill).toMatchTextContent("Render scenarios");
+      await pill.click();
+      await expect.element(page.getByTestId("composer-host-option-laptop")).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+    }
+
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${started.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText(`Answer 0 for ${started.id}.`)).toBeVisible();
+
+    const card = document.querySelector<HTMLElement>('[data-slot="composer-host"]')!;
+    expect(document.querySelector('[data-testid="composer-host-pill"]')).toBeNull();
+    // Only the page's own 20px margin is left below the card.
+    await vi.waitFor(() =>
+      expect(Math.round(window.innerHeight - card.getBoundingClientRect().bottom)).toBe(20),
+    );
+  });
 
   it.each([false, true])(
     "inside Nabla %s: QueuedRunsControl docks cleanly into the top band of .composer-lift",

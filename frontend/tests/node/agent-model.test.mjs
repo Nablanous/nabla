@@ -1,7 +1,7 @@
 // 저장된 에이전트의 모델을 새 모델로 권하는 판정(lib/agentModel.js) - 무엇을 권하고 무엇을 권하지 않는지, 옮길 때 문서의 어느 칸이 바뀌는지를 잰다.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CLI_OWN, apiModelRow, newerModel, newerModelChange, newerModelLine, newerModels, newerModelsNotice, setAgentModel, setApiModel } from '../../src/lib/agentModel.js'
+import { CLI_OWN, apiModelRow, followsCli, newerModel, newerModelChange, newerModelLine, newerModels, newerModelsNotice, runningEffort, setAgentModel, setApiModel, shownModel } from '../../src/lib/agentModel.js'
 
 const MODELS = [{
   id: 'claude-code', submodels: ['opus-9', 'haiku-9'], default_submodel: 'opus-9', default_effort: 'medium',
@@ -69,6 +69,35 @@ test('moving an agent changes its model and drops only an effort the new one doe
   assert.deepEqual(moved('opus-8', 'opus-9', 'high'), { engine: { model_id: 'claude-code', submodel: 'opus-9' }, harness: { effort: 'high', skills: ['a.md'] } })
   assert.deepEqual(moved('haiku-8', 'haiku-9', 'high'), { engine: { model_id: 'claude-code', submodel: 'haiku-9' }, harness: { skills: ['a.md'] } })
   assert.deepEqual(moved('opus-8', CLI_OWN, 'high').engine, { model_id: 'claude-code', model_source: 'cli' })
+})
+
+// 모델과 강도를 고르지 않은 에이전트의 메뉴 - 고른 적 없는 것을 고른 것처럼 보이지 않는다
+const OWN = { id: 'open-acp', interface: 'cli', cli_model: 'agent-default', submodels: ['agent-default', 'flash', 'pro'], catalog: { combos: { 'agent-default': { effort_default: null }, pro: { effort_default: 'high' } } } }
+
+test('a model nobody picked reads as the setting of the CLI that picks it, or as the default of the table', () => {
+  const none = { submodel: '', effort: '' }
+  assert.equal(shownModel(OWN, {}, none, ['flash', 'pro']), CLI_OWN)
+  assert.equal(shownModel(OWN, { submodel: 'pro' }, { submodel: 'pro' }, ['flash', 'pro']), 'pro')
+  assert.equal(shownModel(CLAUDE, {}, { submodel: 'opus-9' }, CLAUDE.submodels), 'opus-9')
+  assert.equal(shownModel(CLAUDE, {}, none, CLAUDE.submodels), 'opus-9')
+  assert.equal(shownModel(CLAUDE, { model_source: 'cli' }, none, CLAUDE.submodels), CLI_OWN)
+  assert.equal(shownModel({ submodels: ['a', 'b'] }, {}, none, ['a', 'b']), 'a')
+})
+
+test('a program that Nabla starts with its own settings leaves no model to its CLI', () => {
+  const HELD = { id: 'dsh-acp', interface: 'cli', adapter: 'acp', cli_model: 'flash', submodels: ['flash', 'pro'], default_submodel: 'flash', catalog: { auth_type: 'api_key' } }
+  assert.deepEqual([OWN, CLAUDE, null, { adapter: 'acp', catalog: { auth_type: 'subscription' } }, { catalog: { auth_type: 'api_key' } }].map(followsCli), [true, true, true, true, true])
+  assert.equal(followsCli(HELD), false)
+  assert.equal(shownModel(HELD, { model_source: 'cli' }, { submodel: '', effort: '' }, ['flash', 'pro']), 'flash')
+})
+
+test('an effort nobody picked reads as what the model runs at', () => {
+  const levels = ['low', 'high', 'max']
+  assert.equal(runningEffort(OWN, { submodel: 'pro', effort: '' }, levels), 'high')
+  assert.equal(runningEffort(OWN, { submodel: 'pro', effort: 'max' }, levels), 'max')
+  assert.equal(runningEffort({ ...OWN, effort_vendor_default: 'max' }, { submodel: 'flash', effort: '' }, levels), 'max')
+  assert.equal(runningEffort(OWN, { submodel: 'pro', effort: '' }, ['low', 'max']), 'low')       // 그 모델이 받지 않는 기본은 말하지 않는다
+  assert.equal(runningEffort(null, { submodel: '', effort: '' }, []), '')
 })
 
 // API 에이전트 - 같은 키를 쓰는 행이 둘이고, 조사 전용 행의 모델은 모두 끝났다

@@ -38,21 +38,16 @@ describe("nabla:open", () => {
     ).toBeNull();
   });
 
-  it("matches registered accounts by local instance and driver, never by name", () => {
+  it("matches registered accounts by instance and driver, never by name", () => {
     const work = { agentId: "work", name: "Codex", instanceId: "hub-work", driver: "codex" };
     const sameName = { ...work, agentId: "personal", instanceId: "codex" };
-    const target = { environmentId: "local", instanceId: work.instanceId };
     const list = { installed: [sameName, work], agents: [] };
-    expect(providerRecoveryAgents(target, "local", "codex", list)).toEqual([work]);
-    expect(providerRecoveryAgents(target, "remote", "codex", list)).toEqual([]);
-    expect(providerRecoveryAgents(target, null, "codex", list)).toEqual([]);
-    expect(providerRecoveryAgents(target, "local", "claudeAgent", list)).toEqual([]);
-    expect(
-      providerRecoveryAgents({ ...target, instanceId: "hub-other" }, "local", "codex", list),
-    ).toEqual([]);
+    expect(providerRecoveryAgents(work.instanceId, "codex", list)).toEqual([work]);
+    expect(providerRecoveryAgents(work.instanceId, "claudeAgent", list)).toEqual([]);
+    expect(providerRecoveryAgents("hub-other", "codex", list)).toEqual([]);
     const other = { ...work, agentId: "shared", name: "Shared" };
     expect(
-      providerRecoveryAgents(target, "local", "codex", { ...list, installed: [work, other] }),
+      providerRecoveryAgents(work.instanceId, "codex", { ...list, installed: [work, other] }),
     ).toEqual([work, other]);
     const agent = {
       agentId: "writer",
@@ -60,12 +55,9 @@ describe("nabla:open", () => {
       instanceId: "nabla-writer",
       baseDriver: "codex",
     };
-    expect(
-      providerRecoveryAgents({ ...target, instanceId: agent.instanceId }, "local", "codex", {
-        ...list,
-        agents: [agent],
-      }),
-    ).toEqual([agent]);
+    expect(providerRecoveryAgents(agent.instanceId, "codex", { ...list, agents: [agent] })).toEqual(
+      [agent],
+    );
   });
 
   it("takes exactly the allowed places, each with only its own optional fields", () => {
@@ -75,6 +67,7 @@ describe("nabla:open", () => {
       { type: "nabla:open", place: "agents" },
       { type: "nabla:open", place: "agents", agentId: "code_reviewer" },
       { type: "nabla:open", place: "agents", agentId: "codex", signIn: true },
+      { type: "nabla:open", place: "agents", agentId: "codex", signIn: true, environmentId: "e-2" },
       { type: "nabla:open", place: "agents", agentId: "codex", update: true },
       { type: "nabla:open", place: "usage" },
       { type: "nabla:open", place: "routines" },
@@ -131,6 +124,14 @@ describe("nabla:open", () => {
       { type: "nabla:open", place: "agents", agentId: "codex", update: "now" },
       { type: "nabla:open", place: "agents", agentId: "codex", signIn: true, update: true },
       { type: "nabla:open", place: "teams", teamId: "demo", signIn: true },
+      // Another computer is only asked for a sign-in.
+      { type: "nabla:open", place: "agents", environmentId: "e-2" },
+      { type: "nabla:open", place: "agents", agentId: "codex", environmentId: "e-2" },
+      { type: "nabla:open", place: "agents", agentId: "codex", update: true, environmentId: "e-2" },
+      { type: "nabla:open", place: "agents", agentId: "codex", signIn: true, environmentId: "" },
+      { type: "nabla:open", place: "agents", agentId: "codex", signIn: true, environmentId: " e" },
+      { type: "nabla:open", place: "agents", agentId: "codex", signIn: true, environmentId: 2 },
+      { type: "nabla:open", place: "settings", section: "chat", environmentId: "e-2" },
       { type: "nabla:open", place: "workspace", section: "chat" },
       { type: "nabla:open", place: "settings", section: "chat", href: "https://example.com" },
       // Values outside the closed lists.

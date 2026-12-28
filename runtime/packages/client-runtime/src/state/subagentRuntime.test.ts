@@ -317,4 +317,14 @@ describe("resolveWorkflowOpening", () => {
     );
     expect(isWorkflowScriptMessage({ role: "assistant", text: SCRIPT })).toBe(false);
   });
+
+  it("answers at once for a prompt that opens with divider lines", () => {
+    const dividers = `${"/".repeat(40)}\n`.repeat(40);
+    for (const lead of [dividers, "/**/".repeat(200), `${"/".repeat(60)} Task`]) {
+      expect(isWorkflowScriptMessage({ role: "user", text: `${lead}const x = 1;` })).toBe(false);
+    }
+    expect(isWorkflowScriptMessage({ role: "user", text: `${dividers}/* plan */ ${SCRIPT}` })).toBe(
+      true,
+    );
+  });
 });

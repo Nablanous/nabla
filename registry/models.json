@@ -588,7 +588,9 @@
     "interface": "cli",
     "adapter": "acp",
     "command": "dsh",
-    "cli_model": "agent-default",
+    "cli_model": "deepseek-official/deepseek-flash",
+    "default_submodel": "deepseek-official/deepseek-flash",
+    "default_effort": "high",
     "tier": "frontier",
     "strengths": [
       "coding",
@@ -602,14 +604,9 @@
         "--profile",
         "acp"
       ],
-      "permission_levels": {
-        "full": "partial",
-        "edits": "prompt-only",
-        "plan": "prompt-only"
-      },
       "family": "dsh"
     },
-    "notes": "DeepSeek Harness 를 ACP 서버로 띄운다(`dsh --profile acp`, D880). 지금은 Chat 에서만 돈다 — 채팅 엔진이 띄우개(`backend/harness_launch.py`)로 시작해 샌드박스 단(`DSH_PERMISSION_MODE`)과 키를 넘긴다. 팀과 루틴은 코드가 막는다(`harness_acp.teams_refusal`): 팀 어댑터는 그 단을 아직 넘기지 않아 위의 권한 수준은 가장 낮은 값으로 적었다. 모델과 생각 수준은 세션을 열 때 하네스가 알린다. ⟦2026-12-27 실측, 0.3.0-rc.5, 가짜 서버⟧ 첫 응답까지 2.3초, 취소 11밀리초, id 로 다시 열기, 읽기 전용 단에서 아무것도 쓰지 못함, 폴더 쓰기 단에서 폴더 밖 쓰기 막힘. 턴마다 오는 사용량은 문맥 크기뿐이고 토큰과 값은 오지 않는다."
+    "notes": "DeepSeek Harness 를 ACP 서버로 띄운다(`dsh --profile acp`, D880). Chat 은 엔진이 띄우개(`backend/harness_launch.py`)로, 팀 · 스웜 · 루틴은 전용 어댑터(`HarnessAcpAdapter`)로 띄운다. 무엇을 어떻게 띄우는지는 표(`backend/harness_acp.py`)가 정하고 이 행의 `acp` 는 읽지 않는다. 팀에서는 키를 하네스에 주지 않고 Nabla 의 중계가 비용 문을 지나 대신 보내므로 단가와 출력 상한의 측정이 있어야 돈다. 기본 모델과 강도는 하네스 자신의 기본과 같다. ⟦2026-12-28 실측, 0.3.0-rc.5, 정해 둔 답을 하는 가짜 모델⟧ 권한 셋 · 네트워크 · 하위 에이전트 · 격리 · 이어 하기 · 멈추기 · 비용 거절. 진짜 키로는 재지 않았다."
   },
   {
     "id": "opencode",

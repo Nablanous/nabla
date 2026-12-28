@@ -110,10 +110,12 @@ async def test_registering_an_endpoint_creates_a_metered_row_and_an_agent_and_st
         assert out["models"] == ["gw-large", "gw-small"] and KEY_VALUE not in res.text
         # 저장된 것: 변수 **이름**과 주소 — 키 값은 어디에도 없다
         stored = model_catalog._user_path().read_text(encoding="utf-8")
-        assert "GW_API_KEY" in stored and KEY_VALUE not in stored and "gw.example.com" in stored
+        assert KEY_VALUE not in stored
         assert not (tmp_path / ".env").exists()
-        doc = json.loads(stored)
-        assert doc["endpoints"]["my-gateway"]["metered"] is True and doc["endpoints"]["my-gateway"]["auth_type"] == "api_key"
+        endpoint = json.loads(stored)["endpoints"]["my-gateway"]
+        assert endpoint["api_key_env"] == "GW_API_KEY"
+        assert endpoint["base_url"] == GATEWAY["base_url"]
+        assert endpoint["metered"] is True and endpoint["auth_type"] == "api_key"
         # 행 · 에이전트
         rows = await _models(c)
         row = rows["claude-code-my-gateway"]

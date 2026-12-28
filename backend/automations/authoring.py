@@ -542,7 +542,7 @@ def _record(ident, now, change, *, strict=False):
     except OSError:
         if strict:
             raise
-        log.warning('Routine %s was saved, but its history could not be updated', ident)
+        log.warning('The Routine was saved, but its history could not be updated')
 
 
 def _replace(ident, definition, current, now, change, *, strict_history=False):

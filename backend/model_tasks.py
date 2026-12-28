@@ -162,7 +162,15 @@ def resolve_task(name: Any) -> Optional[Task]:
 
 # ── AA 행 색인: 모델 계열 → effort 변형 ────────────────────────────────────
 
-_TRAIL_PAREN = re.compile(r"\s*\(([^)]*)\)\s*$")
+def _trailing_group(name: str) -> Optional[tuple[str, str]]:
+    """끝 괄호 안에는 닫는 괄호가 없다. 그 앞의 닫는 괄호 뒤부터 한 번만 읽는다."""
+    text = name.rstrip()
+    if not text.endswith(")"):
+        return None
+    start = text.find("(", text.rfind(")", 0, -1) + 1)
+    return (text[:start].rstrip(), text[start + 1:-1]) if start >= 0 else None
+
+
 _EFFORT_WORDS = ("xhigh", "max", "high", "medium", "low", "minimal")
 LADDER = frozenset(("none", *_EFFORT_WORDS))
 _SLUG_EFFORT = re.compile(r"-(xhigh|high|medium|low|minimal|max)$")
@@ -175,8 +183,8 @@ def _norm(text: str) -> str:
 
 def row_variant(name: str) -> Optional[str]:
     """AA 행 이름 끝 괄호의 변형: effort 낱말 | `none`(non-reasoning) | `reasoning`(effort 미표기 추론판) | None(단일)."""
-    m = _TRAIL_PAREN.search(name)
-    inner = m.group(1).lower() if m else ""
+    m = _trailing_group(name)
+    inner = m[1].lower() if m else ""
     if "non-reasoning" in inner or "non reasoning" in inner:
         return "none"
     for word in _EFFORT_WORDS:
@@ -188,9 +196,9 @@ def row_variant(name: str) -> Optional[str]:
 
 
 def _row_base(name: str) -> str:
-    m = _TRAIL_PAREN.search(name)
+    m = _trailing_group(name)
     if m and row_variant(name) is not None:
-        return name[:m.start()]
+        return m[0]
     return name
 
 
@@ -265,10 +273,10 @@ class Index:
         """등록 서브모델 이름 → 계열·변형. 못 이으면 variants 가 비고 key 는 ""."""
         text = str(submodel or "")
         raw = text.split("/")[-1]                          # kimi-code/k3 → k3
-        m = _TRAIL_PAREN.search(raw)
+        m = _trailing_group(raw)
         embedded = row_variant(raw) if m else None         # antigravity 표시명 "Gemini 3.8 Flash (High)"
         if m and embedded is not None:                     # effort·추론 표기가 아닌 괄호("(Aug '24)")는 모델 이름의 일부다
-            raw = raw[:m.start()]
+            raw = m[0]
         norm = _norm(raw)
         declared = list(dict.fromkeys(k for k in (self.aliases.get(_norm(text.split(" (")[0])), self.aliases.get(_norm(text)),
                                                   self.aliases.get(norm)) if k))

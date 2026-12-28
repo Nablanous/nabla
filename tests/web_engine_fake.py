@@ -38,7 +38,7 @@ class FakeCdp:
         if method == "Target.createTarget":
             self.next_target += 1
             target = f"T{self.next_target}"
-            self.loop.call_soon(self.attach, {"targetId": target, "type": "page", "url": "about:blank"}, True)
+            self.loop.call_soon(self.attach, {"targetId": target, "type": "page", "url": (params or {})["url"]}, True)
             return {"targetId": target}
         if method == "Page.getNavigationHistory":
             return {"entries": [], "currentIndex": 0}
