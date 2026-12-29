@@ -4604,6 +4604,10 @@ class HostTunnelRunner:
                     self._notify_schedule_revocation_retry()
                     raise cp.MintAssertionError("client revocation is pending", code="client_revoked")
 
+            # 인사 뒤 승인이 바뀌어도 자동 연결은 카드를 만들거나 권한을 늘리지 않는다(D887).
+            if client_proof.approved_only and (not is_approved or not self._lets_in(client_jkt)):
+                return {"status": "approval_denied"}
+
             # A one-time pairing code stands in for the 6-character comparison below. A request that carries one
             # either proves it or is refused: it never falls back to a pending approval.
             pairing_reply: str | None = None
@@ -8413,6 +8417,7 @@ class ConnectManager:
                     "transport": proxy.transport if proxy is not None else None,
                     "local_proxy_origin": proxy.origin if proxy is not None else None,
                     "peer_linked": bool(saved.get("peer_linked")),
+                    "auto_connect": dev is not None and saved.get("auto_connect", True),
                     **_device_connection_status(proxy, online, error),
                 }
             )
@@ -8471,6 +8476,8 @@ class ConnectManager:
     async def connect_or_wait(self, device_id: str, *, requested_role: str = "client") -> tuple[int, dict[str, Any]]:
         """`connect_device` for a screen, which asks every three seconds until somebody has approved on the other computer and stops at
         the first error. The longer it takes, the less often the relay is asked, and a question that does not come through changes nothing."""
+        if requested_role == "resume":
+            return await self.connect_device(device_id, approved_only=True)
         key = device_id, requested_role
         epochs = self._stop_epoch, self._logout_epoch, self._device_disconnect_epoch.get(device_id, 0)
         now = time.monotonic()
@@ -8500,12 +8507,17 @@ class ConnectManager:
         *,
         requested_role: str = "client",
         pairing_code: str | None = None,
+        approved_only: bool = False,
         _stop_epoch: int | None = None,
         _disconnect_epoch: int | None = None,
         _logout_epoch: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if requested_role not in ("client", "peer"):
             raise ConnectError(400, "invalid_role", "requested_role must be 'client' or 'peer'")
+        if approved_only:
+            saved = self.store.get_saved_device(device_id)
+            if requested_role != "client" or pairing_code is not None or (saved and not saved["auto_connect"]):
+                raise ConnectError(409, "device_disconnected", "Connect to that computer first")
         if pairing_code is not None and requested_role != "client":
             raise ConnectError(400, "invalid_role", "Pairing codes only connect a client device")
         stop_epoch = self._stop_epoch if _stop_epoch is None else _stop_epoch
@@ -8587,6 +8599,23 @@ class ConnectManager:
         dpop_priv, _, client_jkt = self.store.get_or_create_dpop_key()
         eph_priv, eph_pub = cp.generate_x25519_keypair()
         client_enc_pub_b64 = cp.x25519_public_key_to_b64(eph_pub)
+        if approved_only:
+            # 이 컴퓨터가 이미 받은 승인으로만 인사한다. 이전 판에는 일반 연결 요청을 보내지 않는다.
+            proxy = self._proxies.get(device_id)
+            if proxy is not None:
+                await proxy.line.check_resume()
+            else:
+                async def current_token() -> str:
+                    return token
+
+                probe = _ClientRelayTunnel(relay_url=relay_url, host_device_id=device_id,
+                                           host_public_key_ed25519=host_pub_ed25519, store=self.store,
+                                           get_access_token=current_token)
+                try:
+                    await connect_own.Line(lambda: probe).check_resume()
+                finally:
+                    await probe.close()
+            self._ensure_connect_not_cancelled(device_id, stop_epoch, disconnect_epoch, logout_epoch=logout_epoch)
         proof_jti = secrets.token_urlsafe(24)
         pairing_tags: connect_pairing.PairingTags | None = None
         if pairing_code is not None:
@@ -8616,6 +8645,7 @@ class ConnectManager:
             requested_role=requested_role,
             client_label=settings["device_name"],
             pairing_proof=pairing_tags.client if pairing_tags is not None else "",
+            approved_only=approved_only,
             jti=proof_jti,
         )
 

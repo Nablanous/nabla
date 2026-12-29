@@ -2117,6 +2117,7 @@ it.effect(
         const builder = [
           "nabla_build_ask",
           "nabla_build_agent",
+          "nabla_change_agents",
           "nabla_apps_list",
           "nabla_agent_kit",
           "nabla_skills_read",
@@ -2134,7 +2135,9 @@ it.effect(
             }
           }
           for (const token of ["taskToken", "subagentToken"]) {
-            expect((yield* listedTools(token, deferred)).tools).not.toContain("nabla_build_agent");
+            const hidden = (yield* listedTools(token, deferred)).tools;
+            expect(hidden).not.toContain("nabla_build_agent");
+            expect(hidden).not.toContain("nabla_change_agents");
           }
         }
 
@@ -2171,6 +2174,7 @@ it.effect(
           ...Object.values(NABLA_STUDIO_SAVE_TOOLS),
           "nabla_agent_kit",
           "nabla_build_agent",
+          "nabla_change_agents",
           "nabla_build_ask",
           "nabla_inbox_submit",
           "nabla_team_run",

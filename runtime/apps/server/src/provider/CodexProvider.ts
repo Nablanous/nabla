@@ -20,6 +20,7 @@ import * as CodexClient from "@nabla-engine/effect-codex-app-server/client";
 import * as CodexSchema from "@nabla-engine/effect-codex-app-server/schema";
 import * as CodexErrors from "@nabla-engine/effect-codex-app-server/errors";
 import { redactDiagnosticError, redactDiagnosticText } from "../nabla/diagnosticLog.ts";
+import { codexProbeBudget } from "../nabla/codexAccountGate.ts";
 
 import type {
   CodexSettings,
@@ -998,6 +999,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   > = probeCodexAppServerProvider,
   environment?: NodeJS.ProcessEnv,
   managedAuth?: ServerProvider["auth"],
+  backfillDatabase?: string,
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1029,8 +1031,11 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
+  const budget = codexProbeBudget(probeTimeoutMs, backfillDatabase);
   const probeResult = yield* probe({
-    probeTimeoutMs,
+    get probeTimeoutMs() {
+      return budget.durationMs;
+    },
     binaryPath: codexSettings.binaryPath,
     homePath: codexSettings.homePath,
     launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
@@ -1039,7 +1044,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     ...(managedAuth ? { skipNativeUsage: true } : {}),
   }).pipe(
     // Process teardown can outlast the work budget without discarding a completed snapshot.
-    Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
+    budget.timeout,
+    Effect.asSome,
+    Effect.catchTags({ TimeoutError: () => Effect.succeedNone }),
     Effect.scoped,
     Effect.result,
   );

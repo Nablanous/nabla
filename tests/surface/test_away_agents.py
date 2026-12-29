@@ -13,11 +13,11 @@ import httpx
 import pytest
 
 from _builder_docs import WINDOW, builder_docs
-from _chat_engine_world import DEEPSEEK_KEY, deepseek_pc, world
+from _chat_engine_world import DEEPSEEK_KEY, custom, deepseek_pc, saved_team, world
 from _guest_world import Person
 from _own_world import connect, files_under, make_app, two
 from _paths import REPO_ROOT
-from backend import audit, away_agents, away_door, chat_engine, ingress, own_computers, roster, skill_store, storage, studio_tools
+from backend import atomic_io, audit, away_agents, away_door, chat_engine, ingress, own_computers, roster, skill_store, storage, studio_tools
 from backend.connect_client import _ClientRelayTunnel
 from backend.connect_errors import ConnectError
 from backend.connect_own import Line, Question
@@ -94,6 +94,77 @@ def told(found: dict, agent: dict) -> tuple:
 
 
 # ── 끝에서 끝까지 ─────────────────────────────────────────────────────────────────────
+async def test_the_hub_only_shows_the_cards_of_the_computer_asked(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        custom("reviewer", name="Reviewer", description="Reviews changes", soul="Private instructions")
+        chat_engine.write_setting("reviewer", enabled=True)
+        custom("writer", name="Writer <hidden@example.test>", description="Files in /home/private/work", enabled=False)
+        custom("both", name="디자인 / 리뷰", description="Takes 10 ~ 20 minutes, see https://example.test/a")
+        saved_team("review", "Review team", lead="reviewer")
+        teams = storage.structures_dir()
+        atomic_io.write_json(teams / "pair.json", {"meta": {"id": "pair", "name": "Pair @ night"}, "graph": {"edges": [], "nodes": [
+            {"id": "one", "kind": "agent", "agent_ref": "writer"}, {"id": "two", "kind": "agent", "agent_ref": "reviewer", "dispatch": True}]}})
+        # 손으로 고친 팀 둘 - 하나는 그래프가, 하나는 노드의 칸이 읽을 수 없는 꼴이다
+        atomic_io.write_json(teams / "bent.json", {"meta": {"id": "bent", "name": "Bent"}, "graph": {"nodes": "gone"}})
+        atomic_io.write_json(teams / "odd.json", {"meta": {"id": "odd", "name": "Odd"}, "graph": {"nodes": [{"id": "a", "kind": "agent", "agent_ref": ["x"], "role": "Lead"}], "edges": []}})
+
+        status, hub = await pc.ask("GET", "/agent-hub")
+        assert status == 200, hub
+        assert set(hub) == {"agents", "teams"}
+        cards = {row["id"]: row for row in hub["agents"]}
+        assert cards.keys() >= {"reviewer", "writer"} and "claude" not in cards
+        for card in cards.values():
+            assert set(card) == {"id", "name", "description", "picture", "harness_id", "model", "effort", "enabled", "inChat"}
+        assert cards["reviewer"]["inChat"] and cards["reviewer"]["description"] == "Reviews changes"
+        assert cards["reviewer"]["model"] and cards["reviewer"]["harness_id"]
+        assert cards["reviewer"]["picture"] and not cards["writer"]["inChat"] and not cards["writer"]["enabled"]
+        assert (cards["writer"]["name"], cards["writer"]["description"]) == ("Writer", "Files in")
+        assert (cards["both"]["name"], cards["both"]["description"]) == ("디자인 / 리뷰", "Takes 10 ~ 20 minutes, see")
+        shown = {team["name"]: team["members"] for team in hub["teams"]}
+        assert shown["Review team"] == [{"agent": "reviewer"}]
+        assert shown["Pair @ night"] == [{"agent": "reviewer"}, {"agent": "writer"}]
+        assert (shown["Bent"], shown["Odd"]) == ([], [])
+        for private in ("Private instructions", "hidden@", "private/work", "example.test", "api_key_env", "homePath", "role_prompt"):
+            assert private not in json.dumps(hub)
+        for other in ("/opt/private", "~/work/notes.md", r"C:\Users\Kim Lee\plans", r"\\server\share", "KEY_NAME_API_KEY", "name&#64;example.test", {"prompt": "secret"},
+                      "SHOP_API_KEY=" + "a1B2" * 4, "Uses token: " + "a1B2" * 4 + " for the shop"):
+            assert not away_agents._hub_text(other)
+        for told, seen in (("Reads (/home/kim/plans) daily", "Reads daily"), ("Fills (/opt/demo/forms)", "Fills"), ("Saves to:/opt/demo/forms", "Saves"),
+                           (r"Opens (D:\work\a b)", "Opens"), ("Uses SAMPLE_SERVICE_CREDENTIAL", "Uses"), ("Wri\u200bter", "Writer")):
+            assert away_agents._hub_text(told) == seen
+        for fine in ("R&D / QA", "@reviewer", "and/or", "1:1 notes", "/review helper"):
+            assert away_agents._hub_text(fine) == fine
+
+
+def test_the_hub_leaves_out_the_pictures_that_do_not_fit(tmp_path, monkeypatch):
+    world(tmp_path, monkeypatch)
+    for name in ("first", "second", "third"):
+        custom(name)
+    face = {"icon": "pen", "color": "blue", "head": "helmet"}
+    monkeypatch.setattr(away_agents.agent_pictures, "face", lambda doc: {"image": "data:image/png;base64," + "A" * 2000} if doc["id"] != "third" else dict(face))
+    monkeypatch.setattr(away_agents.connect_own, "ANSWER_MAX", 4000)
+    shown = {row["id"]: row["picture"] for row in away_agents._hub_cards()["agents"]}
+    assert len(shown["first"]["image"]) > 2000 and shown["second"] is None and shown["third"] == face
+
+
+async def test_the_hub_checks_remote_access_again_after_reading(tmp_path, monkeypatch):
+    app = make_app(tmp_path / "nabla", monkeypatch)
+    approved = True
+
+    def read_then_revoke():
+        nonlocal approved
+        approved = False
+        return {"agents": [{"name": "Private name"}], "teams": []}
+
+    monkeypatch.setattr(away_agents, "_hub_cards", read_then_revoke)
+    device = ingress.Device("laptop-key", "dev_laptop", "Laptop", lambda: approved)
+    transport = httpx.ASGITransport(app=own_computers._Asked(app, device))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        answer = await client.get("/api/agent-hub")
+        assert not approved and answer.status_code == 403 and "Private name" not in answer.text
+
+
 async def test_an_agent_pressed_on_the_laptop_is_made_on_the_desk_pc(tmp_path, monkeypatch, docs):
     async with two(tmp_path, monkeypatch) as pc:
         root = world(tmp_path, monkeypatch)
@@ -130,7 +201,7 @@ async def test_a_computer_that_lost_its_approval_saves_nothing(tmp_path, monkeyp
         body, check = engine_save(docs), asked_of(docs)
 
         async def refused(code):
-            for method, path, sent in (("GET", "/new-agents", {}), ("POST", "/new-agents", {"json": body}), ("POST", "/new-agents/check", {"json": check}),
+            for method, path, sent in (("GET", "/agent-hub", {}), ("GET", "/new-agents", {}), ("POST", "/new-agents", {"json": body}), ("POST", "/new-agents/check", {"json": check}),
                                        ("GET", "/new-agents/programs?id=use_blender", {})):
                 status, said = await pc.ask(method, path, **sent)
                 assert (status in (403, 409), said["code"]) == (True, code), (method, path, said)
@@ -147,10 +218,43 @@ async def test_a_computer_that_lost_its_approval_saves_nothing(tmp_path, monkeyp
                                     get_access_token=lambda: _value(stranger))
         with pytest.raises(ConnectError):
             await Line(lambda: tunnel).ask(Question("POST", "/api/new-agents"), json.dumps(body).encode())
+        with pytest.raises(ConnectError):
+            await Line(lambda: tunnel).ask(Question("GET", "/api/agent-hub"))
         await pc.asked.revoke_client(pc.jkt)
         await refused("client_not_approved")
         await pc.asking.logout()
         await refused("not_connected")
+
+
+async def test_change_card_refuses_even_an_approved_computer_and_another_account(tmp_path, monkeypatch):
+    from _chat_engine_world import custom
+    from backend import capability_suggestions
+
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        custom("writer")
+        custom("retired")
+        path = "/chat-cards/capability"
+        plan = {"type": "agent_changes", "threadId": "t", "messageId": "m", "action": "preview",
+                "proposedAt": "2099-01-01T00:00:00Z", "changes": [
+                    {"id": "writer", "action": "edit", "instructions": "Write news."}, {"id": "retired", "action": "remove"}]}
+        local = capability_suggestions.decide(plan)
+        approved = {**plan, "action": "accept", "versions": {r["id"]: r["version"] for r in local["rows"]}}
+        assert set(approved["versions"]) == {"writer", "retired"}
+        for request in (plan, approved, {**plan, "action": "dismiss"}, approved):
+            status, result = await pc.ask("POST", path, json=request)
+            assert status == 403 and result["detail"] == "Change agents on that computer"
+            assert "You review diffs" not in json.dumps(result)
+        assert not list((storage.root() / "config/capability-decisions").glob("*.json"))
+        proxy = pc.asking._proxies[pc.device]
+        stranger = pc.relay.token(Person("ana@example.test", "Ana Lee"))
+        tunnel = _ClientRelayTunnel(relay_url=pc.relay.url, host_device_id=pc.device, host_public_key_ed25519=proxy.host_public_key_ed25519,
+                                    store=pc.asking.store, get_access_token=lambda: _value(stranger))
+        with pytest.raises(ConnectError):
+            await Line(lambda: tunnel).ask(Question("POST", "/api" + path), json.dumps(approved).encode())
+        assert roster.get_agent("retired") and roster.get_agent("writer")["name"] == "Writer"
+        assert (storage.registry_dir() / "souls/writer.md").read_text().startswith("You review diffs")
+        assert (storage.registry_dir() / "souls/retired.md").exists()
 
 
 async def _value(value):
@@ -192,6 +296,8 @@ async def test_an_older_app_there_hears_nothing_about_the_agent(tmp_path, monkey
                 return await super().call(device, question, body)
 
         pc.asked.host_runner.own = Before(pc.there)
+        status, said = await pc.ask("GET", "/agent-hub")
+        assert (status, said["code"], heard) == (409, "update_needed", [])
         status, said = await pc.ask("POST", "/new-agents", json=engine_save(docs))
         assert (status, said["code"], heard) == (409, "update_needed", []) and saved_there("cad_designer") is None
 

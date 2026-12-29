@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isNablaTeamSessionId, readNablaOrgsPayload } from "./nablaOrgs";
+import { isNablaTeamSessionId, nablaOrgThreadTarget, readNablaOrgsPayload } from "./nablaOrgs";
 import {
   nablaOrgHoldsOlder,
   nablaOrgNeedYou,
@@ -59,6 +59,48 @@ describe("the nabla:orgs reader", () => {
         orgsMessage({ sessions: [session({ updatedAt: "2026-11-20T09:30:00.123+09:00" })] }),
       ),
     ).not.toBeNull();
+  });
+
+  it("keeps matching names and thread ids on their own computers and rejects ambiguous rows", () => {
+    const orgId = "own:dev_laptop/acme";
+    const remote = {
+      orgId,
+      computer: "Laptop",
+      environmentId: "env-laptop",
+      problem: "",
+      threads: [{ threadId: "thread-org", title: "The remote thread", projectName: "Web" }],
+    };
+    const data = orgsMessage({
+      version: 2,
+      here: "Office",
+      away: [remote],
+      organizations: [
+        { id: "acme", name: "Acme" },
+        { id: orgId, name: "Acme" },
+      ],
+      sessions: [session(), session({ orgId, id: "own:dev_laptop:sess-1" })],
+    });
+    const read = readNablaOrgsPayload(data);
+    expect(read?.organizations.map((row) => row.name)).toEqual(["Acme · Office", "Acme · Laptop"]);
+    expect(read?.away).toEqual([remote]);
+    const home = read!.away![0]!;
+    expect(nablaOrgThreadTarget(home, home.threads[0]!.threadId)).toEqual({
+      to: "/nabla/environment/$environmentId",
+      params: { environmentId: "env-laptop" },
+      search: { thread: "thread-org" },
+    });
+    expect(read?.sessions).toHaveLength(2);
+    expect(readNablaOrgsPayload({ ...data, sessions: [session({ orgId })] })).toBeNull();
+    for (const bad of [
+      { extra: true },
+      { computer: " " },
+      { environmentId: "" },
+      { orgId: "acme" },
+      { problem: "offline" },
+      { threads: [...remote.threads, ...remote.threads] },
+    ]) {
+      expect(readNablaOrgsPayload({ ...data, away: [{ ...remote, ...bad }] })).toBeNull();
+    }
   });
 
   it("drops the whole message for a key the contract does not name, at any level", () => {
@@ -276,6 +318,48 @@ function view(scope: string | null) {
 const ids = (list: ReadonlyArray<{ id: string }>) => list.map((item) => item.id);
 
 describe("the sidebar's organization split", () => {
+  it("lists a remote thread only in its organization and puts settled rows away", () => {
+    const orgId = "own:desk/acme";
+    const environmentId = "desk";
+    const remote = (id: string) => ({ id, environmentId });
+    const orgs = {
+      ...view(null).orgs,
+      away: [
+        {
+          orgId,
+          computer: "Desk",
+          environmentId,
+          problem: "",
+          threads: ["live", "done", "older"].map((threadId) => ({
+            threadId,
+            projectName: "Web",
+            title: threadId,
+          })),
+        },
+      ],
+    };
+    const local = { id: "live", environmentId: "here" };
+    const split = splitNablaOrgThreads(
+      {
+        pinnedThreads: [],
+        activeThreads: [local, remote("live"), remote("a-acme")],
+        workingThreads: [],
+        snoozedThreads: [],
+        settledThreads: [remote("done")],
+      },
+      { orgs, scope: orgId, open: true },
+    );
+    expect(split.activeThreads).toEqual([local, remote("a-acme")]);
+    expect(split.settledThreads).toEqual([]);
+    const region = split.nablaOrg!;
+    expect(ids(region.hiddenThreads)).toEqual(["live", "done"]);
+    expect(ids(region.settledThreads)).toEqual(["done"]);
+    expect(region.entryFor(remote("done"))?.orgId).toBe(orgId);
+    expect(region.view.orgs.away![0]!.threads.map((t) => t.threadId)).toEqual(["live", "older"]);
+    expect(region.regionThreads).toEqual([]);
+    expect(orgs.away[0]!.threads).toHaveLength(3);
+  });
+
   it("leaves the partition itself untouched without an organization view", () => {
     const input = partition();
     expect(splitNablaOrgThreads(input, null)).toBe(input);

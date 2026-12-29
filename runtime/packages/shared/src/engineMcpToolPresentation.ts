@@ -632,6 +632,7 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
   nabla_apps_list: tool(["List", "Listing", "Listed", "Nabla apps"], "nabla-apps"),
   nabla_agent_kit: tool(["Choose", "Choosing", "Chose", "an agent's kit"], "nabla-agent-kit"),
   nabla_build_ask: tool(["Ask", "Asking", "Asked", "what to build"], "nabla-build"),
+  nabla_change_agents: tool(["Plan", "Planning", "Planned", "agent changes"], "nabla-build"),
   nabla_build_agent: tool(["Plan", "Planning", "Planned", "Nabla agents"], "nabla-build"),
   nabla_build_team: tool(["Plan", "Planning", "Planned", "a Nabla team"], "nabla-build"),
   nabla_build_workflow: tool(["Plan", "Planning", "Planned", "a Nabla workflow"], "nabla-build"),

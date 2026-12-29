@@ -10,9 +10,22 @@ const tell = () => { for (const listener of listeners) listener() }
 /** 다른 사람이 들어왔다 - 앞사람이 쓰던 글을 버린다 */
 export const forgetDrafts = () => { kept.clear(); tell() }
 
-/** `useState` 와 같은 `[글, 고치기]` 이고 글을 `key` 로 기억한다. 빈 글은 기억하지 않는다 */
+/** 계정이 바뀌거나 컴퓨터가 승인을 거두면 그곳의 글과 재시도 열쇠를 함께 지운다. */
+export function forgetComputerDrafts(deviceId) {
+  for (const key of kept.keys()) {
+    if (deviceId ? key.endsWith(`.own:${deviceId}`) : key.includes('.own:')) kept.delete(key)
+  }
+  tell()
+}
+
+/** `useState` 와 같은 `[값, 고치기]` 이고 빈 글과 끝난 전송은 기억하지 않는다. */
 export function useDraft(key) {
-  const text = useSyncExternalStore(subscribe, () => kept.get(key) || '')
-  const write = useCallback((next) => { if (next) kept.set(key, next); else kept.delete(key); tell() }, [key])
-  return [text, write]
+  const value = useSyncExternalStore(subscribe, () => kept.get(key) || '')
+  const write = useCallback((change) => {
+    const next = typeof change === 'function' ? change(kept.get(key)) : change
+    if (next) kept.set(key, next)
+    else kept.delete(key)
+    tell()
+  }, [key])
+  return [value, write]
 }

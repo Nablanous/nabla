@@ -23,9 +23,10 @@ You can also do this on the first page that Nabla shows after you install it, wi
 - A chat uses the agents, folders, sign-ins and plans of the computer it runs on.
 - When an agent there suggests a new agent, a team or a routine, press its card right here. The card shows which computer it saves or runs on. Approving a cost and connecting an app stay at that computer, and the card says so.
 - **Sign in to an account there.** In **Agent Hub**, open **Providers** and pick the computer beside the title. Then select **Sign in** beside the account. The app signs in on that computer, so your login never leaves it.
+- **See its agents.** In **Agent Hub**, pick the computer at the top. You see its agents and teams. Select an agent, then **Chat**, to start a chat with it there. You change it on that computer.
 - **Make an agent there.** In **Agent Hub**, select **New agent** and pick the computer beside the title. You choose from the providers and models that computer has. Add skills and apps on that computer afterwards.
 
-The last three need the newest Nabla on both computers. If the other one is older, Nabla says so.
+The last four need the newest Nabla on both computers. If the other one is older, Nabla says so.
 
 Your own projects in Workspace, Routines and Settings always show the computer in front of you.
 
@@ -33,7 +34,7 @@ Your agents here can also hand work to agents on the other computer. Turn on **A
 
 ## Open an organization from another computer
 
-An [organization](people.md) lives on the computer where you made it. Your other computers show it too: open the menu at the top of the **Workspace** list. The name of its computer stands beside it.
+An [organization](people.md) lives on the computer where you made it. Your other computers show it too, in Chat and in the menu at the top of the **Workspace** list. The name of its computer stands beside it. After a restart, Nabla connects by itself to the computers that already approved this one. One that you disconnected stays disconnected.
 
 You see the same rooms, sessions and tasks there, and you can write, start agents and stop them. The agents run on the computer the organization lives on, so that computer must be on, with Nabla open. **Open in Chat** opens the conversation on that computer.
 

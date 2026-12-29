@@ -2,7 +2,7 @@
 name: build_team
 description: Build a Nabla Agent Team with the person, card by card, in the chat.
 when_to_use: The person wants several agents to work on one goal together.
-tools: nabla_agents_list, nabla_teams_list, nabla_build_ask, nabla_build_agent, nabla_build_team, nabla_build_workflow, nabla_build_evals, nabla_build_summary
+tools: nabla_agents_list, nabla_teams_list, nabla_build_ask, nabla_build_agent, nabla_change_agents, nabla_build_team, nabla_build_workflow, nabla_build_evals, nabla_build_summary
 ---
 # Skill: Build a team
 
@@ -12,6 +12,8 @@ tools: nabla_agents_list, nabla_teams_list, nabla_build_ask, nabla_build_agent, 
 
 - 카드는 한 번에 하나다. 띄우면 턴을 끝내고 답을 기다린다. 카드를 띄우기 전에는 턴을 끝내지 않는다. 접힌 도구는 `ToolSearch` · `tool_search` · `ALL_TOOLS` 에서 이름으로 찾는다.
 - 카드의 글과 답은 사람이 쓰는 언어로 쓴다. 카드와 함께 쓰는 글은 짧은 한 문장까지다.
+
+저장한 에이전트를 고치거나 지울 때는 `nabla_change_agents` 한 장에 20명까지 제안한다. 이름, 설명, 지침, 모델, effort, 스킬만 고칠 수 있고 사람이 눌러야 적용된다.
 
 ## 작업 절차
 

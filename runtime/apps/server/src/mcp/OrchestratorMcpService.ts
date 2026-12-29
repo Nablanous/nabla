@@ -1782,6 +1782,7 @@ const make = Effect.gen(function* () {
         { instanceId, model, ...(options === undefined ? {} : { options }) },
         inheritedSelection,
         input.providers,
+        input.target?.options === undefined,
       ),
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
@@ -2705,7 +2706,7 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: targets.map(({ provider, ownModel }) => {
+        providers: targets.map(({ provider, own }) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
             parent === undefined ||
@@ -2728,7 +2729,7 @@ const make = Effect.gen(function* () {
           const { listed, omitted } = listCapabilityModels({
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
-            ownModel,
+            ownModel: own?.model,
             searchTerms,
             isPinned: (model) =>
               model.isCustom ||
@@ -2740,7 +2741,7 @@ const make = Effect.gen(function* () {
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
             models: listed.map((model) => {
-              const options = NablaDelegation.optionsForAgents(provider, model);
+              const options = NablaDelegation.optionsForAgents(provider, model, own);
               return {
                 id: model.slug,
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()

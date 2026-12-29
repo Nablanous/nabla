@@ -45,7 +45,9 @@ Select an agent in Agent Hub to open its page.
 - **Allow delegation** lets your other agents hand it work. It turns on by itself when you create a team with the agent from Chat; the card says so first.
 - **Highest permission** is the most it may ever do, in Chat and in teams.
 
-Select its face to pick another one or to upload a photo. **⋯** at the top right has **Test connection**, which sends one real message, **View memory**, **Routines** and **Remove agent**.
+Select its name to change the name and the description. Its chats, teams and routines stay. Select its face to pick another one or to upload a photo. **⋯** at the top right has **Test connection**, which sends one real message, **View memory**, **Routines** and **Remove agent**.
+
+**Change several agents at once.** Ask in Chat, for example *Give my agents English names* or *Remove the agents of my old team*. One card shows up to 20 changes, each before and after. Nothing changes until you press its button, and you press it on the computer that has the agents.
 
 ## Connect a provider
 

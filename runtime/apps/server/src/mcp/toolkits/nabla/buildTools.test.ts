@@ -612,6 +612,15 @@ it.layer(layer)("builder tools", (it) => {
       },
     ],
     ["nabla_build_tools", makeTools],
+    [
+      "nabla_change_agents",
+      {
+        changes: [
+          { id: "writer", action: "edit", name: "Author" },
+          { id: "old", action: "remove" },
+        ],
+      },
+    ],
     ["nabla_build_tools", { ...makeTools, targetId: "code_reviewer" }],
     // An agent on DeepSeek does no work for a plan, and still gets tools and evals of its own.
     ["nabla_build_tools", { ...makeTools, targetId: "on_deepseek" }],
@@ -769,6 +778,22 @@ it.layer(layer)("builder tools", (it) => {
         ],
       },
     ],
+    [
+      "Two changes",
+      "nabla_change_agents",
+      {
+        changes: [
+          { id: "a", action: "remove" },
+          { id: "a", action: "edit", name: "A" },
+        ],
+      },
+    ],
+    [
+      "only for edits",
+      "nabla_change_agents",
+      { changes: [{ id: "a", action: "remove", name: "A" }] },
+    ],
+    ["only for edits", "nabla_change_agents", { changes: [{ id: "a", action: "edit" }] }],
     ["exists", "nabla_build_agent", { agents: [{ ...agent, id: "code_reviewer" }] }],
     ["more than 3 skills", "nabla_build_agent", { agents: [{ ...agent, skills: [..."abcd"] }] }],
     ["Two agents", "nabla_build_agent", { agents: [agent, agent] }],

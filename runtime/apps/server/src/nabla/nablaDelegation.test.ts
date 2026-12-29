@@ -20,7 +20,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
-  type OrchestratorMcpTarget,
+  OrchestratorMcpTarget,
   type RuntimeMode,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -31,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
 import { describe } from "vite-plus/test";
 
@@ -57,6 +58,7 @@ import * as NablaDelegation from "./nablaDelegation.ts";
 import * as NablaTaskThreads from "./NablaTaskThreads.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 
+const decodeTarget = Schema.decodeUnknownSync(OrchestratorMcpTarget);
 const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
 const claudeAgent = ProviderInstanceId.make("claudeAgent");
@@ -90,6 +92,7 @@ const helper = agent({
   agentId: "helper",
   instanceId: helperId,
   name: "Helper",
+  effort: "high",
   delegatable: true,
 });
 // Nabla's ceiling "edits".
@@ -97,6 +100,7 @@ const writer = agent({
   agentId: "writer",
   instanceId: writerId,
   name: "Writer",
+  effort: "max",
   delegatable: true,
   runtimeModeCeiling: "auto-accept-edits",
 });
@@ -110,6 +114,19 @@ const hunter = agent({
   delegatable: true,
 });
 
+const reasoning = (id: string) => ({
+  optionDescriptors: [
+    {
+      id,
+      label: "Reasoning",
+      type: "select" as const,
+      ...(id === "thought_level" ? { role: "reasoning" as const } : {}),
+      currentValue: "low",
+      options: ["low", "high"].map((value) => ({ id: value, label: value })),
+    },
+  ],
+});
+
 const provider = (instanceId: ProviderInstanceId, driver: ProviderDriverKind): ServerProvider => ({
   instanceId,
   driver,
@@ -121,8 +138,13 @@ const provider = (instanceId: ProviderInstanceId, driver: ProviderDriverKind): S
   checkedAt: "2026-11-16T00:00:00.000Z",
   // The bound model is not first, so a child that ignored it would get Opus.
   models: [
-    { slug: "claude-opus-5-5", name: "Opus", isCustom: false, capabilities: null },
-    { slug: "claude-sonnet-5-5", name: "Sonnet", isCustom: false, capabilities: null },
+    { slug: "claude-opus-5-5", name: "Opus", isCustom: false, capabilities: reasoning("effort") },
+    {
+      slug: "claude-sonnet-5-5",
+      name: "Sonnet",
+      isCustom: false,
+      capabilities: reasoning("effort"),
+    },
   ],
   slashCommands: [],
   skills: [],
@@ -307,6 +329,35 @@ describe("Nabla delegation rules", () => {
         "depth",
       ]);
     });
+  });
+
+  it.effect.each([
+    { driver: "codex", model: "gpt-5.6", id: "reasoningEffort" },
+    { driver: "antigravity", model: "gemini-4-neon", id: "thought_level" },
+  ])("uses the registered effort for $driver launches", ({ driver, model, id }) => {
+    const target = { instanceId: helperId, model };
+    const registered = { ...helper, baseDriver: driver, model, allowedModels: [model] };
+    const instance: ServerProvider = {
+      ...provider(helperId, ProviderDriverKind.make(driver)),
+      models: [{ slug: model, name: model, isCustom: false, capabilities: reasoning(id) }],
+    };
+    return Effect.gen(function* () {
+      const launch = (selection: ModelSelection) =>
+        NablaDelegation.selectionForAgents(selection, undefined);
+      expect(yield* launch(target)).toEqual({ ...target, options: [{ id, value: "high" }] });
+      const override = { ...target, options: [{ id, value: "low" }] };
+      expect(yield* launch(override)).toEqual(override);
+      expect((yield* launch({ ...target, options: [] })).options ?? []).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          directoryWith([registered]),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([instance]),
+          }),
+        ),
+      ),
+    );
   });
 
   it.effect("lets agents name only agents that take delegated work", () =>
@@ -580,6 +631,31 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
     }),
   );
 
+  it.effect("advertises the agent's supported effort only on its own model", () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* callFrom(on(claudeAgent), (service, scope) =>
+        service
+          .capabilities(scope, { search: "claude" })
+          .pipe(
+            Effect.map(({ providers }) =>
+              providers.flatMap(({ providerInstanceId, models }) =>
+                models.map(({ id, options }) => [providerInstanceId, id, options?.[0]?.default]),
+              ),
+            ),
+          ),
+      );
+      if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause);
+      expect(outcome.value).toEqual(
+        expect.arrayContaining([
+          [helperId, "claude-sonnet-5-5", "high"],
+          [helperId, "claude-opus-5-5", "low"],
+          [writerId, "claude-sonnet-5-5", "low"],
+          [claudeAgent, "claude-sonnet-5-5", "low"],
+        ]),
+      );
+    }),
+  );
+
   it.effect("refuses a named agent that does not take delegated work", () =>
     Effect.gen(function* () {
       const delegated = yield* delegate(
@@ -694,16 +770,44 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
     }),
   );
 
-  it.effect("runs a named delegatable agent on its bound model", () =>
+  it.effect("delegates and creates threads with the agent's model and effort", () =>
     Effect.gen(function* () {
-      const delegated = yield* delegate(
-        { instanceId: claudeAgent, model: "claude-opus-5-5" },
-        { providerInstanceId: helperId },
+      const parent = { instanceId: claudeAgent, model: "claude-opus-5-5" };
+      const target = { providerInstanceId: helperId };
+      const expected = { ...on(helperId), options: [{ id: "effort", value: "high" }] };
+      const delegated = yield* delegate(parent, target);
+      const self = yield* delegate(
+        { ...on(helperId), options: [{ id: "effort", value: "low" }] },
+        target,
       );
-      expect(delegated.dispatched[0]?.modelSelection).toEqual({
-        instanceId: helperId,
-        model: "claude-sonnet-5-5",
+      const created = yield* callFrom(parent, (service, scope) =>
+        service.createThreads(scope, {
+          threads: [{ prompt: "Review it.", target: { ...target, model: expected.model } }],
+        }),
+      );
+      expect(
+        [delegated, self, created].map(({ dispatched }) => dispatched[0]?.modelSelection),
+      ).toEqual([expected, expected, expected]);
+    }),
+  );
+
+  it.effect("respects explicit effort, clearing, other models and unsupported agent levels", () =>
+    Effect.gen(function* () {
+      const select = (target: typeof OrchestratorMcpTarget.Encoded) =>
+        delegate(on(claudeAgent), decodeTarget(target)).pipe(
+          Effect.map(({ dispatched }) => dispatched[0]?.modelSelection),
+        );
+      const target = { providerInstanceId: helperId };
+      expect(yield* select({ ...target, options: { effort: "low" } })).toEqual({
+        ...on(helperId),
+        options: [{ id: "effort", value: "low" }],
       });
+      for (const options of [[], {}]) {
+        expect(yield* select({ ...target, options })).toEqual({ ...on(helperId), options: [] });
+      }
+      const model = "claude-opus-5-5";
+      expect(yield* select({ ...target, model })).toEqual({ instanceId: helperId, model });
+      expect(yield* select({ providerInstanceId: writerId })).toEqual(on(writerId));
     }),
   );
 

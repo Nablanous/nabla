@@ -350,7 +350,10 @@ def engine_capability_decision(request: Request, body: Any = Body(None)):
     from backend import capability_suggestions
 
     try:
-        return capability_suggestions.decide(body)
+        result = capability_suggestions.decide(body)
+        if body.get("type") == "agent_changes" and body.get("action") == "accept" and result["status"] == "applied":
+            chat_engines.tell_engine()
+        return result
     except EngineError as exc:
         return _fail(exc)
 

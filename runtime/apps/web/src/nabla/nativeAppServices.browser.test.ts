@@ -36,6 +36,11 @@ it("inside Nabla's page the runtime watches threads once, however often Nabla st
   expect(started.guideRuns).toHaveBeenCalledOnce();
 });
 
+it("a connected computer Chat has not saved yet needs pairing", async () => {
+  const chat = startNativeRuntime(makeTestNablaHost());
+  await expect(chat.pairingNeed("env-new", "http://127.0.0.1:45678")).resolves.toBe("add");
+});
+
 it("inside Nabla's page an unread count leaves Nabla's favicon alone", () => {
   const icon = document.createElement("link");
   icon.rel = "icon";

@@ -337,6 +337,22 @@ export const NablaBuildAgentInput = Schema.Struct({
 });
 export type NablaBuildAgentInput = typeof NablaBuildAgentInput.Type;
 
+export const NablaChangeAgentsInput = Schema.Struct({
+  changes: Schema.Array(
+    Schema.Struct({
+      id: AgentId,
+      action: Schema.Literals(["edit", "remove"]),
+      name: Schema.optional(line(80)),
+      description: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+      instructions: Schema.optional(Schema.String.check(Schema.isMaxLength(8000))),
+      model: Schema.optional(line(160)),
+      effort: Schema.optional(Schema.String.check(Schema.isMaxLength(24))),
+      skills: Schema.optional(Schema.Array(line(67)).check(Schema.isMaxLength(3))),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+});
+export type NablaChangeAgentsInput = typeof NablaChangeAgentsInput.Type;
+
 export const NablaBuildStep = Schema.Struct({
   id: NewId,
   agent: AgentId,
@@ -567,6 +583,7 @@ export type NablaBuildProviderInput = typeof NablaBuildProviderInput.Type;
 export const NABLA_BUILD_INPUTS = {
   nabla_build_ask: NablaBuildAskInput,
   nabla_build_agent: NablaBuildAgentInput,
+  nabla_change_agents: NablaChangeAgentsInput,
   nabla_build_team: NablaBuildTeamInput,
   nabla_build_workflow: NablaBuildWorkflowInput,
   nabla_build_tools: NablaBuildToolsInput,

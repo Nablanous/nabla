@@ -1019,6 +1019,24 @@ it("picks a team from that computer's agents, and opens none of them here", asyn
   expect(faces.every(({ away }) => away === true)).toBe(true);
 });
 
+it("can cancel an agent change away from the chat computer without a decision request", async () => {
+  const preview = vi.fn<NonNullable<NablaBuilder["agentChanges"]>["preview"]>();
+  const there = { ...approving(), agentChanges: { preview, decide: vi.fn() } };
+  const { stack } = await openCard("changes", there, {
+    tool: "nabla_change_agents",
+    input: { changes: [{ id: "editor", action: "remove" }] },
+  });
+  await using _chat = stack;
+  await expect.element(text("Open on this chat's computer")).toBeVisible();
+  await expect.element(button("Remove 1 agent")).not.toBeInTheDocument();
+  await button("Cancel").click();
+  await vi.waitFor(() => expect(replies()).toHaveLength(1));
+  await expect.element(text("Cancelled")).toBeVisible();
+  expect(preview).not.toHaveBeenCalled();
+  expect(there.agentChanges.decide).not.toHaveBeenCalled();
+  expect(there.decideCapability).not.toHaveBeenCalled();
+});
+
 it("can't be pressed where Nabla has no way to that computer", async () => {
   const notHere = text("Open on this chat's computer");
   for (const [name, there, options] of [

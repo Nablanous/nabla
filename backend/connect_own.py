@@ -106,7 +106,7 @@ async def answer(handler: Handler, device: Device | None, question: Question, bo
     if device is None:                   # 맡기기만 승인한 기기이거나, 물은 뒤에 승인이 거두어졌다
         return problem(403, REMOTE_ACCESS, "Allow Remote access for this computer there first")
     if question.is_hello:
-        return Answer(200, json.dumps({"opens": handler.opens()}).encode(), {"content-type": "application/json"})
+        return Answer(200, json.dumps({"opens": handler.opens(), "approved_only": True}).encode(), {"content-type": "application/json"})
     found = await handler.call(device, question, body)
     return found if len(found.body) <= ANSWER_MAX else problem(502, "answer_too_large", "That answer is too large to send")
 
@@ -175,6 +175,19 @@ class Line:
             self._hello[1].add_done_callback(_failed)
         if question.path.split("/")[2] not in await asyncio.shield(self._hello[1]):
             raise _Refused
+
+    async def check_resume(self) -> None:
+        """옛 앱은 서명한 '기존 승인만'을 모른다. 이미 승인된 터널에서 이 표시를 듣기 전에는 자격을 청하지 않는다."""
+        try:
+            found = await self._exchange(await self._connected(), Question())
+        except _Lost:
+            raise ConnectError(502, "unreachable", "Could not reach that computer") from None
+        except _Refused:
+            raise ConnectError(409, UPDATE, "Update Nabla on that computer to reconnect automatically") from None
+        if found.status != 200:
+            raise _error_in(found)
+        if _json(found.body).get("approved_only") is not True:
+            raise ConnectError(409, UPDATE, "Update Nabla on that computer to reconnect automatically")
 
     async def _greet(self, tunnel: "_ClientRelayTunnel") -> frozenset[str]:
         try:

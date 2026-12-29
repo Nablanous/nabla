@@ -589,6 +589,10 @@ def create_roster_agent(doc: dict[str, Any], request: Request):
     from backend.availability import clear_cache
 
     clear_cache()
+    if current is not None and roster.is_specialized(saved):
+        from backend import chat_engines
+
+        chat_engines.tell_engine()
     return {**saved, "base_version": repository_edit.version_of(saved)}
 
 
@@ -597,6 +601,7 @@ def remove_roster_agent(
     agent_id: str,
     check_dependents: bool = False,
     skip_ref: Optional[list[str]] = Query(default=None),
+    keep_instructions: bool = False,
 ):
     try:
         if check_dependents:
@@ -608,9 +613,9 @@ def remove_roster_agent(
                         409,
                         "New items now use this account. Review them before removing.",
                     )
-                out = roster.delete_agent(agent_id)
+                out = roster.delete_agent(agent_id, keep_instructions=keep_instructions)
         else:
-            out = roster.delete_agent(agent_id)
+            out = roster.delete_agent(agent_id, keep_instructions=keep_instructions)
     except HTTPException:
         raise
     except TimeoutError:
@@ -655,10 +660,15 @@ def attach_agent_repository_item(agent_id: str, body: dict[str, Any]):
 
 
 @router.get("/registry/roster/{agent_id}/system-prompt")
-def roster_system_prompt(agent_id: str):
+def roster_system_prompt(agent_id: str, for_removal: bool = False):
     """에이전트의 시스템 프롬프트(soul) 전문과 고칠 수 있는지 · 그 까닭 · 판(`backend/agent_prompts.py`)."""
     from backend import agent_prompts
 
+    if for_removal:
+        doc = roster.get_agent(agent_id)
+        if doc is None:
+            raise HTTPException(404, "Agent not found")
+        return {"removesInstructions": agent_prompts.removable(doc) is not None}
     try:
         return agent_prompts.read(agent_id)
     except LookupError:

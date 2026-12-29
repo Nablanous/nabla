@@ -8,7 +8,7 @@ import { appConnections } from './appConnections.js'
 import { cardRuns, keptFor, saving } from './cardSaves.js'
 import { hostSource } from './hostSource.js'
 import { knownApp, knownTool } from './knownApp.jsx'
-import { agentSaves, answersTo, loadDocs, newFaces, programsThere } from './newAgents.js'
+import { agentChanges, agentSaves, answersTo, loadDocs, newFaces, programsThere } from './newAgents.js'
 
 const bases = hostSource(async () => {
   const [{ baseAgentChoices, builderBases }, { roster, models }, { agents: engineAgents, installed, connectable }, keysRes] =
@@ -96,6 +96,7 @@ const saveTeam = async (team, opens = []) => {
 }
 
 export const chatBuilder = {
+  agentChanges: agentChanges(api.engine.decideCapability, agentsChanged),
   bases,
   saved,
   faces: (agents) => newFaces(agents, otherFaces(agents.map(({ id }) => id))),

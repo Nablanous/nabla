@@ -10,6 +10,7 @@
 import { test, expect } from './nablaTest.js'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
+import { openAgentCard } from './agentHub.js'
 import { authHeaders } from './auth.js'
 import { removeSkill, removeTeam } from './cleanup.js'
 import { DEL_PROFILE, DEL_PROMPT_TEXT, OWNER_ONLY, agentPrompt, delFile, openAgents, stubAgentsTab } from './agentsTab.js'
@@ -38,6 +39,79 @@ const api = (request, method, path, data) => request.fetch(`${API}${path}`, { me
 const json = async (response) => { expect(response.ok(), await response.text()).toBeTruthy(); return response.json() }
 const rosterDoc = (request, id) => api(request, 'GET', `/api/registry/roster/${id}`).then(json)
 const skillDetail = (request, name) => api(request, 'GET', `/api/skills/${name}`).then(json)
+
+test('rename a saved agent in place without replacing it', async ({ page, request }) => {
+  test.skip(!MOCK, NEEDS_MOCK)
+  const id = 'reviewer_' + uid()
+  const path = '/api/registry/roster'
+  const before = { id, name: 'Code reviewer', description: 'Reviews patches', runtime: 'cli', engine: { model_id: 'claude-code' } }
+  await json(await api(request, 'POST', path, before))
+  try {
+    await openHub(page)
+    await openAgentCard(page, id)
+    const title = page.getByTestId('edit-agent-name')
+    await expect(title).toHaveText(before.name)
+    const shot = async (state) => {
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, 'hub-' + state + '.png') })
+    }
+    await shot('before')
+    await title.click()
+    const name = page.getByRole('textbox', { name: 'Agent name' })
+    const save = page.getByTestId('save-agent-name')
+    for (const bad of [' ', 'a'.repeat(81), '\u200b', '\u3164']) {
+      await name.fill(bad)
+      await expect(save).toBeDisabled()
+      await expect(page.getByRole('alert')).toBeVisible()
+    }
+    await name.fill('Release reviewer')
+    await page.getByRole('textbox', { name: 'Description' }).fill('Checks release notes')
+    await shot('editing')
+    await save.click()
+    await expect(title).toHaveText('Release reviewer', SAVED)
+    await expect(page.getByTestId('agent-detail-header')).toContainText('Checks release notes')
+    await shot('after')
+    const renamed = await rosterDoc(request, id)
+    expect(renamed).toMatchObject({ id, name: 'Release reviewer', engine: before.engine })
+    // 이름을 고치는 동안 다른 곳에서 바꾼 설명은 그대로 둔다
+    await title.click()
+    await name.fill('Notes reviewer')
+    await json(await api(request, 'POST', path, { ...renamed, description: 'Updated elsewhere' }))
+    await save.click()
+    await expect(title).toHaveText('Notes reviewer', SAVED)
+    expect(await rosterDoc(request, id)).toMatchObject({ name: 'Notes reviewer', description: 'Updated elsewhere' })
+  } finally {
+    await json(await api(request, 'DELETE', path + '/' + id))
+  }
+})
+
+test('removal warns only when this agent’s instructions will be deleted', async ({ page, request }) => {
+  test.skip(!MOCK, NEEDS_MOCK)
+  const id = 'writer_' + uid()
+  const path = '/api/registry/roster'
+  const agent = { id, name: 'Writer', runtime: 'cli', engine: { model_id: 'claude-code' } }
+  await json(await api(request, 'POST', path, agent))
+  const prompt = path + '/' + id + '/system-prompt'
+  const other = id + '_other'
+  try {
+    const { version } = await json(await api(request, 'GET', prompt))
+    await json(await api(request, 'PUT', prompt, { text: 'Write short stories.', base_version: version }))
+    await openHub(page)
+    await openAgentCard(page, id)
+    const dialog = page.getByTestId('agent-remove-confirm')
+    for (const shared of [false, true]) {
+      if (shared) await json(await api(request, 'POST', path, { ...agent, id: other, name: 'Editor', harness: { soul: id + '.md' } }))
+      await page.getByTestId('agent-detail-more').click()
+      await page.getByTestId('agent-detail-remove').click()
+      await expect(dialog.getByTestId('agent-remove-confirm-button')).toBeEnabled()
+      if (shared) await expect(dialog).not.toContainText('Instructions will also be removed.')
+      else await expect(dialog).toContainText('Instructions will also be removed.')
+      await dialog.getByRole('button', { name: 'Keep', exact: true }).click()
+    }
+  } finally {
+    await api(request, 'DELETE', path + '/' + other)
+    await json(await api(request, 'DELETE', path + '/' + id))
+  }
+})
 
 async function restoreAgent(request, original) {
   const current = await rosterDoc(request, original.id)

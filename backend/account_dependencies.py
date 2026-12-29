@@ -402,6 +402,13 @@ def _parse_ref_id(ref_id: Any) -> tuple[str, tuple[str, ...]]:
 
 
 # ── Indirect dependent discovery (teams/routines/chat_defaults relying on affected items) ─
+def agent_dependents(agent_id: str, structures: list[dict], routines: list[dict]) -> list[dict]:
+    """에이전트를 지우면 멈추는 팀(중첩 포함)과 루틴. 계정 이동 때와 같은 참조만 따라간다."""
+    agent = {"kind": "chat_agent", "ref_id": _ref_chat_agent(agent_id), "name": agent_id}
+    rows = _discover_indirect_dependents([agent], structures, routines)
+    return [{"kind": row["kind"], "name": row["name"], "ref": row["ref_id"]} for row in rows]
+
+
 def _discover_indirect_dependents(
     direct_dependencies: list[dict[str, Any]],
     structures: list[dict[str, Any]],

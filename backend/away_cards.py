@@ -228,6 +228,8 @@ def _attach_eval(ident: str, target: str, target_id: str, device: ingress.Device
 async def decide_capability(request: Request, body: dict[str, Any] = Body(...)):
     """사람이 고른 능력 하나 - 이 컴퓨터의 카드와 같은 함수가 같은 장부에 적으므로, 어느 컴퓨터에서 다시 눌러도 한 번만 한다."""
     device = asked_here(request)
+    if body.get("type") == "agent_changes":
+        raise HTTPException(403, "Change agents on that computer")
     try:
         result = await in_line(_decide, body, device)
     except chat_engine.EngineError as exc:

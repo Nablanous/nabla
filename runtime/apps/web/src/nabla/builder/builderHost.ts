@@ -1,4 +1,5 @@
 import type {
+  NablaChangeAgentsInput,
   NablaBuildAgent,
   NablaCapabilityDecision,
   NablaAgentRegistration,
@@ -55,6 +56,13 @@ export interface NablaBuilder {
    * card shows one that is missing. A tool Nabla doesn't know is left out. Missing in an older host.
    */
   readonly tools?: (ids: ReadonlyArray<string>) => BuilderSource<ReadonlyArray<ExpertTool>>;
+  readonly agentChanges?: {
+    readonly preview: (plan: AgentChangePlan) => BuilderSource<AgentChangeResult>;
+    readonly decide: (
+      plan: AgentChangePlan,
+      versions?: Readonly<Record<string, string>>,
+    ) => Promise<AgentChangeResult>;
+  };
   readonly decideCapability?: (decision: NablaCapabilityDecision) => Promise<unknown>;
   readonly saveAgent: (
     agent: NablaBuildAgent & { readonly items: ReadonlyArray<NablaProposalItem> },
@@ -90,6 +98,32 @@ export interface NablaBuilder {
   readonly test?: NablaTestHost;
   /** The providers a chat's cards connect. Missing in an older host. */
   readonly connect?: NablaProviderHost;
+}
+
+export interface AgentChangePlan extends NablaChangeAgentsInput {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly proposedAt: string;
+}
+
+type FieldValue = string | readonly string[];
+
+export interface AgentChangeRow {
+  readonly id: string;
+  readonly name?: string;
+  readonly action: "edit" | "remove";
+  readonly status: "ready" | "saved" | "removed" | "stale" | "failed" | "unchanged";
+  readonly version?: string;
+  readonly reason?: string;
+  readonly affected?: readonly string[];
+  readonly removesInstructions?: boolean;
+  readonly diff?: Readonly<Record<string, readonly [FieldValue, FieldValue]>>;
+}
+
+export interface AgentChangeResult {
+  readonly retryable?: boolean;
+  readonly status: "preview" | "applied" | "reviewed" | "failed" | "dismissed";
+  readonly rows: readonly AgentChangeRow[];
 }
 
 /** A program or a library an agent works with, such as Blender. */

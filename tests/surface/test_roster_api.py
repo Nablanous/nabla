@@ -47,6 +47,23 @@ async def client():
         yield c
 
 
+async def test_rename_in_place_refreshes_chat_and_rejects_bad_names(reg, client, monkeypatch):
+    from backend import chat_engines, roster
+
+    seen = []
+    monkeypatch.setattr(chat_engines, "tell_engine", lambda: seen.append(roster.get_agent("claude")["name"]))
+    path = "/api/registry/roster"
+    original = (await client.get(path + "/claude")).json()
+    saved = await client.post(path, json={**original, "name": "Reviewer", "description": "Checks changes"})
+    assert saved.status_code == 200, saved.text
+    assert seen == ["Reviewer"]
+    assert roster.get_agent("claude")["description"] == "Checks changes"
+    assert saved.json()["engine"] == original["engine"]
+    for bad in ("  ", "x" * 81, "a\nb", "a\rb", "a\u2028b", "\u200b", "\u3164", "\u2800 \u115f"):
+        invalid = await client.post(path, json={**saved.json(), "name": bad})
+        assert invalid.status_code == 400 and "name" in invalid.text.lower()
+
+
 async def test_registration_without_source_stays_editable_and_deletable(reg, client):
     """사용자 등록의 source 생략은 생성과 수정 모두 user다."""
     from backend import roster

@@ -31,7 +31,6 @@ import { faceOf, listAvatars, operatorIdentity, operatorName } from '../../lib/o
 import { addSources, clonePath } from '../../lib/projects.js'
 import { useBotChats } from '../bot-chats/useBotChats.js'
 import { openProvider } from '../connect-apps/openStep.js'
-import { CONNECT_AUTH_CHANGED } from '../../lib/connectAccount.js'
 import { syncConnectedHostsToRuntime, useConnectHosts } from '../../lib/connectHosts.js'
 import { setEngineBooting, setRuntimeReady } from '../engine-chat/chatViews.js'
 import { MANAGED_START_MS, RECHECK_MS, bootingView, chatProjects, isConfigured, managedPanel, managedStartView, openRequestAction, plainStep, projectCreatedPayload,
@@ -264,18 +263,14 @@ export default function RuntimeChat({ quick = false }) {
 
   // 조직 구역과 조직 메시지 표(D675 · D677, Pro) - 확장이 읽어 호스트에 놓는다. 확장이 없으면 슬롯의 기본값이 아무것도 하지 않는다
   const lists = ready && !quick
-  useRuntimeOrgs({ active: lists, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages })
+  useRuntimeOrgs({ active: lists, owner, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages })
 
   // 이미 연결된 같은 계정의 원격 컴퓨터를 Chat 런타임에 자동으로 짝지어 별도 Settings 방문 없이 Run on 목록에 띄운다
-  useEffect(() => {
-    if (!lists) return undefined
-    void syncConnectedHostsToRuntime({ force: true })
-    const onAuth = () => { void syncConnectedHostsToRuntime({ force: true }) }
-    window.addEventListener(CONNECT_AUTH_CHANGED, onAuth)
-    return () => window.removeEventListener(CONNECT_AUTH_CHANGED, onAuth)
-  }, [lists])
-  // 다른 컴퓨터에서 도는 대화는 그 컴퓨터의 로그인을 청하고(D883) 카드를 그 컴퓨터에 저장한다(D886) - 이 앱이 닿을 수 있는 컴퓨터가 어느 것인지 런타임에 알린다
   const { hosts } = useConnectHosts(lists)
+  useEffect(() => {
+    if (lists && owner && chatShown) void syncConnectedHostsToRuntime(hosts)
+  }, [hosts, lists, owner, chatShown])
+  // 다른 컴퓨터에서 도는 대화는 그 컴퓨터의 로그인을 청하고(D883) 카드를 그 컴퓨터에 저장한다(D886) - 이 앱이 닿을 수 있는 컴퓨터가 어느 것인지 런타임에 알린다
   useEffect(() => {
     setRuntimeComputers(hosts.filter((host) => !host.isSelf && host.environmentId).map((host) => ({ environmentId: host.environmentId, deviceId: host.deviceId, name: host.label, connected: host.connected })))
   }, [hosts])

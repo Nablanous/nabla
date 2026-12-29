@@ -2897,6 +2897,10 @@
   ],
   [
     "GET",
+    "/api/agent-hub"
+  ],
+  [
+    "GET",
     "/api/new-agents"
   ],
   [

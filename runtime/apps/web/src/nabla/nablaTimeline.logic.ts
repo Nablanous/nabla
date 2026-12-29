@@ -1,6 +1,7 @@
 import {
   isNablaInstanceId,
   PROVIDER_DISPLAY_NAMES,
+  isNablaBuildToolName,
   type NablaEngineAgent,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
@@ -247,7 +248,7 @@ export function withoutInnerSteps(
     if (item?.type !== "dynamic_tool") continue;
     if (item.toolName === "ToolSearch") inner.add(entry);
     const tool = resolveEngineMcpToolId(item.toolName);
-    if (!tool?.startsWith("nabla_build_")) continue;
+    if (!tool || !isNablaBuildToolName(tool)) continue;
     const card = `${item.runId} ${tool}`;
     const goesOn = item.runId === liveRunId || sentLater.has(card);
     if (item.status === "failed" && goesOn) inner.add(entry);

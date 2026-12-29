@@ -584,7 +584,8 @@
     "method": "POST",
     "path": "/api/connect/devices/{device_id}/connect",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {

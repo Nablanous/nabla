@@ -569,6 +569,10 @@ const readGrokCall = (
     case "search_replace":
     case "write":
       return touches("edit", [text(input.file_path)], workspace);
+    case "Delete": {
+      const asked = touches("edit", [text(input.file_path)], workspace);
+      return asked && { ...asked, card: { ...asked.card, prompt: `Delete ${asked.card.prompt}` } };
+    }
     case "use_tool": {
       const [, server = "", tool = ""] = CONNECTED_TOOL_NAME.exec(text(input.tool_name)) ?? [];
       return uses(tools, server, tool, input.tool_input);
@@ -578,24 +582,30 @@ const readGrokCall = (
   }
 };
 
-const grokCallOf = ({ toolCall }: PermissionRequest) =>
-  record(record(toolCall._meta)?.["x.ai/tool"]);
+/** The tool that a question of Grok's is about, or undefined when the question is not Grok's. */
+const grokToolOf = ({ toolCall, _meta: meta }: PermissionRequest): string | undefined => {
+  const tool = record(record(toolCall._meta)?.["x.ai/tool"]);
+  if (tool !== undefined) return tool.namespace === "grok_build" ? text(tool.name) : "";
+  if (record(meta?.hookAsk) === undefined) return undefined;
+  // Grok 2 names no tool when a hook asks about a deletion.
+  return toolCall.kind === "delete" ? "Delete" : "";
+};
 
 const readGrok: Reader = (request, workspace, tools) => {
   const { toolCall, _meta: meta } = request;
-  const call = grokCallOf(request);
-  if (call?.namespace !== "grok_build") return undefined;
   const reason = text(record(meta?.hookAsk)?.reason);
   return withMore(
-    readGrokCall(text(call.name), record(toolCall.rawInput) ?? {}, workspace, tools),
+    readGrokCall(grokToolOf(request) ?? "", record(toolCall.rawInput) ?? {}, workspace, tools),
     // A hook of the person's own, or Grok itself, has more to say about this one call.
     lines(reason === GROK_REASON ? "" : reason, text(meta?.description)),
   );
 };
 
 /** Grok's question without what only its own machinery needs. */
-const plainGrokCall = (toolCall: ToolCall): ToolCall => {
-  const { variant: _variant, ...input } = record(toolCall.rawInput) ?? {};
+const plainGrokCall = ({ toolCall, _meta: meta }: PermissionRequest): ToolCall => {
+  // Grok 2 says beside the call what it tells a subagent.
+  const given = record(toolCall.rawInput) ?? record(meta?.subagentInput);
+  const { variant: _variant, ...input } = given ?? {};
   return {
     ...toolCall,
     title: (toolCall.title ?? "").replace(GROK_NOTE, ""),
@@ -712,7 +722,7 @@ interface AskingStart {
   /** Fails when a session that just opened would not ask. */
   readonly sessionAsks?: (
     runtime: Runtime,
-    sessionId: string,
+    opened: Opened,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
 }
 
@@ -737,7 +747,7 @@ interface AskingAgent {
   >;
   readonly isItsQuestion: (request: PermissionRequest) => boolean;
   readonly read: Reader;
-  readonly plain?: (toolCall: ToolCall) => ToolCall;
+  readonly plain?: (request: PermissionRequest) => ToolCall;
   readonly normalizeSessionUpdate?: AcpAdapterV2Flavor["normalizeSessionUpdate"];
 }
 
@@ -760,11 +770,17 @@ const contentsOf = Effect.fn("nablaHarness.contentsOf")(function* (file: string)
 const shortHash = (words: string): string =>
   bytesToHex(sha256(new TextEncoder().encode(words))).slice(0, 16);
 
-const keepFile = Effect.fn("nablaHarness.keepFile")(function* (filePath: string, contents: string) {
-  if ((yield* contentsOf(filePath)) !== contents) {
-    yield* writeFileStringAtomically({ filePath, contents });
-  }
-});
+const keeping = Semaphore.makeUnsafe(1);
+
+/** Chats that start together keep the same files, and Windows lets none read one while another replaces it. */
+const keepFile = Effect.fn("nablaHarness.keepFile")(
+  function* (filePath: string, contents: string) {
+    if ((yield* contentsOf(filePath)) !== contents) {
+      yield* writeFileStringAtomically({ filePath, contents });
+    }
+  },
+  (kept) => keeping.withPermits(1)(kept),
+);
 
 /** What a launch says about the person's own home and settings, as the agent's process sees it. */
 const launchFacts = Effect.fn("nablaHarness.launchFacts")(function* ({
@@ -1244,13 +1260,24 @@ const GROK_HARMLESS = [
   "ask_user_question",
   "enter_plan_mode",
   "exit_plan_mode",
+  // As Grok 2 names them. Each step of a script (`Execute`) asks by itself.
+  "Execute",
+  "GetMcpTools",
+  "AskQuestion",
+  "SwitchMode",
 ];
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const GROK_UPDATE = "Update Grok Build, or choose Full access.";
 const GROK_HOOK_OFF =
   "Grok Build's settings turn off Nabla's plugin. Turn it on there, or choose Full access.";
+const GROK_BEGAN_WITHOUT =
+  "Grok Build can't ask first in this chat. Start a new one, or choose Full access.";
 const GROK_ANSWERS_WITHIN = "20 seconds";
+
+type Meta = EffectAcpSchema.InitializeResponse["_meta"];
+/** Whether Grok Build answers. Since 2.0 it says `false`: a chat runs in a service beside it. */
+export const isGrok = (meta: Meta): boolean => typeof meta?.grokShell === "boolean";
 
 /** A plugin whose one hook answers "ask" before each other tool. A hook that fails stops the tool. */
 const startGrok = Effect.fn("nablaHarness.startGrok")(function* ({ spawn, folder }: Launch) {
@@ -1291,11 +1318,9 @@ const startGrok = Effect.fn("nablaHarness.startGrok")(function* ({ spawn, folder
     spawn,
     // A session that opens again needs all of it again.
     sessionMeta: ({ _meta: meta }: EffectAcpSchema.InitializeResponse) =>
-      meta?.grokShell === true
-        ? { yoloMode: false, autoMode: false, pluginDirs: [plugin] }
-        : undefined,
+      isGrok(meta) ? { yoloMode: false, autoMode: false, pluginDirs: [plugin] } : undefined,
     // A project's settings, or a company's, can turn the plugin or its hook off.
-    sessionAsks: (runtime: Runtime, sessionId: string) =>
+    sessionAsks: (runtime: Runtime, { sessionId, sessionSetupResult, initializeResult }: Opened) =>
       runtime.request("_x.ai/hooks/list", { sessionId }).pipe(
         Effect.timeoutOrElse({
           duration: GROK_ANSWERS_WITHIN,
@@ -1306,9 +1331,11 @@ const startGrok = Effect.fn("nablaHarness.startGrok")(function* ({ spawn, folder
         ),
         Effect.flatMap((answer) => {
           const listed = record(record(answer)?.result)?.hooks;
-          return Array.isArray(listed) && listed.map(record).some(isOurs)
-            ? Effect.void
-            : Effect.fail(stopped(GROK_HOOK_OFF));
+          if (Array.isArray(listed) && listed.map(record).some(isOurs)) return Effect.void;
+          // In Grok 2 a chat keeps the plugins it began with. Only a new one is given an id.
+          const keeps =
+            initializeResult._meta?.grokShell === false && !("sessionId" in sessionSetupResult);
+          return Effect.fail(stopped(keeps ? GROK_BEGAN_WITHOUT : GROK_HOOK_OFF));
         }),
       ),
   };
@@ -1331,11 +1358,12 @@ const GROK: AskingAgent = {
   registryId: "grok-build",
   update: GROK_UPDATE,
   answers: ({ _meta: meta }) => {
-    if (meta?.grokShell !== true) return "another";
-    return meta["x.ai/pluginDirs"] === true ? "asks" : "too old";
+    if (!isGrok(meta)) return "another";
+    // Grok 2 says no to this as well, and still takes a new chat's plugin.
+    return meta?.grokShell === false || meta?.["x.ai/pluginDirs"] === true ? "asks" : "too old";
   },
   start: startGrok,
-  isItsQuestion: (request) => grokCallOf(request) !== undefined,
+  isItsQuestion: (request) => grokToolOf(request) !== undefined,
   read: readGrok,
   plain: plainGrokCall,
 };
@@ -1432,8 +1460,10 @@ export const startAsking = Effect.fn("nablaHarness.startAsking")(function* (
     withSessions: (runtime: Runtime): Runtime =>
       sessionAsks === undefined
         ? runtime
-        : withCheckedSessions(runtime, (open, { initializeResult, sessionId }) =>
-            agent.answers(initializeResult) === "asks" ? sessionAsks(open, sessionId) : Effect.void,
+        : withCheckedSessions(runtime, (open, opened) =>
+            agent.answers(opened.initializeResult) === "asks"
+              ? sessionAsks(open, opened)
+              : Effect.void,
           ),
   };
 });
@@ -1452,7 +1482,7 @@ export const makeAskingFlavor = (
     if (!agent.isItsQuestion(request)) return undefined;
     const asked = agent.read(request, workspace, tools);
     if (asked !== undefined) return asked;
-    const toolCall = agent.plain?.(request.toolCall) ?? request.toolCall;
+    const toolCall = agent.plain?.(request) ?? request.toolCall;
     const { toolCallId: _toolCallId, ...call } = toolCall;
     return {
       call,

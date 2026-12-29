@@ -51,6 +51,53 @@ async def refused(awaitable) -> tuple[int, str]:
 
 
 # ── 누가 물을 수 있나 - 보는 쪽 ────────────────────────────────────────────────────────
+async def test_resume_never_asks_for_approval_or_undoes_disconnect(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+
+        async def resume():
+            return (await pc.screen("POST", path, json={"requested_role": "resume"}))[0]
+
+        assert await resume() == 403
+        assert not pc.asked.list_approvals()["approvals"]
+        await connect(pc.asking, pc.asked, role="peer")
+        assert await resume() == 403
+        assert not pc.asked.list_approvals()["approvals"]
+        await connect(pc.asking, pc.asked)
+        await pc.asking.stop()
+        pc.asking.store.delete_saved_device(pc.device)
+        await pc.asking.start()
+        assert await resume() == 200
+        assert (await pc.ask("GET", "/provider-accounts"))[0] == 200
+        await pc.asking.disconnect_device(pc.device)
+        assert await resume() == 409
+        assert not pc.asking._proxies
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+async def test_resume_stays_closed_when_approval_changes_after_hello(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        original = connect_own.Line.check_resume
+
+        async def revoke(line):
+            await original(line)
+            await pc.asked.revoke_client(pc.jkt)
+
+        monkeypatch.setattr(connect_own.Line, "check_resume", revoke)
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="resume")) == (403, "approval_denied")
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+async def test_resume_will_not_mint_on_an_older_host(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        async def old_hello(tunnel, question, body=b""):
+            assert question.is_hello
+            return Answer(200, b'{"opens":["organizations"]}')
+
+        monkeypatch.setattr(connect_own.Line, "_exchange", staticmethod(old_hello))
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="resume")) == (409, "update_needed")
+
+
 async def test_the_screen_here_asks_the_app_there(tmp_path, monkeypatch):
     async with two(tmp_path, monkeypatch) as pc:
         assert await pc.ask("GET", "/provider-accounts") == (200, {"accounts": []})
@@ -79,6 +126,9 @@ async def test_only_a_person_at_a_window_can_ask(tmp_path, monkeypatch):
     bearer, key = {"Authorization": f"Bearer {token()}"}, {"X-Nabla-Connection-Key": "nck_" + "k" * 40}
     monkeypatch.setattr(connection_keys, "verify", lambda raw: {"id": "helper", "can": ["*"]})
     monkeypatch.setattr(connection_keys, "stamp_for_verified", lambda conn, raw: None)
+    resume = "/api/connect/devices/dev_x/connect"
+    for headers, status in (({}, 401), (bearer, 403), (key, 403), ({"Authorization": "Bearer expired"}, 401)):
+        assert (await process("POST", resume, headers=headers, json={"requested_role": "resume"}))[0] == status
     for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         assert [(await process(method, url, headers=headers))[0] for headers in ({}, bearer, key)] == [401, 403, 403]
         assert (await process(method, url, headers={**bearer, "X-Nabla-Ingress": "lan", "X-Forwarded-For": "192.168.0.9"}))[0] in (401, 403)
@@ -88,6 +138,10 @@ async def test_only_a_person_at_a_window_can_ask(tmp_path, monkeypatch):
         assert (await window(method, url, headers={"Sec-Fetch-Site": "cross-site"}))[0] == 403
         assert (await window(method, url, headers={"X-Forwarded-For": "203.0.113.9"}))[0] == 403
     assert (await Screen(app, Cookie=window.headers["Cookie"])("POST", url, json={}))[0] == 403
+    for kind in ("agent", "personal"):
+        monkeypatch.setattr(connection_keys, "verify", lambda raw: {"id": "helper", "kind": kind, "can": ["*"]})
+        for path in ("/api/agent-hub", "/api/computers/dev_x/api/agent-hub"):
+            assert (await process("GET", path, headers=key))[0] == 403
     assert not asked
 
 
@@ -136,7 +190,9 @@ async def test_the_routes_made_for_it_are_closed_to_this_computer_itself(tmp_pat
     monkeypatch.setattr(connection_keys, "verify", lambda raw: {"id": "helper", "can": ["*"]})
     monkeypatch.setattr(connection_keys, "stamp_for_verified", lambda conn, raw: None)
     made = sorted(row for row in route_capabilities.DEVICE_ROUTES if row[1].startswith(ONLY_ASKED))
-    assert (len(made), len(route_capabilities.DEVICE_ROUTES)) == (29, 59)             # 줄을 더하면 어느 쪽의 길인지 여기서 다시 본다
+    reads = {("GET", "/api/organizations/" + suffix) for suffix in ("chat", "{org_id}/now", "{org_id}/activity")}
+    assert reads <= route_capabilities.DEVICE_ROUTES and ("GET", "/api/agent-hub") in made
+    assert (len(made), len(route_capabilities.DEVICE_ROUTES - reads)) == (30, 60)   # 줄을 더하면 어느 쪽의 길인지 여기서 다시 본다
     for method, template in made:
         path, body = template.replace("{attempt}", "a" * 20), {"json": {}} if method == "POST" else {}
         assert (await window(method, path, **body))[0] == 403

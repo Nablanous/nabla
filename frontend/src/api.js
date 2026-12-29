@@ -336,6 +336,15 @@ export function joinedApi(placeId) {
 const computers = new Map()
 /** 본인의 다른 컴퓨터(Connect 의 `device_id`)의 제공자와 로그인(D883), 그리고 그 컴퓨터의 조직과 그 프로젝트의 방(D885). 이 PC 의 백엔드가 이어 둔 길로 그 컴퓨터에 전하고, 무엇이
  *  열리는지는 그 컴퓨터가 정한다. `at` 은 그 컴퓨터의 열쇠다 - 같은 프로젝트 id 가 두 컴퓨터에 있을 수 있어, 이 창의 기억은 그 앞에 이것을 단다(`hostKey`). 컴퓨터마다 늘 같은 객체다 */
+function organizationActivity(base, id, query = {}, options) {
+  const p = new URLSearchParams()
+  for (const key of ['person', 'agent', 'project', 'kind', 'since', 'until', 'cursor', 'limit']) {
+    if (query[key] != null && query[key] !== '') p.set(key, String(query[key]))
+  }
+  const qs = p.toString()
+  return apiFetch(`${base}/organizations/${seg(id)}/activity${qs ? `?${qs}` : ''}`, options).then(EJ)
+}
+
 export function computerApi(deviceId) {
   if (!computers.has(deviceId)) computers.set(deviceId, computerCalls(deviceId))
   return computers.get(deviceId)
@@ -347,8 +356,12 @@ const computerCalls = (deviceId) => {
     at: `own:${deviceId}`,
     ...teamCalls(base),
     ...projectCalls(base),
+    organizationChat: ({ threads = true } = {}) => apiFetch(`${base}/organizations/chat` + (threads ? '' : '?threads=false')).then(J),
+    organizationNow: (id) => apiFetch(`${base}/organizations/${seg(id)}/now`).then(EJ),
+    organizationActivity: (id, query, options) => organizationActivity(base, id, query, options),
     engine: { targets: () => apiFetch(`${base}/engine/targets`).then(EJ) },
     stopRun: (id) => POST(`${base}/runs/${seg(id)}/stop`, {}),
+    agentHub: () => apiFetch(`${base}/agent-hub`).then(J),
     providerAccounts: ({ opened = false, signal } = {}) => apiFetch(`${base}/provider-accounts${opened ? '?opened=true' : ''}`, { signal }).then(J),
     startSignIn: (agentId, attempt) => POST(`${base}/provider-sign-ins`, { agent_id: agentId, attempt }),
     signIn: (attempt, signal) => apiFetch(signIn(attempt), { signal }).then(J),
@@ -526,14 +539,7 @@ export const api = {
   organizationAllows: (id) => apiFetch(`/api/organizations/${seg(id)}/allows`).then(EJ),
   removeOrganizationAllow: (id, allowId) =>
     apiFetch(`/api/organizations/${seg(id)}/allows/${seg(allowId)}`, { method: 'DELETE' }).then((r) => (r.ok ? null : EJ(r))),
-  organizationActivity: (id, query = {}, options) => {
-    const p = new URLSearchParams()
-    for (const key of ['person', 'agent', 'project', 'kind', 'since', 'until', 'cursor', 'limit']) {
-      if (query[key] != null && query[key] !== '') p.set(key, String(query[key]))
-    }
-    const qs = p.toString()
-    return apiFetch(`/api/organizations/${seg(id)}/activity${qs ? `?${qs}` : ''}`, options).then(EJ)
-  },
+  organizationActivity: (id, query, options) => organizationActivity('/api', id, query, options),
   exportOrganizationActivity: (id, query = {}) => {
     const p = new URLSearchParams()
     for (const key of ['person', 'agent', 'project', 'kind', 'since', 'until', 'format']) {
@@ -757,6 +763,7 @@ export const api = {
   // 에이전트의 시스템 프롬프트(soul) — {agent_id, editable, reason, file, text, limit, version}. 저장은 그 에이전트 자기 파일에만 간다(copy-on-write).
   // `base_version` 은 읽은 판이고 그사이 바뀌었으면 409, 빈 글은 지우기다
   agentSystemPrompt: (id) => apiFetch(`/api/registry/roster/${seg(id)}/system-prompt`).then(J),
+  agentPromptRemoval: (id) => apiFetch(`/api/registry/roster/${seg(id)}/system-prompt?for_removal=true`).then(J),
   saveAgentSystemPrompt: (id, { text, base_version }) => PUT(`/api/registry/roster/${seg(id)}/system-prompt`, { text, base_version }),
   agentPictures: () => apiFetch('/api/registry/agent-pictures').then(J),
   saveAgentPicture: (id, picture) => PUT(`/api/registry/roster/${seg(id)}/picture`, { picture }),
@@ -766,6 +773,7 @@ export const api = {
   agentSettings: (id) => apiFetch(`/api/registry/roster/${seg(id)}/settings`).then(J),
   deleteRosterAgent: (id, opts = null) => {
     const params = new URLSearchParams()
+    if (opts?.keepInstructions) params.set('keep_instructions', 'true')
     if (opts?.checkDependents) {
       params.set('check_dependents', 'true')
       for (const ref of opts.skipRefs || []) params.append('skip_ref', ref)
@@ -1386,6 +1394,7 @@ export const connectApi = {
   },
   listDevices: () => apiFetch('/api/connect/devices').then(J),
   deleteDevice: (deviceId) => apiFetch(`/api/connect/devices/${seg(deviceId)}`, { method: 'DELETE' }).then(JE),
+  resumeDevice: (deviceId) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, { requested_role: 'resume' }),
   connectDevice: (deviceId, options) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, {}, options?.signal),
   disconnectDevice: (deviceId) => POST(`/api/connect/devices/${seg(deviceId)}/disconnect`, {}),
   listApprovals: () => apiFetch('/api/connect/approvals').then(J),

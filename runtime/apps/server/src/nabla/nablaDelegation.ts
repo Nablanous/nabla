@@ -22,6 +22,7 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@nabla-engine/contracts";
+import { currentModelSlug, getProviderOptionDescriptors } from "@nabla-engine/shared/model";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -54,14 +55,25 @@ export const inheritedSelection = (
 const hasOwnOptions = ({ driver }: Pick<ServerProvider, "driver">) =>
   driver === "acpRegistry" || driver === "antigravity";
 
+const agentDefaults = (agent: NablaEngineAgent, provider: ServerProvider) => {
+  const own = ownSelection(agent, provider.instanceId, provider.models);
+  return own && { ...own, model: currentModelSlug(provider.models, own.model) };
+};
+
 /** The options of `model` that an agent caller may choose: of an ACP agent only the effort. */
 export const optionsForAgents = (
   provider: ServerProvider,
   model: ServerProvider["models"][number],
-): ReadonlyArray<ProviderOptionDescriptor> =>
-  (model.capabilities?.optionDescriptors ?? []).filter(
+  own?: ModelSelection,
+): ReadonlyArray<ProviderOptionDescriptor> => {
+  const descriptors =
+    own?.model === model.slug && own.options && model.capabilities
+      ? getProviderOptionDescriptors({ caps: model.capabilities, selections: own.options })
+      : (model.capabilities?.optionDescriptors ?? []);
+  return descriptors.filter(
     ({ id }) => !hasOwnOptions(provider) || isEffortOption(provider.models, model.slug, id),
   );
+};
 
 /**
  * What an agent caller's selection becomes. An ACP agent's own options are the user's to choose:
@@ -71,19 +83,35 @@ export const selectionForAgents = Effect.fn("NablaDelegation.selectionForAgents"
   requested: ModelSelection,
   current: ModelSelection | undefined,
   providers?: ReadonlyArray<ServerProvider>,
+  optionsOmitted = requested.options === undefined,
 ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
   const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const known =
     providers ?? (Option.isNone(registry) ? undefined : yield* registry.value.getProviders);
   const provider = known?.find(({ instanceId }) => instanceId === requested.instanceId);
-  if (provider === undefined || !hasOwnOptions(provider)) return requested;
-  const isEffort = ({ id }: ProviderOptionSelection) =>
-    isEffortOption(provider.models, requested.model, id);
+  if (provider === undefined) return requested;
+  const { instanceId, model } = requested;
+  const isEffort = ({ id }: ProviderOptionSelection) => isEffortOption(provider.models, model, id);
+  // A delegation may already carry inherited options even when the caller supplied none.
+  const agent = optionsOmitted ? Option.getOrUndefined(yield* listedAgent(instanceId)) : undefined;
+  const own = agent && agentDefaults(agent, provider);
+  const selection =
+    own?.options && own.model === currentModelSlug(provider.models, model)
+      ? {
+          instanceId,
+          model,
+          options: [
+            ...(requested.options ?? []).filter((option) => !isEffort(option)),
+            ...own.options,
+          ],
+        }
+      : requested;
+  if (!hasOwnOptions(provider)) return selection;
   const chosen =
     current?.instanceId === requested.instanceId
       ? (current.options ?? []).filter((option) => !isEffort(option))
       : [];
-  const other = (requested.options ?? []).find(
+  const other = (selection.options ?? []).find(
     (option) =>
       !isEffort(option) &&
       !chosen.some(({ id, value }) => id === option.id && value === option.value),
@@ -94,8 +122,7 @@ export const selectionForAgents = Effect.fn("NablaDelegation.selectionForAgents"
       message: `Only the user can choose ${other.id} for ${provider.displayName ?? provider.instanceId}. Pass the model and its effort alone.`,
     });
   }
-  const options = [...chosen, ...(requested.options ?? []).filter(isEffort)];
-  const { instanceId, model } = requested;
+  const options = [...chosen, ...(selection.options ?? []).filter(isEffort)];
   return { instanceId, model, ...(options.length === 0 ? {} : { options }) };
 });
 
@@ -163,7 +190,7 @@ export const delegationTargetAgent = Effect.fn("NablaDelegation.delegationTarget
 export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(function* (
   providers: ReadonlyArray<ServerProvider>,
 ): Effect.fn.Return<
-  ReadonlyArray<{ readonly provider: ServerProvider; readonly ownModel?: string }>
+  ReadonlyArray<{ readonly provider: ServerProvider; readonly own?: ModelSelection }>
 > {
   const directory = yield* Effect.serviceOption(NablaAgentDirectory.NablaAgentDirectory);
   if (Option.isNone(directory)) return providers.map((provider) => ({ provider }));
@@ -173,8 +200,8 @@ export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(
     if (!isNablaInstanceId(provider.instanceId)) return [{ provider }];
     const agent = findNablaAgent(agents, "instanceId", provider.instanceId);
     if (agent?.delegatable !== true) return [];
-    const ownModel = ownSelection(agent, provider.instanceId, provider.models)?.model;
-    return [{ provider, ...(ownModel === undefined ? {} : { ownModel }) }];
+    const own = agentDefaults(agent, provider);
+    return [own === null ? { provider } : { provider, own }];
   });
 });
 

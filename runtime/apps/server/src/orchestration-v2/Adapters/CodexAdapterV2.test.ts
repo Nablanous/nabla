@@ -2471,6 +2471,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         "computer_use",
         "nabla_build_ask",
         "nabla_build_agent",
+        "nabla_change_agents",
         "nabla_build_team",
         "nabla_build_workflow",
         "nabla_build_tools",

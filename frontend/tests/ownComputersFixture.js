@@ -48,6 +48,10 @@ export function computer(id = 'dev_laptop', name = 'Laptop', over = {}) {
       state.asked.push(key)
       if (!opens(method, pathname)) { state.refused.push(key); await reply({ detail: 'Do this on that computer' }, 403); return true }
       if (await extra?.(call)) return true
+      if (key === 'GET /api/organizations/chat') {
+        await reply({ organizations: state.organizations.organizations.map(({ id, name }) => ({ id, name })), threads: [], sessions: [], threadsState: 'none' })
+        return true
+      }
       if (key !== 'GET /api/organizations') return false
       await reply({ organizations: state.organizations.organizations.map(({ id: org, name: title, workspace }) => ({ id: org, name: title, workspace })) })
       return true
@@ -57,7 +61,7 @@ export function computer(id = 'dev_laptop', name = 'Laptop', over = {}) {
 
 /** 이 PC 의 세상을 열고 Workspace 로 간다. `computers` 는 같은 계정의 다른 컴퓨터들, `net.signedIn` 은 이 앱이 Nabla 에 로그인했는가다(계정 메뉴의 Sign out 이 거짓으로 바꾼다) */
 export async function openWith(page, computers, over = {}, net = {}) {
-  const at = { signedIn: true, user: ME, connects: [], ...net }
+  const at = { signedIn: true, user: ME, connects: [], resumes: [], ...net }
   for (const one of computers) await serve(page, one, `/api/computers/${one.id}`)
   const here = await openWorkspace(page, {
     ...over,
@@ -71,12 +75,15 @@ export async function openWith(page, computers, over = {}, net = {}) {
       }
       if (key === 'POST /api/connect/auth/logout') { at.signedIn = false; return yes({ ok: true }) }
       if (key === 'GET /api/connect/devices') {
-        return at.signedIn ? yes({ devices: computers.filter((c) => !c.unlisted).map((c) => ({ device_id: c.id, name: c.name, engine_environment_id: `env-${c.id}`, connected: c.connected, online: c.online, reason_code: c.reason })) }) : yes({ detail: 'Sign in first' }, 401)
+        return at.signedIn ? yes({ devices: computers.filter((c) => !c.unlisted).map((c) => ({ device_id: c.id, name: c.name, engine_environment_id: `env-${c.id}`, connected: c.connected, auto_connect: c.autoConnect === true, online: c.online, reason_code: c.reason })) }) : yes({ detail: 'Sign in first' }, 401)
       }
       const link = /^\/api\/connect\/devices\/([^/]+)\/connect$/.exec(pathname)
       if (!link || method !== 'POST') return false
       const one = computers.find((c) => c.id === link[1])
-      at.connects.push(one.id)
+      if (call.body().requested_role === 'resume') {
+        at.resumes.push(one.id)
+        if (!one.autoConnect || one.approve || one.down === 'cut') return yes({ detail: 'Not approved', code: 'client_not_approved' }, 403)
+      } else at.connects.push(one.id)
       if (one.approve) return yes({ status: 'approval_required', verification_code: one.approve, approval_id: 'ap_1' })
       if (!one.online) return yes({ detail: `${one.name} is offline`, code: 'host_offline' }, 503)
       Object.assign(one, { connected: true, down: one.down === 'cut' ? '' : one.down })

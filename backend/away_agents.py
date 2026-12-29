@@ -9,15 +9,17 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
+import re
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from backend import (agent_pictures, agent_prompts, api_errors, api_keys, audit, builder_library, builder_templates, chat_engine, chat_engines, ingress, read_scope, repository_edit,
-                     roster, roster_api, skill_hub, skill_store, storage, studio_tools)
+from backend import (agent_pictures, agent_prompts, api_errors, api_keys, audit, builder_library, builder_templates, chat_engine, chat_engines, connect_own, default_model, functions,
+                     graph_util, ingress, read_scope, repository_edit, roster, roster_api, skill_hub, skill_store, storage, studio_tools, text_clean)
 from backend.away_door import asked_here, holds, in_line, key_name, let_in, models, only, sayable
 
 _ROW = ("agentId", "instanceId", "enabled", "refusal", "baseAgentId", "baseDriver", "model", "permissionCeiling", "runtimeModeCeiling", "delegatable")
@@ -26,6 +28,101 @@ _TOOL = ("id", "name", "description", "icon", "operation", "expression", "server
 _PLAN = {"id": str, "agent": dict, "skills": dict, "tools": dict}
 _log = logging.getLogger("nabla.away_agents")
 router = APIRouter()
+
+
+# ── 다른 컴퓨터의 Agent Hub (D888) ───────────────────────────────────────────────────
+@router.get("/agent-hub")
+async def agent_hub(request: Request):
+    """본인에게만 카드와 Chat 가능 여부를 보인다. 읽는 사이에 승인을 거두면 답도 내주지 않는다."""
+    device = asked_here(request)
+    let_in(device)
+    result = await asyncio.to_thread(_hub_cards)
+    let_in(device)
+    return result
+
+
+#: 사람이 적은 글에서 걷는 조각 - 주소, 메일, 파일의 자리(괄호나 다른 글에 붙은 것까지), 키 이름
+_HIDDEN = re.compile(r"""\S+://\S*|[^\s@]+@[^\s@]+\.[^\s@]+|[(\[{]*(?:\b[A-Za-z]:[\\/]|\\\\)[^"'<>|\n]*|\S*(?<![\w.~/])(?:~/|/[^\s/]+/)\S*"""
+                     r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+
+
+def _hub_text(value: Any) -> str:
+    """사람이 적은 이름과 설명. 걸린 조각만 걷는다 - 통째로 버리면 어느 카드인지 알 수 없다. 키가 든 글과 중첩 문서는 내지 않는다."""
+    if not isinstance(value, str):
+        return ""
+    text, _ = text_clean.strip_unseen(html.unescape(value[:1000]))
+    if any(row["kind"] == "secret" for row in skill_store.warnings_in(text)):
+        return ""
+    text = " ".join(_HIDDEN.sub(" ", text).split())
+    return "" if skill_store.warnings_in(text) else text
+
+
+def _hub_agent(doc: dict[str, Any], item: chat_engine.EngineAgent | None) -> dict[str, Any]:
+    row = (item.own or item).summary if item else {}
+    assistant = item is not None and item.assistant is not None
+    agent = row if assistant else doc
+    harness = {} if assistant else roster.harness_of(doc)
+    entry = {} if assistant else roster.model_entry(doc) or {}
+    defaults = default_model.resolve(entry, doc, harness_mode=roster.default_harness_mode(doc))
+    model = (doc.get("engine") or {}).get("submodel") or row.get("model") or defaults["submodel"]
+    labels = entry.get("submodel_labels")
+    label = row.get("modelLabel") or (labels.get(model) if isinstance(labels, dict) and isinstance(model, str) else None)
+    if not model or model == "agent-default":
+        model = harness.get("harness_name")
+    return {
+        "id": doc["id"], "name": _hub_text(agent.get("name")) or doc["id"], "description": _hub_text(agent.get("description")),
+        "model": _hub_text(label or model), "effort": _hub_text(row.get("effort") or defaults["effort"]),
+        "enabled": agent.get("enabled") is not False, "inChat": bool(item and item.refusal is None),
+        "picture": None if assistant else agent_pictures.face(doc), "harness_id": _hub_text(harness.get("harness_id")),
+    }
+
+
+def _hub_member(node: dict[str, Any], docs: dict[str, Any], teams: dict[str, str]) -> dict[str, str]:
+    ref = node.get("agent_ref")
+    role = _hub_text((node.get("role") or {}).get("title"))
+    if node.get("kind") == "org":
+        return {"name": teams.get(node.get("org_ref")) or role or "Team", "step": "team"}
+    if node.get("kind") == "human":
+        return {"name": role or "You", "step": "person"}
+    if ref in docs:
+        doc = docs[ref]
+        if roster.is_specialized(doc):
+            return {"agent": ref}
+        # 기반 계정은 이름과 id 대신 공급자만 보인다.
+        harness = roster.harness_of(doc)
+        return {"name": _hub_text(harness.get("harness_name")) or role or "Agent", "harness_id": _hub_text(harness.get("harness_id"))}
+    model = node.get("model") or {}
+    return {"name": role or _hub_text(model.get("submodel")) or _hub_text(model.get("id")) or "Agent"}
+
+
+def _hub_team(row: dict[str, Any], docs: dict[str, Any], teams: dict[str, str]) -> dict[str, Any]:
+    """리드가 앞에 선다. 손으로 고쳐 읽을 수 없는 팀은 이름만 남는다 - 하나가 목록 전체를 닫지 않는다."""
+    try:
+        nodes = [node for node in row["graph"]["nodes"] if not functions.is_function(node)]
+        leads = graph_util.orchestrator_roles(nodes, row["graph"].get("edges") or [])
+        members = [_hub_member(node, docs, teams) for node in sorted(nodes, key=lambda node: node.get("id") not in leads)]
+    except (AttributeError, TypeError):
+        members = []
+    return {"name": teams[row["meta"]["id"]], "members": members}
+
+
+@read_scope.scoped
+def _hub_cards() -> dict[str, Any]:
+    # 홈은 특화 에이전트(Studio 폼 포함)와 설계 도우미만이다. 엔진 목록에는 팀을 대표하는 줄도 있어 그대로 쓰지 않는다.
+    items = {item.agent_id: item for item in chat_engine.engine_agents()}
+    docs = {doc["id"]: doc for doc in roster.list_agents() if roster._ID_RE.fullmatch(doc["id"])}
+    agents = [_hub_agent(item.doc, item) for item in items.values() if item.assistant is not None]
+    agents.extend(_hub_agent(doc, items.get(aid)) for aid, doc in docs.items() if roster.is_specialized(doc))
+    room = connect_own.ANSWER_MAX * 3 // 4                     # 사진이 많아 답이 상한을 넘으면 목록 전체가 닫힌다 - 넘치는 사진만 뺀다
+    for agent in agents:
+        size = len((agent["picture"] or {}).get("image", ""))
+        if size > room:
+            agent["picture"] = None
+        else:
+            room -= size
+    rows = storage.list_structures()
+    names = {row["meta"]["id"]: _hub_text(row["meta"].get("name")) or "Team" for row in rows}
+    return {"agents": agents, "teams": [_hub_team(row, docs, names) for row in rows]}
 
 
 # ── 카드가 고르게 할 것 ───────────────────────────────────────────────────────────────

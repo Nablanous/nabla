@@ -814,6 +814,7 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("PUT", "/api/computers/{device_id}/api/{path}"): HOST,
     ("PATCH", "/api/computers/{device_id}/api/{path}"): HOST,
     ("DELETE", "/api/computers/{device_id}/api/{path}"): HOST,
+    ("GET", "/api/agent-hub"): HOST,
     ("GET", "/api/provider-accounts"): HOST,
     ("POST", "/api/provider-sign-ins"): HOST,
     ("GET", "/api/provider-sign-ins/{attempt}"): HOST,
@@ -957,6 +958,7 @@ def relay_route_allowed(found: Any) -> bool:
 #: 본인의 다른 컴퓨터가 이 앱에 부탁할 수 있는 길의 전부다(D883 로그인 · D886 대화에 선 카드). 모두 주인의 길(`HOST`)이다. 처리기가 스스로 묻는 것이 없으면 이 표가 하나뿐인 문이다 - 줄을 더하기 전에
 #: 그 처리기가 무엇을 하는지, 부탁한 컴퓨터에 무엇이 돌아가는지(자격 · 비밀 · 남의 것)를 본다.
 DEVICE_ROUTES = frozenset({
+    ("GET", "/api/agent-hub"),
     ("GET", "/api/provider-accounts"),
     ("POST", "/api/provider-sign-ins"),
     ("GET", "/api/provider-sign-ins/{attempt}"),
@@ -988,6 +990,9 @@ DEVICE_ROUTES = frozenset({
     ("POST", "/api/chat-cards/run/use"),
     # 조직(D885) - 이 컴퓨터의 조직을 본인의 다른 컴퓨터에서도 쓴다. 쓰기만이다: 사람 · 역할 · 이름 · 설정 · 배정 · 초대 · 허락 · 내보내기 · 지우기는 이 컴퓨터에서 한다
     ("GET", "/api/organizations"),
+    ("GET", "/api/organizations/chat"),
+    ("GET", "/api/organizations/{org_id}/now"),
+    ("GET", "/api/organizations/{org_id}/activity"),
     ("GET", "/api/organizations/{org_id}/projects"),
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/room"),
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/room/messages"),

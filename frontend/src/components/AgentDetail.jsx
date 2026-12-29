@@ -16,7 +16,7 @@ import MoreButton from './layout/MoreButton.jsx'
 import ActivityIndicator from './ActivityIndicator.jsx'
 import { useAsk } from './AskBox.jsx'
 import Notice from './Notice.jsx'
-import { IconChevronDown, IconChevronRight, IconTrash } from './icons.jsx'
+import { IconChevronDown, IconChevronRight, IconPencil, IconTrash } from './icons.jsx'
 import { WORD_DOT_TONE, agentBlurb, agentOuterName, runsOnEndpointKey, specializedLine, startedByNabla, statusWord } from '../lib/agentCard.js'
 import { outerLabel } from '../lib/privateText.js'
 import { effortName } from '../lib/chatStatus.js'
@@ -48,6 +48,7 @@ import AgentInstructionFiles from '../features/agent-hub/AgentInstructionFiles.j
 import AgentTools from '../features/agent-hub/AgentTools.jsx'
 import AgentLocalModel from '../features/agent-hub/AgentLocalModel.jsx'
 import { NewerModelRow } from '../features/agent-hub/NewerModels.jsx'
+import { HeadFields, SaveRow } from '../features/studio/EditorParts.jsx'
 import { saveAgent } from '../features/agent-hub/saveAgent.js'
 import { chatOnly, computerOf, isModelOf, labsEndpointOf, onLocalModel } from '../features/agent-hub/connect/localModels.js'
 import { useLocalModels } from '../features/agent-hub/connect/useLocalModels.js'
@@ -218,7 +219,26 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const keyState = status?.key === 'present' ? 'Saved' : (status?.key === 'missing' || status?.key === 'needed') ? 'Missing' : null
   const keyShown = Boolean(keyName) || keyState !== null
   const removal = removePlan(agent)
+  const checkPrompt = confirmDel && removal.route === 'roster' && agent.agent_class === 'custom'
+  const [promptRemoval, setPromptRemoval] = useState(null)
+  useEffect(() => {
+    if (!checkPrompt) return
+    let current = true
+    api.agentPromptRemoval(agent.id).then(
+      (result) => { if (current) setPromptRemoval(result.removesInstructions === true) },
+      (error) => { if (current) setRemoveMsg(studioError(error, { doing: 'check the instructions' })) },
+    )
+    return () => { current = false; setPromptRemoval(null) }
+  }, [checkPrompt, agent.id])
   const builtin = agent.source !== 'user'
+  const canRename = !builtin && agent.agent_class === 'custom' && agent.schema !== 2 && !isDsh
+  const [identity, setIdentity] = useState(null)
+  const [identityError, setIdentityError] = useState('')
+  const changeIdentity = (next) => {
+    setIdentity(next)
+    setIdentityError('')
+    markDirty('identity', !!next && (next.name !== next.from.name || next.description !== next.from.description))
+  }
   const equipable = canEquip(agent)
   const inventory = useAgentInventory(agent.id, active)
 
@@ -239,7 +259,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
       if (removal.route === 'harness') await api.deleteHarnessAgent(agent.id)
       else if (removal.route === 'spec') await api.deleteAgentSpec(agent.id, agent.revision)
       else if (removal.route === 'studio') await api.deleteStudioHarnessAgent(agent.id)
-      else await api.deleteRosterAgent(agent.id)
+      else await api.deleteRosterAgent(agent.id, { keepInstructions: promptRemoval !== true })
       setConfirmDel(false)
       onChanged && onChanged()
       onRemoved && onRemoved()
@@ -293,6 +313,17 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
       return out
     } catch (err) { setMsg(studioError(err, { doing: 'save the change' })); return null }
     finally { setBusy(false) }
+  }
+  const hasName = (value) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(value.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ''))
+  const nameProblem = identity && (!hasName(identity.name) ? 'Enter an agent name'
+    : [...identity.name].length > 80 ? 'Use up to 80 characters' : identity.problem)
+  const saveIdentity = async () => {
+    if (nameProblem || busy) return
+    const saved = await saveDefaults((doc) => {
+      // 연 뒤에 다른 곳에서 고친 칸을 옛 글로 덮지 않는다
+      for (const key of ['name', 'description']) if (identity[key] !== identity.from[key]) doc[key] = identity[key].trim()
+    }, setIdentityError)
+    if (saved) changeIdentity(null)
   }
   const rosterSkills = Array.isArray(h.skills) ? h.skills : []
   const rosterSkillsKey = rosterSkills.join('\n')
@@ -505,7 +536,35 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   return (
     <>
       <DetailFrame testId="agent-detail" headerTestId="agent-detail-header" backTestId="agent-detail-back" onBack={onBack} titleRef={titleRef}
-        face={<AgentDetailFace agent={agent} size={DETAIL_FACE} />} title={<PrivateInline text={rawName} />} outerTitle={name} blurb={agentBlurb(agent)}
+        face={<AgentDetailFace agent={agent} size={DETAIL_FACE} />} outerTitle={name} blurb={agentBlurb(agent)}
+        title={canRename ? (
+          <Button variant="ghost" className="detail-rename" title="Edit name and description" data-testid="edit-agent-name"
+            onClick={() => {
+              const from = { name: agent.name, description: agent.description || '' }
+              changeIdentity({ ...from, from })
+            }}>
+            <PrivateInline text={rawName} /><IconPencil />
+          </Button>
+        ) : <PrivateInline text={rawName} />}
+        fields={canRename && identity && (
+          <div onKeyDown={(ev) => {
+            if (ev.nativeEvent.isComposing || busy) return
+            if (ev.key === 'Escape') changeIdentity(null)
+            if (ev.key === 'Enter' && ev.target.tagName === 'INPUT') saveIdentity()
+          }} onPaste={(ev) => {
+            if (/[\r\n\u0085\u2028\u2029]/.test(ev.clipboardData.getData('text'))) {
+              ev.preventDefault()
+              changeIdentity({ ...identity, problem: 'Use one line' })
+            }
+          }}>
+            <HeadFields nameLabel="Agent name" nameMax={null} name={identity.name} about={identity.description} aboutMax={300}
+              aboutPlaceholder="Description" autoFocus problems={{ name: nameProblem }}
+              onName={(value) => changeIdentity({ ...identity, name: value, problem: '' })}
+              onAbout={(description) => changeIdentity({ ...identity, description, problem: '' })} />
+            <StudioError error={identityError} />
+            <SaveRow inline busy={busy} disabled={!!nameProblem} onCancel={() => changeIdentity(null)} onSave={saveIdentity} testId="save-agent-name" />
+          </div>
+        )}
         status={statusLine} actions={actions} strip={<StudioError error={chatMsg} surface="strip" />}>
         {/* 고치는 칸은 안내 바로 아래에서 열린다(창이 아니다, D699 1) */}
         {banner && !signInCard && <Notice tone="warn" testId="agent-problem" title={banner.text} action={fix ? null : banner.action} />}
@@ -769,7 +828,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
       {confirmDel && (removal.route !== 'roster' || agent.agent_class === 'custom') && (
         <Modal onClose={closeRemove} label={`Remove ${name}`} size="sm" padded portal boxTestId="agent-remove-confirm">
           <ModalHeader title="Remove this agent?" onClose={closeRemove} />
-          <p className="text-sm text-mut leading-relaxed">{removal.note(name)}</p>
+          <p className="text-sm text-mut leading-relaxed">{removal.note(name)}{checkPrompt && promptRemoval ? ' Instructions will also be removed.' : ''}</p>
           {/* Nostr 신원(D589)은 지우기와 함께 지우지 않는다(orphaned) — 서명 열쇠가 확인 없이 사라지지 않게 */}
           {identityOpen && (
             <p className="text-sm text-mut leading-relaxed mt-2" data-testid="agent-remove-identity-note">
@@ -779,7 +838,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
           <StudioError error={removeMsg} className="mt-3" />
           <ModalActions>
             <button type="button" onClick={closeRemove} disabled={removing} className="btn-secondary">Keep</button>
-            <button type="button" onClick={remove} disabled={busy} className="btn-danger btn-lg" data-testid="agent-remove-confirm-button">
+            <button type="button" onClick={remove} disabled={busy || (checkPrompt && promptRemoval === null)} className="btn-danger btn-lg" data-testid="agent-remove-confirm-button">
               {removing ? 'Removing…' : 'Remove'}
             </button>
           </ModalActions>

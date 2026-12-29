@@ -39,23 +39,28 @@ const noOrgSessions = () => OFF_ORG_SESSIONS
 /** 누를 때마다 새 요청 열쇠 - 같은 누름의 다시 보내기는 같은 열쇠를 쓴다(엔진이 되풀이한다) */
 export const requestKey = () => `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 
-/** 열린 입력창의 한 전송에만 묶인 키다. 본문은 입력창에만 두고, 편집하거나 새로 보내면 이전 키를 버린다. */
-export function useSessionRequest() {
-  const [pendingKey, setPendingKey] = useState(null)
-  const reset = () => setPendingKey(null)
+/** 쓰던 글이 창을 닫아도 남으면 열쇠도 함께 남긴다. 편집하거나 새로 보내면 이전 키를 버린다. */
+export function useSessionRequest(kept) {
+  const local = useState(null)
+  const [pending, setPending] = kept || local
+  const reset = () => setPending(null)
   const run = async (retry, send, receiptField) => {
-    const key = retry ? pendingKey : requestKey()
+    const key = retry && pending?.key ? pending.key : requestKey()
+    const attempt = { key, sending: true }
+    setPending(attempt)
+    // 늦게 온 답이 계정 변경이나 편집으로 버린 글의 열쇠를 되살리지 않는다.
+    const finish = (next) => setPending((current) => current === attempt ? next : current)
     try {
       const receipt = await send(key)
       if (!receipt?.[receiptField]) throw new Error('Missing confirmation from Chat.')
-      reset()
+      finish(null)
       return receipt
     } catch (error) {
-      setPendingKey(uncertainDelivery(error, !!retry) ? key : null)
+      finish(uncertainDelivery(error, !!retry) ? { key, sending: false } : null)
       throw error
     }
   }
-  return { uncertain: !!pendingKey, run, reset }
+  return { uncertain: pending?.sending === false, sending: pending?.sending === true, run, reset }
 }
 
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'

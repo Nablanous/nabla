@@ -12,6 +12,7 @@ export type NablaOrgScope = string | null;
 /** What the region reads: the active message, the organization the person picked, the fold. */
 export interface NablaOrgView {
   readonly orgs: NablaOrgs;
+  readonly primaryEnvironmentId?: string | null;
   readonly scope: NablaOrgScope;
   /** Unfolded: the region's rows under its bar. Folded: the bar alone, in the same place. */
   readonly open: boolean;
@@ -45,6 +46,7 @@ export function nablaOrganizationById(orgs: NablaOrgs): ReadonlyMap<string, Nabl
 
 interface ThreadLike {
   readonly id: string;
+  readonly environmentId?: string;
 }
 
 interface SidebarPartitionLike<T extends ThreadLike> {
@@ -67,8 +69,7 @@ export interface NablaOrgSplit<T extends ThreadLike> {
   readonly hiddenThreads: readonly T[];
   /** My organization threads that are not settled, of every organization, whatever is in scope. */
   readonly openThreads: readonly T[];
-  /** Each organization thread's entry, by engine thread id. */
-  readonly orgThreadById: ReadonlyMap<string, NablaOrgThread>;
+  readonly entryFor: (thread: ThreadLike) => NablaOrgThread | undefined;
 }
 
 /**
@@ -82,29 +83,57 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
 ): P & { readonly nablaOrg?: NablaOrgSplit<P["settledThreads"][number]> } {
   type T = P["settledThreads"][number];
   if (view === null) return partition;
-  const orgThreadById = new Map(view.orgs.threads.map((thread) => [thread.threadId, thread]));
+  const local = new Map(view.orgs.threads.map((thread) => [thread.threadId, thread]));
+  const remote = new Map<string, Map<string, NablaOrgThread>>();
+  for (const home of view.orgs.away ?? []) {
+    const entries = remote.get(home.environmentId) ?? new Map<string, NablaOrgThread>();
+    for (const thread of home.threads) {
+      entries.set(thread.threadId, { ...thread, orgId: home.orgId });
+    }
+    remote.set(home.environmentId, entries);
+  }
+  const entryFor = ({ id, environmentId }: ThreadLike) => {
+    if (environmentId && remote.has(environmentId)) return remote.get(environmentId)?.get(id);
+    if (view.primaryEnvironmentId && view.primaryEnvironmentId !== environmentId) return undefined;
+    return local.get(id);
+  };
+  const quiet = new Set<NablaOrgThread>();
   const hiddenThreads: T[] = [];
   const openThreads: T[] = [];
-  const split = (list: readonly T[], open: boolean) => {
+  const split = (list: readonly T[], shelf?: "snoozed" | "settled") => {
     const personal: T[] = [];
     const region: T[] = [];
     for (const thread of list) {
-      const entry = orgThreadById.get(thread.id);
+      const entry = entryFor(thread);
       if (entry === undefined) {
         personal.push(thread);
         continue;
       }
       hiddenThreads.push(thread);
-      if (open) openThreads.push(thread);
+      if (shelf !== "settled") openThreads.push(thread);
+      // Live remote rows already have their own navigation target in the host message.
+      if (thread.environmentId && remote.has(thread.environmentId)) {
+        if (!shelf) continue;
+        quiet.add(entry);
+      }
       if (inNablaOrgScope(entry.orgId, view.scope)) region.push(thread);
     }
     return { personal, region };
   };
-  const pinned = split(partition.pinnedThreads, true);
-  const active = split(partition.activeThreads, true);
-  const working = split(partition.workingThreads, true);
-  const snoozed = split(partition.snoozedThreads, true);
-  const settled = split(partition.settledThreads, false);
+  const pinned = split(partition.pinnedThreads);
+  const active = split(partition.activeThreads);
+  const working = split(partition.workingThreads);
+  const snoozed = split(partition.snoozedThreads, "snoozed");
+  const settled = split(partition.settledThreads, "settled");
+  const away =
+    quiet.size &&
+    view.orgs.away?.map((home) => ({
+      ...home,
+      threads: home.threads.filter((thread) => {
+        const entry = remote.get(home.environmentId)?.get(thread.threadId);
+        return !entry || !quiet.has(entry);
+      }),
+    }));
   return {
     ...partition,
     pinnedThreads: pinned.personal,
@@ -113,13 +142,13 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
     snoozedThreads: snoozed.personal,
     settledThreads: settled.personal,
     nablaOrg: {
-      view,
+      view: away ? { ...view, orgs: { ...view.orgs, away } } : view,
       regionThreads: [...pinned.region, ...active.region, ...working.region],
       snoozedThreads: snoozed.region,
       settledThreads: settled.region,
       hiddenThreads,
       openThreads,
-      orgThreadById,
+      entryFor,
     },
   };
 }
@@ -169,7 +198,7 @@ export function nablaOrgNeedYou<T extends ThreadLike>(
   const byOrg = new Map<string, number>();
   let total = 0;
   for (const thread of split.openThreads) {
-    const orgId = split.orgThreadById.get(thread.id)?.orgId;
+    const orgId = split.entryFor(thread)?.orgId;
     if (orgId === undefined || !waitsOnMe(thread)) continue;
     byOrg.set(orgId, (byOrg.get(orgId) ?? 0) + 1);
     total += 1;

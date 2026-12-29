@@ -467,6 +467,7 @@ describe("askingAgent", () => {
 
 type Question = EffectAcpSchema.RequestPermissionRequest;
 type AskedCall = Omit<Question["toolCall"], "toolCallId">;
+type Meta = NonNullable<Question["_meta"]>;
 
 const PROJECT = process.cwd();
 const ELSEWHERE = `${PROJECT}-of-another`;
@@ -629,11 +630,12 @@ describe("a question of Gemini CLI", () => {
 
 describe("a question of Grok Build", () => {
   const note = " \u2014 hook 'plugin/nabla/hooks:pre_tool_use[0].hooks[0]' asks: Nabla asks first";
+  const byNabla = { hookName: "hook", reason: "Nabla asks first" };
   const ask = (
     name: string,
     kind: NonNullable<AskedCall["kind"]>,
-    rawInput: Record<string, unknown>,
-    { reason = "Nabla asks first", ...meta }: Readonly<Record<string, string>> = {},
+    rawInput: Record<string, unknown> | undefined,
+    { reason = byNabla.reason, ...meta }: Meta = {},
   ) =>
     answered(
       "grok-build",
@@ -641,11 +643,11 @@ describe("a question of Grok Build", () => {
         {
           kind,
           title: `What Grok says${note}`,
-          rawInput: { variant: name, ...rawInput },
+          ...(rawInput === undefined ? {} : { rawInput: { variant: name, ...rawInput } }),
           _meta: { "x.ai/tool": { version: 1, name, namespace: "grok_build" } },
         },
         "allow-once",
-        { _meta: { hookAsk: { hookName: "hook", reason }, ...meta } },
+        { _meta: { hookAsk: { ...byNabla, reason }, ...meta } },
       ),
     );
   const run = { command: "git status", description: "lab", is_background: false };
@@ -757,12 +759,57 @@ describe("a question of Grok Build", () => {
     expect(uses("nabla-engine__look").access).toBe("allow, allow");
     expect(uses("nabla-engine__look__more").access).toBe("ask, ask");
     const child = { prompt: "Do this.", description: "child", task_id: null };
-    expect(ask("spawn_subagent", "other", child)).toEqual({
+    const told = {
       access: "ask, ask",
       card: {
         requestKind: "command",
         prompt: 'What Grok says\n{"prompt":"Do this.","description":"child"}',
       },
+    };
+    expect(ask("spawn_subagent", "other", child)).toEqual(told);
+    // Grok 2 says beside the call what it tells a subagent.
+    const beside = { variant: "Task", ...child };
+    expect(ask("spawn_subagent", "other", undefined, { subagentInput: beside })).toEqual(told);
+  });
+
+  it("asks about a deletion, whose question names no tool in Grok 2", () => {
+    const flavor = makeAskingFlavor(asking("grok-build"), connected);
+    const gone = (file_path: string, meta: Meta = { hookAsk: byNabla }) =>
+      question(
+        { kind: "delete", title: `Delete ${PROJECT}/a.txt${note}`, rawInput: { file_path } },
+        "allow-once",
+        { _meta: meta },
+      );
+    const inside = gone(`${PROJECT}/a.txt`);
+    expect(answered("grok-build", inside)).toEqual({
+      access: "ask, allow",
+      card: { requestKind: "file-change", prompt: "Delete a.txt" },
+    });
+    expect(flavor.approvalOptions(inside).map(({ decision }) => decision)).toEqual([
+      "accept",
+      "decline",
+    ]);
+    expect(answered("grok-build", gone(`${ELSEWHERE}/a.txt`))).toEqual({
+      access: "ask, ask",
+      card: { requestKind: "file-change", prompt: `Delete ${ELSEWHERE}/a.txt` },
+    });
+    expect(answered("grok-build", gone(".git/hooks/pre-commit")).access).toBe("ask, ask");
+    // What it does not say, the card has in Grok's own words.
+    expect(answered("grok-build", gone(""))).toEqual({
+      access: "ask, ask",
+      card: { requestKind: "file-change", prompt: `Delete ${PROJECT}/a.txt` },
+    });
+    // A question that no hook asked and that names no tool stays the program's own.
+    expect(answered("grok-build", gone("a.txt", {}))).toEqual({ access: "undefined, undefined" });
+  });
+
+  it("knows a question of Nabla's hook by the hook, whatever tool it is about", () => {
+    const cell = question({ kind: "other", title: `Execute: a script${note}` }, "allow-once", {
+      _meta: { hookAsk: byNabla },
+    });
+    expect(answered("grok-build", cell)).toEqual({
+      access: "ask, ask",
+      card: { requestKind: "command", prompt: "Execute: a script" },
     });
   });
 });
@@ -1008,6 +1055,19 @@ describe("startAsking", () => {
   ) => it.effect(name, () => run.pipe(Effect.scoped, Effect.provide(NodeServices.layer)));
 
   test(
+    "lets chats start together in a new folder",
+    Effect.gen(function* () {
+      for (const agentId of ["grok-build", "gemini"]) {
+        for (let round = 0; round < 8; round++) {
+          const { start } = yield* computer;
+          const together = Array.from({ length: 12 }, () => start(agentId));
+          yield* Effect.all(together, { concurrency: "unbounded" });
+        }
+      }
+    }),
+  );
+
+  test(
     "gives Gemini CLI Nabla's rules after the person's own",
     Effect.gen(function* () {
       const { path, root, home, company, write, start } = yield* computer;
@@ -1247,6 +1307,10 @@ describe("startAsking", () => {
       expect(yield* first("grok-build", grok({ grokShell: true, "x.ai/pluginDirs": true }))).toBe(
         "started",
       );
+      // Since 2.0 it says no to both, and takes the plugin all the same.
+      expect(yield* first("grok-build", grok({ grokShell: false, "x.ai/pluginDirs": false }))).toBe(
+        "started",
+      );
       expect(yield* first("grok-build", grok({ grokShell: true }))).toBe(
         "Update Grok Build, or choose Full access.",
       );
@@ -1268,10 +1332,16 @@ describe("startAsking", () => {
           env: { SystemRoot: "D:\\Windows" },
         }).pipe(Effect.provideService(HostProcess.Platform, platform));
         expect(spawn).toMatchObject({ command: "agent", args: ["--acp"] });
-        const meta = (grokShell: boolean) =>
-          sessionMeta?.({ protocolVersion: 1, _meta: { grokShell } });
-        expect(meta(true)).toEqual({ yoloMode: false, autoMode: false, pluginDirs: [plugin] });
-        expect(meta(false)).toBeUndefined();
+        const meta = (said: Readonly<Record<string, boolean>>) =>
+          sessionMeta?.({ protocolVersion: 1, _meta: said });
+        for (const grokShell of [true, false]) {
+          expect(meta({ grokShell })).toEqual({
+            yoloMode: false,
+            autoMode: false,
+            pluginDirs: [plugin],
+          });
+        }
+        expect(meta({})).toBeUndefined();
         const file = path.join(plugin, "hooks", "hooks.json");
         const { hooks } = JSON.parse(yield* fileSystem.readFileString(file)) as {
           readonly hooks: {
@@ -1299,10 +1369,27 @@ describe("startAsking", () => {
         reason: "Nabla asks first",
       });
       const asks = new RegExp(windows?.matcher ?? "", "u");
-      for (const tool of ["run_terminal_command", "read_file", "use_tool", "a_tool_of_tomorrow"]) {
+      for (const tool of [
+        "run_terminal_command",
+        "read_file",
+        "use_tool",
+        "a_tool_of_tomorrow",
+        // Of Grok 2.
+        "Delete",
+        "given__look",
+        "FetchMcpResource",
+      ]) {
         expect(asks.test(tool)).toBe(true);
       }
-      for (const tool of ["todo_write", "ask_user_question", "exit_plan_mode"]) {
+      for (const tool of [
+        "todo_write",
+        "ask_user_question",
+        "exit_plan_mode",
+        "Execute",
+        "GetMcpTools",
+        "AskQuestion",
+        "SwitchMode",
+      ]) {
         expect(asks.test(tool)).toBe(false);
       }
     }),
@@ -1323,12 +1410,13 @@ describe("startAsking", () => {
       const opening = (
         answer: Effect.Effect<unknown, EffectAcpErrors.AcpError>,
         meta: Readonly<Record<string, boolean>> = { grokShell: true, "x.ai/pluginDirs": true },
+        sessionSetupResult: { readonly sessionId?: string } = {},
       ) => {
         const open = () =>
           Effect.succeed({
             sessionId: "s1",
             initializeResult: { protocolVersion: 1, _meta: meta },
-            sessionSetupResult: {},
+            sessionSetupResult,
             modelConfigId: undefined,
           });
         const runtime = withSessions({
@@ -1381,8 +1469,15 @@ describe("startAsking", () => {
       expect(yield* Fiber.join(waiting)).toEqual([
         "Nabla could not set up Grok Build to ask first. Choose Full access, or try again.",
       ]);
+      // In Grok 2 a chat that began without the plugin never gets it.
+      const grok2 = { grokShell: false, "x.ai/pluginDirs": false };
+      expect(yield* opening(listed(hook), grok2)).toEqual(["started"]);
+      expect(yield* opening(listed(), grok2)).toEqual([
+        "Grok Build can't ask first in this chat. Start a new one, or choose Full access.",
+      ]);
+      expect(yield* opening(listed(), grok2, { sessionId: "s1" })).toEqual([off]);
       // Another program is not asked for what it does not know.
-      expect(yield* opening(Effect.never, { grokShell: false })).toEqual(["started"]);
+      expect(yield* opening(Effect.never, {})).toEqual(["started"]);
     }),
   );
 

@@ -32,6 +32,13 @@ function computer(answers = {}) {
 }
 beforeEach(fresh)
 
+test('another computer never offers to preview or apply agent changes', () => {
+  const builder = computer()
+  assert.equal(builder.agentChanges, undefined)
+  assert.equal(typeof builder.decideCapability, 'function')
+  assert.deepEqual(asked, [])
+})
+
 test('a card offers what that computer has, and never asks this one', async () => {
   const builder = computer({ 'GET new-agents/programs?id=use_blender&id=use_kicad': [200, { tools: [{ id: 'use_blender', here: true, get: '' }] }] })
   const { data } = await read(builder.bases)

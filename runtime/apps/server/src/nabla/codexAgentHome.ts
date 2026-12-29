@@ -1,19 +1,25 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no Windows junction type and lacks utimes for copy-sync fallback.
 import * as NodeFSP from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The copy fallback waits inside one file-system promise.
+import * as NodeTimersPromises from "node:timers/promises";
 
 import {
   isNablaInstanceId,
   type ProviderInstanceId,
   type ServerProviderSkill,
 } from "@nabla-engine/contracts";
-import { writeFileStringAtomically } from "@nabla-engine/shared/atomicWrite";
+import { isWindowsRenameLock, writeFileStringAtomically } from "@nabla-engine/shared/atomicWrite";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import type { CodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 
@@ -58,12 +64,13 @@ let tempFileCounter = 0;
 export interface CodexAgentHomeLayout {
   readonly instanceId: ProviderInstanceId;
   readonly isolatedHomePath: string;
+  readonly sharedWindowsHome?: { readonly legacyHome: string };
   readonly sharedStateHomePath: string;
   readonly sourceAuthHomePath: string;
   readonly continuationKey: string;
 }
 
-export type CodexAgentAuthSyncMode = "symlink" | "copy" | "none";
+export type CodexAgentAuthSyncMode = "symlink" | "shared" | "copy" | "none";
 
 export class CodexAgentHomeError extends Schema.TaggedError<CodexAgentHomeError>()(
   "CodexAgentHomeError",
@@ -93,7 +100,71 @@ export function filterCodexAgentSkills(
   return skills.filter((skill) => skill.scope !== "user");
 }
 
-/** Hashes the instance ID under stateDir so each specialized Codex agent gets a clean CODEX_HOME. */
+// Codex 0.179 rejects hard-linked auth.json on Windows. Only the two stable lock
+// files can be hard-linked. A common clean agent home keeps atomic replacements
+// visible to every agent without exposing the account's config, hooks or skills.
+async function useSharedWindowsHome(
+  path: Path.Path,
+  account: string,
+  common: string,
+): Promise<boolean> {
+  if (sharedWindowsHomes.has(common)) return true;
+  const parent = path.dirname(common);
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const probe = path.join(parent, `.link-${process.pid}-${++tempFileCounter}`);
+  try {
+    await NodeFSP.symlink(path.join(parent, "probe"), probe, "file");
+  } catch (error) {
+    if (!isSymlinkPermissionError(error)) throw error;
+    if (!(await linkWindowsLocks(path, account, common))) return false;
+    sharedWindowsHomes.add(common);
+    return true;
+  }
+  await NodeFSP.unlink(probe);
+  return false;
+}
+
+async function linkWindowsLocks(path: Path.Path, account: string, common: string) {
+  await NodeFSP.mkdir(account, { recursive: true, mode: 0o700 });
+  await NodeFSP.mkdir(common, { recursive: true, mode: 0o700 });
+  if (!(await NodeFSP.lstat(common)).isDirectory()) return false;
+  for (const name of ["auth.lock", "auth.json.lock"]) {
+    const source = path.join(account, name);
+    const target = path.join(common, name);
+    const handle = await NodeFSP.open(source, "a", 0o600);
+    await handle.close();
+    try {
+      await NodeFSP.link(source, target);
+    } catch (error) {
+      if (errnoCode(error) !== "EEXIST") throw error;
+      const owner = await NodeFSP.stat(source, { bigint: true });
+      const agent = await NodeFSP.lstat(target, { bigint: true });
+      if (agent.isFile() && owner.dev === agent.dev && owner.ino === agent.ino) continue;
+      await NodeFSP.unlink(target);
+      await NodeFSP.link(source, target);
+    }
+  }
+  return true;
+}
+
+const homeLock = Semaphore.makeUnsafe(1);
+// The driver and adapter resolve independently. Only pin successfully linked homes.
+const sharedWindowsHomes = new Set<string>();
+
+function isWindowsFileBusy({ cause }: CodexAgentHomeError) {
+  if (PlatformError.isPlatformError(cause)) return isWindowsRenameLock(cause);
+  const code = errnoCode(cause);
+  return code === "EBUSY" || code === "EPERM" || code === "EACCES";
+}
+
+const withHomeLock = <A, R>(operation: Effect.Effect<A, CodexAgentHomeError, R>) =>
+  Effect.retry(homeLock.withPermit(operation), {
+    while: isWindowsFileBusy,
+    times: 3,
+    schedule: Schedule.spaced("30 millis"),
+  });
+
+/** Agent homes are isolated from the account's configuration and keyed under stateDir. */
 export const resolveCodexAgentHomeLayout = Effect.fn("resolveCodexAgentHomeLayout")(
   function* (input: {
     readonly stateDir: string;
@@ -102,16 +173,44 @@ export const resolveCodexAgentHomeLayout = Effect.fn("resolveCodexAgentHomeLayou
   }): Effect.fn.Return<CodexAgentHomeLayout, never, Digest.Digest | Path.Path> {
     const digest = yield* Digest.Digest;
     const path = yield* Path.Path;
-    const key = Hex.encode(
-      yield* digest.digest(Digest.sha256, new TextEncoder().encode(input.instanceId)),
-    ).slice(0, 16);
-    return {
+    const key = (value: string) =>
+      digest
+        .digest(Digest.sha256, new TextEncoder().encode(value))
+        .pipe(Effect.map((bytes) => Hex.encode(bytes).slice(0, 16)));
+    const parent = path.join(input.stateDir, "providers", "codex", "agents");
+    const sharedStateHomePath = input.baseLayout.sharedHomePath;
+    const sourceAuthHomePath = input.baseLayout.effectiveHomePath ?? sharedStateHomePath;
+    const layout = {
       instanceId: input.instanceId,
-      isolatedHomePath: path.join(input.stateDir, "providers", "codex", "agents", key),
-      sharedStateHomePath: input.baseLayout.sharedHomePath,
-      sourceAuthHomePath: input.baseLayout.effectiveHomePath ?? input.baseLayout.sharedHomePath,
+      isolatedHomePath: path.join(parent, yield* key(input.instanceId)),
+      sharedStateHomePath,
+      sourceAuthHomePath,
       continuationKey: input.baseLayout.continuationKey,
     };
+    if ((yield* HostProcess.Platform) !== "win32") return layout;
+
+    const accountKey = yield* key(`${sourceAuthHomePath}\0${sharedStateHomePath}`);
+    const common = path.join(parent, `shared-${accountKey}`);
+    const shared = yield* Effect.tryPromise({
+      try: () => useSharedWindowsHome(path, sourceAuthHomePath, common),
+      catch: (cause) =>
+        new CodexAgentHomeError({
+          instanceId: input.instanceId,
+          operation: "linkWindowsLocks",
+          path: common,
+          cause,
+        }),
+    }).pipe(
+      withHomeLock,
+      Effect.orElseSucceed(() => false),
+    );
+    return shared
+      ? {
+          ...layout,
+          isolatedHomePath: common,
+          sharedWindowsHome: { legacyHome: layout.isolatedHomePath },
+        }
+      : layout;
   },
 );
 
@@ -338,11 +437,139 @@ async function copyFileAtomically(
   await NodeFSP.utimes(targetPath, stats.atime, stats.mtime).catch(() => undefined);
 }
 
-/**
- * Shares auth.json (and auth.lock) between the account home and isolated agent home.
- * Uses a file symlink when the platform permits it, and falls back to mtime-aware bidirectional
- * atomic copy sync on Windows hosts without symlink privilege.
- */
+async function fileVersion(file: string, followLink = false): Promise<string | undefined> {
+  try {
+    const info = await (followLink ? NodeFSP.stat : NodeFSP.lstat)(file, { bigint: true });
+    if (!info.isFile()) throw new Error("Expected a regular Codex sign-in file.");
+    return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.size}`;
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const decodeRefresh = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      tokens: Schema.optional(
+        Schema.NullOr(Schema.Struct({ account_id: Schema.optional(Schema.NullOr(Schema.String)) })),
+      ),
+      last_refresh: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+
+/** Which copy holds the valid sign-in. `unchangedOwner`: the account file is still the one the agents were given. */
+async function newestSignIn(
+  source: string,
+  agent: string,
+  unchangedOwner: boolean,
+): Promise<"account" | "agent" | "writing"> {
+  const owner = decodeRefresh(await NodeFSP.readFile(source, "utf8"));
+  const candidate = decodeRefresh(await NodeFSP.readFile(agent, "utf8"));
+  // Codex before 0.167 rewrites auth.json in place, so a half-written file says nothing yet.
+  if (Option.isNone(owner) || Option.isNone(candidate)) return "writing";
+  const current = owner.value;
+  const next = candidate.value;
+  const account = current.tokens?.account_id?.trim() || undefined;
+  if (!current.tokens !== !next.tokens) return "account";
+  if (account !== (next.tokens?.account_id?.trim() || undefined)) return "account";
+  if (current.last_refresh && next.last_refresh) {
+    const newer = Date.parse(next.last_refresh) > Date.parse(current.last_refresh);
+    // Without an account id only the stamp ties the refresh to this login.
+    return newer && (account !== undefined || unchangedOwner) ? "agent" : "account";
+  }
+  return unchangedOwner ? "agent" : "account";
+}
+
+async function copyWindowsAuth(
+  source: string,
+  agent: string,
+  ownerVersion: string,
+  agentVersion: string | undefined,
+  writeBack: boolean,
+) {
+  const from = writeBack ? agent : source;
+  // Only the account may be a symlink. Rename beside its target to preserve the link.
+  const to = writeBack ? await NodeFSP.realpath(source) : agent;
+  const temp = `${to}.${process.pid}.${++tempFileCounter}.tmp`;
+  await NodeFSP.copyFile(from, temp, NodeFSP.constants.COPYFILE_EXCL);
+  try {
+    const version = await fileVersion(temp);
+    if (
+      (await fileVersion(agent)) !== agentVersion ||
+      (await fileVersion(source, true)) !== ownerVersion
+    ) {
+      return undefined;
+    }
+    await NodeFSP.rename(temp, to);
+    return version;
+  } finally {
+    await NodeFSP.unlink(temp).catch(() => undefined);
+  }
+}
+
+async function retireLegacyAuth(source: string, legacy: string, old: string) {
+  if (!(await NodeFSP.lstat(legacy)).isDirectory()) return;
+  // Never follow a legacy link into another account.
+  if ((await NodeFSP.lstat(old)).isFile()) {
+    const version = await fileVersion(old);
+    if (!version) return;
+    const ownerVersion = await fileVersion(source, true);
+    // The account link itself may still point at this file.
+    if (
+      ownerVersion === version &&
+      (await NodeFSP.realpath(source)) === (await NodeFSP.realpath(old))
+    )
+      return;
+    if (ownerVersion && (await newestSignIn(source, old, false)) === "agent") {
+      if (!(await copyWindowsAuth(source, old, ownerVersion, version, true))) return;
+    }
+    if ((await fileVersion(old)) !== version) return;
+  }
+  await NodeFSP.unlink(old);
+}
+
+// The stamp contains file identities only. A failed stamp or account rewrite
+// needs a same-account refresh comparison before either copy is replaced.
+async function syncWindowsAuth(source: string, agent: string): Promise<CodexAgentAuthSyncMode> {
+  const stamp = `${agent}.sync`;
+  const previous = (await fileVersion(stamp)) ? await NodeFSP.readFile(stamp, "utf8") : "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ownerVersion = await fileVersion(source, true);
+    const agentVersion = await fileVersion(agent);
+    if (!ownerVersion) {
+      if (agentVersion) await NodeFSP.unlink(agent);
+      if (previous) await NodeFSP.unlink(stamp);
+      return "none";
+    }
+    if (agentVersion && previous === `${ownerVersion} ${agentVersion}`) return "shared";
+
+    const newest = agentVersion
+      ? await newestSignIn(source, agent, previous.startsWith(`${ownerVersion} `))
+      : "account";
+    if (newest === "writing" && attempt < 2) {
+      await NodeTimersPromises.setTimeout(25);
+      continue;
+    }
+    // A file that stays unreadable is replaced by the account's.
+    const writeBack = newest === "agent";
+    const version = await copyWindowsAuth(source, agent, ownerVersion, agentVersion, writeBack);
+    if (!version) continue;
+    const next = writeBack ? `${version} ${agentVersion}` : `${ownerVersion} ${version}`;
+    const stampTemp = `${stamp}.${process.pid}.${++tempFileCounter}.tmp`;
+    try {
+      await NodeFSP.writeFile(stampTemp, next, { mode: 0o600, flag: "wx" });
+      await NodeFSP.rename(stampTemp, stamp);
+    } finally {
+      await NodeFSP.unlink(stampTemp).catch(() => undefined);
+    }
+    return "shared";
+  }
+  throw new Error("Codex sign-in changed repeatedly during synchronization.");
+}
+
+/** Prefer file symlinks. Keep per-agent copies only where sharing is unavailable. */
 export const syncCodexAgentAuth = Effect.fn("syncCodexAgentAuth")(function* (
   layout: CodexAgentHomeLayout,
 ): Effect.fn.Return<CodexAgentAuthSyncMode, CodexAgentHomeError, Path.Path> {
@@ -353,6 +580,13 @@ export const syncCodexAgentAuth = Effect.fn("syncCodexAgentAuth")(function* (
   const isolatedLock = path.resolve(layout.isolatedHomePath, "auth.lock");
   const wrap = (operation: string, target: string) => (cause: unknown) =>
     new CodexAgentHomeError({ instanceId: layout.instanceId, operation, path: target, cause });
+
+  if (layout.sharedWindowsHome) {
+    return yield* Effect.tryPromise({
+      try: () => syncWindowsAuth(sourceAuth, isolatedAuth),
+      catch: wrap("syncWindowsAuth", isolatedAuth),
+    }).pipe(withHomeLock);
+  }
 
   const sourceStats = yield* Effect.tryPromise({
     try: () => NodeFSP.stat(sourceAuth),
@@ -419,19 +653,12 @@ export const syncCodexAgentAuth = Effect.fn("syncCodexAgentAuth")(function* (
   return "copy";
 });
 
-/** Prepares the isolated CODEX_HOME: shared session dirs, shared auth, clean config.toml. */
-export const materializeCodexAgentHome = Effect.fn("materializeCodexAgentHome")(function* (
+const prepareHome = Effect.fn("codexAgentHome.prepareHome")(function* (
   layout: CodexAgentHomeLayout,
-  options?: { readonly platform?: NodeJS.Platform; readonly userHome?: string },
-): Effect.fn.Return<
-  { readonly authMode: CodexAgentAuthSyncMode },
-  CodexAgentHomeError,
-  FileSystem.FileSystem | Path.Path
-> {
+  platform: NodeJS.Platform,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const platform = options?.platform ?? (yield* HostProcess.Platform);
-  const userHome = options?.userHome ?? (yield* HostProcess.HomeDirectory);
   const wrap = (operation: string, target: string) => (cause: unknown) =>
     new CodexAgentHomeError({ instanceId: layout.instanceId, operation, path: target, cause });
 
@@ -456,19 +683,72 @@ export const materializeCodexAgentHome = Effect.fn("materializeCodexAgentHome")(
     });
   }
 
-  const authMode = yield* syncCodexAgentAuth(layout);
-
-  const hostSkillPaths = yield* discoverHostAgentSkillPaths(userHome);
-  const configText = buildCodexAgentConfigToml(hostSkillPaths);
-  const configPath = path.join(layout.isolatedHomePath, "config.toml");
-  const existingConfig = yield* fs
-    .readFileString(configPath)
-    .pipe(Effect.orElseSucceed(() => undefined));
-  if (existingConfig !== configText) {
-    yield* writeFileStringAtomically({ filePath: configPath, contents: configText }).pipe(
-      Effect.mapError(wrap("writeConfig", configPath)),
+  const legacy = layout.sharedWindowsHome?.legacyHome;
+  if (legacy && path.relative(layout.sourceAuthHomePath, legacy) !== "") {
+    const source = path.join(layout.sourceAuthHomePath, "auth.json");
+    yield* Effect.tryPromise({
+      try: () => retireLegacyAuth(source, legacy, path.join(legacy, "auth.json")),
+      catch: wrap("removeLegacyAuth", legacy),
+    }).pipe(
+      Effect.catchIf(
+        (error) => errnoCode(error.cause) === "ENOENT",
+        () => Effect.void,
+      ),
+      Effect.catchIf(isWindowsFileBusy, () =>
+        Effect.logWarning(
+          "Codex's old sign-in copy is busy. Cleanup will retry on the next start.",
+        ),
+      ),
     );
   }
+});
 
+const writeConfig = Effect.fn("codexAgentHome.writeConfig")(function* (
+  layout: CodexAgentHomeLayout,
+  configText: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const configPath = path.join(layout.isolatedHomePath, "config.toml");
+  const wrap = (operation: string) => (cause: unknown) =>
+    new CodexAgentHomeError({ instanceId: layout.instanceId, operation, path: configPath, cause });
+  const existingConfig = yield* fs.readFileString(configPath).pipe(
+    Effect.catchIf(
+      (error) => !layout.sharedWindowsHome || error.reason._tag === "NotFound",
+      () => Effect.undefined,
+    ),
+    Effect.mapError(wrap("readConfig")),
+  );
+  if (existingConfig !== configText) {
+    yield* writeFileStringAtomically({ filePath: configPath, contents: configText }).pipe(
+      Effect.mapError(wrap("writeConfig")),
+    );
+  }
+});
+
+/** Prepares the isolated CODEX_HOME: shared session dirs, shared auth, clean config.toml. */
+export const materializeCodexAgentHome = Effect.fn("materializeCodexAgentHome")(function* (
+  layout: CodexAgentHomeLayout,
+  options?: { readonly platform?: NodeJS.Platform; readonly userHome?: string },
+): Effect.fn.Return<
+  { readonly authMode: CodexAgentAuthSyncMode },
+  CodexAgentHomeError,
+  FileSystem.FileSystem | Path.Path
+> {
+  const platform = options?.platform ?? (yield* HostProcess.Platform);
+  const userHome = options?.userHome ?? (yield* HostProcess.HomeDirectory);
+  const prepare = prepareHome(layout, platform);
+  if (layout.sharedWindowsHome) {
+    const skills = yield* discoverHostAgentSkillPaths(userHome);
+    const configure = writeConfig(layout, buildCodexAgentConfigToml(skills));
+    yield* withHomeLock(prepare.pipe(Effect.andThen(configure)));
+    // File watchers also call auth sync. It takes the same non-reentrant lock.
+    return { authMode: yield* syncCodexAgentAuth(layout) };
+  }
+
+  yield* prepare;
+  const authMode = yield* syncCodexAgentAuth(layout);
+  const skills = yield* discoverHostAgentSkillPaths(userHome);
+  yield* writeConfig(layout, buildCodexAgentConfigToml(skills));
   return { authMode };
 });

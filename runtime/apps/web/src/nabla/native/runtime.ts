@@ -54,6 +54,8 @@ import { createNablaViewOpener } from "../openView";
 import { createQuickChatStarter } from "../quickChat";
 import { requestTalk } from "../quickWindow";
 import {
+  connectPairingNeed,
+  type ConnectPairingNeed,
   type NablaConnectResult,
   pairConnectEnvironment,
   readConnectPairRequest,
@@ -128,8 +130,8 @@ export interface NativeRuntimeHandle {
   readonly openProject: (project: unknown) => void;
   readonly connectPair: (request: unknown) => Promise<NablaConnectResult>;
   readonly connectUnpair: (request: unknown) => Promise<NablaConnectResult>;
-  /** Currently registered environment IDs in the runtime catalog (primary + paired remote hosts). */
-  readonly listEnvironments: () => ReadonlyArray<string>;
+  /** What pairing with this connected computer would do for Chat now. */
+  readonly pairingNeed: (environmentId: string, proxyOrigin: string) => Promise<ConnectPairingNeed>;
   /** The threads whose question or approval the user can answer in the chat now. */
   readonly waitingThreads: NablaHostSource<ReadonlyArray<string>>;
   /** The conversation on screen; null for one nobody has sent yet. */
@@ -252,7 +254,7 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
   const agentOpener = (environmentId?: EnvironmentId) =>
     createNablaAgentOpener(router, {
       waitForAgent: true,
-      ...(environmentId ? { environmentId } : {}),
+      ...(environmentId ? { environmentId, fresh: true } : {}),
       focusComposer: () => {
         if (runtimeMayTakeFocus(document.activeElement)) dispatchSnapShotComposerFocus();
       },
@@ -359,7 +361,7 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
         ? { ok: false, error: "Invalid Nabla Connect unpair request." }
         : unpairConnectEnvironment(request);
     },
-    listEnvironments: () => [...appAtomRegistry.get(liveShellEnvironmentIdsAtom)],
+    pairingNeed: connectPairingNeed,
     waitingThreads: waitingThreadsSource(
       appAtomRegistry,
       environmentThreadShells.quietThreadShellsAtom,

@@ -279,6 +279,10 @@ def _hash(value: Any) -> str:
 
 @repository_edit.serialized
 def decide(body: Any) -> dict:
+    if isinstance(body, dict) and body.get("type") == "agent_changes":
+        from backend import agent_changes
+
+        return agent_changes.decide(body)
     try:
         if not isinstance(body, dict) or not isinstance(body.get("suggestion"), dict) or type(body["suggestion"].get("version")) is not int:
             raise ValueError("Missing version")

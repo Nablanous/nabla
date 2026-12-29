@@ -2541,6 +2541,7 @@ export const CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = 
   "mcp__nabla-engine__nabla_agent_kit",
   "mcp__nabla-engine__nabla_build_ask",
   "mcp__nabla-engine__nabla_build_agent",
+  "mcp__nabla-engine__nabla_change_agents",
   "mcp__nabla-engine__nabla_build_team",
   "mcp__nabla-engine__nabla_build_squad",
   "mcp__nabla-engine__nabla_build_workflow",
@@ -2563,6 +2564,7 @@ const CLAUDE_NABLA_READ_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> =
       tool.startsWith("mcp__nabla-engine__nabla_") &&
       !tool.startsWith("mcp__nabla-engine__nabla_org_") &&
       !tool.startsWith("mcp__nabla-engine__nabla_build_") &&
+      tool !== "mcp__nabla-engine__nabla_change_agents" &&
       !tool.startsWith("mcp__nabla-engine__nabla_network_"),
   );
 

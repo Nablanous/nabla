@@ -5,7 +5,7 @@ import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
 import type { ScopedThreadRef } from "@nabla-engine/contracts";
 import { useMatches, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { ChevronDownIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronsUpDownIcon, MonitorIcon } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useId } from "react";
 
 import { hasUnseenCompletion, resolveSidebarRowStatus } from "../components/Sidebar.logic";
@@ -15,8 +15,14 @@ import { useSidebar } from "../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { cn } from "../lib/utils";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { useNablaEmbedded } from "./nablaEmbedded";
-import { activeNablaOrgs, type NablaTeamSession, useNablaOrgs } from "./nablaOrgs";
+import {
+  activeNablaOrgs,
+  nablaOrgThreadTarget,
+  type NablaTeamSession,
+  useNablaOrgs,
+} from "./nablaOrgs";
 import {
   type NablaOrgSplit,
   type NablaOrgView,
@@ -53,11 +59,12 @@ const StoredScope = Schema.NullOr(Schema.String);
  */
 export function useNablaOrgView(): NablaOrgView | null {
   const embedded = useNablaEmbedded();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const orgs = activeNablaOrgs(useNablaOrgs());
   const [stored] = useLocalStorage(NABLA_ORG_SCOPE_KEY, null, StoredScope);
   const [open] = useLocalStorage(NABLA_ORG_REGION_OPEN_KEY, false, Schema.Boolean);
   if (!embedded || orgs === null) return null;
-  return { orgs, scope: resolveNablaOrgScope(orgs, stored), open };
+  return { orgs, primaryEnvironmentId, scope: resolveNablaOrgScope(orgs, stored), open };
 }
 
 /** Statuses of my threads that wait on me, as the thread list shows them. */
@@ -331,6 +338,17 @@ function OrgRegion({
   const several = view.orgs.organizations.length > 1;
   const scopeLabel = nablaOrgScopeLabel(view.orgs, view.scope);
   const sessions = scopedNablaTeamSessions(view);
+  const away = (view.orgs.away ?? [])
+    .filter((row) => view.scope === null || row.orgId === view.scope)
+    .filter(
+      (row, index, rows) =>
+        !row.problem ||
+        rows.findIndex((item) => item.orgId.split("/")[0] === row.orgId.split("/")[0]) === index,
+    );
+  const awayCount = away.reduce(
+    (n, row) => n + row.threads.length + Number(Boolean(row.problem)),
+    0,
+  );
   const snoozedShelf = useNablaShelf("organization-snoozed");
   // The open conversation is always in the list.
   const snoozed = split.snoozedThreads.filter(
@@ -340,11 +358,12 @@ function OrgRegion({
     (thread, index) =>
       (settledShelf.expanded && index < settledTail.count) || thread.id === activeThreadId,
   );
-  const rowsAbove = split.regionThreads.length + sessions.length > 0;
+  const rowsAbove = split.regionThreads.length + sessions.length + awayCount > 0;
   const empty =
     split.regionThreads.length +
       split.snoozedThreads.length +
       split.settledThreads.length +
+      awayCount +
       sessions.length ===
     0;
   const closeMobileSheet = () => {
@@ -356,7 +375,7 @@ function OrgRegion({
       ? `${organizationById.get(orgId)?.name ?? ""} · ${projectName}`
       : projectName;
   const threadRow = (thread: EnvironmentThreadShell) => {
-    const entry = split.orgThreadById.get(thread.id);
+    const entry = split.entryFor(thread);
     return {
       active: activeThreadId === thread.id,
       title: thread.title,
@@ -401,6 +420,37 @@ function OrgRegion({
               />
             );
           })}
+          {away.map((home) =>
+            home.problem ? (
+              <li
+                key={home.orgId}
+                className="list-none px-2.5 py-1.5 text-xs text-sidebar-muted-foreground"
+              >
+                {home.problem === "offline"
+                  ? `${home.computer} is offline`
+                  : home.problem === "connect"
+                    ? `Connect to ${home.computer} in Workspace`
+                    : home.problem === "update"
+                      ? `Update Nabla on ${home.computer}`
+                      : `Can't reach ${home.computer}`}
+              </li>
+            ) : (
+              home.threads.map((thread) => (
+                <RegionRow
+                  key={JSON.stringify([home.orgId, thread.threadId])}
+                  active={false}
+                  title={thread.title}
+                  detail={projectLine(home.orgId, thread.projectName)}
+                  face={<MonitorIcon className="size-4" />}
+                  state={null}
+                  onClick={() => {
+                    closeMobileSheet();
+                    void navigate(nablaOrgThreadTarget(home, thread.threadId));
+                  }}
+                />
+              ))
+            ),
+          )}
           {sessions.map((session) => (
             <RegionRow
               key={`session:${session.id}`}

@@ -49,6 +49,8 @@ import { confirmAgentLogin } from '../engine-chat/placeOpener.js'
 import { useFocusHandoff } from '../marketplace/useFocusHandoff.js'
 import { lastRunsByTeam, teamFaces } from './teamCard.js'
 import ErrorState from '../../components/ui/ErrorState.jsx'
+import { useConnectHosts } from '../../lib/connectHosts.js'
+import OtherHub from './OtherHub.jsx'
 import HostSelector from '../../components/ui/HostSelector.jsx'
 import { Notice } from '../../components/ui/index.js'
 import AccountDependencyDialog from '../accounts/AccountDependencyDialog.jsx'
@@ -105,7 +107,10 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const [shelfOpen, setShelfOpen] = useState(null)          // 준비된 팀의 선반 - 누르지 않았으면(null) 팀이 없을 때만 펴진다
   const [readyTeam, setReadyTeam] = useState(null)          // 살피는 준비된 팀
   const [returned, setReturned] = useState(null)            // 방금 닫은 보기의 열쇠 - 그 카드가 접힌 줄에 있으면 묶음을 펴 둔다
-  const orphans = useAccountOrphans(active && !selection)
+  const connect = useConnectHosts()
+  const [otherId, setOtherId] = useState(null)              // 고른 다른 컴퓨터. 이 화면만의 고름이라 늘 이 PC(null)로 시작한다(D888)
+  const other = connect.hosts.find((host) => host.id === otherId && !host.isSelf)
+  const orphans = useAccountOrphans(active && !selection && !other)
   const rootRef = useRef(null)
   const homeRef = useRef(null)
   const teamsRef = useRef(null)
@@ -433,7 +438,9 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
             {/* 좁은 창에서는 단추가 그림만으로 다음 줄에 모이고(글은 읽기 이름으로 남는다), 연 찾기 칸은 머리 아래 제 줄을 다 쓴다 - 머리가 옆으로 넘치지 않는다 */}
             <header className="pane-header @container flex-wrap gap-2">
               <h1 className="pane-title shrink-0" tabIndex={-1}>Agent Hub</h1>
-              <HostSelector hideIfSingle openInChatOnRemoteSelect compact testId="agent-hub-host-selector" />
+              <HostSelector heading="Computer" hideIfSingle compact className="min-w-0" testId="agent-hub-host-selector"
+                value={other?.id || connect.hosts.find((host) => host.isSelf)?.id || ''}
+                onChange={(id, host) => { setOtherId(host.isSelf ? null : id); setQuery('') }} />
               {searchOpen && (
                 <div className="order-last flex w-full items-center gap-1 sm:order-none sm:ml-auto sm:w-auto">
                   <SearchField inputRef={searchRef} className="flex-1 sm:w-56 sm:flex-none" value={query} label="Search agents and teams"
@@ -444,35 +451,37 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
               )}
               <div className={`flex min-w-0 flex-wrap items-center justify-end gap-2 @max-md:gap-0 ${searchOpen ? 'max-sm:ml-auto' : 'ml-auto'}`}>
                 {!searchOpen && <IconButton label="Search" icon={IconSearch} size="md" onClick={openSearch} data-testid="agent-hub-search" />}
-                <button type="button" className="btn-secondary shrink-0" onClick={openProviders} data-testid="agent-hub-connect-open" data-hub-item="providers">
+                {!other && <button type="button" className="btn-secondary shrink-0" onClick={openProviders} data-testid="agent-hub-connect-open" data-hub-item="providers">
                   <IconPlug size={16} />
                   <span className="@max-md:sr-only">Providers</span>
-                </button>
-                {onShowStudio && (
+                </button>}
+                {!other && onShowStudio && (
                   <button type="button" className="btn-secondary shrink-0" onClick={onShowStudio} title="Workflows, tools, skills and apps" data-testid="agent-hub-studio">
                     <IconLayers size={16} />
                     <span className="@max-md:sr-only">Studio</span>
                   </button>
                 )}
-                {onOpenLabs && (
+                {!other && onOpenLabs && (
                   <button type="button" className="btn-secondary shrink-0" onClick={() => onOpenLabs()} title="Your own models" data-testid="agent-hub-labs">
                     <IconFlask size={16} />
                     <span className="@max-md:sr-only">Labs</span>
                   </button>
                 )}
-                {engineOn && (
+                {!other && engineOn && (
                   <button type="button" className="btn-primary shrink-0" onClick={() => actions.newAgent()} data-testid="agents-add">
                     <IconPlus size={16} />
                     <span className="@max-md:sr-only">New agent</span>
                   </button>
                 )}
-                <MoreButton items={headerMenu} label="More actions" testId="agents-more" />
+                {!other && <MoreButton items={headerMenu} label="More actions" testId="agents-more" />}
               </div>
             </header>
 
             {/* 좌우 20px 는 머리(`.pane-header`)의 틈과 같다(D710) - 머리의 제목과 묶음 제목이 한 선에 선다 */}
             <div ref={homeRef} className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-10" data-testid="agent-hub-overview">
-              <div className="flex w-full max-w-[1600px] flex-col gap-6">
+              {other ? (
+                <OtherHub key={other.id} host={other} visible={hubVisible} needle={needle} onOpenChat={engineOn ? onOpenChat : null} />
+              ) : <div className="flex w-full max-w-[1600px] flex-col gap-6">
                 {orphans.total > 0 && (
                   <Notice
                     tone="warn"
@@ -547,7 +556,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                     )}
                   </>
                 )}
-              </div>
+              </div>}
             </div>
           </>
         )}

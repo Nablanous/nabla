@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.7.7" src="https://img.shields.io/badge/version-0.7.7-666666?labelColor=333333">
+  <img alt="Version 0.7.8" src="https://img.shields.io/badge/version-0.7.8-666666?labelColor=333333">
   <a href="https://github.com/Nablanous/nabla/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Nablanous/nabla/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-666666?labelColor=333333">
   <img alt="Node 26.13.1" src="https://img.shields.io/badge/node-26.13.1-666666?labelColor=333333">

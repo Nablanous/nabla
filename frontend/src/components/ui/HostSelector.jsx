@@ -79,7 +79,9 @@ export default function HostSelector({
 
   const activeId = customMode ? value : (value || connect.selectedId)
   const activePin = customMode ? pinnedValue : connect.pinnedId
-  const activeItem = items.find((item) => item.id === activeId) || items[0]
+  // Chat만 여는 자리(Routines · Workspace · Personal Agents)의 목록은 늘 이 컴퓨터 것이다.
+  const activeItem = openInChatOnRemoteSelect ? items.find((item) => item.isSelf) : items.find((item) => item.id === activeId) || items[0]
+  if (!activeItem) return null
 
   const handleSelect = async (item) => {
     setNotice('')
@@ -92,7 +94,7 @@ export default function HostSelector({
     const picked = () => {
       onChange?.(host.id, host)
       setOpen(false)
-      if (own) triggerRef.current?.focus()               // 그 화면만의 고름은 화면이 그대로다 - 다른 고름은 Chat 이 열려 초점을 가져간다
+      if (!openInChatOnRemoteSelect || host.isSelf) triggerRef.current?.focus()
     }
     if (host.isSelf) {
       if (!own) setSelectedHostId(host.id)

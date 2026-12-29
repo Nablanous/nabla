@@ -21,6 +21,18 @@ export function answersTo(read, { most = KEPT, ...options } = {}) {
   }
 }
 
+/** 변경 카드가 본 판만 저장한다. 취소에는 판이 없고, 응답을 놓쳤을 때는 같은 카드의 영수증이 온다. */
+export function agentChanges(send, changed) {
+  return {
+    preview: answersTo((plan) => send({ type: 'agent_changes', ...plan, action: 'preview' })),
+    async decide(plan, versions) {
+      const result = await send({ type: 'agent_changes', ...plan, action: versions ? 'accept' : 'dismiss', versions })
+      if (result.status === 'applied') await changed?.()
+      return result
+    },
+  }
+}
+
 /** 카드에 실린 전문 도구가 대화가 도는 컴퓨터에 있는가(D843) - 설치는 대화의 에이전트가 하므로, 없는 것이 있는 동안 `againMs` 마다 다시 보아 카드가 끝난 것을 스스로 알아챈다 */
 export const programsThere = (read, againMs) => answersTo(async (ids) => (await read(ids)).tools, { every: (tools) => (tools?.some(({ here }) => !here) ? againMs : null) })
 

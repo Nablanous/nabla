@@ -1627,6 +1627,7 @@ describe("AcpRegistryAdapterV2", () => {
       const gemini = (version: string) => ({ agentInfo: { name: "gemini-cli", version } });
       const kimi = { agentInfo: { name: "Kimi Code CLI", version: "2.11.0" } };
       const grok = { _meta: { grokShell: true, "x.ai/pluginDirs": true } };
+      const grok2 = { _meta: { grokShell: false, "x.ai/pluginDirs": false } };
       const plain = { args: [], theirs: "kept" };
 
       for (const runtimeMode of ["approval-required", "auto-accept-edits"] as const) {
@@ -1638,14 +1639,16 @@ describe("AcpRegistryAdapterV2", () => {
         );
         assert.equal(theirs, path.join(directory, ".gemini", "policies"));
         assert.equal(path.dirname(ours), folder("gemini"));
-        assert.deepEqual(yield* start("grok", grok, runtimeMode), {
-          ...plain,
-          meta: {
-            yoloMode: false,
-            autoMode: false,
-            pluginDirs: [path.join(folder("grok"), "nabla")],
-          },
-        });
+        for (const said of [grok, grok2]) {
+          assert.deepEqual(yield* start("grok", said, runtimeMode), {
+            ...plain,
+            meta: {
+              yoloMode: false,
+              autoMode: false,
+              pluginDirs: [path.join(folder("grok"), "nabla")],
+            },
+          });
+        }
         const { home, ...rest } = yield* start("kimi", kimi, runtimeMode);
         assert.deepEqual(rest, plain);
         assert.equal(path.dirname(String(home)), folder("kimi"));
@@ -1662,6 +1665,7 @@ describe("AcpRegistryAdapterV2", () => {
       // Full access is what the person's own settings make of it.
       assert.deepEqual(yield* start("gemini", gemini("0.36.0"), "full-access"), plain);
       assert.deepEqual(yield* start("grok", grok, "full-access"), plain);
+      assert.deepEqual(yield* start("grok", grok2, "full-access"), plain);
       assert.deepEqual(yield* start("kimi", kimi, "full-access"), plain);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );

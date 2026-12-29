@@ -17,6 +17,7 @@
 // 얼굴 하나만 덩그러니 서는 자리(옆에 이름이 없다)는 `label`(에이전트 이름)을 넘긴다 — 그러면 `role="img"` + `aria-label` 이고 안쪽 마크는 장식으로 남는다.
 //
 // 판도 틀도 없다(D769) - 로고는 배경 없이 바탕에 바로 선다. `size` 는 얼굴의 칸이고, 로고와 봇 얼굴 · 사진 · 캐릭터는 그 칸에서 눈에 보이는 크기가 같다(D813, AgentLogo).
+import { createContext, useContext } from 'react'
 import AgentPicture from './AgentPicture.jsx'
 import HarnessLogo from './HarnessLogo.jsx'
 import BrandMark, { isPlatformMark } from './BrandMark.jsx'
@@ -30,13 +31,18 @@ const drafted = (agent) => (agent?.profileIcon ? { icon: agent.profileIcon, colo
 // 하네스를 말하는 문서 - 받은 문서에 하네스가 없으면(id 만 아는 자리) 같은 때 읽은 로스터의 문서다
 const withHarness = (agent, id) => (agent?.harness_id || agent?.engine ? agent : picturedAgent(id))
 
+// 다른 컴퓨터의 목록 안에서는 같은 id를 가진 이 PC의 얼굴을 읽지 않는다(D888).
+export const OtherPictures = createContext(null)
+
 /** `fallback` 은 얼굴이 없는 에이전트의 자리에 서는 그림이다. 부르는 쪽이 넘기지 않으면 하네스의 로고다 */
 export default function AgentAvatar({ agent = null, agentRef = null, size = 24, className = '', label = null, harness = true, fallback = null }) {
   const id = agent?.id || agentRef || null
-  const picture = useAgentPicture(id) || drafted(agent)
+  const pictures = useContext(OtherPictures)
+  const local = useAgentPicture(pictures ? null : id)
+  const picture = pictures ? pictures.get(id) : local || drafted(agent)
   if (!picture && fallback && !isPlatformMark(id)) return fallback
   if (!picture) return <LogoFace agent={agent} agentRef={agentRef} size={size} className={className} label={label} />
-  return <PicturedFace picture={picture} agent={harness ? withHarness(agent, id) : null} size={size} className={className} label={label} />
+  return <PicturedFace picture={picture} agent={harness ? (pictures ? agent : withHarness(agent, id)) : null} size={size} className={className} label={label} />
 }
 
 /** 봇 얼굴이나 사진 하나. `agent` 는 오른쪽 아래 하네스 로고의 에이전트 문서이고, 없으면 얼굴만이다 */

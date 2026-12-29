@@ -15,6 +15,7 @@ import {
   askingAgent,
   carryNablaAgent,
   harnessExitCause,
+  isGrok,
   isNablaHarness,
   loadNablaAgent,
   makeAskingFlavor,
@@ -161,9 +162,7 @@ export function acpRegistryPromptFailure(agentId: string, cause: unknown) {
 export const grokSessionMeta =
   (policy: AcpRuntimePolicy): NonNullable<AcpAdapterV2RuntimeInput["sessionMeta"]> =>
   ({ _meta }) =>
-    _meta?.grokShell === true && acpPolicyAsks(policy)
-      ? { yoloMode: false, autoMode: false }
-      : undefined;
+    isGrok(_meta) && acpPolicyAsks(policy) ? { yoloMode: false, autoMode: false } : undefined;
 
 const makeAcpRegistryRuntime = Effect.fnUntraced(function* (
   options: AcpRegistryAdapterV2Options,

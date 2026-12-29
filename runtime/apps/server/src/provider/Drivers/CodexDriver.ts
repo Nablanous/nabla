@@ -68,6 +68,7 @@ import {
   syncCodexAgentAuth,
   usesIsolatedCodexAgentHome,
 } from "../../nabla/codexAgentHome.ts";
+import { codexProbeBudget, makeCodexAccountGate } from "../../nabla/codexAccountGate.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
@@ -260,6 +261,23 @@ export const CodexDriver: ProviderDriver<
       binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
       homePath: agentHome?.isolatedHomePath ?? homeLayout.effectiveHomePath ?? "",
     } satisfies CodexSettings;
+    // Auth overlays use effectiveHomePath; the continuation key would conflate them with shared homes.
+    const accountKey =
+      agentHome?.sourceAuthHomePath ?? homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
+    const syncAuth =
+      agentHome === undefined
+        ? Effect.void
+        : syncCodexAgentAuth(agentHome).pipe(
+            Effect.provideService(Path.Path, pathService),
+            Effect.ignoreCause({ log: true }),
+            Effect.asVoid,
+          );
+    const shared = agentHome?.sharedWindowsHome !== undefined;
+    const withAccount = yield* makeCodexAccountGate(
+      accountKey,
+      shared ? pathService.join(agentHome.isolatedHomePath, "state_5.sqlite") : undefined,
+      shared || agentHomeAuthMode === "copy" ? syncAuth : Effect.void,
+    );
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(
         makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
@@ -320,11 +338,12 @@ export const CodexDriver: ProviderDriver<
             ),
             Effect.asVoid,
           );
+    const checkStatus = (database?: string) =>
+      checkCodexProviderStatus(effectiveConfig, undefined, processEnv, undefined, database);
     const checkProvider = modelCatalog.refreshInBackground.pipe(
-      Effect.andThen(refreshAgentHome),
       Effect.andThen(
         Effect.zipWith(
-          checkCodexProviderStatus(effectiveConfig, undefined, processEnv),
+          enabled ? withAccount(checkStatus, refreshAgentHome) : checkStatus(),
           currentCatalog,
           (draft, catalog) =>
             stampIdentity(
@@ -393,13 +412,20 @@ export const CodexDriver: ProviderDriver<
         ? snapshot.getSnapshot
         : Effect.all([
             snapshot.getSnapshot,
-            probeSkills({
-              binaryPath: effectiveConfig.binaryPath,
-              homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
-              cwd,
-              environment: processEnv,
-            }).pipe(Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, processEnv))),
+            withAccount((database) =>
+              probeSkills({
+                binaryPath: effectiveConfig.binaryPath,
+                homePath: effectiveConfig.homePath,
+                launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+                cwd,
+                environment: processEnv,
+              }).pipe(
+                codexProbeBudget(
+                  resolveProviderProbeTimeoutMs("codex", 20_000, processEnv),
+                  database,
+                ).timeout,
+              ),
+            ),
           ]).pipe(
             Effect.map(([machineSnapshot, skills]) => ({
               ...machineSnapshot,
@@ -418,25 +444,24 @@ export const CodexDriver: ProviderDriver<
 
     // Redemption spends account credit; serialize by the auth.json directory, keep one idempotency key
     // until the outcome, and bound the wait so a hung app-server cannot hold the account lock.
-    // Auth overlays use effectiveHomePath; the continuation key would conflate them with shared homes.
-    const accountKey =
-      agentHome?.sourceAuthHomePath ?? homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
     const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = () =>
       resetCreditCoordinator
         .redeem(accountKey, (idempotencyKey) =>
-          Effect.gen(function* () {
-            const { client } = yield* withCodexAppServerClient({
-              binaryPath: effectiveConfig.binaryPath,
-              homePath: effectiveConfig.homePath,
-              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
-              cwd: process.cwd(),
-              environment: processEnv,
-            });
-            const response = yield* client.request("account/rateLimitResetCredit/consume", {
-              idempotencyKey,
-            });
-            return response.outcome;
-          }).pipe(Effect.scoped, Effect.timeout("20 seconds")),
+          withAccount((database) =>
+            Effect.gen(function* () {
+              const { client } = yield* withCodexAppServerClient({
+                binaryPath: effectiveConfig.binaryPath,
+                homePath: effectiveConfig.homePath,
+                launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+                cwd: process.cwd(),
+                environment: processEnv,
+              });
+              const response = yield* client.request("account/rateLimitResetCredit/consume", {
+                idempotencyKey,
+              });
+              return response.outcome;
+            }).pipe(Effect.scoped, codexProbeBudget(20_000, database).timeout),
+          ),
         )
         .pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -495,26 +520,25 @@ export const CodexDriver: ProviderDriver<
         ),
       );
     if (effectiveConfig.enabled) {
-      const syncAuth =
-        agentHome === undefined
-          ? Effect.void
-          : syncCodexAgentAuth(agentHome).pipe(
-              Effect.provideService(Path.Path, pathService),
-              Effect.ignoreCause({ log: true }),
-              Effect.asVoid,
-            );
-      yield* authChanges(false).pipe(
+      // Mirror changes immediately, even on the first sign-in. Only debounce the provider probe.
+      const changes = authChanges(shared);
+      yield* (shared ? changes.pipe(Stream.tap(() => syncAuth)) : changes).pipe(
         Stream.debounce(Duration.millis(250)),
         Stream.runForEach(() =>
-          syncAuth.pipe(Effect.andThen(snapshot.refresh.pipe(Effect.ignoreCause({ log: true })))),
+          (shared ? Effect.void : syncAuth).pipe(
+            Effect.andThen(snapshot.refresh.pipe(Effect.ignoreCause({ log: true }))),
+          ),
         ),
         Effect.ignoreCause({ log: true }),
         Effect.forkScoped,
       );
-      if (agentHome !== undefined && agentHomeAuthMode === "copy") {
-        yield* fileSystem.watch(agentHome.isolatedHomePath).pipe(
-          Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
-          Stream.debounce(Duration.millis(250)),
+      if (agentHome !== undefined && (shared || agentHomeAuthMode === "copy")) {
+        const agentChanges = fileSystem
+          .watch(agentHome.isolatedHomePath)
+          .pipe(Stream.filter((event) => pathService.basename(event.path) === "auth.json"));
+        yield* (
+          shared ? agentChanges : agentChanges.pipe(Stream.debounce(Duration.millis(250)))
+        ).pipe(
           Stream.runForEach(() => syncAuth),
           Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
           Effect.ignoreCause({ log: true }),

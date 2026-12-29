@@ -1,11 +1,22 @@
 import {
+  type ConnectionCatalogEntry,
+  connectionRoutes,
+  EnvironmentRegistry,
+  routeHttpBaseUrl,
+  type SupervisorConnectionState,
+} from "@nabla-engine/client-runtime/connection";
+import {
+  createRuntimeCommand,
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@nabla-engine/client-runtime/state/runtime";
 import { EnvironmentId } from "@nabla-engine/contracts";
+import * as Effect from "effect/Effect";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { connectPairing } from "../../connection/onboarding";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 
@@ -111,6 +122,54 @@ export async function pairConnectEnvironment(
   return result._tag === "Success"
     ? { ok: true, environmentId: result.value }
     : { ok: false, error: failureText(result, "Failed to pair remote environment.") };
+}
+
+/** What pairing with a connected computer would do for Chat now: add its server, or repair it. */
+export type ConnectPairingNeed = "add" | "renew" | "none";
+
+/**
+ * A saved server needs a new pairing when Connect reaches it on another port, or when it refused
+ * the saved sign-in. One the person disconnected needs none: pairing would switch it on again.
+ */
+export function savedServerPairingNeed(
+  entry: ConnectionCatalogEntry,
+  state: SupervisorConnectionState,
+  proxyOrigin: string,
+): ConnectPairingNeed {
+  if (!entry.enabled) return "none";
+  const proxies = connectionRoutes(entry)
+    .map((route) => routeHttpBaseUrl(route)?.replace(/\/$/u, ""))
+    .filter(isValidConnectProxyOrigin);
+  const moved = proxies.length > 0 && !proxies.includes(proxyOrigin);
+  const refused = state.phase === "blocked" && state.lastFailure?.reason === "authentication";
+  return moved || refused ? "renew" : "none";
+}
+
+const readPairingNeed = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nabla:connect:pairing-need",
+  execute: Effect.fn(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly proxyOrigin: string;
+  }) {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    const entry = (yield* SubscriptionRef.get(registry.entries)).get(input.environmentId);
+    if (entry === undefined) return "add" as const;
+    const state = yield* registry.state(input.environmentId);
+    return savedServerPairingNeed(entry, state, input.proxyOrigin);
+  }),
+});
+
+export async function connectPairingNeed(
+  environmentId: string,
+  proxyOrigin: string,
+): Promise<ConnectPairingNeed> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    readPairingNeed,
+    { environmentId: EnvironmentId.make(environmentId), proxyOrigin },
+    { reportFailure: false },
+  );
+  return result._tag === "Success" ? result.value : "none";
 }
 
 export const unpairConnectEnvironment = makeConnectUnpairHandler({

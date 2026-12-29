@@ -8,6 +8,7 @@ import {
   selectedAgent,
   NABLA_BUILD_INPUTS,
   type NablaBuildAgentInput,
+  type NablaChangeAgentsInput,
   type NablaBuildItem,
   type NablaBuildAskInput,
   NablaBuildCardResult,
@@ -97,6 +98,11 @@ export const BUILD_TOOLS = [
     "nabla_build_agent",
     "Build Nabla agents",
     "Propose agents for Agent Hub. First read `build_agent` with `nabla_skills_read`. Only the person’s Create click saves them.",
+  ),
+  buildTool(
+    "nabla_change_agents",
+    "Change saved agents",
+    "Propose edits and removals together. Use saved agent ids. Send only changed fields for edits, the full list for skills. Only the person's click applies them.",
   ),
   buildTool(
     "nabla_build_team",
@@ -569,7 +575,7 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
       return `${agent.name} has more than ${MAX_AGENT_SKILLS} skills.`;
     }
     if (taken?.has(agent.id)) {
-      return `An agent with the id \`${agent.id}\` exists. Use it, or pick another id.`;
+      return `An agent with the id \`${agent.id}\` exists. Use nabla_change_agents to edit it, or pick another id.`;
     }
     for (const { name } of agent.newSkills ?? []) {
       if (yield* controlPlane.skillsRead({ name }).pipe(Effect.isSuccess)) {
@@ -875,6 +881,20 @@ export const buildHandlers = {
   nabla_build_agent: McpToolAccess.actsAsCaller((input: NablaBuildAgentInput) =>
     showCard(agentsProblem(input)),
   ),
+  nabla_change_agents: McpToolAccess.actsAsCaller(({ changes }: NablaChangeAgentsInput) => {
+    const repeated = repeatedProblem(
+      "changes target",
+      changes.map(({ id }) => id),
+    );
+    const invalid = changes.some(
+      ({ action, id: _id, ...fields }) =>
+        (action === "edit") !== Object.values(fields).some((value) => value !== undefined),
+    );
+    return showCard(
+      Effect.succeed(repeated ?? (invalid ? "Send changed fields only for edits." : undefined)),
+      ANSWER_NEXT,
+    );
+  }),
   nabla_build_team: buildTeam,
   nabla_build_squad: buildTeam,
   nabla_build_workflow: McpToolAccess.actsAsCaller((input: NablaBuildWorkflowInput) =>

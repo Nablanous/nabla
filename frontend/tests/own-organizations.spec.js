@@ -45,6 +45,37 @@ const card = (ref, title, over = {}) => ({ ref, kind: 'task', title, person: nul
 const board = (columns) => ({ columns: ['todo', 'working', 'waiting', 'done'].map((id) => ({ id, cards: columns[id] || [] })), done_older: 0 })
 const taskCard = (page, ref) => page.locator(`[data-testid="board-card"][data-card-ref="${ref}"]`)
 
+test('an approved computer returns without a click after startup', async ({ page }) => {
+  const laptop = computer('dev_laptop', 'Laptop', { connected: false, autoConnect: true })
+  await openWith(page, [laptop], withAcme())
+  await switcher(page).click()
+  await expect(places(page)).toHaveCount(3)
+  await expect(places(page).last()).toHaveText(/^Night Shift\s*Laptop\s*$/)
+  if (process.env.NABLA_ORG_SHOTS) await page.screenshot({ path: process.env.NABLA_ORG_SHOTS + '/after.png' })
+  await places(page).last().click()
+  await page.getByTestId('workspace-view-now').click()
+  await expect(page.getByTestId('org-now-view')).toBeVisible()
+  await page.getByTestId('workspace-view-activity').click()
+  await expect(page.getByTestId('org-activity')).toBeVisible()
+  await expect(page.getByTestId('workspace-view-settings')).toHaveCount(0)
+  await expect(page.getByTestId('workspace-view-members')).toHaveCount(0)
+  await expect(page.getByTestId('org-activity-export')).toHaveCount(0)
+  expect(laptop.asked).toContain(`GET /api/organizations/${NIGHT}/now`)
+  expect(laptop.asked).toContain(`GET /api/organizations/${NIGHT}/activity`)
+  expect(laptop.refused).toEqual([])
+})
+
+test('a computer that refused is asked again after five minutes, not every half minute', async ({ page }) => {
+  await page.clock.install()
+  const laptop = computer('dev_laptop', 'Laptop', { connected: false, autoConnect: true, down: 'cut' })
+  const { net } = await openWith(page, [laptop], withAcme())
+  await expect.poll(() => net.resumes).toEqual(['dev_laptop'])
+  await page.clock.runFor(270_000)
+  expect(net.resumes).toEqual(['dev_laptop'])
+  await page.clock.runFor(61_000)
+  await expect.poll(() => net.resumes).toEqual(['dev_laptop', 'dev_laptop'])
+})
+
 test('an organization on my other computer opens here with everything in it, and what I do in its room happens on that computer', async ({ page }) => {
   const laptop = computer('dev_laptop', 'Laptop', { said: { [LAB]: [said('hi', PAUL, 'The deck is in the shared folder', { mine: false })] } })
   const here = await openWith(page, [laptop])
@@ -102,7 +133,8 @@ test('an organization on my other computer opens here with everything in it, and
   await page.getByTestId('project-open-archived').click()
   await expect(room(page).getByTestId('archived-row')).toContainText(['Old spike on the laptop'])
   for (const id of ['project-share', 'room-invite', 'workspace-nav-add', 'workspace-host-selector']) await expect(page.getByTestId(id)).toHaveCount(0)
-  await expect(page.locator('[data-testid^="workspace-view-"]')).toHaveCount(0)
+  const views = await page.locator('[data-testid^="workspace-view-"]').evaluateAll((items) => items.map((item) => item.dataset.testid))
+  expect(views).toEqual(['workspace-view-now', 'workspace-view-activity'])
 
   // 이 PC 에는 아무것도 가지 않았고, 그 컴퓨터가 열지 않은 길을 부르지 않았다
   expect(laptop.refused).toEqual([])
@@ -559,6 +591,17 @@ test('a connected computer without an organization adds nothing, and connecting 
   await expect(dialog(page).getByTestId('computer-dialog-line')).toHaveText('No organizations on Studio yet')
   await expect(elsewhere(page)).toHaveCount(0)
   await expect(switcher(page)).toHaveCount(0)
+})
+
+test('a computer with rooms but no organization Chat has no Now or Activity tabs', async ({ page }) => {
+  const laptop = computer('dev_laptop', 'Laptop', { on: {
+    'GET /api/organizations/chat': () => ({ status: 403, json: { detail: 'Do this on that computer' } }),
+  } })
+  await openWith(page, [laptop], OPENED)
+  await expect(message(page, 'l-fix')).toBeVisible()
+  await expect(page.getByTestId('workspace-view-now')).toHaveCount(0)
+  await expect(page.getByTestId('workspace-view-activity')).toHaveCount(0)
+  expect(laptop.refused).toEqual([])
 })
 
 test('an older Nabla on that computer is one line that says what to do', async ({ page }) => {

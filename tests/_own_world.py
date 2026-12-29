@@ -18,7 +18,7 @@ from backend.main import create_app
 from backend.own_computers import Door
 
 #: 본인의 다른 컴퓨터가 부탁할 때만 열리는 길의 앞머리(D883 로그인 · D886 대화의 카드). `DEVICE_ROUTES` 의 나머지는 이 PC 의 화면도 쓰는 조직의 길이다(D885)
-ONLY_ASKED = ("/api/provider-", "/api/new-agents", "/api/chat-cards")
+ONLY_ASKED = ("/api/agent-hub", "/api/provider-", "/api/new-agents", "/api/chat-cards")
 SAME_ORIGIN = {"Origin": "http://localhost:5173", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}
 
 

@@ -1123,6 +1123,7 @@ class ClientMintProofClaims:
     exp: int
     client_label: str = ""
     pairing_proof: str = ""
+    approved_only: bool = False
 
 
 def _canonical_client_label(raw: str | None) -> str:
@@ -1141,6 +1142,7 @@ def sign_client_mint_proof(
     requested_role: str = "client",
     client_label: str = "",
     pairing_proof: str = "",
+    approved_only: bool = False,
     jti: str | None = None,
     iat: int | None = None,
     now: float | None = None,
@@ -1174,6 +1176,8 @@ def sign_client_mint_proof(
         "iat": issued_at,
         "exp": issued_at + int(ttl_s),
     }
+    if approved_only:
+        payload["approved_only"] = True
     if pairing_proof:
         payload["pairing_proof"] = pairing_proof
     headers = {
@@ -1288,6 +1292,10 @@ def verify_client_mint_proof(
     if not isinstance(pairing_proof, str) or not re.fullmatch(r"(?:[A-Za-z0-9_-]{43})?", pairing_proof):
         raise ClientMintProofError("invalid client mint proof pairing_proof", code="invalid_claims")
 
+    approved_only = claims.get("approved_only", False)
+    if not isinstance(approved_only, bool) or (approved_only and (pairing_proof or role != "client")):
+        raise ClientMintProofError("invalid approved_only request", code="invalid_claims")
+
     return ClientMintProofClaims(
         host_device_id=expected_host_device_id,
         client_jkt=jkt,
@@ -1299,6 +1307,7 @@ def verify_client_mint_proof(
         exp=exp,
         client_label=raw_label,
         pairing_proof=pairing_proof,
+        approved_only=approved_only,
     )
 
 

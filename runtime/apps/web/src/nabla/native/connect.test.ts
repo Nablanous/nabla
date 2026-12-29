@@ -1,4 +1,13 @@
+import {
+  AVAILABLE_CONNECTION_STATE,
+  BearerConnectionProfile,
+  BearerConnectionTarget,
+  ConnectionBlockedError,
+  type ConnectionCatalogEntry,
+  type ConnectionRoute,
+} from "@nabla-engine/client-runtime/connection";
 import { EnvironmentId } from "@nabla-engine/contracts";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -9,7 +18,23 @@ import {
   pairConnectEnvironment,
   readConnectPairRequest,
   readConnectUnpairRequest,
+  savedServerPairingNeed,
 } from "./connect";
+
+const environmentId = EnvironmentId.make("env-workstation");
+const routeAt = (origin: string): ConnectionRoute => {
+  const connection = { connectionId: origin, environmentId, label: "Workstation" };
+  return {
+    target: new BearerConnectionTarget(connection),
+    profile: Option.some(
+      new BearerConnectionProfile({
+        ...connection,
+        httpBaseUrl: `${origin}/`,
+        wsBaseUrl: `${origin.replace("http", "ws")}/`,
+      }),
+    ),
+  };
+};
 
 describe("Nabla Connect requests from Nabla", () => {
   it("takes only Connect's loopback proxy origin", () => {
@@ -90,6 +115,32 @@ describe("Nabla Connect requests from Nabla", () => {
       label: "Workstation",
     });
     run.mockRestore();
+  });
+
+  it("repairs a saved server only after it moved or refused its sign-in", () => {
+    const proxy = "http://127.0.0.1:45678";
+    const moved = "http://127.0.0.1:45679";
+    const saved = (origin: string, more: Partial<ConnectionCatalogEntry> = {}) => ({
+      ...routeAt(origin),
+      enabled: true,
+      ...more,
+    });
+    const refused = (reason: "authentication" | "unsupported") => ({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: "blocked" as const,
+      lastFailure: new ConnectionBlockedError({ reason, detail: "Refused" }),
+    });
+    const need = (entry: ConnectionCatalogEntry, state = AVAILABLE_CONNECTION_STATE) =>
+      savedServerPairingNeed(entry, state, proxy);
+    expect(need(saved(proxy))).toBe("none");
+    expect(need(saved(moved))).toBe("renew");
+    expect(need(saved(moved, { alternateRoutes: [routeAt(proxy)] }))).toBe("none");
+    // An address the person typed is theirs to keep.
+    expect(need(saved("http://192.168.1.20:3773"))).toBe("none");
+    expect(need(saved(proxy), refused("authentication"))).toBe("renew");
+    expect(need(saved(proxy), refused("unsupported"))).toBe("none");
+    // Pairing would switch on a server the person disconnected.
+    expect(need(saved(moved, { enabled: false }), refused("authentication"))).toBe("none");
   });
 
   it("never removes the local primary environment, even when Nabla names it", async () => {

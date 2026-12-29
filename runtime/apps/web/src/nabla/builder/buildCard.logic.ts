@@ -27,6 +27,7 @@ const decodeCall = Schema.decodeUnknownOption(
     Schema.Union([
       call("nabla_build_ask"),
       call("nabla_build_agent"),
+      call("nabla_change_agents"),
       call("nabla_build_team"),
       call("nabla_build_workflow"),
       call("nabla_build_tools"),

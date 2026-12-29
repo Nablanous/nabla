@@ -77,9 +77,9 @@ def write_state(ident, data):
     atomic_io.write_json(path('state', ident, 'state.json'), data)
 
 
-def definitions_lock():
+def definitions_lock(*, timeout=None):
     """정의 파일을 쓰는 모든 길(가져오기 · 켜기/끄기 · 삭제 · Del 의 작성)이 쥐는 한 잠금. 파일 이름은 가져오기만 있던 때의 것이다."""
-    return filelock.exclusive(storage.root() / 'config/hermes-import.lock')
+    return filelock.exclusive(storage.root() / 'config/hermes-import.lock', timeout=timeout)
 
 
 _events_held = threading.local()

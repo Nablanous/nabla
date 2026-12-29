@@ -27,6 +27,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -343,6 +344,21 @@ def _save_roster(p: Path, row: dict[str, Any]) -> None:
         before = path.read_bytes()
     except FileNotFoundError:
         before = None
+    # 요청 본문에서는 받지 않는다. 지침을 비웠을 때 자기 파일이었던 판만 삭제 때까지 기억한다.
+    if isinstance(previous, dict) and not (row.get("harness") or {}).get("soul"):
+        from backend import agent_prompts
+
+        try:
+            old = (previous.get("harness") or {}).get("soul")
+            if old == f"{p.stem}.md":
+                if stamp := agent_prompts.own_stamp(p.stem):
+                    state["cleared_prompt"] = stamp
+            elif not old and before:
+                saved = json.loads(before)
+                if isinstance(saved, dict) and "cleared_prompt" in saved:
+                    state["cleared_prompt"] = saved["cleared_prompt"]
+        except (OSError, ValueError):
+            pass
     # 기존 정의를 갱신하기 전에 실측을 보존한다. 새 편의 상태는 정의가 생긴 뒤에만 읽힌다.
     if state or before is not None:
         _write_atomic(path, state)
@@ -635,7 +651,7 @@ def validate_agent(doc: dict[str, Any]) -> list[str]:
     elif not _ID_RE.fullmatch(aid):
         errs.append(f"id '{aid}': lowercase letters, digits, - _ only; must start with a letter; 32 chars max")
 
-    if not (doc.get("name") or "").strip():
+    if not isinstance(doc.get("name"), str) or not visible_name(doc["name"]):
         errs.append("name is empty")
 
     runtime = doc.get("runtime")
@@ -1114,6 +1130,29 @@ def apply_memory_provider_default(row: dict[str, Any], previous: Optional[dict[s
         row["memory_provider"] = DEFAULT_MEMORY_PROVIDER
 
 
+def visible_name(value: str) -> bool:
+    """공백, 제어 문자, 결합 부호, 한글 채움 문자와 빈 점자만으로는 이름을 지을 수 없다."""
+    return any(unicodedata.category(ch)[0] in "LNPS" and ord(ch) not in (0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
+               for ch in value)
+
+
+def validate_identity(changes: dict[str, Any]) -> None:
+    """Hub 와 Chat 카드가 고칠 이름과 설명만 검사한다. 옛 편의 다른 칸을 고칠 때는 막지 않는다."""
+    from backend import agent_specs
+
+    for key, limit in (("name", 80), ("description", 300)):
+        if key not in changes:
+            continue
+        value = changes[key]
+        if not isinstance(value, str) or (key == "name" and not visible_name(value)):
+            raise ValueError(f"Enter an agent {key}")
+        if len(value) > limit or len((value + ".").splitlines()) > 1:
+            raise ValueError(f"Keep the {key} on one line, up to {limit} characters")
+        problems = agent_specs._text_problems(key.title(), value)
+        if problems:
+            raise ValueError(problems[0])
+
+
 @repository_edit.serialized
 def save_agent(doc: dict[str, Any], *, base_version: str | None = None, spec_write: bool = False,
                relink: bool = False, pending_slot: bool = False) -> dict[str, Any]:
@@ -1154,6 +1193,8 @@ def save_agent(doc: dict[str, Any], *, base_version: str | None = None, spec_wri
         raise ValueError(f"'{aid}' was built in Studio — edit it there")
     if prev:
         _keep_origin(row, prev)
+        if agent_class(prev) == CUSTOM and not spec_write and not is_studio_form(prev):
+            validate_identity({key: row[key] for key in ("name", "description") if key in row and row[key] != prev.get(key)})
     apply_memory_provider_default(row, prev)
     _check_new_skills(row, prev)
     _check_catalog_models(row, prev)
@@ -1348,7 +1389,7 @@ def _has_other_base_harness(harness_id: str, *, exclude_agent_id: str) -> bool:
 
 
 @repository_edit.serialized
-def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
+def delete_agent(agent_id: str, *, spec_write: bool = False, keep_instructions: bool = False) -> dict[str, Any]:
     if not isinstance(agent_id, str) or not _ID_RE.fullmatch(agent_id) or not safepath.plain_name(agent_id):
         raise KeyError(agent_id)
     from backend import usage
@@ -1581,6 +1622,16 @@ def delete_agent(agent_id: str, *, spec_write: bool = False) -> dict[str, Any]:
     after_commit("account identity", lambda: accounts.forget_verified_identity(agent_id))
     after_commit("isolated storage", lambda: accounts.cleanup_isolated_storage(agent_id, doc))
     after_commit("account cleanup", lambda: accounts.finish_deleted_account(agent_id, doc))
+
+    def remove_own_prompt():
+        from backend import agent_prompts
+
+        own = agent_prompts.removable(doc, state=state_backup)
+        if own is not None:
+            atomic_io.unlink(own, missing_ok=True)
+
+    if not spec_write and not keep_instructions and doc.get("id") == agent_id:
+        after_commit("agent prompt", remove_own_prompt)
     after_commit("agent picture", lambda: agent_pictures.forget(agent_id))
     after_commit("local model", lambda: chat_local_agents.forget_row(agent_id, doc))
     after_commit("Studio tools", lambda: studio_tools.forget_agent(agent_id))

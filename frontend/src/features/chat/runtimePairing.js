@@ -90,7 +90,7 @@ export function connectPairing({ runtime, now = () => Date.now(), retryMs = 1000
     attempt()
   })
 
-  async function pair({ proxyOrigin, credential, label, environmentId, expiresAt, queueTtlMs } = {}) {
+  async function pair({ proxyOrigin, credential, label, environmentId, expiresAt, queueTtlMs, shouldPair } = {}) {
     const id = text(environmentId, 256)
     const secret = text(credential, 4096)
     if (!isLoopbackProxyOrigin(proxyOrigin) || !secret || !id) throw new Error('Invalid device pairing details')
@@ -98,6 +98,8 @@ export function connectPairing({ runtime, now = () => Date.now(), retryMs = 1000
     const waitMs = queueTtlMs != null ? Math.min(Number(queueTtlMs) || 0, credentialMs) : credentialMs
     if (waitMs <= 0) throw codedError('credential_expired', 'Device pairing credential has already expired')
     const handle = await ready(waitMs, id)
+    // 기다리는 사이 Chat이 이미 아는 서버를 읽었거나 프록시가 바뀌었을 수 있다.
+    if (shouldPair && !(await shouldPair(handle))) return
     const name = typeof label === 'string' && label.trim() ? label.trim().slice(0, 200) : id
     const answer = await within(handle.connectPair({ proxyOrigin, credential: secret, label: name, environmentId: id }),
       CONNECT_TIMEOUT_MS, 'Chat did not respond to the device pairing request')

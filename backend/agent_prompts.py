@@ -13,7 +13,7 @@ raw 에이전트(`harness.raw`)의 단일 노드 턴 · 에이전트 없이 모�
 - `<id>.md` 가 이미 있는데 이 에이전트가 가리키지 않으면 다른 에이전트나 팀 노드가 그 파일을 쓰는지 본다 — 쓰면 덮지 않고 거절하고,
   아무도 안 쓰면(지운 에이전트가 남긴 파일) 이 에이전트의 것으로 가져온다. Del 의 설계 길(`platform_api._save_agent`)은 같은 자리에서
   늘 거절한다 — 여기서는 지웠다 다시 들인 CLI 에이전트가 프롬프트를 영영 못 쓰게 되지 않도록 쓰는 쪽이 있을 때만 거절한다.
-- 빈 글은 `harness.soul` 을 지울 뿐 파일은 지우지 않는다.
+- 빈 글은 `harness.soul` 만 지운다. 자기 파일이었다면 그 판을 로컬 상태에 남겨 등록을 지울 때 다시 확인한다.
 - 문서 저장은 `roster.save_agent` 를 지난다(검증 · 계정 등록 · 불변식). 문서 저장이 거절되면 이 요청이 쓴 파일만 앞 상태로 되돌린다.
 - 가용성 캐시는 비우지 않는다 — 프롬프트는 고를 수 있는 에이전트를 바꾸지 않는다.
 
@@ -28,7 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Iterator, Optional
 
 from backend import agent_specs, atomic_io, repository_edit, roster, safepath, storage
 
@@ -114,14 +115,7 @@ def save(agent_id: str, text: Any, base_version: Any) -> dict[str, Any]:
         current = view(doc)
         if base_version != current["version"]:
             raise repository_edit.DocumentConflict("This prompt changed since you opened it. Reload it and try again.")
-        if not current["editable"]:
-            raise PromptError(current["reason"])
-        text = _normalize(text)
-        if len(text) > LIMIT:
-            raise PromptError("The system prompt is limited to 8,000 characters")
-        problems = agent_specs._text_problems("System prompt", text)
-        if problems:
-            raise PromptError("; ".join(problems))
+        text = checked_text(current, text)
         if text.strip():
             _write_own(doc, text)
         elif current["file"] is not None:
@@ -129,21 +123,41 @@ def save(agent_id: str, text: Any, base_version: Any) -> dict[str, Any]:
         return view(roster.get_agent(agent_id))
 
 
-def _point(doc: dict[str, Any], name: Optional[str]) -> None:
+def checked_text(current: dict[str, Any], text: str) -> str:
+    if not current["editable"]:
+        raise PromptError(current["reason"])
+    text = _normalize(text)
+    if len(text) > LIMIT:
+        raise PromptError("The system prompt is limited to 8,000 characters")
+    problems = agent_specs._text_problems("System prompt", text)
+    if problems:
+        raise PromptError("; ".join(problems))
+    return text if text.strip() else ""
+
+
+def save_with_agent(doc: dict[str, Any], text: str, version: str) -> None:
+    """카드의 한 줄은 지침과 나머지 칸을 한 번에 저장한다. 문서가 거절되면 지침도 돌아간다."""
+    if text:
+        _write_own(doc, text, version=version)
+    else:
+        _point(doc, None, version=version)
+
+
+def _point(doc: dict[str, Any], name: Optional[str], *, version: str | None = None) -> None:
     """`harness.soul` 만 바꿔 저장한다(없애려면 None)."""
     harness = {key: value for key, value in _harness(doc).items() if key != "soul"}
     if name:
         harness["soul"] = name
-    roster.save_agent({**doc, "harness": harness}, base_version=repository_edit.version_of(doc))
+    roster.save_agent({**doc, "harness": harness}, base_version=version or repository_edit.version_of(doc))
 
 
-def _write_own(doc: dict[str, Any], text: str) -> None:
+def _write_own(doc: dict[str, Any], text: str, *, version: str | None = None) -> None:
     agent_id = doc["id"]
     own_name = f"{agent_id}.md"
     own = agent_specs.soul_path(agent_id)
     if own is None:
         raise PromptError("This agent's id can't name a prompt file")
-    if _soul_name(doc) == own_name:
+    if version is None and _soul_name(doc) == own_name:
         atomic_io.write_text(own, text + "\n")
         return
     before = own.read_bytes() if own.is_file() else None
@@ -151,7 +165,7 @@ def _write_own(doc: dict[str, Any], text: str) -> None:
         raise PromptError("Another agent or team already uses a prompt file named after this agent")
     atomic_io.write_text(own, text + "\n")
     try:
-        _point(doc, own_name)
+        _point(doc, own_name, version=version)
     except BaseException:
         # 문서는 여전히 앞 파일을 가리킨다 — 이 요청이 쓴 것만 되돌린다(없던 파일은 지우고, 가져오려던 파일은 원래 바이트로)
         if before is None:
@@ -173,3 +187,96 @@ def _used_elsewhere(name: str, agent_id: str) -> bool:
                 if isinstance(node, dict) and isinstance(node.get("soul"), str) and os.path.normcase(node["soul"]) == key:
                     return True
     return False
+
+
+def own_stamp(agent_id: str) -> list[int] | None:
+    """지침을 비운 뒤 덮어쓰거나 바꾼 파일은 지우지 않는다. 파일의 글은 상태에 옮기지 않는다."""
+    own = agent_specs.soul_path(agent_id)
+    if own is None or not safepath.inside(storage.registry_dir(), own) or own.is_symlink() or not own.is_file():
+        return None
+    stat = own.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+
+
+def _entries(folder: Path) -> list[os.DirEntry]:
+    # glob 은 폴더를 읽지 못해도 빈 목록이 된다. 지울 때는 없는 폴더만 비었다고 본다.
+    try:
+        with os.scandir(folder) as entries:
+            return list(entries)
+    except FileNotFoundError:
+        return []
+
+
+def _definitions(folder: Path) -> list[Path]:
+    return [Path(p.path) for p in _entries(folder) if os.path.normcase(p.name).endswith(".json")]
+
+
+def _running_teams() -> Iterator[dict | None]:
+    """첫 하트비트 전의 실행도 본다. 화면의 목록은 끝난 폴더를 기억하고 죽은 실행을 닫기도 해서 쓰지 않는다."""
+    from backend import run_recovery
+
+    runs = storage.runs_dir()
+    for day in _entries(runs):
+        if not day.is_dir(follow_symlinks=False):
+            continue
+        for entry in _entries(Path(day.path)):
+            if not os.path.normcase(entry.name).startswith("run_") or not entry.is_dir(follow_symlinks=False):
+                continue
+            if os.path.exists(os.path.join(entry.path, "run.json")):
+                continue
+            folder = Path(entry.path)
+            launch = folder / run_recovery.LAUNCH_FILE
+            if not launch.exists() and not (folder / "live.json").exists():
+                continue
+            if not safepath.inside(runs, launch) or not safepath.inside(runs, folder / "live.json"):
+                raise ValueError("Cannot check a running team")
+            if run_recovery.owner_alive(folder) is not False:
+                doc = storage._read_json(launch)
+                yield doc.get("structure") if isinstance(doc, dict) else None
+
+
+def _in_use(agent_id: str, name: str) -> bool:
+    """삭제 전용 검사. 목록에서 빠지는 깨진 파일, 같은 id 에 가려진 팀과 실행 중인 사본까지 본다."""
+    from backend import chat_engine
+    from backend.accounts import store as accounts
+
+    for folder in (roster.roster_dir(), accounts.directory()):
+        for path in _definitions(folder):
+            if folder == roster.roster_dir() and path.stem == agent_id:
+                continue
+            if path.is_symlink():
+                return True
+            doc = storage._read_json(path)
+            if (not isinstance(doc, dict) or doc.get("id") != path.stem
+                    or doc.get("harness") is not None and not isinstance(doc["harness"], dict)
+                    or chat_engine.agent_uses_soul(doc, name)):
+                return True
+
+    def uses(team: Any) -> bool:
+        if not isinstance(team, dict) or not storage.graph_readable(team.get("graph")):
+            return True
+        return any(isinstance(node.get("soul"), str) and node["soul"].casefold() == name.casefold()
+                   for node in repository_edit.nodes_of(team))
+
+    for folder in (storage.structures_dir(), storage.structures_dir() / "generated"):
+        if any(path.is_symlink() or uses(storage._structure_file(path)) for path in _definitions(folder)):
+            return True
+    return any(uses(team) for team in _running_teams())
+
+
+def removable(doc: dict, *, state: bytes | None = None) -> Path | None:
+    """확인 창과 실제 삭제가 함께 묻는다. 자기 파일이고 다른 쓰임이 없음을 확인할 때만 돌려준다."""
+    aid = doc["id"]
+    try:
+        own = agent_specs.soul_path(aid)
+        if own is None or (stamp := own_stamp(aid)) is None:
+            return None
+        if _soul_name(doc) != own.name:
+            if _soul_name(doc) or (path := roster.state_path(aid)) is None:
+                return None
+            saved = json.loads(state if state is not None else atomic_io.read_text(path))
+            if not isinstance(saved, dict) or saved.get("cleared_prompt") != stamp:
+                return None
+        return None if _in_use(aid, own.name) else own
+    except (OSError, ValueError, RecursionError):
+        return None

@@ -176,13 +176,16 @@ describe("acpRegistrySnapshotReadiness", () => {
   });
 
   it("starts Grok without the person's own always-approve", () => {
-    const sent = (runtimeMode: RuntimeMode, grokShell: boolean) =>
-      grokSessionMeta({ runtimeMode, cwd: null })({ protocolVersion: 1, _meta: { grokShell } });
-    for (const mode of ["approval-required", "auto-accept-edits"] as const) {
-      expect(sent(mode, true)).toEqual({ yoloMode: false, autoMode: false });
-      expect(sent(mode, false)).toBeUndefined();
+    const sent = (runtimeMode: RuntimeMode, _meta: Readonly<Record<string, boolean>>) =>
+      grokSessionMeta({ runtimeMode, cwd: null })({ protocolVersion: 1, _meta });
+    // Since 2.0 it says that it is no shell.
+    for (const grok of [{ grokShell: true }, { grokShell: false }]) {
+      for (const mode of ["approval-required", "auto-accept-edits"] as const) {
+        expect(sent(mode, grok)).toEqual({ yoloMode: false, autoMode: false });
+        expect(sent(mode, {})).toBeUndefined();
+      }
+      expect(sent("full-access", grok)).toBeUndefined();
     }
-    expect(sent("full-access", true)).toBeUndefined();
 
     const local = (commandPath: string, ...commandArgs: ReadonlyArray<string>) =>
       isGrokBuild(decodeSettings({ source: "local", commandPath, commandArgs }));

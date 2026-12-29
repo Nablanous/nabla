@@ -3684,7 +3684,7 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
         raise _invalid("An agent holds id, name, description, baseAgent, localModel, model, effort, instructions, skills, mcp, permissionCeiling, runtimeModeCeiling, delegatable, profileIcon, profileColor, profileHead, newSkills, newTools, studioToolIds and studioTools")
     body, found = chat_local_agents.prepare(body) if "localModel" in body else (chat_harness_agents.prepare(body), None)
     name = body.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80 or "\n" in name:
+    if not isinstance(name, str) or not roster.visible_name(name) or len(name.strip()) > 80 or "\n" in name:
         raise _invalid("name must be one line of 1-80 characters")
     description = body.get("description", "")
     if description is None:
@@ -3750,7 +3750,7 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
         raise _invalid("Choose up to six Studio tools")
     agent_id = body.get("id")
     if isinstance(agent_id, str) and roster.exists(agent_id):    # 이미 있는 id 로는 도구의 시험을 돌리지 않는다. 남은 지시문 파일까지 보는 검사는 아래 잠금 안의 것이다
-        raise EngineError(409, "conflict", "That id is already used by another agent or prompt file")
+        raise _existing_agent()
     try:
         studio_tools.prove_new(new_tools)
     except ValueError as exc:
@@ -3834,7 +3834,7 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
                         raise EngineError(503, "unavailable", "Nabla could not save the new agent and could not remove all of what it wrote. Create it again "
                                           "with the same id and instructions to finish it") from None
                     if isinstance(exc, FileExistsError) and not wrote:
-                        raise EngineError(409, "conflict", "That id is already used by another agent or prompt file") from None
+                        raise _taken_conflict(agent_id, soul_path) from None
                     if isinstance(exc, ValueError):
                         raise _invalid(str(exc)) from None
                     if isinstance(exc, (OSError, TimeoutError)):
@@ -3910,6 +3910,14 @@ def _cli_shape(body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
                      "capabilities": {"agentic": True, "permission": permission}}
 
 
+def agent_uses_soul(doc: dict, name: str) -> bool:
+    harness = doc.get("harness") if isinstance(doc.get("harness"), dict) else {}
+    soul = harness.get("soul")
+    notes = doc.get("notes") if isinstance(doc.get("notes"), str) else ""
+    return (isinstance(soul, str) and soul.casefold() == name.casefold()
+            or re.search(rf"(?:^|[\s,·]){re.escape('soul ' + name)}(?:$|[\s,·])", notes, re.IGNORECASE) is not None)
+
+
 def soul_users(name: str) -> list[str]:
     """`registry/souls/<name>` 을 이름으로 부르는 다른 쓰임 - 사람이 읽는 이름 목록(비면 아무도 쓰지 않는다). 로스터 편의 `harness.soul`(Agent Hub · Studio · 가져오기 ·
     Del 이 지은 플랫폼 편이 다 여기에 적는다), 하네스 빌더가 구운 편의 덧말(`harness.knowledge_note` 의 `soul <이름>` - 다시 저장하면 그 파일을 다시 읽는다), 저장된
@@ -3926,9 +3934,7 @@ def soul_users(name: str) -> list[str]:
     for doc in roster.list_agents():
         if not isinstance(doc, dict):
             continue
-        harness = doc.get("harness") if isinstance(doc.get("harness"), dict) else {}
-        notes = doc.get("notes") if isinstance(doc.get("notes"), str) else ""
-        if same(harness.get("soul")) or re.search(rf"(?:^|[\s,·]){re.escape('soul ' + name)}(?:$|[\s,·])", notes, re.IGNORECASE):
+        if agent_uses_soul(doc, name):
             users.append(f"agent {doc.get('id')}")
     try:
         structures = storage._load_all_structures()
@@ -3958,6 +3964,10 @@ def _leftover_soul(agent_id: str, soul_path: Path, soul_text: str) -> bool:
     return not soul_users(soul_path.name)
 
 
+def _existing_agent() -> EngineError:
+    return EngineError(409, "conflict", "That agent already exists. Edit it in Agent Hub.")
+
+
 def _taken_conflict(agent_id: str, soul_path: Path) -> EngineError:
     """쓸 수 없는 id 의 409 - 걸린 것이 남은 soul 파일뿐이면 그 파일(데이터 뿌리 기준)을 짚는다. 아무도 쓰지 않는 파일이면 앞선 만들기가 남겼을 수 있으니 지우면 된다고,
     다른 쓰임이 부르는 파일이면 그 쓰임을 말하고 다른 id 를 고르라고 한다(census R1 - 전에는 어느 파일인지 말하지 않아 다른 글의 다시 만들기가 영영 409 였다)."""
@@ -3967,7 +3977,9 @@ def _taken_conflict(agent_id: str, soul_path: Path) -> EngineError:
     if not roster.exists(agent_id) and agent_specs.apps_left(agent_id):
         # 지운 에이전트의 앱 연결이 그 id 로 남았다 - 새 에이전트는 빈 채로 시작하므로 그 id 를 잇지 않는다
         return EngineError(409, "conflict", "That id still has app connections from an agent that was removed", "Choose a different id")
-    if roster.exists(agent_id) or agent_id in agent_specs._reserved() or safepath.reserved_device_name(agent_id) or not soul_path.exists():
+    if roster.exists(agent_id):
+        return _existing_agent()
+    if agent_id in agent_specs._reserved() or safepath.reserved_device_name(agent_id) or not soul_path.exists():
         return EngineError(409, "conflict", taken)
     where = f"registry/souls/{soul_path.name}"
     users = soul_users(soul_path.name)

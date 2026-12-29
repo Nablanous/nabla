@@ -704,13 +704,13 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ),
     ActionParityRow(
         action_id="engine_agent_create",
-        action="특화 에이전트 만들기(채팅용)",
-        ui="Agent Hub › Create specialized agent · Providers › Local models › Make agent · Chat › builder card › Create · capability suggestion › Accept / Dismiss",
+        action="특화 에이전트 만들기와 승인한 카드로 고치기 · 지우기",
+        ui="Agent Hub › Create specialized agent · Providers › Local models › Make agent · Chat › builder card › Create · Agent changes · capability suggestion › Accept / Dismiss",
         rest_routes=(RestRoute("POST", "/api/engine/agents"), RestRoute("POST", "/api/engine/capability-suggestions"), RestRoute("GET", "/api/engine/expert-tools")),
         human_only=True,
         reason="Agent Hub 에서 특화 에이전트(soul · 스킬 · 권한 상한)를 짓고 채팅에 켜는 일은 사람의 일이다(사람 확인 문) - 지은 편이 곧 엔진의 선택기에 오르므로 "
                "에이전트가 스스로 짓지 못한다. 채팅의 에이전트는 계획을 카드로 보일 뿐이고(엔진 자기 도구 `nabla_build_agent`, D726) 저장은 카드를 누른 사람의 세션이 한다. "
-               "MCP · CLI 에는 쓰기가 없다(Del 의 설계 길은 따로다).",
+               "nabla_change_agents 도 제안만 한다. 같은 사람 세션의 승인으로만 고치고 지우므로 MCP · CLI 에는 쓰기가 없다(D889).",
     ),
     ActionParityRow(
         action_id="agent_picture",
@@ -1214,6 +1214,14 @@ CLI_REASON_BUDGET = 15
 #: 표 밖의 HOST 동작 동등 기록(D587) — 승인형 Skill+Eval 제안 경로와 결정론적 스킬 픽스처 평가 실행 경로의 REST · CLI · Del · 사람 전용 경계를 명시한다.
 #: 일반 Chat MCP 의 단독 스킬 저장과 승인형 복합 제안은 별개다.
 HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
+    ActionParityRow(
+        action_id="other_computer_agent_hub",
+        action="본인의 다른 컴퓨터에 등록된 에이전트와 팀 보기",
+        ui="Agent Hub › Computer",
+        rest_routes=(RestRoute("GET", "/api/agent-hub"),),
+        human_only=True,
+        reason="본인의 브라우저 세션에서 원격 접속을 승인한 컴퓨터에만 묻는다(D883 · D888). 에이전트와 비서의 연결, MCP 와 CLI 에는 열지 않는다.",
+    ),
     ActionParityRow(
         action_id="studio_skills", action="공유 스킬 조회와 편집", ui="Studio › Skills",
         rest_routes=(RestRoute("GET", "/api/studio/skills"), RestRoute("GET", "/api/studio/skills/{id}"),

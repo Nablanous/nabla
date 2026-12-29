@@ -1,5 +1,6 @@
 import { turnItemDetailRevision } from "@nabla-engine/client-runtime/work-log/item-detail";
 import type { OrchestrationV2ProjectedTurnItem } from "@nabla-engine/contracts";
+import * as DateTime from "effect/DateTime";
 import { use } from "react";
 
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext";
@@ -9,6 +10,7 @@ import { NablaErrorState } from "../ui";
 import { AgentCard } from "./AgentCard";
 import { AskCard } from "./AskCard";
 import { buildCallOf } from "./buildCard.logic";
+import { ChangeAgentsCard } from "./ChangeAgentsCard";
 import { EvalsCard } from "./EvalsCard";
 import { ProviderCard } from "./ProviderCard";
 import { SwarmCard } from "./SwarmCard";
@@ -50,6 +52,19 @@ export default function BuildCard({ row }: { readonly row: OrchestrationV2Projec
   switch (call.tool) {
     case "nabla_build_ask":
       return <AskCard input={call.input} {...shared} />;
+    case "nabla_change_agents":
+      return (
+        <ChangeAgentsCard
+          card={card}
+          key={item.id}
+          plan={{
+            ...call.input,
+            threadId: item.threadId,
+            messageId: item.id,
+            proposedAt: DateTime.formatIso(item.startedAt ?? item.completedAt ?? item.updatedAt),
+          }}
+        />
+      );
     case "nabla_build_agent":
       return (
         <AgentCard

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readEnvironmentRequestId, readEnvironmentThreadId } from "./openEnvironment.logic";
 
 /** One organization Nabla reports (interface 6, `nabla:orgs`). */
 export interface NablaOrganization {
@@ -30,9 +31,22 @@ export interface NablaTeamSession {
   readonly updatedAt: string;
 }
 
+interface AwayOrganization {
+  readonly orgId: string;
+  readonly computer: string;
+  readonly environmentId: string;
+  readonly problem: string;
+  readonly threads: ReadonlyArray<{
+    readonly threadId: string;
+    readonly title: string;
+    readonly projectName: string;
+  }>;
+}
+
 /** What the last valid `nabla:orgs` said. */
 export interface NablaOrgs {
   readonly organizations: ReadonlyArray<NablaOrganization>;
+  readonly away?: ReadonlyArray<AwayOrganization>;
   readonly threads: ReadonlyArray<NablaOrgThread>;
   readonly sessions: ReadonlyArray<NablaTeamSession>;
 }
@@ -107,6 +121,49 @@ function readAll<T>(
   return out;
 }
 
+/** The same environment page as Open in Chat, with the requested thread always set. */
+export function nablaOrgThreadTarget(home: AwayOrganization, threadId: string) {
+  return {
+    to: "/nabla/environment/$environmentId",
+    params: { environmentId: home.environmentId },
+    search: { thread: threadId },
+  } as const;
+}
+
+const problems = new Set(["", "offline", "unreachable", "connect", "update"]);
+
+function readAway(item: unknown): AwayOrganization | null {
+  const row = exactRecord(item, ["orgId", "computer", "environmentId", "problem", "threads"]);
+  if (!row || typeof row.problem !== "string" || !problems.has(row.problem)) return null;
+  const orgId = text(row.orgId, 160);
+  const computer = text(row.computer, 80);
+  const environmentId = row.problem && row.environmentId === "" ? "" : text(row.environmentId, 256);
+  const items = list(row.threads, row.problem ? 0 : NABLA_ORGS_LIMITS.threads);
+  if (
+    !orgId ||
+    !/^own:[A-Za-z0-9_-]+\/.+$/u.test(orgId) ||
+    !computer ||
+    environmentId === null ||
+    (environmentId !== "" && !readEnvironmentRequestId(environmentId)) ||
+    !items
+  )
+    return null;
+  const threads = readAll(
+    items,
+    (thread) => {
+      const fields = exactRecord(thread, ["threadId", "title", "projectName"]);
+      const threadId = text(fields?.threadId, NABLA_ORGS_LIMITS.threadId);
+      const title = text(fields?.title, NABLA_ORGS_LIMITS.title);
+      const projectName = text(fields?.projectName, NABLA_ORGS_LIMITS.projectName);
+      return threadId && readEnvironmentThreadId(threadId) && title && projectName
+        ? { threadId, title, projectName }
+        : null;
+    },
+    (thread) => thread.threadId,
+  );
+  return threads && { orgId, computer, environmentId, problem: row.problem, threads };
+}
+
 /**
  * The organizations, my organization threads and my teammates' sessions of a `nabla:orgs` payload
  * from Nabla's host (interface 6), else null. Strict: a key the contract does not name, at any level, a value of
@@ -114,9 +171,17 @@ function readAll<T>(
  * the message does not list, and the whole message is dropped.
  */
 export function readNablaOrgsPayload(data: unknown): NablaOrgs | null {
-  const message = exactRecord(data, ["type", "version", "organizations", "threads", "sessions"]);
-  if (message === null || message.type !== "nabla:orgs" || message.version !== 1) return null;
+  const keys = ["type", "version", "organizations", "threads", "sessions"];
+  const multi = exactRecord(data, [...keys, "here", "away"]);
+  const message = multi ?? exactRecord(data, keys);
+  if (message === null || message.type !== "nabla:orgs" || message.version !== (multi ? 2 : 1))
+    return null;
   const L = NABLA_ORGS_LIMITS;
+  const here = multi ? text(multi.here, 80) : null;
+  const computers = multi ? list(multi.away, L.organizations) : [];
+  const away = computers && readAll(computers, readAway, (row) => row.orgId);
+  if (!away || (multi && (!here || !away.length))) return null;
+  const homes = new Map(away.map((row) => [row.orgId, row]));
   const organizationItems = list(message.organizations, L.organizations);
   const threadItems = list(message.threads, L.threads);
   const sessionItems = list(message.sessions, L.sessions);
@@ -126,9 +191,11 @@ export function readNablaOrgsPayload(data: unknown): NablaOrgs | null {
     organizationItems,
     (item): NablaOrganization | null => {
       const fields = exactRecord(item, ["id", "name"]);
-      const id = text(fields?.id, L.orgId);
+      const id = text(fields?.id, multi ? 160 : L.orgId);
+      if (!id || (!homes.has(id) && !text(id, L.orgId))) return null;
+      const computer = homes.get(id)?.computer ?? here;
       const name = text(fields?.name, L.orgName);
-      return id === null || name === null ? null : { id, name };
+      return name === null ? null : { id, name: computer ? `${name} · ${computer}` : name };
     },
     (organization) => organization.id,
   );
@@ -149,7 +216,12 @@ export function readNablaOrgsPayload(data: unknown): NablaOrgs | null {
     },
     (thread) => thread.threadId,
   );
-  if (threads === null) return null;
+  if (threads === null || threads.some((t) => homes.has(t.orgId))) return null;
+  if (
+    away.some((row) => !orgIds.has(row.orgId)) ||
+    away.reduce((count, row) => count + row.threads.length, threads.length) > L.threads
+  )
+    return null;
 
   const sessions = readAll(
     sessionItems,
@@ -205,6 +277,18 @@ export function readNablaOrgsPayload(data: unknown): NablaOrgs | null {
     (session) => session.id,
   );
   if (sessions === null) return null;
+  if (multi) {
+    for (const session of sessions) {
+      const home = homes.get(session.orgId);
+      if (
+        home
+          ? home.problem || !session.id.startsWith(`${home.orgId.split("/")[0]}:`)
+          : session.id.startsWith("own:")
+      )
+        return null;
+    }
+    return { organizations, threads, sessions, away };
+  }
   return { organizations, threads, sessions };
 }
 

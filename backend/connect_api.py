@@ -345,6 +345,9 @@ async def connect_device(device_id: str, request: Request, body: Any = Body(None
         _owner(request)
         data = _json_obj(body)
         requested_role = str(data.get("requested_role") or "client")
+        if requested_role == "resume":
+            require_session(request, THIS_COMPUTER_ONLY)
+            _require_in_front(request)
         manager = await _manager(request)
         status_code, payload = await _await_or_cancel_on_disconnect(
             request,

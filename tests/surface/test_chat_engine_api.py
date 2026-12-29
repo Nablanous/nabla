@@ -1274,6 +1274,17 @@ def test_an_interruption_around_roster_publication_keeps_the_prompt_and_the_off_
     assert chat_engine.read_settings()["reviewer"] == {**MADE, "enabled": False}           # 계정 · 상한 · 위임이 적힌 꺼진 줄
 
 
+def test_delete_allows_reuse_of_id_but_keeps_shared_instructions(client, root):
+    assert client.post("/api/engine/agents", headers=session(client), json=CREATE).status_code < 300
+    roster.delete_agent("reviewer")
+    assert not soul_file().exists()
+    again = client.post("/api/engine/agents", headers=session(client), json={**CREATE, "instructions": "Check tests."})
+    assert again.status_code < 300, again.text
+    custom("sharer", soul=None, harness={"soul": "reviewer.md"})
+    roster.delete_agent("reviewer")
+    assert soul_file().read_text(encoding="utf-8").strip() == "Check tests."
+
+
 def test_a_stranded_prompt_with_other_text_or_in_use_is_never_taken_over(client, root):
     """같은 글이 아닌 soul, 또는 다른 편이 soul 로 쓰는 파일은 앞선 만들기의 잔여물이 아니다 - 409 이고 그 파일의 바이트는 그대로다."""
     soul_file().parent.mkdir(parents=True, exist_ok=True)
@@ -2470,6 +2481,369 @@ def test_apps_say_whether_and_where_they_can_be_attached():
 
 
 CAPABILITY = "/api/engine/capability-suggestions"
+
+
+def _changes(*changes, **fields):
+    return {"type": "agent_changes", "threadId": "thread", "messageId": "card", "action": "preview",
+            "proposedAt": "2099-01-01T00:00:00Z", "changes": list(changes), **fields}
+
+
+def _approve(client, human, plan):
+    preview = client.post(CAPABILITY, headers=human, json=plan)
+    assert preview.status_code == 200, preview.text
+    return {**plan, "action": "accept", "versions": {r["id"]: r["version"] for r in preview.json()["rows"] if "version" in r}}
+
+
+def test_agent_change_card_is_versioned_per_row_and_replay_safe(client, root, monkeypatch):
+    from backend import chat_engines
+    from _chat_engine_world import saved_team
+
+    human = session(client)
+    skill("review")
+    for aid in ("editor", "writer", "critic", "old"):
+        custom(aid)
+        enable(aid)
+    saved_team("writers", "News desk", lead="old")
+    atomic_io.write_json(storage.registry_dir() / "automations" / "morning.json", {
+        "id": "morning", "name": "Morning report", "kind": "routine", "owner": {"team_id": "writers"}})
+    settings = chat_engine.read_settings()
+    refresh = []
+    monkeypatch.setattr(chat_engines, "tell_engine", lambda: refresh.append(True))
+    model = "claude-sonnet-5-5"
+    saved_team("editors", "Publishing", lead="editor")
+    team = storage.structures_dir() / "editors.json"
+    routine = storage.registry_dir() / "automations" / "evening.json"
+    atomic_io.write_json(routine, {"id": "evening", "name": "Evening report", "kind": "routine", "runner": "agent",
+                                   "owner": {"agent_id": "editor"}})
+    originals = team.read_bytes(), routine.read_bytes()
+    instance = chat_engine.owner_view("editor")["instanceId"]
+    plan = _changes({"id": "editor", "action": "edit", "name": "Copy editor", "model": model, "effort": "high", "skills": ["review"],
+                     "description": "Checks spelling", "instructions": "Check every word."},
+                    {"id": "writer", "action": "edit", "name": "Reporter", "model": model},
+                    {"id": "critic", "action": "edit", "name": "Reader"},
+                    {"id": "old", "action": "remove"}, {"id": "gone", "action": "remove"})
+    preview = client.post(CAPABILITY, headers=human, json=plan).json()["rows"]
+    assert preview[0]["diff"]["name"] == ["Editor", "Copy editor"], preview
+    assert set(preview[3]["affected"]) == {"Team · News desk", "Routine · Morning report"}
+    assert roster.get_agent("old") and not refresh
+    approved = _approve(client, human, plan)
+    roster.save_agent({**roster.get_agent("critic"), "name": "Updated elsewhere"})
+    result = client.post(CAPABILITY, headers=human, json=approved).json()
+    assert [r["status"] for r in result["rows"]] == ["saved", "saved", "stale", "removed", "failed"], result
+    assert result["rows"][2]["diff"]["name"] == ["Updated elsewhere", "Reader"]
+    assert roster.get_agent("critic")["name"] == "Updated elsewhere" and roster.get_agent("old") is None
+    assert refresh == [True]
+    for aid in ("editor", "writer"):
+        assert roster.get_agent(aid)["engine"]["submodel"] == model
+        assert chat_engine.read_settings()[aid] == settings[aid]
+    current = chat_engine.owner_view("editor")
+    assert (current["instanceId"], current["name"], current["effort"]) == (instance, "Copy editor", "high")
+    assert (team.read_bytes(), routine.read_bytes()) == originals
+    assert roster.get_agent("editor")["harness"]["skills"] == ["review.md"]
+    assert (storage.registry_dir() / "souls/editor.md").read_text().strip() == "Check every word."
+    custom("old")
+    assert client.post(CAPABILITY, headers=human, json=approved).json()["rows"][3]["status"] == "removed"
+    assert roster.get_agent("old")
+    assert "Check every word" not in next((root / "config/capability-decisions").glob("*.json")).read_text()
+
+
+def test_change_card_rechecks_instructions_and_new_dependents_and_refuses_protected_agents(client):
+    from _chat_engine_world import saved_team
+
+    human = session(client)
+    for aid in ("editor", "old", "house", "form"):
+        custom(aid)
+    atomic_io.write_json(roster.agent_path("house"), {**roster.get_agent("house"), "source": "builtin"})
+    atomic_io.write_json(roster.agent_path("form"), {**roster.get_agent("form"),
+                         "provenance": {"source": "form", "origin": "studio claude"}})
+    plan = _changes({"id": "editor", "action": "edit", "instructions": "Revised."},
+                    {"id": "old", "action": "remove"}, {"id": "house", "action": "edit", "name": "New"},
+                    {"id": "form", "action": "remove"})
+    accepted = _approve(client, human, plan)
+    assert set(accepted["versions"]) == {"editor", "old"}
+    prompt = storage.registry_dir() / "souls/editor.md"
+    atomic_io.write_text(prompt, "Updated in Agent Hub.\n")
+    saved_team("newdesk", "New desk", lead="old")
+    atomic_io.write_json(storage.registry_dir() / "automations" / "daily.json", {
+        "id": "daily", "name": "Daily review", "kind": "routine", "runner": "agent", "owner": {"agent_id": "old"}})
+    rows = client.post(CAPABILITY, headers=human, json=accepted).json()["rows"]
+    assert [row["status"] for row in rows] == ["stale", "stale", "failed", "failed"]
+    assert rows[0]["diff"]["instructions"] == ["Updated in Agent Hub.", "Revised."]
+    assert set(rows[1]["affected"]) == {"Team · New desk", "Routine · Daily review"}
+    assert "Built-in" in rows[2]["reason"] and "Studio" in rows[3]["reason"]
+    assert prompt.read_text().strip() == "Updated in Agent Hub."
+    assert roster.get_agent("house")["name"] == "House" and roster.get_agent("form") and roster.get_agent("old")
+    duplicate = client.post("/api/engine/agents", headers=human, json={
+        "id": "editor", "name": "Editor", "instructions": "New", "baseAgent": "claude"})
+    assert duplicate.status_code == 409 and "Agent Hub" in duplicate.text and "nabla_change_agents" not in duplicate.text
+
+
+@pytest.mark.parametrize("other", ["agent", "team", "generated", "running", "starting", "unreadable", "shared",
+                                   "studio", "named", "idle", "finished", "alone"])
+@pytest.mark.parametrize("clear", [False, True])
+def test_change_card_only_removes_unused_owned_instructions(client, root, other, clear):
+    human = session(client)
+    custom("reviewer")
+    if clear:
+        path = "/api/registry/roster/reviewer/system-prompt"
+        version = client.get(path, headers=human).json()["version"]
+        assert client.put(path, headers=human, json={"text": "", "base_version": version}).status_code == 200
+    team = {"meta": {"id": "desk"}, "graph": {"nodes": [{"id": "a", "soul": "Reviewer.md"}]}}
+    if other == "agent":
+        atomic_io.write_text(storage.registry_dir() / "roster/broken.json", "{")
+    elif other in ("team", "generated"):
+        folder = storage.structures_dir()
+        atomic_io.write_text((folder / "generated" if other == "generated" else folder) / "broken.json", "{")
+    elif other == "shared":
+        custom("writer", soul=None, harness={"soul": "reviewer.md"})
+    elif other == "studio":
+        custom("studio", soul=None, notes="soul Reviewer.md")
+    elif other == "named":
+        atomic_io.write_json(storage.structures_dir() / "desk.json", team)
+    elif other in ("running", "starting", "unreadable", "idle", "finished"):
+        folder = storage.runs_dir() / "2026-12-29/run_example"
+        if other == "idle":
+            team["graph"]["nodes"][0]["soul"] = "another.md"
+        if other != "unreadable":
+            atomic_io.write_json(folder / "launch.json", {"structure": team})
+        if other != "starting":
+            atomic_io.write_json(folder / "live.json", {})
+        if other == "finished":
+            atomic_io.write_json(folder / "run.json", {})
+    plan = _changes({"id": "reviewer", "action": "remove"})
+    preview = client.post(CAPABILITY, headers=human, json=plan).json()["rows"][0]
+    result = client.post(CAPABILITY, headers=human, json=_approve(client, human, plan)).json()
+    assert result["rows"][0]["status"] == "removed"
+    removes = other in ("alone", "idle", "finished")
+    assert soul_file().exists() is not removes
+    assert preview["removesInstructions"] is removes
+    if other == "running":
+        from backend.executor import prompt_composer
+
+        context = prompt_composer.compose_role_context({"soul": "reviewer.md"}, registry_dir=storage.registry_dir())
+        assert "You review diffs carefully." in context
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_removing_an_agent_never_takes_an_unrelated_file_with_the_same_name(client, clear):
+    human = session(client)
+    path = "/api/registry/roster/reviewer"
+    custom("reviewer", soul="Original" if clear else None)
+    if clear:
+        plan = _changes({"id": "reviewer", "action": "edit", "instructions": ""})
+        assert client.post(CAPABILITY, headers=human, json=_approve(client, human, plan)).json()["status"] == "applied"
+    atomic_io.write_text(soul_file(), "Someone else's instructions")
+    assert client.get(path + "/system-prompt?for_removal=true", headers=human).json() == {"removesInstructions": False}
+    assert client.delete(path, headers=human).status_code == 200
+    assert soul_file().read_text() == "Someone else's instructions"
+
+
+def test_hub_preserves_instructions_if_another_definition_exceeds_the_json_depth_limit(client):
+    human = session(client)
+    custom("reviewer")
+    atomic_io.write_text(storage.registry_dir() / "roster/broken.json", "[" * 5000 + "]" * 5000)
+    path = "/api/registry/roster/reviewer/system-prompt?for_removal=true"
+    assert client.get(path, headers=human).json() == {"removesInstructions": False}
+
+
+def test_hub_removal_keeps_instructions_when_the_warning_was_not_shown(client):
+    human = session(client)
+    path = "/api/registry/roster/reviewer"
+    custom("reviewer")
+    custom("writer", soul=None, harness={"soul": "reviewer.md"})
+    assert client.get(path + "/system-prompt?for_removal=true", headers=human).json() == {"removesInstructions": False}
+    roster.delete_agent("writer")
+    assert client.delete(path + "?keep_instructions=true", headers=human).status_code == 200
+    assert soul_file().exists()
+
+
+@pytest.mark.parametrize("via", ["hub", "card"])
+def test_change_card_recreate_after_clearing_own_prompt(client, via):
+    human = session(client)
+    created_again(client)
+    path = "/api/registry/roster/reviewer"
+    if via == "hub":
+        prompt = path + "/system-prompt"
+        version = client.get(prompt, headers=human).json()["version"]
+        assert client.put(prompt, headers=human, json={"text": "", "base_version": version}).status_code == 200
+    else:
+        plan = _changes({"id": "reviewer", "action": "edit", "instructions": ""})
+        assert client.post(CAPABILITY, headers=human, json=_approve(client, human, plan)).json()["status"] == "applied"
+    roster.save_agent({**roster.get_agent("reviewer"), "name": "Renamed"})
+    assert client.get(path + "/system-prompt?for_removal=true", headers=human).json() == {"removesInstructions": True}
+    assert client.delete(path, headers=human).status_code == 200
+    made = client.post("/api/engine/agents", headers=human, json={**CREATE, "instructions": "A new job."})
+    assert made.status_code == 201, made.text
+    assert soul_file().read_text().strip() == "A new job."
+
+
+@pytest.mark.parametrize("action", ["accept", "dismiss"])
+def test_change_card_bad_text_fails_one_row_without_echoing_it(client, root, action):
+    human = session(client)
+    for aid in ("writer", "reader", "editor", "blank"):
+        custom(aid)
+    path, key = "/home/private-folder", "sk-" + "a1B2" * 5
+    plan = _changes({"id": "writer", "action": "edit", "instructions": path},
+                    {"id": "reader", "action": "edit", "description": key},
+                    {"id": "blank", "action": "edit", "name": "\u200b\u3164"},
+                    {"id": "editor", "action": "edit", "name": "Publisher"})
+    preview = client.post(CAPABILITY, headers=human, json=plan)
+    assert preview.status_code == 200 and path not in preview.text and key not in preview.text
+    rows = preview.json()["rows"]
+    assert [r["status"] for r in rows] == ["failed", "failed", "failed", "ready"]
+    assert "folder" in rows[0]["reason"] and "secret" in rows[1]["reason"] and "name" in rows[2]["reason"]
+    body = _approve(client, human, plan) if action == "accept" else {**plan, "action": "dismiss"}
+    result = client.post(CAPABILITY, headers=human, json=body)
+    assert result.json()["status"] == ("applied" if action == "accept" else "dismissed")
+    assert path not in result.text and key not in result.text
+    assert roster.get_agent("editor")["name"] == ("Publisher" if action == "accept" else "Editor")
+    assert roster.get_agent("reader")["description"] == "A test agent"
+    receipt = next((root / "config/capability-decisions").glob("*.json")).read_text(encoding="utf-8")
+    assert path not in receipt and key not in receipt
+
+
+def test_change_card_shows_web_addresses_but_not_unsafe_existing_text(client):
+    human = session(client)
+    before, after = "Read https://example.org/old", "Use https://example.org/new"
+    custom("reviewer", soul=before)
+    custom("writer", soul="Read /home/private-folder")
+    plan = _changes(*[{"id": aid, "action": "edit", "instructions": after} for aid in ("reviewer", "writer")])
+    preview = client.post(CAPABILITY, headers=human, json=plan)
+    assert "private-folder" not in preview.text
+    ready, refused = preview.json()["rows"]
+    assert ready["diff"]["instructions"] == [before, after] and refused["status"] == "failed"
+    assert client.post(CAPABILITY, headers=human, json=_approve(client, human, plan)).json()["status"] == "applied"
+    assert soul_file().read_text().strip() == after
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_change_card_retries_busy_saves_only_when_nothing_changed(client, root, monkeypatch, partial):
+    human = session(client)
+    for aid in ("editor", "writer"):
+        custom(aid)
+    plan = _changes(*[{"id": aid, "action": "edit", "name": aid + " 2"} for aid in ("editor", "writer")])
+    approved = _approve(client, human, plan)
+    save = roster.save_agent
+
+    def busy(doc, **kwargs):
+        if partial and doc["id"] == "writer":
+            return save(doc, **kwargs)
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(roster, "save_agent", busy)
+        first = client.post(CAPABILITY, headers=human, json=approved).json()
+    assert first["rows"][0]["status"] == "failed"
+    assert bool(list((root / "config/capability-decisions").glob("*.json"))) is partial
+    retry = client.post(CAPABILITY, headers=human, json=approved).json()
+    if partial:
+        assert retry == first and roster.get_agent("editor")["name"] == "Editor"
+    else:
+        assert [r["status"] for r in retry["rows"]] == ["saved", "saved"]
+
+
+def test_change_card_keeps_its_result_when_the_receipt_is_lost(client, root, monkeypatch):
+    human = session(client)
+    for aid in ("editor", "old", "older"):
+        custom(aid)
+    plan = _changes({"id": "editor", "action": "edit", "name": "Publisher"}, {"id": "old", "action": "remove"},
+                    {"id": "older", "action": "remove"})
+    approved = _approve(client, human, plan)
+    write, remove = atomic_io.write_json, roster.delete_agent
+    press = lambda body: client.post(CAPABILITY, headers=human, json=body)
+    statuses = lambda answer: [r["status"] for r in answer.json()["rows"]]
+
+    def full(path, doc, **kwargs):
+        if path.parent.name == "capability-decisions" and (full.always or "result" in doc):
+            raise OSError("disk full")
+        return write(path, doc, **kwargs)
+
+    # 시작을 적을 수 없으면 아무것도 바꾸지 않는다
+    with monkeypatch.context() as patch:
+        full.always = True
+        patch.setattr(atomic_io, "write_json", full)
+        assert press(approved).status_code == 409
+    assert roster.get_agent("editor")["name"] == "Editor" and roster.get_agent("old") and roster.get_agent("older")
+
+    # 중간에 끊기면 끝낸 줄은 끝난 것으로, 남은 줄은 다시 고를 수 있게 보인다
+    def cut(aid, **kwargs):
+        if aid == "older":
+            raise RuntimeError("the program stopped here")
+        return remove(aid, **kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(roster, "delete_agent", cut)
+        press(approved)
+    again = press(plan)
+    assert again.json()["status"] == "preview" and statuses(again) == ["saved", "removed", "ready"], again.text
+
+    # 다 바꾼 뒤 영수증만 못 써도 결과를 알리고, 같은 카드를 다시 눌러도 실패로 적지 않는다
+    rest = {**approved, "versions": {"older": again.json()["rows"][2]["version"]}}
+    with monkeypatch.context() as patch:
+        full.always = False
+        patch.setattr(atomic_io, "write_json", full)
+        assert statuses(press(rest)) == ["saved", "removed", "removed"]
+    assert press(plan).json()["status"] == "reviewed"
+    for body in (approved, rest, plan):
+        assert statuses(press(body)) == ["saved", "removed", "removed"]
+    assert "result" in next((root / "config/capability-decisions").glob("*.json")).read_text(encoding="utf-8")
+
+
+def test_change_card_saves_only_the_text_a_person_can_see(client):
+    human = session(client)
+    custom("editor")
+    unseen = chr(0x200B) + chr(0x202E) + chr(0xE0041)
+    plan = _changes({"id": "editor", "action": "edit", "name": f"Copy{unseen} editor", "instructions": f"Check{unseen} every word."})
+    diff = client.post(CAPABILITY, headers=human, json=plan).json()["rows"][0]["diff"]
+    assert diff["name"][1] == "Copy editor" and diff["instructions"][1] == "Check every word."
+    assert client.post(CAPABILITY, headers=human, json=_approve(client, human, plan)).json()["status"] == "applied"
+    assert roster.get_agent("editor")["name"] == "Copy editor"
+    assert (storage.registry_dir() / "souls/editor.md").read_text(encoding="utf-8").strip() == "Check every word."
+
+
+def test_change_card_cannot_expand_access_or_outlive_dismissal(client):
+    human = session(client)
+    custom("editor")
+    edit = {"id": "editor", "action": "edit", "name": "New name"}
+    for key in ("permissionCeiling", "runtimeModeCeiling", "delegatable", "apps", "tools", "mcp", "baseAgent"):
+        assert client.post(CAPABILITY, headers=human, json=_changes({**edit, key: "full"})).status_code == 400
+    for rows in ([edit] * 2, [{"id": f"test{i}", "action": "remove"} for i in range(21)]):
+        assert client.post(CAPABILITY, headers=human, json=_changes(*rows)).status_code == 400
+    plan = _changes(edit)
+    old = client.post(CAPABILITY, headers=human, json={**plan, "proposedAt": "2000-01-01T00:00:00Z"})
+    assert old.json()["rows"][0]["status"] == "stale"
+    accept = _approve(client, human, plan)
+    assert client.post(CAPABILITY, headers=human, json={**plan, "action": "dismiss"}).json()["status"] == "dismissed"
+    assert client.post(CAPABILITY, headers=human, json=accept).json()["status"] == "dismissed"
+    assert roster.get_agent("editor")["name"] == "Editor"
+
+
+def test_change_card_requires_a_live_session_even_after_preview(client, root, monkeypatch):
+    from backend import api_auth
+
+    custom("editor")
+    plan = _changes({"id": "editor", "action": "remove"})
+    assert client.post(CAPABILITY, json=plan).status_code == 401
+    human = session(client)
+    approved = _approve(client, human, plan)
+    monkeypatch.setattr(api_auth, "SESSION_TTL", 0)
+    assert client.post(CAPABILITY, headers=human, json=approved).status_code == 401
+    assert roster.get_agent("editor") and not list((root / "config/capability-decisions").glob("*.json"))
+
+
+def test_change_card_refuses_engine_and_personal_connections_even_when_approval_is_off(client):
+    policy("off")
+    custom("editor")
+    plan = _approve(client, session(client), _changes({"id": "editor", "action": "remove"}))
+    for kind, key in (("engine", engine_connection()), ("personal", None)):
+        if kind == "personal":
+            tasks.put_connection("helper", {"kind": "personal", "service": "other", "can": {}, "allow": {}}, create_only=True)
+            key = connection_keys.issue("helper")["key"]
+        for path in (CAPABILITY, "/api/chat-cards/capability", "/api/computers/dev_x/api/chat-cards/capability"):
+            response = client.post(path, headers=with_key(key), json=plan)
+            assert response.status_code in (401, 403), (kind, path, response.text)
+    assert client.post(CAPABILITY, headers=TOKEN, json=plan).status_code == 403
+    assert roster.get_agent("editor")
 
 
 def _decision(*items, **fields):
