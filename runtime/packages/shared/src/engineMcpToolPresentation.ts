@@ -121,6 +121,7 @@ export type EngineMcpToolSummaryAction =
   | "nabla-tasks"
   | "nabla-spend"
   | "nabla-inbox"
+  | "nabla-report-problem"
   | "nabla-teams"
   | "nabla-team-run"
   | "nabla-runs"
@@ -133,6 +134,13 @@ export type EngineMcpToolSummaryAction =
   | "nabla-org-message-send"
   | "nabla-org-claims"
   | "nabla-org-claim"
+  | "nabla-org-projects"
+  | "nabla-org-project-save"
+  | "nabla-org-project-delete"
+  | "nabla-org-project-move"
+  | "nabla-org-todos"
+  | "nabla-org-todo-add"
+  | "nabla-org-todo-update"
   | "nabla-org-claim-release";
 
 /** Nabla: the app a `computer_use` call names. A program named by its path goes by its file name. */
@@ -614,6 +622,10 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
   ),
   nabla_tasks_list: tool(["List", "Listing", "Listed", "Nabla tasks"], "nabla-tasks"),
   nabla_spend_status: tool(["Check", "Checking", "Checked", "Nabla spend status"], "nabla-spend"),
+  nabla_report_problem: tool(
+    ["Report", "Reporting", "Reported", "a Nabla problem"],
+    "nabla-report-problem",
+  ),
   nabla_inbox_submit: tool(
     ["Send", "Sending", "Sent", "a report to the Nabla Inbox"],
     "nabla-inbox",
@@ -658,6 +670,26 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
   nabla_org_claim_release: tool(
     ["Release", "Releasing", "Released", "an organization claim"],
     "nabla-org-claim-release",
+  ),
+  nabla_org_projects: tool(["List", "Listing", "Listed", "projects"], "nabla-org-projects"),
+  nabla_org_project_save: tool(["Save", "Saving", "Saved", "a project"], "nabla-org-project-save"),
+  nabla_org_project_delete: tool(
+    ["Delete", "Deleting", "Deleted", "a project"],
+    "nabla-org-project-delete",
+  ),
+  nabla_org_project_move: tool(
+    ["Move", "Moving", "Moved", "a chat to a project"],
+    "nabla-org-project-move",
+  ),
+  nabla_org_project_start: tool(
+    ["Start", "Starting", "Started", "a project chat"],
+    "thread-create",
+  ),
+  nabla_org_todos: tool(["List", "Listing", "Listed", "to-dos"], "nabla-org-todos"),
+  nabla_org_todo_add: tool(["Add", "Adding", "Added", "a to-do"], "nabla-org-todo-add"),
+  nabla_org_todo_update: tool(
+    ["Update", "Updating", "Updated", "a to-do"],
+    "nabla-org-todo-update",
   ),
 };
 
@@ -815,6 +847,9 @@ export function resolveEngineMcpToolDefinition(
 ): EngineMcpToolDefinition | null {
   const name = toolName == null ? null : resolveEngineMcpToolName(toolName);
   if (name === null || !Object.hasOwn(NABLAENGINE_MCP_TOOLS, name)) return null;
+  if (name === "nabla_org_project_delete" && asSummaryInput(input)?.restore === true) {
+    return tool(["Restore", "Restoring", "Restored", "a project"], "nabla-org-project-delete");
+  }
   if (name === "browser_use") return browserUseDefinition(asSummaryInput(input) ?? {});
   const action = asSummaryInput(input)?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;

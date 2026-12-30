@@ -148,10 +148,15 @@ interface CompactToolOutput {
   thread?: { threadId: string };
   /** The Routine a chat agent saved, which Nabla's card of it follows. */
   routine?: { id: string };
+  report?: { id: string };
+  /** A setup request is a reference only. Nabla reads the review from its own session. */
+  request?: { id: string; routineId: string };
   threads?: Array<{ threadId?: string; status?: "rolled_back" }>;
   linkedCount?: number;
   unlinkedCount?: number;
   sentMessage?: string;
+  /** What became of an organization message, which the sender's chat shows as a line of its own. */
+  orgMessage?: { state: "delivered" | "held" | "refused"; note?: string };
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -217,6 +222,27 @@ function boundedId(value: unknown): string | undefined {
   return Array.from(value).join("");
 }
 
+const MAX_ORG_NOTE_LENGTH = 400;
+
+/**
+ * The answer of `nabla_org_message_send`, `{ id, to, state, note }` or `{ state, code, note }`, or
+ * what an earlier pass kept of it.
+ */
+function readOrgMessageAnswer(
+  data: Record<PropertyKey, unknown>,
+): CompactToolOutput["orgMessage"] | undefined {
+  const kept = Predicate.isObject(data.orgMessage) ? data.orgMessage : undefined;
+  const { state, note } = kept ?? data;
+  if (state !== "delivered" && state !== "held" && state !== "refused") return undefined;
+  const answers =
+    state === "refused"
+      ? typeof data.code === "string"
+      : typeof data.id === "string" && data.id.startsWith("om_");
+  if (kept === undefined && !answers) return undefined;
+  const why = typeof note === "string" ? note.trim().slice(0, MAX_ORG_NOTE_LENGTH) : "";
+  return { state, ...(why === "" ? {} : { note: why }) };
+}
+
 export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
@@ -260,6 +286,17 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     if (nestedThreadId !== undefined) output.thread = { threadId: nestedThreadId };
     const routineId = Predicate.isObject(data.routine) ? boundedId(data.routine.id) : undefined;
     if (routineId !== undefined) output.routine = { id: routineId };
+    const reportId = Predicate.isObject(data.report) ? boundedId(data.report.id) : undefined;
+    if (reportId !== undefined && /^rep_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(reportId)) {
+      output.report = { id: reportId };
+    }
+    if (Predicate.isObject(data.request)) {
+      const id = boundedId(data.request.id);
+      const target = boundedId(data.request.routineId);
+      if (id !== undefined && target !== undefined) output.request = { id, routineId: target };
+    }
+    const orgMessage = readOrgMessageAnswer(data);
+    if (orgMessage !== undefined) output.orgMessage = orgMessage;
 
     if (Array.isArray(data.threads)) {
       let complete = data.threads.length <= MAX_THREADS;

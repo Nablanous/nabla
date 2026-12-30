@@ -24,6 +24,7 @@ import { formatModelSlugName, unlistedModelName } from "@nabla-engine/shared/mod
 import { getTriggerDisplayModelName } from "../components/chat/providerIconUtils";
 import type { ComposerThreadDraftState } from "../composerDraftStore";
 import { deriveProviderInstanceEntries, NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
+import { formatDayAwareTimestamp } from "../timestampFormat";
 import { isNablaDelAgent } from "./nablaTimeline.logic";
 import { unlistedModelLabel } from "./unlistedModel";
 
@@ -56,6 +57,8 @@ export interface NablaAgentIdentity extends NablaAgentLook {
   readonly kind: "agent" | "team" | "del";
   /** A team's id in Nabla, which its picture is drawn from. */
   readonly teamId?: string;
+  /** Present on the lead shown in place of a team in Chat. */
+  readonly teamName?: string;
 }
 
 interface InstanceEntry {
@@ -130,15 +133,53 @@ export function nablaAgentIdentity(
   };
 }
 
+/**
+ * The agent that speaks for a team: the one its row names as its lead. Null while the list has no
+ * such agent, and where two go by that name.
+ */
+export function nablaTeamLead(
+  team: Pick<NablaAgentIdentity, "agentId">,
+  agents: ReadonlyArray<NablaEngineAgent>,
+): NablaAgentIdentity | null {
+  const name = findNablaAgent(agents, "agentId", team.agentId)?.leadName;
+  if (name == null) return null;
+  const [lead, twin] = agents.filter((agent) => !isNablaTeam(agent) && agent.name === name);
+  return lead === undefined || twin !== undefined
+    ? null
+    : nablaAgentIdentity(lead.instanceId, null, agents);
+}
+
+/** A chat names the agent answering for a team only when its lead resolves unambiguously. */
+export function nablaChatAgent(
+  instanceId: ProviderInstanceId,
+  entry: InstanceEntry | null | undefined,
+  agents: ReadonlyArray<NablaEngineAgent> = [],
+): NablaAgentIdentity | null {
+  const agent = nablaAgentIdentity(instanceId, entry, agents);
+  if (agent?.kind !== "team") return agent;
+  const lead = nablaTeamLead(agent, agents);
+  return lead === null ? agent : { ...lead, teamName: agent.name };
+}
+
+/** The shell has no title provenance and its last visible message may already be a reply. */
+export function nablaTeamStart(
+  thread: Pick<EnvironmentThreadShell, "title" | "createdAt">,
+  agent: NablaAgentIdentity | null,
+): string | null {
+  return agent?.teamName && (thread.title === agent.teamName || thread.title === agent.name)
+    ? formatDayAwareTimestamp(thread.createdAt, "24-hour")
+    : null;
+}
+
 /** The agent a thread's sidebar row names: the one on its provider stack's current instance. */
 export function nablaThreadAgent(
   thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
-  entries: ReadonlyMap<string, InstanceEntry>,
+  entries: ReadonlyMap<string, InstanceEntry> | undefined,
   agents: ReadonlyArray<NablaEngineAgent> | undefined,
 ): NablaAgentIdentity | null {
   const stack = resolveThreadProviderStack(thread);
   const current = stack[stack.length - 1]!;
-  return nablaAgentIdentity(current, entries.get(current), agents);
+  return nablaChatAgent(current, entries?.get(current), agents);
 }
 
 /**
@@ -151,7 +192,8 @@ export function nablaThreadAgentName(
   entries: ReadonlyMap<string, InstanceEntry>,
   agents: ReadonlyArray<NablaEngineAgent> | undefined,
 ): string | undefined {
-  return nablaThreadAgent(thread, entries, agents)?.name;
+  const agent = nablaThreadAgent(thread, entries, agents);
+  return agent?.teamName ? `${agent.name}, leads ${agent.teamName}` : agent?.name;
 }
 
 /** `<agent> · <model>`, or the agent alone when the model is not known. */
@@ -193,7 +235,7 @@ export function nablaDraftAgent(
       : composer.modelSelectionByProvider[composer.activeProvider];
   return selection === undefined
     ? null
-    : nablaAgentIdentity(selection.instanceId, entries?.get(selection.instanceId), agents);
+    : nablaChatAgent(selection.instanceId, entries?.get(selection.instanceId), agents);
 }
 
 /**

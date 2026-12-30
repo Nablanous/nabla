@@ -21,6 +21,7 @@ import RoomPanel from './RoomPanel.jsx'
 import { useDraft } from './drafts.js'
 import { useHostApi } from './hostApi.js'
 import { useSessionRequest } from './model.js'
+import { speakerOf } from './roomModel.js'
 import { useStick } from './useStick.js'
 
 const TURNS = 5                    // 서버가 싣는 차례의 수(backend/project_sessions.py 의 RUNS_SHOWN) - 다 찼으면 앞의 차례가 더 있을 수 있다
@@ -60,7 +61,7 @@ function Turn({ run, still }) {
 /** `row` 는 방(또는 보관함)의 Session, `toSession` 은 다시 읽은 껍데기를 Session 으로 옮기는 모델의 판정, `replyKey` 가 참이면 답장 칸이 포커스를 받는다(누를 때마다 새 값).
  *  `still` 은 방이 사는 컴퓨터에 닿지 못해 마지막 모습을 보이는 동안이다 - 도는 중이라고 말하지 않는다. `orgId` 는 조직 프로젝트일 때만이다 - 그 세션의 조직 메시지와 허락 칸(`team` 슬롯의 `SessionMessages`)이 선다 */
 export default function SessionPanel({ projectId, row, face, active = true, still = false, toSession, busy = false, replyKey = null, orgId = null, onClose, onOpen, onStop, onArchive, onRestore, onSend }) {
-  const { SessionMessages } = extensionSlot('team')
+  const { SessionMessages, ClaimChip } = extensionSlot('team')
   const mark = `${row.state}|${row.lastActivityAt || ''}|${row.reply?.at || ''}|${row.archived}`
   const detail = useSessionDetail(projectId, row.id, active, mark)
   const fresh = detail.doc?.session ? toSession({ ...detail.doc.session }) : null
@@ -92,13 +93,17 @@ export default function SessionPanel({ projectId, row, face, active = true, stil
     }
   }
 
+  const { name, team, title } = speakerOf(row)
+  const speaker = <span className="room-panel-who max-w-full"><AgentFace face={face} size={20} /><span className="truncate" title={name}>{name}</span><HarnessMark {...face} /></span>
   const waiting = session.state === 'waiting'
   return (
-    <RoomPanel label={`Session ${row.title}`} title={row.title} active={active} focusHead={false} onClose={onClose} testId="session-panel" data-session-id={row.id}
+    <RoomPanel label={`Session ${row.title}`} title={title || speaker} active={active} focusHead={false} onClose={onClose} testId="session-panel" data-session-id={row.id}
       body={{ ref: stick.scroller, onScroll: stick.onScroll }}
       sub={(
         <>
-          <span className="room-panel-who"><AgentFace face={face} size={20} />{row.agent.name}<HarnessMark {...face} /></span>
+          {title && speaker}
+          {team && <span className="max-w-full truncate" title={team}>{team}</span>}
+          {address && ClaimChip && <ClaimChip orgId={orgId} projectId={projectId} address={address} row={row} />}
           {!(still && session.state === 'working') && <StateWord tone={STATE_TONE[session.state]} data-state={session.state} data-testid="session-panel-state">{waiting && pending > 1 ? `${pending} requests waiting` : STATE_LABEL[session.state]}</StateWord>}
           {session.startedAt && <span title={new Date(session.startedAt).toLocaleString()}>Started {relTime(session.startedAt)}</span>}
           {row.worktree && <span title={`Worktree ${row.worktree}`} data-testid="session-panel-worktree">{worktreeLabel(row.worktree)}</span>}

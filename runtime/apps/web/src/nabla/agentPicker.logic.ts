@@ -32,6 +32,7 @@ import { modelPickerModelKey } from "../components/chat/modelPickerKeys";
 import { getTriggerDisplayModelName, type ModelEsque } from "../components/chat/providerIconUtils";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../providerInstances";
 import { getProviderModelCapabilities } from "../providerModels";
+import { nablaTeamLead } from "./agentNames";
 import { isFixedNablaAgent } from "./nablaComposer.logic";
 
 /** A pick the composer applies through its provider and model selection. */
@@ -221,6 +222,7 @@ export function agentPickModes(input: {
 
 /** What the Agents tab shows of an agent besides its name and logo. */
 export interface ModelPickerAgent {
+  readonly leadName?: string | undefined;
   readonly agent: NablaEngineAgent;
   /**
    * The base model a pick runs: the agent row's `modelLabel` when Nabla sends one, else its short
@@ -438,6 +440,7 @@ export function modelPickerAgentItems(input: {
       instanceDisplayName: name,
       nablaAgent: {
         agent,
+        leadName: isNablaTeam(agent) ? nablaTeamLead(agent, agents)?.name : undefined,
         modelLabel:
           listedModelLabel(agent) ??
           (model === undefined ? agent.model : getTriggerDisplayModelName(model, driverKind)),

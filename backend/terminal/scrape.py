@@ -51,6 +51,7 @@ DIALOG_MARKS: tuple[str, ...] = (
     "Do you trust", "trust this folder", "Quick safety check", "Yes, continue", "Yes, I trust",
     "Press enter to continue", "Enter to confirm",
     "Hooks need review", "Continue without trusting", "Trust all and continue",
+    "Press enter to confirm or esc to",              # Codex 의 승인 창과 고르는 창의 끝 줄(0.179.0)
 )
 
 
@@ -60,32 +61,68 @@ def looks_like_dialog(screen_text: str) -> bool:
     return any(mark in s for mark in DIALOG_MARKS)
 
 
-# kimi 2.x 의 작업 폴더 신뢰 대화상자(kimi-code `src/tui/components/dialogs/trust-prompt.ts`, 2.1.1 실측). 처음 보는 폴더마다
-# 첫 화면에 뜨고 Space·Enter 가 강조된 선택지(기본은 첫 항목 '신뢰')를 고른다. Esc 는 '불신 = 종료'다. 위 `DIALOG_MARKS` 의
-# "trust this folder" 는 대소문자가 달라 이 제목을 못 잡았다 — 타이핑한 프롬프트의 첫 공백이 '신뢰'를 고르고 나머지 글자는
-# 편집기가 뜨기 전에 사라졌다(2026-09-27, run bf156f86df16·0a057af7f26f).
-KIMI_TRUST_TITLE = "Trust this folder?"
-KIMI_TRUST_DEFAULT = "❯ Trust this folder"   # 커서가 기본 선택('신뢰')에 있다 — Enter 가 그것을 고른다
-KIMI_TRUST_TARGETS = "Project MCP targets:"   # 신뢰하면 이 폴더의 프로젝트 MCP 가 뜬다는 목록의 머리
+# kimi 의 작업 폴더 신뢰 대화상자(kimi-code `src/tui/components/dialogs/trust-prompt.ts`). 처음 보는 폴더마다 첫 화면에 뜨고
+# Space·Enter 가 강조된 선택지(기본은 첫 항목 '신뢰')를 고른다. Esc 는 '불신 = 종료'다. 여기서 놓치면 타이핑한 프롬프트의 첫 공백이나
+# Enter 가 '신뢰'를 고르고, Kimi 는 그 프로젝트를 믿는다고 적어 둔다(2026-09-27, run bf156f86df16·0a057af7f26f).
+# 글은 판마다 바뀌었다(실제 창, 2026-12-29). 2.5 부터의 글을 못 알아본 동안 Nabla 의 프롬프트가 사람의 프로젝트를 믿어 버렸다(D890). 그래서 제목은 꼴로 보고,
+# 모르는 글이어도 고르는 창이면 치지 않는다(`picking`).
+#   2.0.2         "Trust this folder?"   "Trust this folder" · "Don't trust"   "Project MCP targets:" 와 서버
+#   2.5.3 2.8.1   "Trust this folder?"   "Trust and continue" · "Exit"         "Start 2 MCP servers automatically"
+#   2.9.1 2.11.0  "Trust this project?"  위와 같다
+KIMI_TRUST_TITLE = re.compile(r"\s*Trust this \w+\?")
+KIMI_TRUST_DEFAULT = "❯ Trust "               # 커서가 기본 선택('신뢰')에 있다 — Enter 가 그것을 고른다
+KIMI_TRUST_SMALL = "Enlarge terminal to review"   # 창이 작아 목록도 선택지도 그리지 못했다
+# 신뢰하면 켜지는 것이 있거나, 목록을 다 보지 못했다
+KIMI_TRUST_TARGETS = ("Project MCP targets:", " automatically", " outside this project", "Could not inspect", " still loading", "←→ page")
 
 
-def kimi_trust_prompt(rows: list[str]) -> Optional[dict[str, bool]]:
-    """렌더된 화면 행 → kimi 의 폴더 신뢰 대화상자가 **지금 활성**이면 `{default_on_trust, mcp_targets}`, 아니면 None.
+def _framed(rows: list[str]) -> list[str]:
+    """맨 아래 요소가 위아래 가로줄로 닫힌 창이면 그 안의 줄들.
 
-    kimi 는 인라인 렌더러라 답한 뒤에도 옛 대화상자 줄이 편집기 위에 남는다 — 그래서 "화면 어딘가에 있다" 가 아니라
-    **맨 아래 요소인가** 로 본다. 대화상자는 위아래 가로줄로 닫혀 있으므로, 비지 않은 마지막 행이 가로줄이고 그 바로 위
-    가로줄까지의 덩어리에 제목과 '불신' 선택지가 있어야 한다. 편집기가 뜨면 맨 아래가 상태줄(`context: …`)이라 None 이다.
+    kimi 는 인라인 렌더러라 답한 뒤에도 옛 대화상자 줄이 편집기 위에 남는다 — 그래서 "화면 어딘가에 있다" 가 아니라 **맨 아래 요소인가** 로
+    본다. 비지 않은 마지막 행이 가로줄이어야 하고, 그 바로 위 가로줄까지가 창이다. 편집기가 뜨면 맨 아래가 상태줄(`context: …`)이다.
     """
     body = [r.rstrip() for r in (rows or []) if r.strip()]
     if not body or not _is_rule(body[-1]):
-        return None
+        return []
     top = next((i for i in range(len(body) - 2, -1, -1) if _is_rule(body[i])), -1)
-    block = body[top + 1:-1]
-    text = "\n".join(block)
-    if KIMI_TRUST_TITLE not in text or "Don't trust" not in text:
+    return body[top + 1:-1]
+
+
+def picking(rows: list[str]) -> bool:
+    """맨 아래에 고르는 창이 떠 있는가 — 거기 친 글의 Enter 는 커서가 있는 줄을 고른다."""
+    block = _framed(rows)
+    return any("Enter select" in r for r in block) and any(r.lstrip().startswith("❯ ") for r in block)
+
+
+def kimi_trust_prompt(rows: list[str]) -> Optional[dict[str, bool]]:
+    """렌더된 화면 행 → kimi 의 폴더 신뢰 대화상자가 **지금 활성**이면 `{default_on_trust, mcp_targets}`, 아니면 None."""
+    shown = [r for r in (rows or []) if r.strip()]
+    if len(shown) > 1 and KIMI_TRUST_SMALL in shown[-1] and KIMI_TRUST_TITLE.fullmatch(shown[-2].rstrip()):
+        return {"default_on_trust": False, "mcp_targets": True}
+    block = _framed(rows)
+    if not any(KIMI_TRUST_TITLE.fullmatch(r) for r in block) or not any(r.strip() in ("Don't trust", "Exit", "❯ Don't trust", "❯ Exit") for r in block):
         return None
-    return {"default_on_trust": any(KIMI_TRUST_DEFAULT in r for r in block),
-            "mcp_targets": KIMI_TRUST_TARGETS in text}
+    return {"default_on_trust": any(r.lstrip().startswith(KIMI_TRUST_DEFAULT) for r in block),
+            "mcp_targets": any(word in r for r in block for word in KIMI_TRUST_TARGETS)}
+
+
+# Codex 가 믿지 않는 폴더 앞에서 세우는 화면의 끝(0.160 ~ 0.179 의 공개 소스와 실제 창, 2026-12-29). 두 번째 줄의 글은 어디서 열었는지에 따라 다르다
+_CODEX_FOOT = re.compile(r"  enter continue · esc \w+(?: · ctrl\+c quit)?")
+
+
+def codex_restricted_prompt(rows: list[str]) -> bool:
+    """Codex 의 `Folder access` 화면이 **맨 아래에** 떠 있고 커서가 `Open restricted` 에 있는가. Enter 가 그것을 고른다.
+
+    같은 글이 화면 어딘가에 있는 것으로는 모자라다: 그 글을 AGENTS.md 에 적은 프로젝트에서 Nabla 의 Enter 가 그 아래 뜬 명령 승인 창을 눌렀다(0.179.0 실측). 승인 창과 입력칸은
+    늘 저마다의 줄로 끝난다."""
+    body = [row.rstrip() for row in rows or [] if row.strip()]
+    return len(body) > 3 and bool(_CODEX_FOOT.fullmatch(body[-1])) and body[-2].startswith("  2. ") and body[-3] == "› 1. Open restricted" and "  Folder access" in body[:-3]
+
+
+# 프로그램이 터미널에 묻거나 거는 사설 표지(`ESC[?996n`, `ESC[?2026$p`) 가운데 그리는 일이 아닌 것. pyte 0.8.2 는 이런 표지 하나에 TypeError 로 멈춘다 - Kimi Code
+# 2.0 ~ 2.9 의 창이 첫머리에 `ESC[?996n` 을 보내, 신뢰 대화상자를 찾는 검사가 통째로 비켜 갔다(2026-12-29 실측)
+_ASKING = re.compile(r"\x1b\[\?[\d;:]*[ -/]*[^\d;: -/hlJK]")
 
 
 def render(stream_text: str, *, cols: int = DEFAULT_COLS,
@@ -95,7 +132,7 @@ def render(stream_text: str, *, cols: int = DEFAULT_COLS,
 
     screen = pyte.Screen(max(20, cols), max(5, rows))
     stream = pyte.Stream(screen)
-    stream.feed(stream_text or "")
+    stream.feed(_ASKING.sub("", stream_text or ""))
     return [row.rstrip() for row in screen.display]
 
 

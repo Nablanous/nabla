@@ -21,3 +21,10 @@ class ConnectError(Exception):
         }
         payload.update(self.extra)
         return payload
+
+
+class EngineNotAsked(ConnectError):
+    """엔진에 닿기 전에 멈췄다. 답만 잃은 것과 달리 엔진은 아무것도 바꾸지 않았다."""
+
+    def __init__(self, message: str = "Local chat engine is not running") -> None:
+        super().__init__(502, "engine_unreachable", message)

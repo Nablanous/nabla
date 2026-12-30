@@ -15,6 +15,19 @@ function outsideNablaAfterwards(): Disposable {
 }
 
 describe("inside Nabla", () => {
+  it("falls back to Agent Hub when an older host declines Providers", () => {
+    using _outside = outsideNablaAfterwards();
+    const host = makeTestNablaHost();
+    host.openPlace.mockReturnValueOnce(false);
+    setNablaHost(host);
+    setNablaEmbedded(true);
+    openInNabla({ place: "agents", providers: true });
+    expect(host.openPlace.mock.calls).toEqual([
+      [{ place: "agents", providers: true }],
+      [{ place: "agents" }],
+    ]);
+  });
+
   it("asks Nabla's host for its places only inside Nabla, from the contract's closed lists", () => {
     using _outside = outsideNablaAfterwards();
     expect(isNablaEmbedded()).toBe(false);

@@ -429,7 +429,7 @@ def _allows(instance: str, doc: dict[str, Any], limits: dict[str, Any]) -> Calla
     def allowed(model: Optional[str], effort: Optional[str] = None) -> bool:
         if entry is None:
             return False
-        name = spend_gate.effective_model(entry, model)
+        name = spend_gate.effective_model(entry, model, own_setup=True)
         pair = spend_gate.make_pair(agent_id=doc["id"], harness=entry.get("id"), model=name, effort=effort)
         return not _limited(limits, instance, name) and spend_gate.classify_pair(pair, entry)["class"] == spend_gate.SUBSCRIPTION
 

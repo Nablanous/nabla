@@ -43,6 +43,7 @@ import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { NablaFolderTrust, NO_FOLDER_TRUST } from "@nabla-engine/provider-core/server/ProviderHost";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 
@@ -736,6 +737,8 @@ const seedRollbackHistory = Effect.gen(function* () {
   }
 
   const rollbackCounts: number[] = [];
+  // Nabla: what the agent is opened with, and what it starts with again after the rollback.
+  const policies: Array<Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy> | undefined> = [];
   const restored: CheckpointId[] = [];
   const deletedRefs: CheckpointId[] = [];
   const committed: OrchestrationV2DomainEvent[] = [];
@@ -771,16 +774,25 @@ const seedRollbackHistory = Effect.gen(function* () {
             ),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-          open: () =>
-            Effect.succeed({
-              rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
-                Effect.gen(function* () {
-                  rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
-                  return { providerThread: input.providerThread };
-                }),
-            } as never),
+          open: ({ runtimePolicy }) =>
+            Effect.sync(() => {
+              policies.push(runtimePolicy);
+              return {
+                rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+                  Effect.gen(function* () {
+                    policies.push(input.runtimePolicy);
+                    rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
+                    return { providerThread: input.providerThread };
+                  }),
+              } as never;
+            }),
         }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
+        Layer.succeed(NablaFolderTrust, {
+          ...NO_FOLDER_TRUST,
+          read: (policy, thread) =>
+            Effect.succeed({ ...policy, folderTrust: { agents: {}, roots: [`${thread}`] } }),
+        }),
       ),
     ),
   );
@@ -804,6 +816,7 @@ const seedRollbackHistory = Effect.gen(function* () {
     checkpointId,
     rollback,
     rollbackCounts,
+    policies,
     restored,
     deletedRefs,
     committed,
@@ -813,6 +826,15 @@ const seedRollbackHistory = Effect.gen(function* () {
 it.layer(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)))(
   "rollback history reads",
   (it) => {
+    it.effect("opens and starts the agent again by the person's answer about the folder", () =>
+      Effect.gen(function* () {
+        const { rollback, policies, threadId } = yield* seedRollbackHistory;
+        yield* rollback(2);
+        const read = { folderTrust: { agents: {}, roots: [`${threadId}`] } };
+        assert.deepEqual(policies, [read, read]);
+      }),
+    );
+
     it.effect("rolls back later terminal runs despite obsolete unrelated SQLite payloads", () =>
       Effect.gen(function* () {
         const history = yield* seedRollbackHistory;

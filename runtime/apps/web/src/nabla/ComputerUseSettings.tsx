@@ -86,7 +86,7 @@ export function ComputerUseSettingsPanel() {
           serverScoped
           settingKeys={["enableAgentComputerAccess"]}
           {...searchableSetting("agent-computer-access")}
-          description="In new chats, and only the apps you allow"
+          description="In new chats, Full access lets agents use apps without asking first"
           status={
             driver !== null && (enabled || unsupported) ? (
               <DriverStatus driver={driver} onRetry={install} />

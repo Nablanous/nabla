@@ -13,6 +13,7 @@ import { isProviderNativeImageAttachment } from "@nabla-engine/provider-core/ser
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+import { folderToWriteIn } from "../nablaFolders.ts";
 import * as TextGenerationOperations from "@nabla-engine/provider-core/server/textGenerationOperations";
 
 const isTextGenerationError = Schema.is(TextGenerationError);
@@ -30,8 +31,9 @@ type Outcome =
 const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
   connection: OpenCode2Server.OpenCode2Connection,
   input: TextGenerationOperations.Request<Schema.Top>,
+  folderTrust: ProviderHost.NablaFolderTrustShape,
 ) {
-  const { resolveAttachmentPath } = yield* ProviderHost.ProviderHost;
+  const { resolveAttachmentPath, paths } = yield* ProviderHost.ProviderHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const { client } = connection;
   const parsed = OpenCodeRuntime.parseOpenCodeModelSlug(input.modelSelection.model);
@@ -119,9 +121,18 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
   // The limit covers creating the session and sending the prompt as well, since
   // either request can stall while the event stream stays connected.
   const generate = Effect.gen(function* () {
+    // An external server may not have the engine's own folder; without one it uses its default.
+    const directory = yield* folderToWriteIn(
+      folderTrust,
+      input,
+      connection.external ? undefined : paths.cwd,
+      parsed.providerID,
+    );
     const session = yield* client.session.create({
       title: `Nabla ${input.operation}`,
-      location: Location.PublicRef.make({ directory: AbsolutePath.make(input.cwd) }),
+      ...(directory === undefined
+        ? {}
+        : { location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }) }),
       model: Model.Ref.make({
         providerID: Provider.ID.make(parsed.providerID),
         id: Model.ID.make(parsed.modelID),
@@ -188,10 +199,11 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
 export const make = Effect.fn("OpenCode2TextGeneration.make")(function* () {
   const server = yield* OpenCode2Server.OpenCode2Server;
   const host = yield* ProviderHost.ProviderHost;
+  const folderTrust = yield* ProviderHost.NablaFolderTrust;
   const fileSystem = yield* FileSystem.FileSystem;
   const run: TextGenerationOperations.Runner = (input) =>
     server
-      .withConnection((connection) => runOnServer(connection, input))
+      .withConnection((connection) => runOnServer(connection, input, folderTrust))
       .pipe(
         Effect.provideService(ProviderHost.ProviderHost, host),
         Effect.provideService(FileSystem.FileSystem, fileSystem),

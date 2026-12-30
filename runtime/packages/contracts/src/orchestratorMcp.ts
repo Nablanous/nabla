@@ -237,6 +237,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  code: Schema.optional(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -548,6 +549,7 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   creationSource: Schema.optional(Schema.NullOr(OrchestrationV2CreationSource)),
   senderThreadId: Schema.optional(ThreadId),
   type: Schema.String,
+  code: Schema.optional(Schema.String),
   /** Defaults to `"completed"` when omitted. */
   status: Schema.optional(OrchestrationV2TurnItemStatus),
   title: Schema.optional(Schema.NullOr(Schema.String)),
@@ -661,6 +663,7 @@ export const OrchestratorMcpModelOption = Schema.Struct({
   id: Schema.String,
   values: Schema.Array(ProviderOptionSelectionValue),
   default: Schema.optional(ProviderOptionSelectionValue),
+  descriptions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 

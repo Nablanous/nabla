@@ -194,6 +194,20 @@ def lead_node(struct: dict[str, Any]) -> Optional[dict[str, Any]]:
     return next((by_id[nid] for nid in graph_util.topo_order(ids, edges, ids) if nid in by_id), members[0])
 
 
+def team_leads(team_ids: set[str]) -> dict[str, dict[str, str]]:
+    """방에 보이는 팀의 리드만 한 번에 찾는다. 세션에는 얼굴의 id 와 이름만 싣는다."""
+    leads = {}
+    for struct in _saved_teams():
+        team_id = struct["meta"]["id"]
+        if team_id not in team_ids or _malformed(struct) is not None:
+            continue
+        ref = (lead_node(struct) or {}).get("agent_ref")
+        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        if doc and doc.get("id") == ref:
+            leads[team_id] = {"id": ref, "name": _text(doc.get("name"), 120) or ref}
+    return leads
+
+
 def _narrowest(*levels: Any) -> Optional[str]:
     picked: Optional[str] = None
     for level in levels:

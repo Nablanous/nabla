@@ -1,6 +1,6 @@
 import { vi } from "vite-plus/test";
 
-import type { NablaHost, NablaHostSource } from "../src/nabla/native/host";
+import type { NablaFolderTrust, NablaHost, NablaHostSource } from "../src/nabla/native/host";
 
 const constant = <T>(value: T): NablaHostSource<T> => ({
   current: () => value,
@@ -14,6 +14,30 @@ const constant = <T>(value: T): NablaHostSource<T> => ({
 export function paintTheme(theme: "light" | "dark"): void {
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.dataset.theme = theme;
+}
+
+/** What one project folder starts by itself: `say` is what Nabla finds there from then on. */
+export function makeTestFolderTrust(found: unknown) {
+  let state = { phase: "ready", data: found, error: null };
+  const watching = new Set<() => void>();
+  const refresh = vi.fn(async () => undefined);
+  const source = {
+    current: () => state,
+    subscribe: (tell: () => void) => {
+      watching.add(tell);
+      return () => void watching.delete(tell);
+    },
+    refresh,
+  };
+  return {
+    follow: vi.fn<NablaFolderTrust["follow"]>(() => source),
+    answer: vi.fn<NablaFolderTrust["answer"]>(async () => undefined),
+    refresh,
+    say: (data: unknown) => {
+      state = { ...state, data };
+      for (const tell of watching) tell();
+    },
+  };
 }
 
 /** A native host for tests: its two requests are spies, each source a constant. */

@@ -311,6 +311,13 @@ export function useNablaOrgs(): NablaOrgs | null {
   return useAtomValue(nablaOrgsAtom);
 }
 
+/** A member's session, as the region lists it; null for one it does not. */
+export function useNablaTeamSession(id: string | null): NablaTeamSession | null {
+  return useAtomValue(nablaOrgsAtom, (orgs) =>
+    id === null ? null : (orgs?.sessions.find((session) => session.id === id) ?? null),
+  );
+}
+
 /** The organizations to draw a region for: none until a message lists at least one (O8). */
 export function activeNablaOrgs(orgs: NablaOrgs | null): NablaOrgs | null {
   return orgs !== null && orgs.organizations.length > 0 ? orgs : null;

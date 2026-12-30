@@ -77,6 +77,7 @@ export default function Skills({ active = true, roster = [], selectedItem = null
   const [detail, setDetail] = useState(null)      // { name, data } 또는 { name, error }
   const [problem, setProblem] = useState(null)    // 지우지 못한 까닭 - 그 상세에 선다
   const [importing, setImporting] = useState(false)
+  const [initialTask, setInitialTask] = useState('')
   const [draftKey, setDraftKey] = useState(0)
   const [toast, setToast] = useState(null)
   const [assistedSkill, setAssistedSkill] = useState(false)   // Chat 에 맡기는 만들기 창(CreateWithAgentDialog)
@@ -92,7 +93,15 @@ export default function Skills({ active = true, roster = [], selectedItem = null
   const remember = (name) => { setSel(name); writeStored(SKILL_KEY, name) }
   const toView = () => { setMode('view'); setFocus(null); setConverted(null); setProblem(null) }
   useEffect(() => { if (selectedItem) { setSel(selectedItem); shelf.pick(null, { remember: false }); toView() } }, [selectedItem, selectedNonce])  // eslint-disable-line react-hooks/exhaustive-deps
-  const startNewManual = () => { shelf.pick(null); setFocus(null); setConverted(null); setProblem(null); setDraftKey((k) => k + 1); setMode('new'); onOpenDetail?.() }
+  const startNewManual = (task = '') => {
+    setInitialTask(task)
+    shelf.pick(null); setFocus(null); setConverted(null); setProblem(null); setDraftKey((k) => k + 1); setMode('new'); onOpenDetail?.()
+  }
+  const cancelNewSkill = async () => {
+    if (initialTask && confirmLeave && !(await confirmLeave())) return
+    toView()
+    onReturnToList?.()
+  }
   // 사이드바 머리의 `+`(하나뿐인 만들기) - 아래 `startNew` 처럼 Chat 에 맡기는 창(CreateWithAgentDialog)을 먼저 띄우고, 그 문이 없으면 빈 편집기를 연다.
   // 떠남 확인은 `+` 를 그린 Repository 가 이미 물었다
   useEffect(() => {
@@ -246,7 +255,7 @@ export default function Skills({ active = true, roster = [], selectedItem = null
         {onBack && lead}
       </RepositoryList>
 
-      {mode === 'new' ? <SkillEditor key={`new-${draftKey}`} taken={(lib.skills || []).map((s) => s.name)} onSaved={saved} onCancel={() => { toView(); onReturnToList?.() }} onBack={onBack} />
+      {mode === 'new' ? <SkillEditor key={`new-${draftKey}`} initialTask={initialTask} taken={(lib.skills || []).map((s) => s.name)} onSaved={saved} onCancel={cancelNewSkill} onBack={onBack} />
         : mode === 'new-bundle' ? <BundleEditor key={`new-bundle-${draftKey}`} onSaved={bundleSaved} onCancel={() => { toView(); onReturnToList?.() }} onBack={onBack} />
         : mode === 'edit' && current?.data ? <SkillEditor key={`edit-${shownName}`} initial={converted || current.data} focus={focus} onSaved={saved} onCancel={toView} onBack={onBack} />
         : shelf.picked ? <BundlePane id={shelf.picked.id} member={shelf.picked.path} version={shelf.version} active={active} roster={roster} resetNonce={resetNonce} onBack={onBack}

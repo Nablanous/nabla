@@ -73,6 +73,66 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
       }),
   );
 
+  it.effect.each([
+    { external: false, word: "ask", folder: "own" },
+    { external: false, word: "trusted", folder: "project" },
+    { external: false, word: "none", folder: "project" },
+    // The person's own server may not have the engine's folder.
+    { external: true, word: "ask", folder: "server's" },
+  ] as const)(
+    "writes a title in the $folder folder of a project that is $word (external: $external)",
+    ({ external, folder, word }) =>
+      Effect.gen(function* () {
+        const { paths } = yield* ProviderHost.ProviderHost;
+        const locations = {
+          own: { directory: paths.cwd },
+          project: { directory: "/work/project" },
+          "server's": null,
+        };
+        const server = yield* OpenCode2AdapterV2Testkit.replayServer(
+          {
+            provider: "opencode",
+            protocol: OpenCode2AdapterV2Testkit.OPENCODE2_HTTP_PROTOCOL,
+            version: "2.0.18",
+            scenario: "opencode2_title_folder",
+            entries: [
+              ...OPENCODE2_TITLE_GENERATION.map((entry) =>
+                entry.type === "expect_outbound" && entry.label === "session.create"
+                  ? {
+                      ...entry,
+                      frame: {
+                        type: "session.create",
+                        input: {
+                          title: "Nabla generateThreadTitle",
+                          location: locations[folder],
+                        },
+                      },
+                    }
+                  : entry,
+              ),
+              { type: "runtime_exit", status: "success" },
+            ],
+          },
+          { external },
+        );
+        const textGeneration = yield* OpenCode2TextGeneration.make().pipe(
+          Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+          Effect.provideService(ProviderHost.NablaFolderTrust, {
+            ...ProviderHost.NO_FOLDER_TRUST,
+            answerFor: () => Effect.succeed({ agents: { opencode: word }, roots: [] }),
+          }),
+        );
+        yield* textGeneration.generateThreadTitle({
+          cwd: "/work/project",
+          message: "fix the login redirect loop after oauth",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("opencode"),
+            model: "opencode/big-pickle",
+          },
+        });
+      }),
+  );
+
   it.effect("keeps a provider's own error message out of the caller-visible detail", () =>
     Effect.gen(function* () {
       const [subscribe, connected, create, created] = OPENCODE2_TITLE_GENERATION;

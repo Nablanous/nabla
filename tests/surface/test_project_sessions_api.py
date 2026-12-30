@@ -22,6 +22,7 @@ from conftest import TEST_API_TOKEN
 from _chat_engine_world import account, custom, saved_team
 from _engine_fake import engine_world
 from _git_template import copy_repo
+from _paths import REPO_ROOT
 
 pytestmark = pytest.mark.no_api_auth
 
@@ -95,6 +96,33 @@ def test_the_folder_string_goes_as_registered_and_rows_from_chat_and_the_termina
     assert all("text" not in row for row in doc["rows"])
 
 
+def test_only_valid_github_merges_reach_active_and_archived_sessions(world, project, monkeypatch):
+    _, fake = world
+    folder = project["clones"][0]["path"]
+    current = fake.web_thread(folder, "Active")
+    archived = fake.web_thread(folder, "Archived")
+    fake.threads[archived]["archived"] = True
+    old = fake.web_thread(folder, "Old engine")
+    merged = {"host": "GitHub.com", "repository": "Org/Repo", "number": 42, "mergedAt": "2026-11-19T10:00:41Z"}
+    bad = [{"host": "notgithub.com"}, {"repository": "../repo"}, {"repository": "org/repo/pull/1"},
+           {"repository": "org/.."}, {"number": True}, {"number": 0}, {"number": "1"},
+           {"mergedAt": None}, {"mergedAt": "tomorrow"}, {"mergedAt": "2026-02-30T00:00:00Z"}]
+    shell = fake._shell
+
+    def with_merges(thread):
+        row = shell(thread)
+        if row["threadId"] != old:
+            row["mergedPullRequests"] = [None, *[{**merged, **fields} for fields in bad], merged]
+        return row
+
+    monkeypatch.setattr(fake, "_shell", with_merges)
+    doc = project_sessions.engine_sessions(project)
+    active = {row["threadId"]: row["mergedPullRequests"] for row in doc["rows"]}
+    expected = [{"url": "https://github.com/org/repo/pull/42", "mergedAt": merged["mergedAt"]}]
+    assert active == {current: expected, old: []}
+    assert doc["archived"][0]["mergedPullRequests"] == expected
+
+
 def test_an_engine_instance_nabla_has_no_name_for_shows_the_name_agent_hub_shows(client, world, project):
     """플랫폼 N7 - Sessions 의 Agent 칸은 Usage 와 같은 이름 하나(`chat_engines.display_name`)다: Nabla 의 표에 없는 instance 는 엔진 목록의 이름."""
     _, fake = world
@@ -124,13 +152,15 @@ def test_the_session_of_a_team_stands_under_the_teams_name_and_id(client, world,
     """엔진은 팀의 스레드에 `team--<토큰>` 을, Nabla 의 목록은 `squad--<토큰>` 을 적는다 - 둘 다 같은 팀이다. 지운 팀은 남은 id 를 낱말로 읽는다."""
     _, fake = world
     folder = project["clones"][0]["path"]
-    engine_id = saved_team("repo_care", "저장소 관리팀")
+    engine_id = saved_team("repo_care", "저장소 관리팀", lead="reviewer")
     custom("reviewer", name="Reviewer")
     wanted = {engine_id: ("저장소 관리팀", "repo_care"), "squad--repo_care": ("저장소 관리팀", "repo_care"), "reviewer": ("Reviewer", None),
               "team--old_checks": ("Old checks", None), None: ("Claude", None)}
     threads = {fake.web_thread(folder, "Look for new models", agent_id=agent): agent for agent in wanted}
     rows = sessions(client, project)["rows"]
     assert {threads[row["threadId"]]: (row["agentName"], row["teamId"]) for row in rows} == wanted
+    for row in rows:
+        assert row.get("lead") == ({"id": "reviewer", "name": "Reviewer"} if row["teamId"] else None)
 
 
 def test_a_read_with_many_second_account_threads_reads_the_roster_once(client, world, project, monkeypatch):
@@ -203,6 +233,12 @@ def test_stop_sends_the_stop_button_with_the_workspace_reason_and_replays_one_ke
     assert again.status_code == 200 and fake.calls[-1][2]["commandId"] == body["commandId"]
     rows = tracked(root, "workspace.session_stopped")
     assert rows and rows[-1]["task_id"] == f"chat:{thread}" and rows[-1]["payload"]["thread_id"] == thread
+
+
+def test_the_engine_takes_the_workspace_reason_for_the_persons_stop():
+    """엔진은 까닭의 글로 사람이 멈춘 것을 알아본다(계약 6a). 두 글이 갈라지면 여기서 멈춘 대화가 다른 에이전트의 메시지로 다시 돈다."""
+    stopped_chat = (REPO_ROOT / "runtime/apps/server/src/nabla/stoppedChat.ts").read_text(encoding="utf-8")
+    assert f'const PERSON_STOPS = [USER_STOP_REASON, "{project_sessions.STOP_REASON}"];' in stopped_chat
 
 
 def test_archive_stops_a_running_session_first_and_restore_brings_it_back(client, world, project):

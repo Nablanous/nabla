@@ -46,11 +46,18 @@ def active(root: Path, identifier: str, owner: str) -> dict:
     return grant
 
 
+#: 짝 하나를 가리키는 칸. 하나라도 없거나 달라지면 그 짝이 아니다.
+HOME_PAIR = ("device", "person", "tenant", "public")
+
+
 def active_home(root: Path, identifier: str, owner: str) -> dict:
+    """살아 있는 짝의 기록. 거뒀거나 다른 계정의 것이면 ValueError, 기록이 망가져 어느 쪽인지 알 수 없으면 TypeError 다."""
     doc = _read(home_path(root, identifier))
     if (doc.get("kind") != "pc_home" or doc.get("owner") != owner_id(owner) or doc.get("revoked")
             or not ed.HEX.fullmatch(doc.get("accountClaim", ""))):
         raise ValueError("The PC Home link is no longer active.")
+    if doc.get("revoked", False) is not False or not all(isinstance(doc.get(key), str) for key in HOME_PAIR):
+        raise TypeError("The PC Home record is damaged.")
     return doc
 
 

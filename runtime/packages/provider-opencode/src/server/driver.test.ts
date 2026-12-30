@@ -35,6 +35,7 @@ import * as ProviderLatestVersions from "@nabla-engine/provider-core/server/Prov
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@nabla-engine/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as ProviderMaintenance from "@nabla-engine/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { OpenCodeDriver, isLocalOpenCodeServerUrl, openCodeUpdateFor } from "./driver.ts";
@@ -98,6 +99,13 @@ const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, 
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
 
 const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
+
+/** Nobody has answered for `project` yet; no other folder starts anything by itself. */
+const waitingFor = (project: string): ProviderHost.NablaFolderTrustShape => ({
+  ...ProviderHost.NO_FOLDER_TRUST,
+  answerFor: (folder) =>
+    Effect.succeed({ agents: { opencode: folder === project ? "ask" : "none" }, roots: [] }),
+});
 
 const openCode2Project = "/work/project-with-config";
 const openCode2Model = (providerID: string, id: string, name: string) => ({
@@ -978,6 +986,18 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  it.effect("lists no settings of a project whose programs nobody trusted", () =>
+    Effect.gen(function* () {
+      const snapshotFor = yield* makeOpenCode2ProjectInstance("listed").pipe(
+        Effect.provideService(ProviderHost.NablaFolderTrust, waitingFor(openCode2Project)),
+      );
+      assert.deepStrictEqual(
+        (yield* snapshotFor(openCode2Project)).models.map((entry) => entry.slug),
+        ["opencode/big-pickle"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
   it.effect("lists models added to OpenCode's config while its managed server was stopped", () =>
     Effect.gen(function* () {
       const { instance, catalogs, servers, borrowWithoutCatalogRead, idleOut } =
@@ -1557,6 +1577,26 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
         assert.deepStrictEqual(slugsOf(unreadable), ["opencode/big-pickle"]);
         assert.strictEqual(unreadable.workspaceModels, undefined);
         assert.strictEqual(unreadable.workspaceModelsPending, true);
+      }),
+    );
+
+    it.effect("lists no settings of a project whose programs nobody trusted", () =>
+      Effect.gen(function* () {
+        const instance = yield* create({}, noHttp).pipe(
+          Effect.provideService(ProviderHost.NablaFolderTrust, waitingFor(openCode1Project)),
+        );
+        // The chat asks about the project, and opens this version anew once it is answered.
+        assert.strictEqual(instance.orchestrationAdapter.folderAgent, "opencode");
+        assert.isUndefined(instance.orchestrationAdapter.followsFolderAnswer);
+        yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.status === "ready"),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        assert.deepStrictEqual(
+          (yield* instance.snapshotForCwd!(openCode1Project)).models.map((model) => model.slug),
+          ["opencode/big-pickle"],
+        );
       }),
     );
   },

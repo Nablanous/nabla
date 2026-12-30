@@ -408,7 +408,8 @@ export const layerExecutor: Layer.Layer<
                           type: queued ? "queue_after_active" : "start_immediately",
                         },
                         createdBy: message.createdBy,
-                        creationSource: message.creationSource,
+                        // Redispatch strips guest attribution, so this retry must not look like a direct send.
+                        creationSource: message.context?.guest ? "server" : message.creationSource,
                         ...(message.delegatedCompletion === undefined
                           ? {}
                           : { delegatedCompletion: message.delegatedCompletion }),

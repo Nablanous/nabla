@@ -37,6 +37,7 @@ import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentOverlayResolver from "./NablaAgentOverlayResolver.ts";
 import * as NablaConfig from "./NablaConfig.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
+import * as NablaFolderTrust from "./NablaFolderTrust.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 import type { NablaLineageThread } from "./nablaAdmissionLineage.ts";
 
@@ -120,6 +121,7 @@ const makeAdmission = (
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     /** Launch records: a thread and the thread whose agent launched it. */
     readonly launched?: ReadonlyArray<readonly [ThreadId, ThreadId]>;
+    readonly folderTrust?: NablaControlPlane.NablaControlPlane["Service"]["folderTrust"];
   } = {},
 ) => {
   const requests: Array<NablaAdmissionRequest> = [];
@@ -127,6 +129,7 @@ const makeAdmission = (
     admit: (request) => Effect.suspend(() => (requests.push(request), answer(request))),
     listAgents: () => Effect.succeed({ revision: "agents-1", agents: [agent], installed: [] }),
     overlay: () => options.overlay?.() ?? Effect.succeed(overlay),
+    ...(options.folderTrust === undefined ? {} : { folderTrust: options.folderTrust }),
   });
   const launches = Layer.mock(NablaThreadLaunches.NablaThreadLaunches)({
     lookup: (threadId) =>
@@ -140,7 +143,11 @@ const makeAdmission = (
       ),
   });
   const layer = NablaAdmission.layer.pipe(
-    Layer.provideMerge(NablaAgentOverlayResolver.layer),
+    Layer.provideMerge(
+      options.folderTrust === undefined
+        ? NablaAgentOverlayResolver.layer
+        : Layer.merge(NablaAgentOverlayResolver.layer, NablaFolderTrust.layer),
+    ),
     Layer.provideMerge(
       Layer.mergeAll(
         controlPlane,
@@ -282,6 +289,47 @@ describe("NablaAdmission", () => {
         parentThreadId: "thread-parent",
       });
       expect(policy.agentProfile).toEqual({ id: "code_reviewer", revision: 3 });
+    }).pipe(Effect.provide(layer));
+  });
+
+  // Interface 4.15: the answer is read for every turn, so one given just now already counts.
+  it.effect("puts what the folder may start onto each turn's policy, and no answer as none", () => {
+    const asked: Array<unknown> = [];
+    const roots = ["/workspace"];
+    const answers = [
+      Effect.succeed({ agents: { claude: "ask" }, roots }),
+      Effect.succeed({ agents: { claude: "trusted" }, roots }),
+      Effect.fail(
+        new NablaControlPlane.NablaControlPlaneUnreachableError({
+          operation: "folderTrust",
+          reason: "timeout",
+        }),
+      ),
+    ];
+    const { layer } = makeAdmission(() => Effect.succeed(allow), {
+      folderTrust: (request) => Effect.suspend(() => (asked.push(request), answers.shift()!)),
+    });
+    return Effect.gen(function* () {
+      const admission = yield* NablaAdmission.NablaAdmission;
+      const start = (policy = runtimePolicy) =>
+        admission
+          .admitTurnStart({
+            thread,
+            run: runOn(claude),
+            attemptId,
+            message,
+            runtimePolicy: policy,
+          })
+          .pipe(Effect.map(({ folderTrust }) => folderTrust));
+
+      expect(yield* start()).toEqual({ agents: { claude: "ask" }, roots });
+      expect(yield* start()).toEqual({ agents: { claude: "trusted" }, roots });
+      // Nabla did not answer; and a thread without a folder has nothing to ask about.
+      expect(yield* start()).toEqual({ agents: {}, roots: [] });
+      expect(yield* start({ ...runtimePolicy, cwd: null })).toEqual({ agents: {}, roots: [] });
+      expect(asked).toEqual(
+        Array.from({ length: 3 }, () => ({ threadId, folder: runtimePolicy.cwd })),
+      );
     }).pipe(Effect.provide(layer));
   });
 
@@ -910,6 +958,10 @@ describe("NablaRuntime.layerAdmission", () => {
       const { layerAdmission, layerServices } = yield* Effect.promise(() => import("./runtime.ts"));
       const refusal = yield* Effect.gen(function* () {
         const admission = yield* NablaAdmission.NablaAdmission;
+        // The same services hold the real look at a folder: without Nabla's word nothing is trusted.
+        const folders = yield* NablaFolderTrust.NablaFolderTrust;
+        expect(yield* folders.answerFor("/workspace")).toEqual({ agents: {}, roots: [] });
+        expect(folders.unread(runtimePolicy).folderTrust).toEqual({ agents: {}, roots: [] });
         return yield* admission
           .admitTurnStart({ thread, run: runOn(claude), attemptId, message, runtimePolicy })
           .pipe(Effect.flip);

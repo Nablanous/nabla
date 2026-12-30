@@ -22,13 +22,15 @@ const decodeJsonString = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknow
 
 const parseLenientJsonGetter = SchemaGetter.transformEffect((input: string) => {
   // Match comments together so URLs stay inside blocks; whitespace keeps adjacent tokens apart.
+  // An open string or comment is one match to its end, so a broken file takes no longer to read.
   let stripped = input.replace(
-    /("(?:[^"\\]|\\.)*")|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
-    (match, stringLiteral: string | undefined) => (stringLiteral ? match : " "),
+    /("(?:[^"\\]|\\.)*"?)|\/\/[^\r\n]*|\/\*[\s\S]*?(\*\/|$)/g,
+    (match, stringLiteral: string | undefined, end: string | undefined) =>
+      stringLiteral || end === "" ? match : " ",
   );
 
   stripped = stripped.replace(
-    /("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g,
+    /("(?:[^"\\]|\\.)*"?)|,(\s*[}\]])/g,
     (match, stringLiteral: string | undefined, bracket: string | undefined) =>
       stringLiteral ? match : (bracket ?? ""),
   );

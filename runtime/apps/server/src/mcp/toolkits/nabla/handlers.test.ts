@@ -6,6 +6,7 @@ import {
   NablaInstanceId,
   NablaMcpFailure,
   type NablaMemoryAskResponse,
+  type NablaRoutineMutationResponse,
   type NablaRunRequestState,
   type NablaRunState,
   ProviderInstanceId,
@@ -31,6 +32,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as NablaHandlers from "./handlers.ts";
+import { projectStartLayer } from "./orgProjectStart.testkit.ts";
 import { NablaToolkit } from "./tools.ts";
 
 const environmentId = EnvironmentId.make("environment:nabla");
@@ -200,6 +202,16 @@ const ALL_TOOLS: ReadonlyArray<readonly [keyof typeof NablaToolkit.tools, Schema
   ["nabla_tasks_list", {}],
   ["nabla_spend_status", {}],
   ["nabla_inbox_submit", { title: "Review", body: "Done.", reportKey: "2026-11-16:review" }],
+  [
+    "nabla_report_problem",
+    {
+      kind: "bug",
+      area: "chat",
+      severity: "minor",
+      title: "Missing button",
+      happened: "The button disappeared.",
+    },
+  ],
   ["nabla_teams_list", {}],
   ["nabla_team_run", { teamId: "release_review", task: "Review the release branch." }],
   ["nabla_runs_list", {}],
@@ -215,6 +227,17 @@ const ALL_TOOLS: ReadonlyArray<readonly [keyof typeof NablaToolkit.tools, Schema
   ["nabla_org_claims", {}],
   ["nabla_org_claim", { paths: ["src/auth/**"], note: "Token refresh", requestId: "req-claim-1" }],
   ["nabla_org_claim_release", { claimId: "claim-1" }],
+  ["nabla_org_projects", {}],
+  ["nabla_org_project_save", { name: "Release", requestId: "r1" }],
+  ["nabla_org_project_delete", { id: "release" }],
+  ["nabla_org_project_move", { id: "release" }],
+  ["nabla_org_project_start", { projectId: "release", text: "Review", requestId: "r2" }],
+  ["nabla_org_todos", {}],
+  ["nabla_org_todo_add", { title: "Fix login", requestId: "r1" }],
+  [
+    "nabla_org_todo_update",
+    { id: "todo_0123456789abcdef0123456789abcdef", baseRevision: "0123456789abcdef", start: true },
+  ],
 ];
 
 /** Records what reached Nabla; `failure` makes every call to Nabla fail with it. */
@@ -224,6 +247,7 @@ const makeNabla = Effect.fn("makeNabla")(function* (
     readonly failure?: NablaControlPlane.NablaControlPlaneError;
     readonly request?: NablaRunRequestState;
     readonly run?: NablaRunState;
+    readonly setup?: NablaRoutineMutationResponse;
     /** The entry is locked; one state per ask, the last one kept. */
     readonly asks?: ReadonlyArray<NablaMemoryAskResponse["state"]>;
   } = {},
@@ -240,6 +264,11 @@ const makeNabla = Effect.fn("makeNabla")(function* (
         options.failure === undefined ? Effect.succeed(value) : Effect.fail(options.failure),
       ),
     );
+  const routineAnswer = (
+    operation: string,
+    request: unknown,
+    saved: NablaRoutineMutationResponse,
+  ) => answer(operation, request, options.setup ?? saved);
   const directory = Layer.effect(
     NablaAgentDirectory.NablaAgentDirectory,
     Effect.tap(NablaAgentDirectory.NablaAgentDirectory, (listed) =>
@@ -249,6 +278,7 @@ const makeNabla = Effect.fn("makeNabla")(function* (
   const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
+        projectStartLayer,
         directory,
         NablaOrgDirectory.layerStatic([
           basicThreadId,
@@ -383,6 +413,20 @@ const makeNabla = Effect.fn("makeNabla")(function* (
             }),
           orgClaimRelease: (request) =>
             answer("orgClaimRelease", request, { state: "released" as const }),
+          orgProjects: (request) => answer("orgProjects", request, { projects: [], here: "web" }),
+          orgTodos: (request) => answer("orgTodos", request, { team: null, total: 0, todos: [] }),
+          orgTodoAdd: (request) =>
+            answer("orgTodoAdd", request, {
+              state: "refused" as const,
+              code: "too_many",
+              note: "Full",
+            }),
+          orgTodoUpdate: (request) =>
+            answer("orgTodoUpdate", request, {
+              state: "refused" as const,
+              code: "not_started",
+              note: "Start first",
+            }),
           memoryCore: (request) =>
             answer("memoryCore", request, {
               enabled: true,
@@ -475,8 +519,8 @@ const makeNabla = Effect.fn("makeNabla")(function* (
                 pendingProposals: 1,
               },
             }),
-          routineCreate: (request) =>
-            answer("routineCreate", request, {
+          routineCreate: NablaControlPlane.routineWriter((request) =>
+            routineAnswer("routineCreate", request, {
               routine: {
                 id: request.id ?? "morning-brief",
                 name: request.name,
@@ -513,8 +557,9 @@ const makeNabla = Effect.fn("makeNabla")(function* (
               },
               warnings: [],
             }),
-          routineUpdate: (request) =>
-            answer("routineUpdate", request, {
+          ),
+          routineUpdate: NablaControlPlane.routineWriter((request) =>
+            routineAnswer("routineUpdate", request, {
               routine: {
                 id: request.routineId,
                 name: request.name ?? "Nightly Research",
@@ -551,6 +596,7 @@ const makeNabla = Effect.fn("makeNabla")(function* (
               },
               warnings: [],
             }),
+          ),
           routineProposals: (request) =>
             answer("routineProposals", request, {
               proposals: [
@@ -1320,6 +1366,7 @@ it.effect(
         nabla_tasks_list: { outside: threadRequired, endedRun: "ran" },
         nabla_spend_status: { outside: capabilityMissing, endedRun: "ran" },
         nabla_inbox_submit: { outside: threadRequired, endedRun: notActive },
+        nabla_report_problem: { outside: threadRequired, endedRun: notActive },
         nabla_teams_list: { outside: capabilityMissing, endedRun: "ran" },
         nabla_team_run: { outside: threadRequired, endedRun: notActive },
         nabla_runs_list: { outside: threadRequired, endedRun: "ran" },
@@ -1332,6 +1379,14 @@ it.effect(
         nabla_org_claims: { outside: threadRequired, endedRun: "ran" },
         nabla_org_claim: { outside: threadRequired, endedRun: notActive },
         nabla_org_claim_release: { outside: threadRequired, endedRun: notActive },
+        nabla_org_projects: { outside: threadRequired, endedRun: "ran" },
+        nabla_org_project_save: { outside: threadRequired, endedRun: notActive },
+        nabla_org_project_delete: { outside: capabilityMissing, endedRun: notActive },
+        nabla_org_project_move: { outside: capabilityMissing, endedRun: notActive },
+        nabla_org_project_start: { outside: threadRequired, endedRun: notActive },
+        nabla_org_todos: { outside: threadRequired, endedRun: "ran" },
+        nabla_org_todo_add: { outside: threadRequired, endedRun: notActive },
+        nabla_org_todo_update: { outside: threadRequired, endedRun: notActive },
       });
     }),
 );
@@ -1584,6 +1639,108 @@ it.effect("reads core memory, evals, routines, proposals, tasks, spend, runs, ap
   }),
 );
 
+it.effect("keeps routine writes out of task threads with only the nabla capability", () =>
+  Effect.gen(function* () {
+    const nabla = yield* makeNabla();
+    const task = threadCaller(basicThreadId, ["nabla"]);
+    for (const [tool, input] of [
+      ["nabla_routine_create", { name: "Morning", task: "Review changes.", everyMinutes: 90 }],
+      ["nabla_routine_update", { routineId: "morning" }],
+    ] as const) {
+      const result = yield* call(tool, { ...input, turnOn: true }, task).pipe(
+        Effect.provide(nabla.layer),
+      );
+      expect(result).toMatchObject({ code: "capability_denied" });
+    }
+    expect(yield* nabla.calls).toEqual([]);
+  }),
+);
+
+it.effect("keeps routine caller and server fields out of tool input", () =>
+  Effect.gen(function* () {
+    const outside: McpInvocationContext.McpInvocationScope = {
+      environmentId,
+      requestNamespace: "client:desktop",
+      thread: undefined,
+      client: { sessionId: "desktop", label: "Desktop", access: "full-access" },
+      capabilities: new Set(["orchestration", "nabla"]),
+      issuedAt: 0,
+    };
+    const forged = {
+      threadId: "other",
+      origin: { thread_id: "other" },
+      by: "other",
+      enabled: true,
+      setup_request_id: "fake",
+      setupRequestId: "fake",
+    };
+    for (const [scope, threadId, agentId] of [
+      [threadCaller(agentThreadId), agentThreadId, "code_reviewer"],
+      [threadCaller(basicThreadId), basicThreadId, "basic:claudeAgent"],
+      [outside, "client:desktop", "basic:mcp-desktop"],
+    ] as const) {
+      const nabla = yield* makeNabla();
+      const create = { name: "Morning", task: "Review changes.", everyMinutes: 90 };
+      const update = { routineId: "morning", description: "New summary", turnOn: true };
+      yield* call("nabla_routine_create", { ...create, ...forged, agentId: "owner" }, scope).pipe(
+        Effect.provide(nabla.layer),
+      );
+      yield* call("nabla_routine_update", { ...update, ...forged, agentId: "owner" }, scope).pipe(
+        Effect.provide(nabla.layer),
+      );
+      const caller = { threadId, agentId, ownerAgentId: "owner" };
+      expect(yield* nabla.calls).toEqual([
+        { operation: "routineCreate", request: { ...create, ...caller } },
+        { operation: "routineUpdate", request: { ...update, ...caller } },
+      ]);
+    }
+  }),
+);
+
+it.effect("passes setup requests back to a child with write access without claiming a save", () =>
+  Effect.gen(function* () {
+    const scope = threadCaller(basicThreadId);
+    const child = { ...scope, thread: { ...scope.thread!, subagent: true } };
+    const fields = {
+      turnOn: true,
+      permission: "auto",
+      limits: { runtimeSeconds: 14_400 },
+    } as const;
+    for (const change of ["create", "update"] as const) {
+      const setup = {
+        request: {
+          id: "sur_1234567890abcdef1234567890abcdef",
+          kind: "routine",
+          routineId: "morning",
+          change,
+          state: "pending",
+          turnsOn: true,
+          expiresAt: "2027-01-05T09:00:00+00:00",
+        },
+        warnings: ["Waiting for the user's approval."],
+      } as const;
+      const nabla = yield* makeNabla({ setup });
+      const input =
+        change === "create"
+          ? {
+              name: "Morning",
+              task: "Review changes.",
+              everyMinutes: 90,
+              runsIn: "chat",
+              ...fields,
+            }
+          : { routineId: "morning", ...fields };
+      const result = yield* call(`nabla_routine_${change}`, input, child).pipe(
+        Effect.provide(nabla.layer),
+      );
+      expect(result).toEqual(setup);
+      expect(yield* nabla.calls).toMatchObject([
+        { request: { threadId: basicThreadId, agentId: "basic:claudeAgent", ...input } },
+      ]);
+    }
+  }),
+);
+
 it.effect("reads, creates, and updates routines and maps owner agent/team fields", () =>
   Effect.gen(function* () {
     const nabla = yield* makeNabla();
@@ -1607,6 +1764,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           timezone: "Asia/Seoul",
           agentId: "code_reviewer",
           notify: "changed",
+          limits: { runtimeSeconds: 14_400 },
         },
         basic,
       );
@@ -1655,6 +1813,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
         {
           routineId: "nightly_research",
           description: "Refined nightly scan",
+          limits: { runtimeSeconds: 14_400 },
           teamId: "release_review",
         },
         agent,
@@ -1663,11 +1822,21 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
         routine: { id: "nightly_research", teamId: "release_review" },
         next: expect.stringContaining("on or off as before"),
       });
-      yield* call(
+      const off = yield* call(
         "nabla_routine_update",
-        { routineId: "nightly_research", conversation: "fresh", worktree: false, model: "" },
+        {
+          routineId: "nightly_research",
+          conversation: "fresh",
+          worktree: false,
+          model: "",
+          turnOff: "Runs would stop at the first command",
+        },
         agent,
       );
+      expect(off).toMatchObject({
+        routine: { enabled: false },
+        next: expect.stringContaining("off now"),
+      });
 
       for (const [tool, params] of [
         ["nabla_routine_read", { routineId: ".." }],
@@ -1693,6 +1862,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           timezone: "Asia/Seoul",
           ownerAgentId: "code_reviewer",
           notify: "changed",
+          limits: { runtimeSeconds: 14_400 },
         },
       },
       {
@@ -1734,6 +1904,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           threadId: agentThreadId,
           agentId: "code_reviewer",
           description: "Refined nightly scan",
+          limits: { runtimeSeconds: 14_400 },
           ownerTeamId: "release_review",
         },
       },
@@ -1746,6 +1917,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           conversation: "fresh",
           worktree: false,
           model: "",
+          turnOff: "Runs would stop at the first command",
         },
       },
     ]);

@@ -7,9 +7,10 @@ import json
 import os
 import secrets
 import socket
+import sqlite3
 import threading
 import time
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, closing
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -182,6 +183,41 @@ def _build_mock_engine_app(
 
 
 # ── 1. ConnectStore Unit Tests ────────────────────────────────────────────────
+
+
+def test_078_database_opens_without_reading_the_keyring(tmp_path, monkeypatch):
+    """0.7.8의 열 이름과 순서로 만든 두 표를 연다. 생성할 때나 두 번째 기동 때는 로그인을 찾지 않는다."""
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "connect.sqlite")) as db:
+        db.executescript("""
+            CREATE TABLE saved_remote_devices (
+                device_id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key_ed25519 TEXT, engine_signing_public_key TEXT,
+                engine_environment_id TEXT NOT NULL, relay_url TEXT, direct_endpoints_json TEXT NOT NULL DEFAULT '[]',
+                local_proxy_port INTEGER NOT NULL, peer_linked INTEGER NOT NULL DEFAULT 0,
+                auto_connect INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_connected_at INTEGER
+            );
+            CREATE TABLE approved_clients (
+                client_jkt TEXT PRIMARY KEY, client_device_id TEXT NOT NULL, client_label TEXT NOT NULL,
+                client_jwk_json TEXT NOT NULL DEFAULT '', engine_client_id TEXT, approved_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL
+            );
+            INSERT INTO saved_remote_devices VALUES ('dev_desk', 'Desk', NULL, NULL, 'env', 'https://relay.example.test', '[]', 45678, 0, 1, 1, 1);
+            INSERT INTO approved_clients VALUES ('jkt', 'dev_laptop', 'Laptop', '{}', NULL, 1, 1);
+        """)
+
+    def unexpected(*_args):
+        pytest.fail("Unexpected sign-in lookup")
+
+    monkeypatch.setattr(ConnectStore, "load_auth", unexpected)
+    with closing(ConnectStore(tmp_path)) as store:
+        store.update_settings({"relay_url": "https://relay.example.test"})
+        assert store.get_saved_device("dev_desk")["owner_user_id"] is None
+        assert store.get_approved_client("jkt")["owner_user_id"] is None
+    with closing(ConnectStore(tmp_path)) as store:
+        saved = store.get_saved_device("dev_desk")
+        assert saved["owner_user_id"] is None and not store.can_auto_connect("dev_desk", saved, "first")
+        assert store.get_approved_client("jkt")["owner_user_id"] is None
 
 
 def test_connect_store_defaults_keys_jti_and_keyring_off(tmp_path, monkeypatch):
@@ -2018,6 +2054,199 @@ async def test_direct_probe_proof_enforcement_and_prefer_direct_false_invalidate
                 await proxy.stop()
     finally:
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_peer_unlink_survives_restart_without_a_saved_address(tmp_path):
+    store = ConnectStore(tmp_path)
+    try:
+        store.enqueue_peer_unlink("env-remote")
+    finally:
+        store.close()
+
+    undone = []
+
+    async def unlink(environment):
+        undone.append(environment)
+        return {"ok": True}
+
+    manager = ConnectManager(connect_dir=tmp_path, engine=LocalEngineBridge(unlink_peer_fn=unlink))
+    try:
+        await manager.start()
+        assert undone == ["env-remote"]
+        assert not manager.store.list_pending_peer_unlinks()
+    finally:
+        await manager.stop()
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_link_made_by_an_older_version_outlives_a_pending_unlink(tmp_path):
+    """0.7.8 은 철회의 표를 모른다. 그 판으로 돌아가 새로 위임한 것을 다음 시작이 거두면 안 된다."""
+    store = ConnectStore(tmp_path)
+    try:
+        for name in ("again", "gone"):
+            store.upsert_saved_device(device_id=f"dev_{name}", name=name, engine_environment_id=f"env-{name}", local_proxy_port=34567)
+            store.set_peer_linked(f"dev_{name}", True)
+            store.enqueue_peer_unlink(f"env-{name}")
+        assert not any(row["peer_linked"] for row in store.list_saved_devices())
+    finally:
+        store.close()
+    with closing(sqlite3.connect(store.db_path)) as older, older:
+        older.execute("UPDATE saved_remote_devices SET peer_linked = 1 WHERE device_id = 'dev_again'")
+    undone = []
+
+    async def unlink(environment):
+        undone.append(environment)
+        return {"ok": True}
+
+    manager = ConnectManager(connect_dir=tmp_path, engine=LocalEngineBridge(unlink_peer_fn=unlink))
+    try:
+        await manager.start()
+        assert undone == ["env-gone"]
+        assert manager.store.get_saved_device("dev_again")["peer_linked"]
+        assert not manager.store.list_pending_peer_unlinks()
+    finally:
+        await manager.stop()
+        manager.close()
+
+
+def test_a_delegation_mark_belongs_to_one_environment(tmp_path):
+    """같은 컴퓨터가 엔진의 환경을 바꿨다 돌아와도, 다른 환경에 한 위임의 표시가 옛 철회를 버리게 하지 않는다."""
+    store = ConnectStore(tmp_path)
+
+    def connect(environment):
+        return store.upsert_saved_device(
+            device_id="dev_remote", name="Remote", engine_environment_id=environment, local_proxy_port=34567)
+
+    try:
+        connect("env-first")
+        store.enqueue_peer_unlink("env-first")
+        connect("env-second")
+        store.settle_peer_link("env-second", linked_device="dev_remote")
+        assert connect("env-second")["peer_linked"]
+        assert not connect("env-first")["peer_linked"]
+        store.settle_peer_link("env-second", linked_device="dev_remote")  # 돌아온 뒤에 끝난 위임
+        assert not store.get_saved_device("dev_remote")["peer_linked"]
+    finally:
+        store.close()
+    with closing(ConnectStore(tmp_path)) as reopened:
+        assert reopened.list_pending_peer_unlinks() == ["env-first"]
+
+
+@pytest.mark.asyncio
+async def test_queued_peer_unlink_rechecks_after_new_link(tmp_path, monkeypatch):
+    manager = ConnectManager(connect_dir=tmp_path)
+    linking, release, retrying = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    undone = []
+
+    async def connect(*args, **kwargs):
+        return 200, {"environment_id": "env-remote", "proxy_origin": "http://127.0.0.1:9", "credential": "synthetic"}
+
+    async def link(**kwargs):
+        linking.set()
+        await release.wait()
+
+    async def unlink(environment):
+        undone.append(environment)
+
+    async def retry():
+        retrying.set()
+        await manager.host_runner._flush_peer_unlink("env-remote")
+
+    monkeypatch.setattr(manager, "connect_or_wait", connect)
+    monkeypatch.setattr(manager.engine, "link_peer", link)
+    monkeypatch.setattr(manager.engine, "unlink_peer", unlink)
+    manager.store.upsert_saved_device(device_id="dev_remote", name="Remote", engine_environment_id="env-remote", local_proxy_port=34567)
+    manager.store.enqueue_peer_unlink("env-remote")
+    try:
+        new = asyncio.create_task(manager.enable_peer_link("dev_remote", manual_connect=True))
+        await asyncio.wait_for(linking.wait(), 10)
+        old = asyncio.create_task(retry())
+        await asyncio.wait_for(retrying.wait(), 10)
+        release.set()
+        assert (await new)[0] == 200
+        await old
+        assert not undone
+        assert not manager.store.list_pending_peer_unlinks()
+        assert manager.store.get_saved_device("dev_remote")["peer_linked"]
+    finally:
+        release.set()
+        await manager.stop()
+        manager.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_peer_link_waits_for_engine_write_before_unlink(tmp_path, monkeypatch):
+    manager = ConnectManager(connect_dir=tmp_path)
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    async def connect(*args, **kwargs):
+        return 200, {"environment_id": "env-remote", "proxy_origin": "http://127.0.0.1:9", "credential": "synthetic"}
+
+    def request(method, path, **kwargs):
+        if method == "POST":
+            started.set()
+            assert release.wait(10)
+        calls.append(method)
+        return {"ok": True}
+
+    monkeypatch.setattr(manager, "connect_or_wait", connect)
+    monkeypatch.setattr(manager.engine, "_sync_secret_request", request)
+    task = asyncio.create_task(manager.enable_peer_link("dev_remote", manual_connect=True))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert calls == ["POST", "DELETE"]
+        assert not manager.store.list_pending_peer_unlinks()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await manager.stop()
+        manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["not_running", "not_reached", "answer_lost"])
+async def test_failed_peer_link_is_undone_only_if_the_engine_was_asked(tmp_path, monkeypatch, failure):
+    """엔진에 닿지 못했으면 먼저 있던 위임을 그대로 둔다. 답만 잃었으면 새로 섰을 수 있어 거둔다."""
+    undone = []
+
+    async def connect(*args, **kwargs):
+        return 200, {"environment_id": "env-remote", "proxy_origin": "http://127.0.0.1:9", "credential": "synthetic"}
+
+    async def unlink(environment):
+        undone.append(environment)
+        return {"ok": True}
+
+    def fail(*args, **kwargs):
+        raise httpx.ConnectError("refused") if failure == "not_reached" else httpx.ReadError("cut")
+
+    manager = ConnectManager(connect_dir=tmp_path, engine=LocalEngineBridge(
+        engine_origin_provider=lambda: None if failure == "not_running" else "http://127.0.0.1:9",
+        embed_secret_provider=lambda: "s" * 64, unlink_peer_fn=unlink,
+    ))
+    try:
+        monkeypatch.setattr(manager, "connect_or_wait", connect)
+        monkeypatch.setattr(httpx.Client, "request", fail)
+        manager.store.upsert_saved_device(device_id="dev_remote", name="Remote", engine_environment_id="env-remote", local_proxy_port=34567)
+        manager.store.set_peer_linked("dev_remote", True)
+        with pytest.raises(ConnectError) as failed:
+            await manager.enable_peer_link("dev_remote", manual_connect=True)
+        assert failed.value.code == "engine_unreachable"
+        asked = failure == "answer_lost"
+        assert undone == (["env-remote"] if asked else [])
+        assert manager.store.get_saved_device("dev_remote")["peer_linked"] is not asked
+        assert not manager.store.list_pending_peer_unlinks()
+    finally:
+        await manager.stop()
+        manager.close()
 
 
 @pytest.mark.asyncio
@@ -5458,7 +5687,7 @@ async def test_int2_peer_auto_enable_pairing_failure_preserves_settings_and_prop
         # 5. Client-side enable_peer_link does not call engine.link_peer or set peer_linked when mint fails.
         link_peer_calls: list[Any] = []
 
-        async def fail_connect_device(device_id: str, *, requested_role: str = "client"):
+        async def fail_connect_device(device_id: str, *, requested_role: str = "client", manual_connect: bool = False, _wait=None):
             assert requested_role == "peer"
             raise ConnectError(502, "mint_failed", "Could not connect to remote computer: mint_failed")
 

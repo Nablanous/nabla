@@ -30,7 +30,7 @@ from backend import api_errors
 from backend.executor import file_work
 from backend.executor.failure import human_cli_error, screen_vendor_error as _screen_vendor_error
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, DIALOG_ERROR, FEEDBACK_ERROR, UNREACHED_ERROR, Adapter, AdapterResult, AgentSession,
+    DEFAULT_PERMISSION, DIALOG_ERROR, FEEDBACK_ERROR, UNREACHED_ERROR, Adapter, AdapterResult, AgentSession, tell_status,
 )
 from backend.executor.adapters.isolation import AMBIGUOUS_RESUME_ERROR
 from backend.executor.turn_steps import TurnSteps
@@ -55,13 +55,16 @@ def _dialog_on_screen(session: Any) -> Optional[str]:
         tail = session.buffer()[-65536:]
         rows = scrape.render(tail, cols=session.cols, rows=session.rows)
         screen = scrape.clean(rows)
-    except Exception:  # noqa: BLE001 — 검사 실패가 타이핑을 막지는 않는다(종전 동작)
-        return None
-    if scrape.looks_like_dialog(screen) or scrape.kimi_trust_prompt(rows) is not None:
+    except Exception:  # noqa: BLE001 — 무엇이 떠 있는지 모르는 화면에 Enter 를 치지 않는다(D890)
+        log.warning("pty session %s: its screen could not be drawn", getattr(session, "id", None), exc_info=True)
+        return f"{DIALOG_ERROR} — Nabla could not read the screen; the prompt was not typed"
+    if scrape.looks_like_dialog(screen) or scrape.picking(rows) or scrape.kimi_trust_prompt(rows) is not None:
         return f"{DIALOG_ERROR} — answer it in the terminal pane; the prompt was not typed"
     return None
 
 
+#: Windows 의 명령줄은 32,767자까지다 - 대신 싣는 지시 파일과 프롬프트를 더해 이만큼을 넘으면 지시 파일은 자리만 적는다(D890)
+NOTES_ROOM = 16_000
 # kimi 신뢰 대화상자에 답하는 횟수·한 번의 대기 — 네 번 × 4초면 부팅 직후 흘린 Enter 를 넉넉히 다시 넣는다(최악 16초).
 TRUST_ANSWER_TRIES = 4
 TRUST_ANSWER_WAIT_S = 4.0
@@ -81,16 +84,18 @@ def _scratch_workspace(cwd: Any) -> bool:
 async def _answer_scratch_trust(session: Any, cwd: Any) -> bool:
     """kimi 의 폴더 신뢰 대화상자가 떠 있고 그 폴더가 Nabla 의 스크래치 작업 폴더면 기본 선택('신뢰')을 Enter 로 고른다.
 
-    codex 는 같은 판단을 argv 로 한다(`hooks.trust_args` — 노드 작업 폴더만 신뢰). kimi 에는 그런 인자가 없고 매 run 이 새 폴더라
-    첫 화면마다 대화상자가 떠, 타이핑한 프롬프트가 거기 먹혔다(2026-09-27). 답하는 것은 **셋이 다 맞을 때뿐이다** — 대화상자가
-    맨 아래 활성 요소이고 커서가 '신뢰'에 있으며, 신뢰가 띄울 프로젝트 MCP 목록이 없고, 폴더가 스크래치 뿌리 아래다. 사용자 폴더나
-    MCP 목록이 있는 폴더는 사람의 결정이라 건드리지 않는다 — 뒤의 타이핑 가드(`_dialog_on_screen`)가 그 turn 을 대화상자 실패로
-    멈춘다(V2-E-13). 신뢰 기록은 kimi 가 자기 홈(`workspace-trust/`)에 남긴다.
+    codex 는 같은 판단을 argv 로(`hooks.trust_args`), kimi 는 2.3 부터 환경으로 받는다(`kimi_cli.in_window`, D890). 그보다 오래된 kimi 는 매 run 이 새 폴더라
+    첫 화면마다 대화상자가 떠, 타이핑한 프롬프트가 거기 먹혔다(2026-09-27). 답하는 것은 **넷이 다 맞을 때뿐이다** — 대화상자가
+    맨 아래 활성 요소이고 커서가 '신뢰'에 있으며, 신뢰가 띄울 프로젝트 MCP 목록이 없고, 폴더가 스크래치 뿌리 아래이고, 믿으면 듣게 될 것이
+    그 폴더에 하나도 없다(`folder_trust.holds`, 화면은 허락 목록을 말하지 않는다). 사용자 폴더나 MCP 목록이 있는 폴더는 사람의 결정이라
+    건드리지 않는다 — 뒤의 타이핑 가드(`_dialog_on_screen`)가 그 turn 을 대화상자 실패로 멈춘다(V2-E-13). 신뢰 기록은 kimi 가 자기
+    홈(`workspace-trust/`)에 남긴다.
 
     ⚠️ 부팅 직후의 Enter 를 kimi 가 **가끔 흘린다**(2026-09-27 실측 — 같은 순서로 여섯 번 중 두 번 대화상자가 그대로 남았다).
     그래서 보내고 다시 그려질 때까지 기다린 뒤 대화상자가 아직 활성이고 커서가 여전히 '신뢰'에 있을 때만 다시 보낸다(최대 네 번).
     돌려주는 값은 대화상자가 사라졌는가다.
     """
+    from backend import folder_trust
     from backend.terminal import idle, scrape
 
     def current() -> Optional[dict[str, bool]]:
@@ -101,7 +106,7 @@ async def _answer_scratch_trust(session: Any, cwd: Any) -> bool:
             return None
 
     prompt = current()
-    if prompt is None or prompt["mcp_targets"] or not _scratch_workspace(cwd):
+    if prompt is None or prompt["mcp_targets"] or not _scratch_workspace(cwd) or await asyncio.to_thread(folder_trust.holds, cwd, "kimi"):
         return False
     for _ in range(TRUST_ANSWER_TRIES):
         if prompt is None:
@@ -113,6 +118,34 @@ async def _answer_scratch_trust(session: Any, cwd: Any) -> bool:
         await idle.wait_idle(session, quiet_ms=idle.BOOT_QUIET_MS, timeout=TRUST_ANSWER_WAIT_S, since=started)
         prompt = current()
     return prompt is None
+
+
+#: Codex 의 창이 뜨는 동안 그 화면을 찾는 시간. 찾는 일은 답을 기다리는 일 곁에서 돌아 아무것도 늦추지 않는다
+RESTRICTED_WAIT_S = 90.0
+
+
+async def _open_restricted(session: Any) -> None:
+    """Codex 가 믿지 않는다고 말하며 띄운 폴더 앞에서 멈춰 있으면 `Open restricted` 를 Enter 로 고른다(D890).
+
+    0.160 부터의 창은 그런 폴더마다 이 화면을 먼저 보인다(0.150 에는 없다, 공개 소스). 그대로 열면 프로젝트의 설정은 꺼진 채이고 사람의 Codex 에 적힌 믿음도 바뀌지 않는다 - 이
+    실행이 이미 고른 것이다. 커서가 그 줄에 있을 때만 누르고, Enter 를 흘릴 수 있어 화면이 남아 있으면 다시 누른다(`_answer_scratch_trust` 와 같은 까닭)."""
+    from backend.terminal import scrape
+
+    def shown() -> bool:
+        try:
+            return scrape.codex_restricted_prompt(scrape.render(session.buffer()[-65536:], cols=session.cols, rows=session.rows))
+        except Exception:  # noqa: BLE001 — 못 그린 화면에는 누르지 않는다
+            return False
+
+    until, tries = time.monotonic() + RESTRICTED_WAIT_S, 0
+    while tries < TRUST_ANSWER_TRIES and time.monotonic() < until and session.alive:
+        if shown():
+            session.write("\r")
+            tries += 1
+            await asyncio.sleep(1.0)
+        elif tries:
+            return
+        await asyncio.sleep(0.2)
 
 
 # 옛 token_path:last 기록을 읽기 위한 표식. 특정 대화를 식별하지 못하므로 새로 발급하거나
@@ -299,6 +332,8 @@ class PtySession(AgentSession):
         self.store_session: Optional[str] = None   # 리더가 쓸 벤더 세션 id(claude `--session-id`)
         self.resume_token: Optional[str] = None    # 레코드에 남길 재개 열쇠(S11) — 리더가 답을 찾은 뒤 벤더별로 정한다
         self._launch_env: Optional[dict[str, str]] = None
+        self._model_entry: dict[str, Any] = {}
+        self._requested_model: Optional[str] = None
         self.session = None            # backend.terminal.session.TerminalSession
         self.token: Optional[str] = None
         self.calls = 0
@@ -330,22 +365,27 @@ class PtySession(AgentSession):
         images: Optional[list[Any]] = None,
     ) -> AdapterResult:
         from backend import answer_source as store
+        from backend import folder_trust
+        from backend.executor.adapters import codex_cli, external_cli
         from backend.executor.adapters.cli_common import clean_env
         from backend.terminal import hooks, idle, inject, scrape
         from backend.terminal import session as term
 
         started = time.time()
-        # TUI 에는 system 채널이 없다 — 정체성·역할은 프롬프트 앞 프리앰블로(kimi·grok 규약).
-        parts = [p for p in (system_prompt, context_md) if p]
-        body = ("\n\n".join(parts) + "\n\n" + prompt) if parts else prompt
         # 턴 표지(V2-E-5) — 저장소 리더는 이 표지가 든 프롬프트의 턴만 이 턴으로 읽는다. 같은 작업 폴더의 사용자 대화(Orca 의
         # kimi·codex)가 이 노드의 exact 답이 되지 않게. 스크랩의 메아리 대조도 표지까지 포함한 **타이핑한 본문**으로 한다.
         nonce = store.new_turn_nonce()
-        body = store.with_turn_mark(body, nonce)
+
+        def spoken(*more: str) -> str:
+            # TUI 에는 system 채널이 없다 — 정체성·역할은 프롬프트 앞 프리앰블로(kimi·grok 규약).
+            return store.with_turn_mark("\n\n".join([*(p for p in (system_prompt, context_md, *more) if p), prompt]), nonce)
+
+        body = spoken()
         nid = node_spec.get("id")
 
         first = self.session is None or not self.session.alive
         typed = None
+        restricted = False
         try:
             if first:
                 if self.session is not None:
@@ -360,26 +400,37 @@ class PtySession(AgentSession):
                 pty_model = (node_spec.get("model") or {}).get("submodel") if "model" in dials else None
                 pty_effort = node_spec.get("effort") if "effort" in dials else None
                 # 그 모델의 엔트리 명령 — launch 는 이 행 자신의 엔트리일 때만 모델을 싣는다(`hooks.launch_dials`)
-                model_command = _model_command((node_spec.get("model") or {}).get("id")) if pty_model else None
+                self._model_entry = _model_entry((node_spec.get("model") or {}).get("id")) if pty_model else {}
                 wsl = (self.manifest.get("engine") or {}).get("wsl_distro")
+                from backend.accounts import store as accounts
+                env = {**(self.env if self.env is not None else clean_env()), "NABLA_TERMINAL_ID": self._sid,
+                       **hooks.launch_env(self.row, effort=pty_effort), **accounts.launch_env(self.manifest)}
+                # 작업 폴더의 설정이 스스로 시작하는 것에 대한 사람의 답(D890). WSL 안의 CLI 는 여기서 판도 홈도 읽지 못해 재지 않은 에이전트로 본다
+                folder, agent = Path(workspace_dir), "other" if wsl else external_cli.project_agent(self.row["launch"][0])
+                state = await asyncio.to_thread(folder_trust.state, folder, agent)
+                left_out = folder_trust.LEFT_OUT.get(state)
+                if (agent, state) == ("codex", "none") and await asyncio.to_thread(folder_trust.holds, folder, agent):
+                    state = "ask"                # 시작하는 것은 없어도, 믿는다고 말하며 띄우면 `.codex/rules` 의 허락이 듣는다
+                restricted = agent == "codex" and state in folder_trust.LEFT_OUT
+                if restricted:
+                    home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+                    body = spoken(await asyncio.to_thread(codex_cli.project_notes, folder, home, max(0, NOTES_ROOM - len(body))))
                 if wsl:
                     # Windows용 훅 경로를 Linux CLI에 넘기지 않는다. 완료·답은 PTY 화면에서 읽는다.
                     head, extra = [], []
                 else:
                     head, extra = hooks.launch_extra(
                         self.row, self.manifest, self._sid, api_base=self.api_base,
-                        cwd=Path(workspace_dir), session_uuid=vendor_uuid, model=pty_model, effort=pty_effort,
-                        model_command=model_command)
+                        cwd=None if state in folder_trust.LEFT_OUT else folder, session_uuid=vendor_uuid, model=pty_model, effort=pty_effort,
+                        model_command=self._model_entry.get("command"))
+                # 같은 창을 이어 쓸 때도 실제로 띄울 때 넘긴 이름만 안다.
+                self._requested_model = pty_model if "--model" in extra else None
                 self.store_session = vendor_uuid if "--session-id" in extra else None
                 argv = inject.launch_argv(self.row, None if inject.needs_typing(mode) else body,
                                           yolo=self.yolo, extra=extra, extra_head=head)
                 if wsl:
                     from backend.agent_catalog import wsl_argv
                     argv = await asyncio.to_thread(wsl_argv, self.manifest, argv)
-                env = {**(self.env if self.env is not None else clean_env()), "NABLA_TERMINAL_ID": self._sid,
-                       **hooks.launch_env(self.row, effort=pty_effort)}
-                from backend.accounts import store as accounts
-                env.update(accounts.launch_env(self.manifest))
                 env.pop("NABLA_API_TOKEN", None)
                 # 부모 Claude Code 세션이 심는 표지 — 있으면 claude 가 transcript 를 안 남겨 리더가 읽을 것이 없다
                 # (2026-09-07 실측: "Transcript saving is off — inherited CLAUDE_CODE_CHILD_SESSION marker").
@@ -390,6 +441,7 @@ class PtySession(AgentSession):
                 # (기본 env · 호출자가 준 env · Windows 의 다른 대소문자 표기) 먼저 지운다 — 남기면 사용자 폴더 · 프로젝트 설정이 든 폴더 ·
                 # 다른 벤더 · WSL 로 가는 자식에게도 표지가 가서 아래의 거절이 전달되지 않는다.
                 env = without_trust_env(env)
+                argv, env = await asyncio.to_thread(external_cli.in_project, state, agent, argv, env, folder, screen=True)
                 if not wsl:
                     from backend import opencode_cli
                     argv, env = await opencode_cli.launch_async(argv, env)
@@ -399,6 +451,7 @@ class PtySession(AgentSession):
                     # 몫이고, WSL 의 claude 는 이 env 가 건너가지 않아(WSLENV) 종전 그대로다.
                     env.update(claude_trust_env(workspace_dir))
                 self._launch_env = env
+                tell_status(on_output, node_spec, left_out)
                 transcript = None
                 if self.transcript is not None:
                     from backend.safepath import child
@@ -429,6 +482,8 @@ class PtySession(AgentSession):
                                 session_token=getattr(self.session, "id", None))
             res.confidence = "none"                        # type: ignore[attr-defined]
             return res
+        except folder_trust.FolderTrustError as e:
+            return AdapterResult(text="", duration=time.time() - started, ok=False, error=e.detail)
         except (term.SessionError, ValueError) as e:
             return AdapterResult(text="", duration=time.time() - started, ok=False,
                                  error=f"pty: {e}")
@@ -475,6 +530,7 @@ class PtySession(AgentSession):
                 except Exception:  # noqa: BLE001 — 표시 콜백이 실행을 죽이면 안 된다
                     pass
 
+        opener = asyncio.ensure_future(_open_restricted(term_sess)) if restricted else None
         pump = asyncio.ensure_future(_pump()) if q is not None else None
         tail_steps: Optional[asyncio.Task] = None
         spec = store.spec_for(self.manifest or None, command=self._command())
@@ -550,6 +606,8 @@ class PtySession(AgentSession):
                     break
                 await asyncio.sleep(self.READER_RETRY_S)
         finally:
+            if opener is not None:
+                opener.cancel()
             if pump is not None:
                 pump.cancel()
             if tail_steps is not None:
@@ -591,6 +649,11 @@ class PtySession(AgentSession):
             res = AdapterResult(text=answer.text, duration=duration, tokens={}, raw=tail,
                                 session_token=self.token)
             res.confidence = answer.confidence             # type: ignore[attr-defined]  # exact
+            if answer.kind == "claude-jsonl" and answer.model and self._requested_model:
+                from backend.executor.adapters.claude_cli import ClaudeCLIAdapter
+
+                ClaudeCLIAdapter(self._model_entry).report_terminal_answer(
+                    on_output, node_spec, res.native, self._requested_model, answer.model)
         elif why == "exited" and not scraped:
             exit_code = getattr(term_sess, "exitstatus", None)
             raw_exit = term_sess.exit_note or "process exited"
@@ -716,12 +779,12 @@ def harness_row_for(agent_ref: Optional[str], model_entry: Optional[dict[str, An
     return harness_catalog.row_for(agent_ref, (model_entry or {}).get("command"))
 
 
-def _model_command(model_id: Optional[str]) -> Optional[str]:
-    """노드 모델 id → 그 카탈로그 엔트리의 `command`(원본 `models.json`). 모르면 None — 그러면 launch 가 모델을 싣지 않는다."""
+def _model_entry(model_id: Optional[str]) -> dict[str, Any]:
+    """노드 모델 id → 카탈로그 행. 명령을 모르면 launch 가 모델을 싣지 않는다."""
     if not model_id:
-        return None
+        return {}
     try:
         from backend import default_model
     except Exception:  # noqa: BLE001
-        return None
-    return (default_model.raw_catalog().get(str(model_id)) or {}).get("command")
+        return {}
+    return default_model.raw_catalog().get(str(model_id)) or {}

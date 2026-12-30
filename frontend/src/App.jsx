@@ -106,7 +106,10 @@ const Stats = screen(() => import('./tabs/Stats.jsx'))
 // Skills 보기(D698) - 주인은 Studio 안에서(BuilderStudio 의 `SkillsView`), 멤버는 레일의 Skills 탭에서 같은 모듈을 연다
 const Repository = screen(() => import('./features/repository/Repository.jsx'))
 
-const RAIL_SCREENS = { agents: AgentHub, project: Workspace, automations: Automations, tasks: Tasks, skills: Repository }
+const railExtension = extensionSlot('rail')
+const useExtraTab = railExtension?.useTab || (() => null)
+const ExtraScreen = railExtension && screen(railExtension.load)
+const RAIL_SCREENS = { ...(railExtension && { [railExtension.tab.id]: ExtraScreen }), agents: AgentHub, project: Workspace, automations: Automations, tasks: Tasks, skills: Repository }
 // Chat 의 화면은 첫 묶음에 있고 런타임 묶음이 그 밖이다 - Chat 항목에는 런타임을 미리 읽는다
 const preloadRailScreen = (id) => (id === 'chat' ? preloadRuntime() : RAIL_SCREENS[id]?.preload())
 // 지난번에 Chat 이 선 창은 이번에도 Chat 으로 열린다 - 입구가 상태를 읽는 동안 런타임 묶음부터 읽는다(D783)
@@ -355,6 +358,11 @@ function AppContent() {
   // 상태가 이 판에 설 Chat 이 없다고 답하면(읽지 못함 · 구성되지 않음) 기다리지 않는다
   const noChatToWaitFor = engineRead.phase === 'failed' || (engineRead.phase === 'ready' && !isConfigured(engineRead.status))
   const shellDataReady = useShellDataGate(tab !== 'chat' || engineViews.ready || noChatToWaitFor)
+  const extra = useExtraTab(access, !member && shellDataReady, tab, !!settings || covered)
+  const extraTab = extra && railExtension.tab
+  useEffect(() => {
+    if (!extraTab && tab === railExtension?.tab.id) setTab(home)
+  }, [extraTab, tab, home])
   const polling = !member && shellDataReady        // 이 PC 주인의 주기 읽기
   // 시작 승인 창이 물러서는 자리 둘 - 전체 화면 Inbox 에 카드가 선 일(`inboxCards` - Inbox 가 id 를 알린다. Settings 가 덮었으면 없다)은 그 일만, Chat 안의 런타임 Inbox
   // 페이지가 보이면(그 페이지가 Nabla 의 Inbox 보기를 같은 트리 안에 놓았다) 창 전체다
@@ -498,20 +506,23 @@ function AppContent() {
     setSettings({ section: target.section, pairLink })
   }
   const closeSettings = () => leaveSettings(() => setSettings(false))
+  const openExtra = useRef(null)
+  openExtra.current = () => { if (extraTab) goSidebar(extraTab.id) }
   const openSettingsRef = useRef(null)
   openSettingsRef.current = openSettings
   // 해시 깊은 연결 `#settings/<절>`(D670) - 앱을 열 때와 해시가 바뀔 때 연다. 연 뒤 해시는 지운다(새로 고침이 칸을 다시 열지 않게)
   useEffect(() => {
     const fromHash = () => {
       const section = settingsHashSection(window.location.hash)
-      if (section === null) return
-      openSettingsRef.current?.(section || null)
+      if (section !== null) openSettingsRef.current?.(section || null)
+      else if (extraTab && window.location.hash === '#' + extraTab.id) openExtra.current()
+      else return
       try { window.history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* 주소를 못 바꾸는 창 */ }
     }
     fromHash()
     window.addEventListener('hashchange', fromHash)
     return () => window.removeEventListener('hashchange', fromHash)
-  }, [])
+  }, [extraTab])
 
   // 사람이 누른 링크(데스크톱 셸) - 페어링 링크(D725)는 Settings › Computers 를 열고 거기서 이을지, 초대 링크(D780)는 Workspace 의 Join 창에서 들어갈지 묻는다
   useEffect(() => {
@@ -537,6 +548,7 @@ function AppContent() {
     const id = place.tab
     // 멤버에게 없는 화면은 어느 길(레일 · 팔레트 · 화면 안의 이동 · 웹 칸 알림)로도 열지 않는다
     if (member && !MEMBER_TABS.includes(id)) return
+    if (!extraTab && id === railExtension?.tab.id) return
     // 주인의 Skills 는 Studio 의 Skills 보기다(D698) - 탭 칸을 따로 그리지 않는다
     if (!member && id === 'skills') { openStudio('skills'); return }
     // 탭으로 가면 그 탭이 보인다 - 본문을 덮은 Settings 칸은 닫는다(D670)
@@ -588,7 +600,7 @@ function AppContent() {
     const place = tabPlace(id)
     if (place.settings) { go(id); return }
     if (!member && isChatView(place.tab)) { openChatView(place.tab); return }
-    if (!TABS.find((t) => t.id === place.tab)) return
+    if (place.tab !== extraTab?.id && !TABS.find((t) => t.id === place.tab)) return
     const away = !hubShown()
     leaveSettings(() => {
       go(id)
@@ -768,6 +780,7 @@ function AppContent() {
   // Agent Hub: 일하는 에이전트가 있으면 도는 호이고(다른 run 이 사람을 기다려도 돈다), 둘째 줄에는 그 뜻에 옛 사이드바 `Agents` 의 미터 글(일하는 · 기다리는 에이전트 수)이 이어진다. 기다림은 Needs you 와 Inbox 의
   // 수가 센다(TB4, D617) - 여기에는 표지를 달지 않고 둘째 줄이 말한다(D769)
   const railItemProps = {
+    ...(extraTab && { [extraTab.id]: extra.itemProps }),
     agents: {
       badge: liveDot === 'busy' || activity.busyAgents.size > 0 ? { live: true } : null,
       status: agentHubStatus({ dot: liveDot, activity }),
@@ -788,7 +801,8 @@ function AppContent() {
     // 아래의 길은 저마다 Settings 를 닫는다(저장하지 않은 작업이 있으면 먼저 묻는다)
     if (place.place === 'agents') {
       // 다른 컴퓨터의 계정은 Providers 가 그 컴퓨터에서 연다. 모르는 에이전트 id 는 목록을 연다
-      if (place.environmentId) openProviders(null, { environmentId: place.environmentId, agentId: place.agentId })
+      if (place.providers) openProviders()
+      else if (place.environmentId) openProviders(null, { environmentId: place.environmentId, agentId: place.agentId })
       else if (place.agentId && roster.some((a) => a?.id === place.agentId)) openAgentPage(place.agentId, place)
       else if (recovering) return false
       else goSidebar('agents')
@@ -860,7 +874,7 @@ function AppContent() {
       { id: 'browser-tab', label: 'New browser tab', keywords: ['web', 'page', 'website', 'address', 'url'], run: () => leaveSettings(() => { goSidebar('chat'); openWebTabBesideChat() }) },
       { id: 'settings', label: 'Open Settings', keywords: ['preferences', 'api keys', 'connect'], run: () => openSettings() },
       // `Settings: <절>`(D670 - 엔진의 설정 검색을 갈음한다). 멤버는 그 사람의 절만, 엔진이 구성되지 않은 판에는 Chat 묶음이 없다
-      ...paletteSectionItems({ member, engine: engineConfigured, mcp: appsOn }).map((item) => ({ ...item, run: () => openSettings(item.section) })),
+      ...paletteSectionItems({ member, account: accountSession, engine: engineConfigured, mcp: appsOn }).map((item) => ({ ...item, run: () => openSettings(item.section) })),
     ]
     if (notify.permission !== 'unsupported') {
       list.push({ id: 'notify', label: notifyOn ? 'Run notifications: on — turn off' : 'Run notifications: off — turn on',
@@ -870,7 +884,7 @@ function AppContent() {
         keywords: ['chime', 'audio', 'sound'], run: () => setNotifySound(!notify.sound) })
     }
     return member ? list.filter((action) => MEMBER_ACTIONS.has(action.id) || action.id.startsWith('settings:')) : list
-  }, [notifyOn, notify.permission, notify.sound, tab, studio, labs, member, engineConfigured, appsOn, swarmOn])
+  }, [notifyOn, notify.permission, notify.sound, tab, studio, labs, member, accountSession, engineConfigured, appsOn, swarmOn])
 
   // 창이 포커스를 잃은 사이에 끝나거나 막힌 run 을 알린다 — 켜져 있고 권한이 있을 때만 구독한다(lib/useRunNotify.js)
   useRunNotify({ onOpenRun: openRun })
@@ -896,7 +910,7 @@ function AppContent() {
     const shown = tab === id && !covered
     return visited[id] && (
       <div key={id} className={shown ? 'h-full' : 'hidden'} inert={!!settings} aria-hidden={settings ? true : undefined}>
-        <ErrorBoundary label={(TABS.find((t) => t.id === id) || {}).label}><Held shown={shown} covered={!!settings}>{el}</Held></ErrorBoundary>
+        <ErrorBoundary label={id === extraTab?.id ? extraTab.label : TABS.find((t) => t.id === id)?.label}><Held shown={shown} covered={!!settings}>{el}</Held></ErrorBoundary>
       </div>
     )
   }
@@ -913,7 +927,7 @@ function AppContent() {
       <div className="flex flex-1 min-h-0">
       {/* 아이콘 레일(app-frame) — 48px, 보이는 글자 없음. 주 탭은 TABS_NABLA 를 nav 에 그리고(`end: true` 인 Workspace 는 Routines 바로 아래), 아래 묶음(RailFooter)이
           상태 항목 · 사용률 · 계정을 든다. Settings 칸이 열린 동안은 본문 아래 탭(Chat 등)이 레일에서 활성으로 켜지지 않는다. Chat 이 보이는 채 Chat 항목을 다시 누르면 Chat pane 에 초점을 준다 */}
-      <Rail tabs={member ? MEMBER_RAIL : TABS_NABLA} current={settings ? null : tab} chatVisible={chatVisible}
+      <Rail tabs={member ? MEMBER_RAIL : TABS_NABLA} extraTab={extraTab} current={settings ? null : tab} chatVisible={chatVisible}
         onSelect={(id, opts) => goSidebar(id, opts)} onHome={() => goSidebar(home, { restore: true })} homeLabel={member ? 'Go to Workspace' : 'Go to Chat'}
         itemProps={railItemProps} onIntent={preloadRailScreen}>
         <RailFooter popover={railPop} onPopover={setRailPop} member={member}
@@ -949,6 +963,7 @@ function AppContent() {
           ? <Tasks key={who} member active={tasksVisible} selected={taskPick} onSelect={setTaskPick} />
           : <Tasks key={who} active={tasksVisible} selected={taskPick} onSelect={setTaskPick}
             onOpenRun={openRun} onOpenTeam={openInOrg} onOpenInbox={openInboxRequests} />)}
+        {extraTab && pane(extraTab.id, <ExtraScreen key={extra.key} {...extra.props} />)}
         {/* 멤버의 Skills(D698 D6) - Studio 없이 혼자 서는 Skills 보기. 주인의 `skills` 는 Studio 를 연다(`go`) */}
         {member && pane('skills', <Repository active={tab === 'skills'} onNavigate={navigateRepository} />)}
         {studio && <div className={studio.visible ? 'h-full' : 'hidden'} inert={!!settings} aria-hidden={settings ? true : undefined}>
@@ -993,7 +1008,8 @@ function AppContent() {
 
       {palette && (
         <ErrorBoundary label="Command palette" overlay onClose={() => setPalette(false)}>
-          <CommandPalette onClose={() => setPalette(false)} onRun={onPaletteRun} tabs={member ? MEMBER_PALETTE_TABS : appsOn ? PALETTE_TABS : PALETTE_NO_APPS} activeTab={settings ? null : tab}
+          <CommandPalette onClose={() => setPalette(false)} onRun={onPaletteRun} tabs={member ? MEMBER_PALETTE_TABS : appsOn ? PALETTE_TABS : PALETTE_NO_APPS}
+            extraTab={extraTab} activeTab={settings ? null : tab}
             roster={member ? NO_ROWS : roster} actions={paletteActions} withTeams={!member} />
         </ErrorBoundary>
       )}

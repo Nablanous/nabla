@@ -55,6 +55,8 @@ function resolveOnce(value, timezone) {
   return new Date(matches[0]).toISOString()
 }
 
+export const TASK_LIMIT = 4000
+
 function initialFields(definition, initialAgent, initialTeam, initialProject) {
   const trigger = definition?.trigger || {}
   const timezone = trigger.timezone || browserZone()
@@ -178,9 +180,9 @@ function sameFields(a, b) {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-export default function RoutineEditor({ definition, initialAgent, initialTeam = '', initialProject = '', roster = [], models = [], teams = [], projects = [], onSaved, onClose }) {
+export default function RoutineEditor({ definition, initialTask = '', initialAgent, initialTeam = '', initialProject = '', roster = [], models = [], teams = [], projects = [], onSaved, onClose }) {
   const [initial] = useState(() => initialFields(definition, initialAgent, initialTeam, initialProject))
-  const [fields, setFields] = useState(initial)
+  const [fields, setFields] = useState(() => initialTask && !definition ? { ...initial, task: initialTask } : initial)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState(null)
   const form = useRef(null)
@@ -342,7 +344,7 @@ export default function RoutineEditor({ definition, initialAgent, initialTeam = 
         </label>}
         <label className="block text-sm text-ink">
           Task instructions
-          <textarea className="input mt-1 block w-full resize-y min-h-24" rows={4} value={fields.task} maxLength={4000} required
+          <textarea className="input mt-1 block w-full resize-y min-h-24" rows={4} value={fields.task} maxLength={TASK_LIMIT} required
             onChange={(e) => change('task', e.target.value)}
             placeholder={fields.schedule === 'webhook' ? 'Triage the issue {{body.issue.title}}'
               : `What should the ${isTeam ? 'team' : 'agent'} do on each run?`} />

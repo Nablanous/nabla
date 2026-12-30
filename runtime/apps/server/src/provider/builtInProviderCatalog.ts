@@ -1,4 +1,5 @@
 import type {
+  NablaFolderAgent,
   ProviderDriverKind,
   ProviderInstanceId,
   ServerProvider,
@@ -12,4 +13,6 @@ export type ProviderSnapshotSource = {
   readonly getSnapshot: ManagedServerProvider["getSnapshot"];
   readonly refresh: ManagedServerProvider["refresh"];
   readonly streamChanges: Stream.Stream<ServerProvider>;
+  /** Nabla: see `ProviderAdapterV2.folderAgent`. */
+  readonly folderAgent: NablaFolderAgent | undefined;
 };

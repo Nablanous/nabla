@@ -5,7 +5,7 @@
 Storage layout under ``<NABLA_ROOT>/config/connect/`` (mode ``0700`` on POSIX,
 best-effort private ACL on Windows):
   - ``connect.sqlite`` (WAL mode, ``0600``): ``settings``, ``approved_clients``,
-    ``pending_approvals``, ``seen_jti``, ``saved_remote_devices``.
+    ``pending_approvals``, ``pending_revocations``, ``pending_peer_unlinks``, ``seen_jti``, ``saved_remote_devices``, ``disconnected_devices``.
   - ``device_key.json`` (``0600``): persistent Host Ed25519 keypair + derived ``device_id``.
   - ``client_dpop_key.json`` (``0600``): persistent Client EC P-256 (``ES256``) DPoP
     keypair + RFC 7638 ``client_jkt``.
@@ -32,7 +32,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
 
 import jwt
@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS approved_clients (
   client_jwk_json        TEXT NOT NULL DEFAULT '',
   engine_client_id       TEXT,
   approved_at            INTEGER NOT NULL,
-  last_used_at           INTEGER NOT NULL
+  last_used_at           INTEGER NOT NULL,
+  owner_user_id          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pending_approvals (
@@ -93,7 +94,8 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
   requested_role         TEXT NOT NULL,
   created_at             INTEGER NOT NULL,
   expires_at             INTEGER NOT NULL,
-  status                 TEXT NOT NULL
+  status                 TEXT NOT NULL,
+  owner_user_id          TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS pending_revocations (
@@ -103,11 +105,19 @@ CREATE TABLE IF NOT EXISTS pending_revocations (
   attempts               INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS pending_peer_unlinks (
+  environment_id         TEXT PRIMARY KEY
+);
+
 CREATE TABLE IF NOT EXISTS seen_jti (
   jti                    TEXT PRIMARY KEY,
   expires_at             INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_connect_seen_jti_exp ON seen_jti(expires_at);
+
+CREATE TABLE IF NOT EXISTS disconnected_devices (
+  device_id                  TEXT PRIMARY KEY
+);
 
 CREATE TABLE IF NOT EXISTS saved_remote_devices (
   device_id                  TEXT PRIMARY KEY,
@@ -121,7 +131,8 @@ CREATE TABLE IF NOT EXISTS saved_remote_devices (
   peer_linked                INTEGER NOT NULL DEFAULT 0,
   auto_connect               INTEGER NOT NULL DEFAULT 1,
   created_at                 INTEGER NOT NULL,
-  last_connected_at          INTEGER
+  last_connected_at          INTEGER,
+  owner_user_id              TEXT
 );
 """
 
@@ -343,11 +354,20 @@ class ConnectStore:
             ("saved_remote_devices", "engine_signing_public_key", "TEXT"),
             ("saved_remote_devices", "auto_connect", "INTEGER NOT NULL DEFAULT 1"),
             ("pending_revocations", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("saved_remote_devices", "owner_user_id", "TEXT"),
+            ("approved_clients", "owner_user_id", "TEXT"),
+            ("pending_approvals", "owner_user_id", "TEXT NOT NULL DEFAULT ''"),
         )
         for table, column, ddl in migrations:
             cols = {str(r["name"]) for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
             if column not in cols:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+        # 옛 판이 철회를 모르고 새로 위임했다. 남은 철회는 그 앞의 위임을 지우려던 것이다(enqueue_peer_unlink).
+        self._conn.execute("""DELETE FROM pending_peer_unlinks WHERE environment_id IN
+                              (SELECT engine_environment_id FROM saved_remote_devices WHERE peer_linked = 1)""")
+        # 0.7.8 로 다시 열어 쓴 카드에도 계정이 없다. 누구의 요청인지 짐작하지 않는다.
+        self._conn.execute("UPDATE pending_approvals SET status = 'expired' WHERE status = 'pending' AND owner_user_id = ''")
 
     def _chmod_db_files(self) -> None:
         for candidate in (
@@ -394,8 +414,11 @@ class ConnectStore:
             try:
                 val = json.loads(row["value_json"])
             except (ValueError, TypeError):
-                continue
-            if key in ("host_enabled", "host_removed", "allow_remote_mcp", "require_device_approval", "prefer_direct"):
+                val = None
+            if key == "allow_remote_mcp":
+                # 기본은 켜짐이지만, 적어 둔 값을 읽을 수 없으면 껐던 것일 수 있다. 꺼진 것으로 보고 사람이 다시 켜게 한다.
+                result[key] = val is True
+            elif key in ("host_enabled", "host_removed", "require_device_approval", "prefer_direct"):
                 if isinstance(val, bool):
                     result[key] = val
             elif key == "direct_mode":
@@ -765,6 +788,7 @@ class ConnectStore:
         client_label: str,
         client_jwk: Mapping[str, Any] | str,
         engine_client_id: str | None = None,
+        owner_user_id: str = "",
         now: int | None = None,
     ) -> dict[str, Any]:
         ts = int(time.time()) if now is None else int(now)
@@ -776,8 +800,8 @@ class ConnectStore:
                     """
                     INSERT INTO approved_clients (
                         client_jkt, client_device_id, client_label, client_jwk_json,
-                        engine_client_id, approved_at, last_used_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        engine_client_id, approved_at, last_used_at, owner_user_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(client_jkt) DO UPDATE SET
                         client_device_id = excluded.client_device_id,
                         client_label = excluded.client_label,
@@ -785,7 +809,7 @@ class ConnectStore:
                         engine_client_id = COALESCE(excluded.engine_client_id, approved_clients.engine_client_id),
                         last_used_at = excluded.last_used_at
                     """,
-                    (client_jkt, client_device_id, client_label, jwk_json, engine_client_id, ts, ts),
+                    (client_jkt, client_device_id, client_label, jwk_json, engine_client_id, ts, ts, owner_user_id),
                 )
                 row = self._conn.execute(
                     "SELECT * FROM approved_clients WHERE client_jkt = ?",
@@ -815,6 +839,13 @@ class ConnectStore:
                 WHERE client_jkt = ?
                 """,
                 (ts, engine_client_id, client_jkt),
+            )
+
+    def bind_approved_client(self, client_jkt: str, owner_user_id: str) -> None:
+        """사람이 요청한 연결의 답이 전달된 뒤에만 기존 승인을 지금 계정에 묶는다."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE approved_clients SET owner_user_id = ? WHERE client_jkt = ?", (owner_user_id, client_jkt)
             )
 
     def list_approved_clients(self) -> list[dict[str, Any]]:
@@ -881,6 +912,7 @@ class ConnectStore:
         client_device_id: str,
         client_label: str,
         client_jwk: Mapping[str, Any] | str,
+        owner_user_id: str = "",
         credential_id: str | None = None,
         engine_client_id: str | None = None,
         now: int | None = None,
@@ -897,6 +929,7 @@ class ConnectStore:
             "client_device_id": client_device_id,
             "client_label": client_label,
             "client_jwk_json": jwk_json,
+            "owner_user_id": owner_user_id,
             "credential_id": credential_id,
             "engine_client_id": engine_client_id,
             "created_at": ts,
@@ -1048,6 +1081,7 @@ class ConnectStore:
         client_jwk: Mapping[str, Any] | str,
         engine_client_id: str | None = None,
         withdraw_credential_id: str | None = None,
+        keep_owner: bool = True,
         now: int | None = None,
     ) -> dict[str, Any]:
         """전달·사용이 확정된 임시 승인을 하나의 트랜잭션에서 영구 승인(approved_clients)으로 승격한다.
@@ -1061,7 +1095,8 @@ class ConnectStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                self._remove_provisional_locked(client_jkt)
+                provisional = self._remove_provisional_locked(client_jkt)
+                owner_user_id = ((provisional or {}).get("owner_user_id") or "") if keep_owner else ""
                 self._set_delegation_only_locked(client_jkt, False)
                 if withdraw:
                     self._add_credential_withdrawal_locked(withdraw, client_jkt, ts)
@@ -1069,8 +1104,8 @@ class ConnectStore:
                     """
                     INSERT INTO approved_clients (
                         client_jkt, client_device_id, client_label, client_jwk_json,
-                        engine_client_id, approved_at, last_used_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        engine_client_id, approved_at, last_used_at, owner_user_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(client_jkt) DO UPDATE SET
                         client_device_id = excluded.client_device_id,
                         client_label = excluded.client_label,
@@ -1078,7 +1113,7 @@ class ConnectStore:
                         engine_client_id = COALESCE(excluded.engine_client_id, approved_clients.engine_client_id),
                         last_used_at = excluded.last_used_at
                     """,
-                    (client_jkt, client_device_id, client_label, jwk_json, engine_client_id, ts, ts),
+                    (client_jkt, client_device_id, client_label, jwk_json, engine_client_id, ts, ts, owner_user_id),
                 )
                 row = self._conn.execute(
                     "SELECT * FROM approved_clients WHERE client_jkt = ?",
@@ -1210,7 +1245,7 @@ class ConnectStore:
 
     def _expire_stale_approvals_locked(self, now: int) -> None:
         self._conn.execute(
-            "UPDATE pending_approvals SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?",
+            "UPDATE pending_approvals SET status = 'expired' WHERE status = 'pending' AND (expires_at <= ? OR owner_user_id = '')",
             (now,),
         )
 
@@ -1242,6 +1277,13 @@ class ConnectStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    @staticmethod
+    def _approval_allowed_locked(
+        device_id: str, owner_user_id: str, unchanged: Callable[[str], bool] | None,
+    ) -> bool:
+        """카드를 쓰거나 승인하는 거래 안에서 계정과 요청이 도착한 뒤의 끊김을 함께 확인한다."""
+        return bool(owner_user_id and (unchanged is None or unchanged(device_id)))
+
     def create_or_get_pending_approval(
         self,
         *,
@@ -1251,9 +1293,12 @@ class ConnectStore:
         client_jwk: Mapping[str, Any] | str,
         verification_code: str,
         requested_role: str = "client",
+        owner_user_id: str,
+        unchanged: Callable[[str], bool] | None = None,
+        waiting_for: str = "",
         ttl_s: int = cp.PENDING_APPROVAL_TTL_S,
         now: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         ts = int(time.time()) if now is None else int(now)
         role = requested_role if requested_role in ("client", "peer") else "client"
         jwk_json = _validate_and_serialize_client_jwk(client_jwk, client_jkt)
@@ -1261,10 +1306,22 @@ class ConnectStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 self._expire_stale_approvals_locked(ts)
-                # 화면에 뜬 카드는 거기 보인 것만 뜻한다. 다른 것을 청하면 그 카드를 닫고 새 번호로 묻는다.
+                if not self._approval_allowed_locked(client_device_id, owner_user_id, unchanged):
+                    self._conn.execute("COMMIT")
+                    return None
+                if waiting_for:
+                    # 조회는 서명한 카드 한 장만 읽는다. 다른 역할이나 새 요청의 카드는 건드리지 않는다.
+                    row = self._conn.execute(
+                        """SELECT * FROM pending_approvals WHERE approval_id = ? AND status = 'pending'
+                           AND client_jkt = ? AND client_device_id = ? AND owner_user_id = ? AND requested_role = ?""",
+                        (waiting_for, client_jkt, client_device_id, owner_user_id, role),
+                    ).fetchone()
+                    self._conn.execute("COMMIT")
+                    return dict(row) if row else None
+                # 화면에 뜬 카드는 거기 보인 것만 뜻한다. 다른 것을 청하거나 다른 계정으로 청하면 그 카드를 닫고 새 번호로 묻는다.
                 self._conn.execute(
-                    "UPDATE pending_approvals SET status = 'expired' WHERE client_jkt = ? AND status = 'pending' AND requested_role <> ?",
-                    (client_jkt, role),
+                    "UPDATE pending_approvals SET status = 'expired' WHERE client_jkt = ? AND status = 'pending' AND (requested_role <> ? OR owner_user_id <> ?)",
+                    (client_jkt, role, owner_user_id),
                 )
                 existing = self._conn.execute(
                     """
@@ -1297,8 +1354,8 @@ class ConnectStore:
                     """
                     INSERT INTO pending_approvals (
                         approval_id, client_jkt, client_device_id, client_label, client_jwk_json,
-                        verification_code, requested_role, created_at, expires_at, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                        verification_code, requested_role, created_at, expires_at, status, owner_user_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
                     """,
                     (
                         approval_id,
@@ -1310,6 +1367,7 @@ class ConnectStore:
                         role,
                         ts,
                         expires_at,
+                        owner_user_id,
                     ),
                 )
                 row = self._conn.execute(
@@ -1345,7 +1403,16 @@ class ConnectStore:
                 raise
         return [dict(r) for r in rows]
 
-    def approve_pending(self, approval_id: str, *, now: int | None = None) -> dict[str, Any] | None:
+    def expire_pending_approvals(self) -> None:
+        """로그아웃한 계정으로 청한 카드는 다음 계정의 화면에 남지 않는다."""
+        with self._lock:
+            self._conn.execute("UPDATE pending_approvals SET status = 'expired' WHERE status = 'pending'")
+
+    def approve_pending(
+        self, approval_id: str, *, owner_user_id: str, unchanged: Callable[[str], bool] | None = None,
+        now: int | None = None,
+    ) -> dict[str, Any] | None:
+        """`owner_user_id` 는 지금 로그인한 계정이다. 다른 계정으로 청한 카드는 승인하지 않는다."""
         ts = int(time.time()) if now is None else int(now)
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -1355,7 +1422,9 @@ class ConnectStore:
                     "SELECT * FROM pending_approvals WHERE approval_id = ?",
                     (approval_id,),
                 ).fetchone()
-                if row is None or row["status"] != "pending" or int(row["expires_at"]) <= ts:
+                if (row is None or row["status"] != "pending" or int(row["expires_at"]) <= ts
+                        or row["owner_user_id"] != owner_user_id
+                        or not self._approval_allowed_locked(row["client_device_id"], owner_user_id, unchanged)):
                     self._conn.execute("COMMIT")
                     return None
                 try:
@@ -1375,15 +1444,17 @@ class ConnectStore:
                     """
                     INSERT INTO approved_clients (
                         client_jkt, client_device_id, client_label, client_jwk_json,
-                        engine_client_id, approved_at, last_used_at
-                    ) VALUES (?, ?, ?, ?, NULL, ?, ?)
+                        engine_client_id, approved_at, last_used_at, owner_user_id
+                    ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
                     ON CONFLICT(client_jkt) DO UPDATE SET
                         client_device_id = excluded.client_device_id,
                         client_label = excluded.client_label,
                         client_jwk_json = excluded.client_jwk_json,
-                        last_used_at = excluded.last_used_at
+                        last_used_at = excluded.last_used_at,
+                        owner_user_id = CASE WHEN ? = 'peer' THEN approved_clients.owner_user_id ELSE excluded.owner_user_id END
                     """,
-                    (row["client_jkt"], row["client_device_id"], row["client_label"], jwk_json, ts, ts),
+                    (row["client_jkt"], row["client_device_id"], row["client_label"], jwk_json,
+                     ts, ts, owner_user_id, row["requested_role"]),
                 )
                 updated = self._conn.execute(
                     "SELECT * FROM pending_approvals WHERE approval_id = ?",
@@ -1394,6 +1465,20 @@ class ConnectStore:
                 self._conn.execute("ROLLBACK")
                 raise
         return dict(updated) if updated is not None else None
+
+    def waited_approval(
+        self, approval_id: str, *, client_jkt: str, client_device_id: str, owner_user_id: str, requested_role: str,
+        now: int | None = None,
+    ) -> str:
+        """기다리던 요청의 카드가 지금 어떤 상태인지. 그 요청의 카드가 아니면 빈 글이다."""
+        with self._lock:
+            self._expire_stale_approvals_locked(int(time.time()) if now is None else int(now))
+            row = self._conn.execute(
+                """SELECT status FROM pending_approvals WHERE approval_id = ?
+                   AND client_jkt = ? AND client_device_id = ? AND owner_user_id = ? AND requested_role = ?""",
+                (approval_id, client_jkt, client_device_id, owner_user_id, requested_role),
+            ).fetchone()
+        return str(row["status"]) if row is not None else ""
 
     def close_pending_approval(self, client_jkt: str) -> None:
         """This device got in another way, so there is nothing left to approve. One that may only delegate still waits for remote access."""
@@ -1451,6 +1536,7 @@ class ConnectStore:
             "local_proxy_port": int(row["local_proxy_port"]),
             "peer_linked": bool(row["peer_linked"]),
             "auto_connect": bool(row["auto_connect"]),
+            "owner_user_id": row["owner_user_id"],
             "created_at": int(row["created_at"]),
             "last_connected_at": int(row["last_connected_at"]) if row["last_connected_at"] is not None else None,
         }
@@ -1468,6 +1554,9 @@ class ConnectStore:
         direct_endpoints: Sequence[str] = (),
         peer_linked: bool | None = None,
         auto_connect: bool | None = None,
+        owner_user_id: str = "",
+        manual_connect: bool = False,
+        manual_delegation: bool = False,
         now: int | None = None,
     ) -> dict[str, Any]:
         ts = int(time.time()) if now is None else int(now)
@@ -1480,7 +1569,9 @@ class ConnectStore:
                     (device_id,),
                 ).fetchone()
                 if existing is not None:
-                    next_peer = int(bool(peer_linked)) if peer_linked is not None else int(existing["peer_linked"])
+                    # 위임은 그 환경에만 했다. 같은 컴퓨터라도 엔진의 환경이 바뀌면 옛 표시를 물려주지 않는다.
+                    same = existing["engine_environment_id"] == engine_environment_id
+                    next_peer = int(bool(peer_linked) if peer_linked is not None else same and existing["peer_linked"])
                     next_auto = int(bool(auto_connect)) if auto_connect is not None else int(existing["auto_connect"])
                     self._conn.execute(
                         """
@@ -1494,6 +1585,7 @@ class ConnectStore:
                             local_proxy_port = ?,
                             peer_linked = ?,
                             auto_connect = ?,
+                            owner_user_id = ?,
                             last_connected_at = ?
                         WHERE device_id = ?
                         """,
@@ -1507,6 +1599,7 @@ class ConnectStore:
                             int(local_proxy_port),
                             next_peer,
                             next_auto,
+                            owner_user_id if manual_connect or manual_delegation else existing["owner_user_id"],
                             ts,
                             device_id,
                         ),
@@ -1517,8 +1610,8 @@ class ConnectStore:
                         INSERT INTO saved_remote_devices (
                             device_id, name, public_key_ed25519, engine_signing_public_key,
                             engine_environment_id, relay_url, direct_endpoints_json,
-                            local_proxy_port, peer_linked, auto_connect, created_at, last_connected_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            local_proxy_port, peer_linked, auto_connect, owner_user_id, created_at, last_connected_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             device_id,
@@ -1531,10 +1624,13 @@ class ConnectStore:
                             int(local_proxy_port),
                             int(bool(peer_linked)) if peer_linked is not None else 0,
                             int(bool(auto_connect)) if auto_connect is not None else 1,
+                            owner_user_id,
                             ts,
                             ts,
                         ),
                     )
+                if manual_connect:
+                    self._conn.execute("DELETE FROM disconnected_devices WHERE device_id = ?", (device_id,))
                 row = self._conn.execute(
                     "SELECT * FROM saved_remote_devices WHERE device_id = ?",
                     (device_id,),
@@ -1569,6 +1665,33 @@ class ConnectStore:
             )
             return cur.rowcount > 0
 
+    def enqueue_peer_unlink(self, environment_id: str) -> None:
+        """엔진이 위임을 지울 때 쓰는 번호만 남긴다. 컴퓨터의 주소와 함께 지우지 않는다.
+
+        표시도 함께 내린다. 이 표를 모르는 0.7.8 이 그 뒤에 새로 위임하면 표시만 다시 서고, 다음에 열 때 옛 철회를 버린다.
+        """
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self.set_peer_linked_by_env(environment_id, False)
+            self._conn.execute("INSERT OR IGNORE INTO pending_peer_unlinks VALUES (?)", (environment_id,))
+
+    def list_pending_peer_unlinks(self) -> list[str]:
+        with self._lock:
+            return [row[0] for row in self._conn.execute("SELECT environment_id FROM pending_peer_unlinks")]
+
+    def settle_peer_link(self, environment_id: str, *, linked_device: str | None = None) -> None:
+        """철회에 성공했거나 새 위임이 자리를 대신하면 이전 철회와 표시를 한 거래로 정리한다."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if linked_device is None:
+                self.set_peer_linked_by_env(environment_id, False)
+            else:
+                self._conn.execute(
+                    "UPDATE saved_remote_devices SET peer_linked = 1 WHERE device_id = ? AND engine_environment_id = ?",
+                    (linked_device, environment_id),
+                )
+            self._conn.execute("DELETE FROM pending_peer_unlinks WHERE environment_id = ?", (environment_id,))
+
     def set_peer_linked(self, device_id: str, linked: bool) -> None:
         with self._lock:
             self._conn.execute(
@@ -1583,12 +1706,42 @@ class ConnectStore:
                 (1 if linked else 0, environment_id),
             )
 
-    def set_auto_connect(self, device_id: str, enabled: bool) -> None:
+    def disconnect_device(self, device_id: str, *, both_directions: bool = False) -> None:
+        """주소가 없어도 끊은 기록을 남긴다. 지우기를 누르면 한 트랜잭션에서 양쪽 자동 연결을 막는다."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if not device_id.startswith("direct_"):
+                self._conn.execute("INSERT OR IGNORE INTO disconnected_devices (device_id) VALUES (?)", (device_id,))
+            self._conn.execute("UPDATE saved_remote_devices SET auto_connect = 0 WHERE device_id = ?", (device_id,))
+            if both_directions:
+                # 반대 방향은 승인 자체를 남기고 자동으로 다시 쓸 계정만 지운다. 이 컴퓨터가 낸 카드는 모두 닫는다:
+                # 승인했지만 아직 받아 가지 않은 카드로 기다리던 요청이 지운 뒤에 붙으면 안 된다.
+                self._conn.execute("UPDATE approved_clients SET owner_user_id = '' WHERE client_device_id = ?", (device_id,))
+                self._conn.execute("UPDATE pending_approvals SET status = 'removed' WHERE client_device_id = ?", (device_id,))
+                provisional = self._load_provisional_map_locked()
+                changed = False
+                for entry in provisional.values():
+                    if entry.get("client_device_id") == device_id:
+                        entry["owner_user_id"] = ""
+                        changed = True
+                if changed:
+                    self._save_provisional_map_locked(provisional)
+
+    def can_auto_connect(self, device_id: str, saved: Mapping[str, Any] | None, owner_user_id: str) -> bool:
+        """목록, 서명한 재연결, 기동 시 프록시 복원이 함께 쓰는 판정(D887)."""
+        if saved and not saved["auto_connect"]:
+            return False
+        if saved and not saved["relay_url"]:
+            return True
+        if not owner_user_id or (saved and saved["owner_user_id"] != owner_user_id):
+            return False
+        return not self.was_disconnected(device_id)
+
+    def was_disconnected(self, device_id: str) -> bool:
         with self._lock:
-            self._conn.execute(
-                "UPDATE saved_remote_devices SET auto_connect = ? WHERE device_id = ?",
-                (1 if enabled else 0, device_id),
-            )
+            return self._conn.execute(
+                "SELECT 1 FROM disconnected_devices WHERE device_id = ?", (device_id,)
+            ).fetchone() is not None
 
 
 __all__ = [

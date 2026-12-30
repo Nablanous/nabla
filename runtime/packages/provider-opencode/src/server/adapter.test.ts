@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
+import { knownProviderFailureMessage } from "@nabla-engine/provider-core/server/failure";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@nabla-engine/provider-testing/TestProviderHost";
 import type * as ProviderEventLoggers from "@nabla-engine/provider-core/server/ProviderEventLoggers";
@@ -284,6 +285,50 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapterV2", () => {
+  it.effect("starts in a project whose programs nobody trusted only once it is trusted", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("opencode-folder");
+      let connections = 0;
+      const adapter = yield* makeOpenCodeAdapterV2({
+        instanceId,
+        settings: OPEN_CODE_TEST_SETTINGS,
+        environment: {},
+      }).pipe(
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+          connectToOpenCodeServer: () => {
+            connections += 1;
+            return Effect.fail(
+              new OpenCodeRuntime.OpenCodeRuntimeError({ operation: "connect", detail: "reached" }),
+            );
+          },
+        } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+        Effect.provideService(ProviderHost.ProviderHost, {
+          paths: { cwd: "/workspace" },
+        } as unknown as ProviderHost.ProviderHost["Service"]),
+      );
+      const failureWith = (word: string) =>
+        adapter
+          .openSession({
+            threadId: ThreadId.make("thread-opencode-folder"),
+            providerSessionId: ProviderSessionId.make("session-opencode-folder"),
+            modelSelection: { instanceId, model: "anthropic/claude-sonnet", options: [] },
+            runtimePolicy: {
+              ...runtimePolicy("full-access", { cwd: "/workspace", interactionMode: "default" }),
+              folderTrust: { agents: { opencode: word }, roots: ["/workspace"] },
+            },
+          })
+          .pipe(Effect.scoped, Effect.flip, Effect.map(knownProviderFailureMessage));
+      assert.deepEqual(yield* Effect.forEach(["ask", "without"], failureWith), [
+        "This project starts programs by itself. Open it in Nabla on its computer to decide.",
+        "This agent can't leave out this project's programs. Trust the project or pick another agent.",
+      ]);
+      assert.equal(connections, 0);
+      // These two go on to a server, which the test does not have.
+      yield* Effect.forEach(["trusted", "none"], failureWith);
+      assert.equal(connections, 2);
+    }).pipe(Effect.provide([IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer])),
+  );
+
   it.effect("cleans abandoned native descendants before registering their root thread", () =>
     Effect.gen(function* () {
       const aborted: string[] = [];

@@ -102,12 +102,12 @@ export const BUILD_TOOLS = [
   buildTool(
     "nabla_change_agents",
     "Change saved agents",
-    "Propose edits and removals together. Use saved agent ids. Send only changed fields for edits, the full list for skills. Only the person's click applies them.",
+    "Propose edits, removals and new teams together. Use saved agent ids. Send only changed fields for edits, the full list for skills. Only the person's click applies them.",
   ),
   buildTool(
     "nabla_build_team",
     "Build a Nabla team",
-    "Show a card that creates a Dynamic team, and optionally a separate Workflow, from agents that exist when the person approves it. Read the `build_team` skill with `nabla_skills_read` first.",
+    "Show a card that creates a Dynamic team, and optionally a separate Workflow, from agents that exist when the person approves it. Read the `build_team` skill with `nabla_skills_read` first. For multiple teams use `nabla_change_agents`.",
   ),
   buildTool(
     "nabla_build_workflow",
@@ -324,7 +324,14 @@ const planProblem = Effect.fn("NablaToolkit.planProblem")(function* (
   team?: NablaBuildTeamInput,
 ) {
   if (problem !== undefined) return problem;
-  const known = yield* knownAgents();
+  return workersProblem(yield* knownAgents(), workers, team);
+});
+
+const workersProblem = (
+  known: ReadonlyMap<string, KnownAgent> | undefined,
+  workers: ReadonlyArray<NamedAgent>,
+  team?: NablaBuildTeamInput,
+) => {
   const closed = team && workers.find(({ agent }) => onlyPersonStarts(known?.get(agent)));
   return (
     missingProblem(known, workers) ??
@@ -332,6 +339,41 @@ const planProblem = Effect.fn("NablaToolkit.planProblem")(function* (
       `In Chat only the person gives \`${closed.agent}\` work for now, so no team can use it there. Make a workflow with \`nabla_build_workflow\`, whose steps can use it, or choose another agent.`) ??
     (team && (sharesProblem(team) ?? (known && membersProblem(team, known))))
   );
+};
+
+const changesProblem = Effect.fn("NablaToolkit.changesProblem")(function* ({
+  changes,
+  teams = [],
+}: NablaChangeAgentsInput) {
+  if (!changes.length && !teams.length) return "Send at least one agent change or new team.";
+  const repeated =
+    repeatedProblem(
+      "changes target",
+      changes.map(({ id }) => id),
+    ) ??
+    repeatedProblem(
+      "teams share the id",
+      teams.map(({ id }) => id),
+    );
+  if (repeated) return repeated;
+  const invalid = changes.some(
+    ({ action, id: _id, ...fields }) =>
+      (action === "edit") !== Object.values(fields).some((value) => value !== undefined),
+  );
+  if (invalid) return "Send changed fields only for edits.";
+  if (!teams.length) return undefined;
+
+  const removed = new Set(changes.filter(({ action }) => action === "remove").map(({ id }) => id));
+  const known = yield* knownAgents();
+  for (const team of teams) {
+    const member = team.members.find(({ agent }) => removed.has(agent));
+    if (member) {
+      return `Team \`${team.id}\` includes \`${member.agent}\`, which this card removes. Choose another agent.`;
+    }
+    const problem = teamProblem(team) ?? workersProblem(known, team.members, team);
+    if (problem) return `Team \`${team.id}\`: ${problem}`;
+  }
+  return undefined;
 });
 
 /** Whether the agent that something is made for exists. It does no work here, so any agent will do. */
@@ -881,20 +923,9 @@ export const buildHandlers = {
   nabla_build_agent: McpToolAccess.actsAsCaller((input: NablaBuildAgentInput) =>
     showCard(agentsProblem(input)),
   ),
-  nabla_change_agents: McpToolAccess.actsAsCaller(({ changes }: NablaChangeAgentsInput) => {
-    const repeated = repeatedProblem(
-      "changes target",
-      changes.map(({ id }) => id),
-    );
-    const invalid = changes.some(
-      ({ action, id: _id, ...fields }) =>
-        (action === "edit") !== Object.values(fields).some((value) => value !== undefined),
-    );
-    return showCard(
-      Effect.succeed(repeated ?? (invalid ? "Send changed fields only for edits." : undefined)),
-      ANSWER_NEXT,
-    );
-  }),
+  nabla_change_agents: McpToolAccess.actsAsCaller((input: NablaChangeAgentsInput) =>
+    showCard(changesProblem(input), input.teams ? SAVE_NEXT : ANSWER_NEXT),
+  ),
   nabla_build_team: buildTeam,
   nabla_build_squad: buildTeam,
   nabla_build_workflow: McpToolAccess.actsAsCaller((input: NablaBuildWorkflowInput) =>

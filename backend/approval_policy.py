@@ -251,7 +251,7 @@ def classify(action: dict, policy: dict) -> list[str]:
     flags["credential_use"] |= any(_secret_path(p) for p in paths)
     patterns = {
         "delete": r"\b(?:rm|rmdir|del|erase|rd|Remove-Item|ri|shred|format)\b|\bgit\s+(?:clean\b|reset\s+[^\n;]*--hard\b|push\s+[^\n;]*(?:--force(?:-with-lease)?\b|-f\b|--delete\b))|\b(?:DROP|TRUNCATE)\b|\bDELETE\s+FROM\b",
-        "external_send": r"\bgit\s+push\b|\b(?:scp|sftp|ssh|nc|Send-MailMessage|sendmail)\b|\brsync\b[^\n;]*\S+:\S+|\bgh\s+(?:(?:pr|issue)\s+create\b|\S+\s+comment\b|release\s+upload\b)|\b(?:npm\s+publish|twine\s+upload|docker\s+push)\b|\bvercel(?:\s+deploy)?(?:\s|$)|\bwget\b[^\n;]*--post|\bInvoke-(?:RestMethod|WebRequest)\b[^\n;]*(?:-Method\s+(?:Post|Put|Patch|Delete)\b|-Body\b|-InFile\b)|\bcurl\b[^\n;]*(?:--data\S*|-d\b|--upload-file\b|-X\s*(?:POST|PUT|PATCH|DELETE)\b)",
+        "external_send": r"\bgit\s+push\b|\b(?:scp|sftp|ssh|nc|Send-MailMessage|sendmail)\b|\brsync\b(?:[^\n;]*[^\S\n])?\S[^\s:]*:\S|\bgh\s+(?:(?:pr|issue)\s+create\b|\S+\s+comment\b|release\s+upload\b)|\b(?:npm\s+publish|twine\s+upload|docker\s+push)\b|\bvercel(?:\s+deploy)?(?:\s|$)|\bwget\b[^\n;]*--post|\bInvoke-(?:RestMethod|WebRequest)\b[^\n;]*(?:-Method\s+(?:Post|Put|Patch|Delete)\b|-Body\b|-InFile\b)|\bcurl\b[^\n;]*(?:--data\S*|-d\b|--upload-file\b|-X\s*(?:POST|PUT|PATCH|DELETE)\b)",
         "payment": r"\bstripe\b",
         "credential_use": r"\bgh\s+auth\s+token\b|\bprintenv\b|(?:^|[;&|]\s*)\s*env\s*(?:$|[;&|])|\bGet-ChildItem\s+env:|\bcmdkey\b|\bsecurity\s+find-\S+|\bGet-StoredCredential\b|\b(?:op|vault)\s+read\b|\baws\s+sts\b",
     }

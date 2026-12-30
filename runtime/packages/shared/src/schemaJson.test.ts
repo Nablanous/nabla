@@ -53,6 +53,13 @@ Done.`),
     expect(decodeLenientJson('{"values":[1, 2,],}')).toEqual({ values: [1, 2] });
   });
 
+  // Nabla: a project's settings file is read on the engine's one thread. Read from every quote to
+  // the end again, this one takes minutes.
+  it("turns down a long file with an open string or comment at once", () => {
+    expect(() => decodeLenientJson(`"${'\\"'.repeat(250_000)}`)).toThrow();
+    expect(() => decodeLenientJson("/* ".repeat(250_000))).toThrow();
+  });
+
   it("keeps properties after CR-terminated comments in mixed line endings", () => {
     expect(decodeLenientJson('{\n"enabled":true,// comment\r"values":[1,2],\n}')).toEqual({
       enabled: true,

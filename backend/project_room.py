@@ -8,7 +8,7 @@
   (D813, 받은 차례대로) - 보낸 글은 바뀌지 않아 한 번만 읽는다.
 - **엔진에 묻는 것은 방마다 하나다.** 몇 창이 보든 감시 하나가 다시 읽고(도는 세션이 있으면 `BUSY`, 없으면 `IDLE` 간격), 보는 사람이 없으면 멈춘다.
   쓰기(시작 · 보내기 · 멈춤 · 보관)와 엔진이 알리는 차례의 시작 · 끝은 `poke` 로 곧바로 다시 읽게 한다.
-- **마지막 답**은 끝난 run 마다 한 번만 읽고 기억한다. 첫 답은 그 읽기를 기다리지 않는다 - 껍데기가 먼저 서고 글이 뒤따른다.
+- **마지막 답**은 끝난 차례마다 한 번 읽는다. 도는 동안은 앞의 답을 쓰고, 없을 때만 두 차례를 한 번 읽는다. 첫 답은 그 읽기를 기다리지 않는다 - 껍데기가 먼저 서고 글이 뒤따른다.
 - 엔진이 잠깐 답하지 않으면 마지막 줄을 그대로 두고 `state` 만 바꾼다 - Chat 을 다시 띄우는 동안 방이 비지 않는다.
 
 에이전트의 답 글은 이 PC 주인의 것이다. 멤버에게는 이 답을 그대로 내지 않는다(멤버의 읽기는 공유 세션만이다 - `people_workspace`).
@@ -24,7 +24,7 @@ import time
 import weakref
 from typing import Any, Awaitable, Callable, Optional
 
-from backend import chat_engine, chat_engines, engine_threads, project_sessions, reports, tasks
+from backend import chat_engines, engine_threads, project_sessions, reports, tasks
 from backend.chat_engine import EngineError
 
 WAIT_MAX_MS = 25_000
@@ -118,7 +118,7 @@ class Room:
     def _agents(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """에이전트의 이름과 팀 - 로스터와 엔진 목록을 읽는 일이라 모르는 상대가 나오거나 `NAMES_TTL` 이 지났을 때만 다시 짓는다."""
         if time.monotonic() - self.agents_at > NAMES_TTL or any(_agent_key(row) not in self.agents for row in rows):
-            visible = chat_engine.visible_agents() if any(row.get("agentId") for row in rows) else {}
+            visible = project_sessions._session_agents(rows)
             engine_name = chat_engines.display_namer()
             self.agents = {_agent_key(row): project_sessions._agent_of(row, engine_name, visible) for row in rows}
             self.agents_at = time.monotonic()
@@ -134,24 +134,26 @@ class Room:
         return self.makers[thread_id]
 
     # ── 마지막 답 ────────────────────────────────────────────────────────────
-    def _missing(self) -> list[tuple[str, str]]:
+    def _missing(self) -> list[tuple[str, str, bool]]:
         out = []
         for row in self.rows[:REPLY_ROWS]:
             key = _run_key(row)
-            if key and self.replies.get(row["threadId"], ("",))[0] != key:
-                out.append((row["threadId"], key))
+            previous, reply = self.replies.get(row["threadId"], ("", None))
+            running = row["status"] in engine_threads.RUNNING
+            if key and previous != key and not (running and reply):
+                out.append((row["threadId"], key, running))
         return out if self.engine["state"] == "ok" else []
 
-    async def _read_replies(self, missing: list[tuple[str, str]]) -> None:
+    async def _read_replies(self, missing: list[tuple[str, str, bool]]) -> None:
         gate = asyncio.Semaphore(REPLY_AT_ONCE)
 
-        async def one(thread_id: str, key: str) -> None:
+        async def one(thread_id: str, key: str, running: bool) -> None:
             async with gate:
                 try:
-                    view = await asyncio.to_thread(engine_threads.peek, thread_id, runs=1)
+                    view = await asyncio.to_thread(engine_threads.peek, thread_id, runs=2 if running else 1)
                 except EngineError as exc:
-                    if exc.status == 404:
-                        self.replies[thread_id] = (key, None)       # 사라진 스레드 - 다시 묻지 않는다. 그 밖의 실패는 다음 읽기가 다시 묻는다
+                    if exc.status == 404 or running:
+                        self.replies[thread_id] = (key, None)       # 사라진 스레드와 도는 차례는 다시 묻지 않는다
                     return
                 self.replies[thread_id] = (key, _last_reply(view))
 
@@ -162,9 +164,8 @@ class Room:
     def _publish(self) -> None:
         sessions = []
         for row in self.rows:
-            key = _run_key(row)
             kept = self.replies.get(row["threadId"])
-            sessions.append({**{k: v for k, v in row.items() if k != "run"}, "reply": kept[1] if key and kept and kept[0] == key else None})
+            sessions.append({**{k: v for k, v in row.items() if k != "run"}, "reply": kept[1] if row.get("run") and kept else None})
         doc = {"engine": self.engine, "sessions": sessions, "reports": self.reports}
         cursor = hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
         if cursor == self.cursor:
@@ -220,9 +221,10 @@ def _agent_key(row: dict[str, Any]) -> str:
 
 
 def _run_key(row: dict[str, Any]) -> str:
-    """마지막 답을 읽을 수 있는 run - 도는 동안과 아직 차례가 없는 세션은 빈 글이다."""
+    """같은 차례가 준비에서 실행으로 넘어가도 앞의 답을 다시 묻지 않는다."""
     status = row.get("status")
-    return "" if not row.get("run") or status in engine_threads.RUNNING else f"{row['run']}:{status}"
+    phase = "running" if status in engine_threads.RUNNING else status
+    return f"{row['run']}:{phase}" if row.get("run") else ""
 
 
 def _report(doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:

@@ -21,10 +21,12 @@ import {
   CheckpointId,
   EnvironmentId,
   type ModelSelection,
+  type NablaFolderAgent,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
@@ -768,6 +770,7 @@ const pollProtocolMethods = (events: Queue.Queue<EffectAcpProtocol.AcpProtocolLo
 const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   environment: Readonly<Record<string, string>>,
   prepareAttachments = false,
+  folderAgent?: NablaFolderAgent,
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const selfInvocation = yield* resolveSelfInvocation();
@@ -800,6 +803,7 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
     instanceId,
     flavor: {
       driver: ACP_TEST_DRIVER,
+      folderAgent,
       capabilities: AcpProviderCapabilitiesV2,
       supportsCompaction: true,
       rewriteUserText: (text) =>
@@ -863,7 +867,9 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   const now = yield* DateTime.now;
   let ordinal = 0;
   const sessionId = "mock-session-1";
+  let failure: OrchestrationV2ProviderFailure | undefined;
   return {
+    failure: () => failure,
     runTurn: Effect.fnUntraced(function* (messageText: string, expectedStatus = "completed") {
       yield* runtime.startTurn(
         makeTurnInput({
@@ -880,7 +886,9 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
         Stream.filter((event) => event.type === "turn.terminal"),
         Stream.runHead,
       );
-      assert.equal(Option.getOrThrow(terminal).status, expectedStatus);
+      const ended = Option.getOrThrow(terminal);
+      assert.equal(ended.status, expectedStatus);
+      failure = ended.status === "failed" ? ended.failure : undefined;
       while (true) {
         const event = yield* Queue.take(protocolEvents);
         if (event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt") {
@@ -2908,6 +2916,23 @@ describe("AcpAdapterV2", () => {
         });
         assert.equal(switchedModel.textBlockCount, 2);
         assert.include(switchedModel.prompt, "as composer-2");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.each(["gemini", "antigravity", "other"] as const)(
+    "reports the ACP safety stop for %s without a retry",
+    (agent) =>
+      Effect.gen(function* () {
+        const harness = yield* makeInstructionCompactionHarness({}, false, agent);
+        yield* harness.reportNextPromptStopped("refusal");
+        yield* harness.runTurn("Continue.", "failed");
+        const provider = agent === "other" ? "The provider" : "Google";
+        assert.deepEqual(harness.failure(), {
+          class: "provider_error",
+          code: "refusal",
+          message: `${provider} stopped this reply for safety. Another agent can continue.`,
+          retryable: false,
+        });
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -7436,6 +7461,91 @@ describe("AcpAdapterV2", () => {
       assert.lengthOf(prompts, 2);
       // The mock agent reuses its session id, so only the rollback reset resends these notes.
       assert.include(prompts[1]?.at(-1)?.text ?? "", "<runtime_info>");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("starts an agent again by the newest answer about its folder", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+      });
+      const instanceId = ProviderInstanceId.make("acp-test-folder-answers");
+      const starts: Array<string | undefined> = [];
+      const adapterFor = (folderAgent: NablaFolderAgent | undefined) =>
+        makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            folderAgent,
+            makeRuntime: (input) => {
+              starts.push(input.runtimePolicy.folderTrust?.agents.other);
+              return makeRuntime(input);
+            },
+          },
+          selfInvocation,
+        });
+      assert.notProperty(yield* adapterFor(undefined), "folderAgent");
+      const adapter = yield* adapterFor("other");
+      assert.equal(adapter.folderAgent, "other");
+
+      const threadId = ThreadId.make("thread-acp-folder-answers");
+      const modelSelection = { instanceId, model: "default" } as const;
+      const answered = (word: string) =>
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+          folderTrust: { agents: { other: word }, roots: [] },
+        });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-folder-answers"),
+        modelSelection,
+        runtimePolicy: answered("none"),
+      });
+      const ended = yield* Queue.unbounded<void>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) =>
+          event.type === "turn.terminal" ? Queue.offer(ended, undefined) : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy: answered("none"),
+      });
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy: answered("trusted"),
+          now,
+        }),
+      );
+      yield* Queue.take(ended);
+      assert.deepEqual(starts, ["none"]);
+      const rollback = (policy: Partial<ProviderAdapter.ProviderAdapterV2RollbackThreadInput>) =>
+        runtime.rollbackThread({
+          providerThread,
+          providerThreadTurns: [],
+          target: {
+            type: "thread_start",
+            checkpointId: CheckpointId.make("checkpoint-acp-folder-answers"),
+            appRunOrdinal: 0,
+          },
+          ...policy,
+        });
+      yield* rollback({});
+      yield* rollback({ runtimePolicy: answered("without") });
+      yield* rollback({});
+      assert.deepEqual(starts, ["none", "trusted", "without", "without"]);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -411,6 +411,8 @@ import { inQuickWindow } from "../nabla/quickWindow";
 import { StopByEscape } from "../nabla/StopByEscape";
 import { useLimitStays } from "../nabla/useLimitStays";
 import { NablaThreadRequests } from "../nabla/NablaThreadRequests";
+import { NablaFolderTrustCard } from "../nabla/NablaFolderTrust";
+import { useFolderQuestion } from "../nabla/folderTrust";
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
@@ -1589,6 +1591,17 @@ export default function ChatView(props: ChatViewProps) {
     isSendBusy,
     isCompacting,
     runlessWorkStartedAt,
+  });
+  // Nabla: a project that starts programs by itself waits for the person's answer (interface 4.15).
+  const folderQuestion = useFolderQuestion({
+    environmentId,
+    folder: gitCwd,
+    picked: providerInstanceEntries.filter((entry) =>
+      multipleModelSelections === null
+        ? entry.instanceId === activeProviderInstanceId
+        : multipleModelSelections.some((picked) => picked.instanceId === entry.instanceId),
+    ),
+    working: isWorking,
   });
   const activeContextWindow = deriveLatestContextWindowSnapshot(
     serverVisibleTurnItems ?? [],
@@ -3733,6 +3746,7 @@ export default function ChatView(props: ChatViewProps) {
                     />
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <NablaThreadRequests threadRef={activeThreadRef} live={isWorking} />
+                    <NablaFolderTrustCard question={folderQuestion} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -3821,7 +3835,10 @@ export default function ChatView(props: ChatViewProps) {
                                             ? "Messages loading"
                                             : worktreeSetupBlocksSend
                                               ? "Preparing worktree"
-                                              : projectCloneSendBlockReason
+                                              : (projectCloneSendBlockReason ??
+                                                (folderQuestion?.asks && !isWorking
+                                                  ? "Answer the question above first"
+                                                  : null))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={

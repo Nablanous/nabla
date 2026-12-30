@@ -13,6 +13,7 @@ import {
   type MessageId,
   type RunId,
   type ThreadId,
+  nablaOrgMessageFrame,
   nablaRoutineOf,
 } from "@nabla-engine/contracts";
 import { resolveUserMessagePresentation } from "@nabla-engine/client-runtime/user-message";
@@ -117,7 +118,18 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection) : null;
-  const queued = workflow?.queuedRuns ?? [];
+  // What other sessions of an organization sent is not the person's to send, edit or put first
+  // (Nabla D899): the agent reads it by itself, and the chat shows it then.
+  const waiting = workflow?.queuedRuns ?? [];
+  const orgMessages = insideNabla
+    ? waiting.filter(({ message }) => message != null && nablaOrgMessageFrame(message) !== null)
+    : [];
+  const queued =
+    orgMessages.length === 0 ? waiting : waiting.filter((entry) => !orgMessages.includes(entry));
+  // While the queue is held nothing reads them, so the person can let them go on.
+  const heldOrgMessages =
+    workflow?.canSendNow === true ? orgMessages.filter(({ run }) => run.queueHeld === true) : [];
+  const heldLabel = `${heldOrgMessages.length} ${heldOrgMessages.length === 1 ? "message from another agent" : "messages from other agents"}`;
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean) =>
@@ -244,7 +256,7 @@ export function QueuedRunsControl({
     },
   }));
 
-  if (items.length === 0) return null;
+  if (items.length === 0 && heldOrgMessages.length === 0) return null;
 
   const remove = async (runId: RunId) => {
     setBusyRunId(runId);
@@ -260,7 +272,11 @@ export function QueuedRunsControl({
 
   const section = (
     <section
-      aria-label={`${items.length} queued message${items.length === 1 ? "" : "s"}`}
+      aria-label={
+        items.length === 0
+          ? heldLabel
+          : `${items.length} queued message${items.length === 1 ? "" : "s"}`
+      }
       data-thread-queue="true"
       data-nabla-queued-band={insideNabla ? "true" : undefined}
       // Anchors the sr-only live region; unanchored, it escapes the timeline scroller and makes the chat column scroll.
@@ -445,6 +461,25 @@ export function QueuedRunsControl({
           </InlineButton>
         </div>
       ) : null}
+      {heldOrgMessages.length === 0 ? null : (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 px-3.5 py-2 text-sm text-muted-foreground",
+            items.length > 0 && "border-t border-border/70",
+          )}
+        >
+          {heldLabel}
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={busyRunId !== null}
+            onClick={() => void sendQueuedMessage(heldOrgMessages[0]!.run.id)}
+          >
+            <ArrowUpIcon />
+            Send now
+          </Button>
+        </div>
+      )}
     </section>
   );
 

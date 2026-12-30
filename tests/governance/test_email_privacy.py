@@ -68,6 +68,7 @@ PRIVATE_IMPORT = re.compile(r"^import\s+[^\n]*\bPrivate(?:Text|Inline)\b[^\n]*fr
 REL_IMPORT = re.compile(r"^(?:import|export)\s[^;'\"]*?\sfrom\s+'(\.[^']+)'|import\(\s*'(\.[^']+)'\s*\)", re.M)
 # 마운트로 남긴 채 숨기는 자리 - `hidden={…}` 속성과 `'hidden'` 쪽 클래스 삼항(`open ? undefined : 'hidden'` 도. aria-hidden · 파일 칸의 `hidden` 은 아니다)
 HIDE_TOGGLE = re.compile(r"(?<![\w-])hidden=\{|\?\s*(?:'[^'\n]*'|undefined|null)\s*:\s*'hidden'|\?\s*'hidden'\s*:")
+TAKES_CHILDREN = re.compile(r"(?<![\w.])children\b")   # `tree.children` 은 자료의 칸이지 React 의 몸이 아니다
 
 
 def _read(rel: str) -> str:
@@ -178,7 +179,7 @@ def test_wrappers_that_keep_hidden_children_mounted_tell_the_private_text_inside
     reach = _reaches_private_text(graph)
     used = set().union(*(graph[rel] for rel in reach))
     wrappers = [rel for rel in sorted(used - reach) if rel.endswith(".jsx") and not rel.startswith(OUT_OF_SCOPE)
-                and "children" in _read(rel) and HIDE_TOGGLE.search(_read(rel))]
+                and TAKES_CHILDREN.search(_read(rel)) and HIDE_TOGGLE.search(_read(rel))]
     assert "features/agent-hub/ToolGroup.jsx" in wrappers, f"알려진 부품을 못 찾는다 - 검사식이 낡았다: {wrappers}"
     missing = [rel for rel in wrappers if "<Shown" not in _read(rel)]
     assert not missing, f"가린 글이 들어오는 몸을 숨긴 채 남기면서 숨었다고 알리지 않는다(Shown 으로 감싼다): {missing}"

@@ -13,6 +13,7 @@ import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as TextGenerationOperations from "@nabla-engine/provider-core/server/textGenerationOperations";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+import { folderToWriteIn } from "./nablaFolders.ts";
 
 const GENERATION_TIMEOUT = "3 minutes";
 
@@ -181,6 +182,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
   openCodeSettings: OpenCodeSettings,
 ) {
   const host = yield* ProviderHost.ProviderHost;
+  const folderTrust = yield* ProviderHost.NablaFolderTrust;
   const openCodeRuntime = yield* OpenCodeRuntime.OpenCodeRuntime;
   const serverOwner = yield* OpenCodeServerOwner.OpenCodeServerOwner;
 
@@ -195,6 +197,12 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       });
     }
 
+    const directory = yield* folderToWriteIn(
+      folderTrust,
+      input,
+      host.paths.cwd,
+      parsedModel.providerID,
+    );
     const fileParts = OpenCodeRuntime.toOpenCodeFileParts({
       attachments: input.attachments?.filter((attachment) => attachment.type === "image"),
       resolveAttachmentPath: host.resolveAttachmentPath,
@@ -209,7 +217,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       ) {
         const client = openCodeRuntime.createOpenCodeSdkClient({
           baseUrl: server.url,
-          directory: input.cwd,
+          directory,
           ...(server.serverPassword !== undefined ? { serverPassword: server.serverPassword } : {}),
         });
         const session = yield* Effect.tryPromise({
@@ -365,7 +373,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
         ? openCodeRuntime
             .connectToOpenCodeServer({
               binaryPath: openCodeSettings.binaryPath,
-              directory: input.cwd,
+              directory,
               serverUrl: openCodeSettings.serverUrl,
               ...(settingsSecretLiteral(openCodeSettings.serverPassword)
                 ? { serverPassword: settingsSecretLiteral(openCodeSettings.serverPassword) }

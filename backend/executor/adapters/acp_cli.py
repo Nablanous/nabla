@@ -73,7 +73,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
-from backend import harness_acp, harness_launch, opencode_cli, safepath, spend_gate, storage
+from backend import folder_trust, harness_acp, harness_launch, opencode_cli, safepath, spend_gate, storage
 from backend.adapter_trace import InvocationTrace, error_kind
 from backend.executor import acp, step_clock
 from backend.executor.adapters import acp_wire, grok_settings, progress
@@ -351,6 +351,16 @@ def decide(permission: str, call: dict[str, Any], roots: list[Path], network: Op
                 return False, f"outside the workspace: {raw}"
         return True, "edit inside the workspace"
     return False, f"'{kind}' is not allowed with permission '{permission}'"
+
+
+def _opencode_grants(permission: str, network: Optional[bool]) -> Callable[[str], bool]:
+    """OpenCode 가 물었을 때 `decide` 가 허락하는 도구인가 - 프로젝트가 묻게 해 둔 도구를 그 설정 없이 띄울 때 막을지 정한다(D890)."""
+    def granted(tool: str) -> bool:
+        if tool == "webfetch":
+            return network is not False
+        return permission == "full" or tool in ("read", "glob", "grep", "list") or tool == "edit" and permission == "edits"
+
+    return granted
 
 
 def _grok_limits(permission: str, *, alone: bool) -> list[str]:
@@ -832,6 +842,22 @@ class AcpCLIAdapter(Adapter):
             await asyncio.to_thread(grok_cli.fence_models, env, Path(env.get("GROK_HOME") or person_grok_home()), model)
         return [command, *argv], env, None
 
+    async def _in_project(self, argv: list[str], env: dict[str, str], cwd: Path, node_spec: dict[str, Any],
+                          permission: str) -> tuple[list[str], dict[str, str], Optional[str]]:
+        """작업 폴더의 설정이 스스로 시작하는 것에 대한 사람의 답대로 고친 (명령, 환경)과 run 페이지에 남길 줄(D890). 띄울 수 없으면 `FolderTrustError` 다.
+
+        격리 홈이 프로젝트의 설정까지 막는 두 가족(Hermes · OpenCode)은 보지 않는다. 다른 격리 홈은 사람의 것만 막으므로 폴더를 본다."""
+        from backend.executor.adapters import external_cli
+
+        isolated = harness_mode_of(node_spec) != INHERIT and self.isolates_for(self.model_entry)
+        if isolated and self.spec.get("family") in SOURCE_ENV_FAMILIES:
+            return argv, env, None
+        agent = external_cli.project_agent(argv[0])
+        state = await asyncio.to_thread(folder_trust.state, cwd, agent)
+        granted = _opencode_grants(permission, network_of(node_spec))
+        argv, env = await asyncio.to_thread(external_cli.in_project, state, agent, argv, env, cwd, granted=granted)
+        return argv, env, None if isolated else folder_trust.LEFT_OUT.get(state)
+
     def _option(self, category: str, value: str) -> str:
         """세션 설정의 값 - 카탈로그의 이름과 다르게 부르는 에이전트의 어댑터가 덮어쓴다."""
         return value
@@ -915,8 +941,13 @@ class AcpCLIAdapter(Adapter):
             grok = self.spec.get("family") == "grok"
             try:
                 argv, env, folder = await self._program(node_spec, permission, model=model, effort=effort, emptydir=emptydir)
+                argv, env, left_out = await self._in_project(argv, env, cwd, node_spec, permission)
             except _NotStarted as exc:
                 return fail(str(exc))
+            except folder_trust.FolderTrustError as exc:
+                return fail(exc.detail)
+            if left_out:
+                turn._tell({"kind": "status", "text": left_out})
             try:
                 conn = await acp.AcpConnection.open(
                     argv, cwd=folder or cwd, env=env, on_notification=turn.on_notification, on_request=turn.on_request)
@@ -1304,6 +1335,11 @@ class HarnessAcpAdapter(AcpCLIAdapter):
 
     def _spent(self, tokens: dict[str, Any]) -> dict[str, Any]:
         return self._step.relay.tokens() if self._step is not None else tokens
+
+    async def _in_project(self, argv: list[str], env: dict[str, str], cwd: Path, node_spec: dict[str, Any],
+                          permission: str) -> tuple[list[str], dict[str, str], Optional[str]]:
+        """DeepSeek Harness 는 프로젝트의 설정으로 아무것도 시작하지 않고(0.3.0 실측) Nabla 의 빈 폴더에서 뜬다."""
+        return argv, env, None
 
     def _option(self, category: str, value: str) -> str:
         return self._step.harness.model_option(value) if category == "model" and self._step is not None else value

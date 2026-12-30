@@ -19,6 +19,8 @@ DETAILED = 4                          # 열린 일까지 묻는 컴퓨터. 그 �
 THREAD_TOOLS = tuple(sorted(op for op in pc_home.OPS if op.startswith("thread_")))
 PROJECT_TOOLS = tuple(sorted(op for op in pc_home.OPS if op.startswith("project_")))
 
+WORKSPACE_NOTE = "account.workspace names the account. Look for organizations separately under each computer"
+OLDER_ORGANIZATIONS = "Nabla on this computer does not report organizations yet"
 THREADS_CLOSED = "This app may not read them yet. Call thread_list and your person is asked to allow it"
 SEVERAL_NOTE = 'Your calls go to {main} unless you pass computer. Pass computer "{other}" to use that one'
 ONE_NOTE = "Your calls go to {main}"
@@ -30,8 +32,10 @@ APPS_NOTE = "This app is connected to Nabla {count} times. Your person can keep 
 async def read(conn: dict[str, Any], *, auth: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     me, base, _users = await asyncio.to_thread(agent_directory._resolve_caller_and_person, conn)
     route = await _route(me)
-    wants = {"threads": _may(me, auth, "nabla:threads:read", "thread_list", "threads"), "chats": _may(me, auth, "nabla:read", "chat_list", "chat_operate")}
-    out: dict[str, Any] = {"account": await asyncio.to_thread(_account, base), "you": await asyncio.to_thread(_you, me, base)}
+    wants = {"threads": _may(me, auth, "nabla:threads:read", "thread_list", "threads"),
+             "projects": _may(me, auth, "nabla:threads:read", "project_status", "threads"),
+             "chats": _may(me, auth, "nabla:read", "chat_list", "chat_operate")}
+    out: dict[str, Any] = {"account": await asyncio.to_thread(_account, base), "workspace_note": WORKSPACE_NOTE, "you": await asyncio.to_thread(_you, me, base)}
     if _may(me, auth, "nabla:write", "introduce_yourself", "report"):
         out["you"]["introduce"] = INTRODUCE
     notes = []
@@ -125,7 +129,12 @@ async def _computer(route: places.Route, row: dict[str, Any], wants: dict[str, b
             answer = await route.ask(row, "overview", {**wants, "defaults": mine, "others": True}, seconds=SECONDS)
     if isinstance(answer, dict):
         data = answer["data"] if isinstance(answer.get("data"), dict) else {}
-        shown = {key: data[key] for key in ("threads", "projects", "chats") if data.get(key)}
+        shown = {"chats": data["chats"]} if wants["chats"] and data.get("chats") else {}
+        if wants["threads"] and "threads" in data:
+            shown["threads"] = data["threads"]
+        # 0.7.8은 projects를 무시하고 threads만으로 담당 목록도 보낸다.
+        if wants["projects"]:
+            shown.update({key: data[key] for key in ("projects", *pc_home_self.PROJECT_CONTEXT) if key in data})
         ops = set(data.get("ops") or ())
         return {"shown": _row(row, shown, wants, [op for op in (*THREAD_TOOLS, *PROJECT_TOOLS) if op not in ops], auth), "defaults": data.get("defaults"), "others": data.get("others")}
     if isinstance(answer, tasks.TaskError) and not isinstance(answer, pc_home.LinkRefused):
@@ -140,15 +149,24 @@ def _silent(row: dict[str, Any], why: tasks.TaskError) -> dict[str, Any]:
 
 async def _older(route: places.Route, row: dict[str, Any], wants: dict[str, bool], auth: Optional[Mapping[str, Any]], *, mine: bool) -> dict[str, Any]:
     """`overview` 를 모르는 앱 - 이미 있는 읽기를 나란히 묻는다. 거절(`LinkRefused`)은 그 앱에 그 일이 아직 없다는 뜻이다(방금 핑에 답했다)."""
-    reads = {**({"threads": ("thread_list", {"status": None, "limit": "50"}), "projects": ("project_status", {})} if wants["threads"] else {}),
-             **({"chats": ("chat_list", {"status": None, "limit": "50"})} if wants["chats"] else {}), **({"agents": ("chat_agents", {})} if mine and wants["chats"] else {})}
+    reads = {}
+    if wants["threads"]:
+        reads["threads"] = ("thread_list", {"status": None, "limit": "50"})
+    if wants["projects"]:
+        reads["projects"] = ("project_status", {})
+    if wants["chats"]:
+        reads["chats"] = ("chat_list", {"status": None, "limit": "50"})
+        if mine:
+            reads["agents"] = ("chat_agents", {})
     got = dict(zip(reads, await asyncio.gather(*(route.ask(row, op, args, seconds=SECONDS) for op, args in reads.values()))))
     data = {key: value.get("data") if isinstance(value, dict) else None for key, value in got.items()}
     shown: dict[str, Any] = {}
     if isinstance(data.get("threads"), dict):
         shown["threads"] = open_work.counts(data["threads"])
     if isinstance(data.get("projects"), dict):
-        shown["projects"] = [{"project_id": one.get("project_id"), "name": one.get("name")} for one in data["projects"].get("projects") or () if isinstance(one, dict)]
+        shown.update(pc_home_self.project_summary(data["projects"]))
+    elif isinstance(got.get("projects"), tasks.TaskError) and not isinstance(got["projects"], pc_home.LinkRefused):
+        shown["projects"] = {"unavailable": "Nabla could not read projects on this computer"}
     if isinstance(data.get("chats"), dict):
         shown["chats"] = pc_home_self.own_chats(data["chats"])
     missing = [*(THREAD_TOOLS if isinstance(got.get("threads"), pc_home.LinkRefused) else ()), *(PROJECT_TOOLS if isinstance(got.get("projects"), pc_home.LinkRefused) else ())]
@@ -159,6 +177,8 @@ async def _older(route: places.Route, row: dict[str, Any], wants: dict[str, bool
 
 def _row(row: dict[str, Any], shown: dict[str, Any], wants: dict[str, bool], missing: list[str], auth: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     mine = set((auth or {}).get("tools") or ()) if (auth or {}).get("kind") == "oauth" else None
+    if wants["projects"] and "organizations" not in shown and not isinstance(shown.get("projects"), dict):
+        shown["organizations_note"] = OLDER_ORGANIZATIONS
     missing = [tool for tool in missing if mine is None or tool in mine]
     return {**places.shown(row), "online": True, "linked": True, **shown, **({} if wants["threads"] else {"threads": {"unavailable": THREADS_CLOSED}}),
             **({"cannot_yet": missing, "how_to_update": places.UPDATE_HOW} if missing else {})}

@@ -16,6 +16,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
 import {
   nablaAgentIdentity,
+  nablaChatAgent,
   nablaAgentLook,
   nablaAgentNameForInstance,
   nablaAgentSwitchLabel,
@@ -25,6 +26,7 @@ import {
   nablaHandoffEndpoints,
   nablaMovedModelSwitch,
   nablaMoveLabel,
+  nablaTeamLead,
   nablaThreadAgent,
   nablaThreadAgentName,
 } from "./agentNames";
@@ -185,6 +187,66 @@ describe("agent names (interface 12c)", () => {
     const del = agent(NablaInstanceId.make("nabla-del"), "Del", { builtIn: true });
     expect(nablaAgentIdentity(del.instanceId, undefined, [del])?.kind).toBe("del");
     expect(nablaAgentIdentity(del.instanceId, undefined, [])?.kind).toBe("del");
+  });
+
+  it("shows the unique lead's face in chat without changing the team instance", () => {
+    const team = agent(NablaInstanceId.make("nabla-team--app"), "Nabla App", {
+      kind: "team",
+      teamId: "app",
+      leadName: "Nabla App Lead",
+    });
+    const lead = agent(NablaInstanceId.make("nabla-app_lead"), "Nabla App Lead", {
+      baseDriver: "claudeAgent",
+      profile_icon: "code",
+      profile_color: "violet",
+    });
+    const twin = agent(NablaInstanceId.make("nabla-twin"), lead.name);
+    const listed = [team, lead];
+    expect(nablaChatAgent(team.instanceId, null, listed)).toMatchObject({
+      name: lead.name,
+      agentId: lead.agentId,
+      teamName: team.name,
+      driverKind: CLAUDE,
+      profileIcon: "code",
+      profileColor: "violet",
+      kind: "agent",
+    });
+    expect(nablaAgentIdentity(team.instanceId, null, listed)?.kind).toBe("team");
+    for (const agents of [[team], [...listed, twin]]) {
+      expect(nablaChatAgent(team.instanceId, null, agents)).toMatchObject({
+        kind: "team",
+        name: team.name,
+      });
+    }
+    expect(nablaChatAgent(lead.instanceId, null, listed)).toEqual(
+      nablaAgentIdentity(lead.instanceId, null, listed),
+    );
+    expect(nablaChatAgent(codex, null, listed)).toBeNull();
+  });
+
+  it("knows the agent that speaks for a team, unless two go by that name", () => {
+    const team = agent(NablaInstanceId.make("nabla-team--parser"), "Parser team", {
+      kind: "team",
+      teamId: "parser",
+      leadName: "Parser lead",
+    });
+    const lead = agent(NablaInstanceId.make("nabla-parser_lead"), "Parser lead", {
+      baseDriver: "claudeAgent",
+    });
+    expect(nablaTeamLead(team, [team, reviewer, lead])).toMatchObject({
+      agentId: "parser_lead",
+      name: "Parser lead",
+      kind: "agent",
+      driverKind: CLAUDE,
+    });
+    const twin = agent(NablaInstanceId.make("nabla-other_lead"), "Parser lead");
+    const older = agent(team.instanceId, team.name, { kind: "team", teamId: "parser" });
+    // A team may go by its lead's name; an older engine's row names no lead.
+    const namesake = agent(NablaInstanceId.make("nabla-team--x"), "Parser lead", { kind: "team" });
+    expect(nablaTeamLead(team, [team, namesake, lead])?.agentId).toBe("parser_lead");
+    for (const listed of [[team], [team, lead, twin], [older, lead], []]) {
+      expect(nablaTeamLead(team, listed)).toBeNull();
+    }
   });
 
   it("names the agent on a thread's current instance and the agent a draft picked", () => {

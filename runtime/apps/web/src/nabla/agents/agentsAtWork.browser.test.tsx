@@ -20,6 +20,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
@@ -27,6 +28,8 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import {
   CLAUDE_PROVIDER,
+  assistantItem,
+  emitThreadEvent,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -57,6 +60,8 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+vi.mock("../../composerDraftStore", { spy: true });
+
 const CLAUDE = ProviderInstanceId.make("claudeAgent");
 const RESEARCHER = NablaInstanceId.make("nabla-researcher");
 const MODEL = "claude-opus-4-6";
@@ -84,6 +89,31 @@ const AGENTS: NablaAgentsSnapshot = {
     },
   ],
 };
+
+const member = AGENTS.agents[0]!;
+const appLead = {
+  ...member,
+  agentId: "app_lead",
+  instanceId: NablaInstanceId.make("nabla-app_lead"),
+  name: "Nabla App Lead",
+  profile_icon: "code",
+};
+const team = {
+  ...member,
+  agentId: "team--app",
+  instanceId: NablaInstanceId.make("nabla-team--app"),
+  name: "Nabla App",
+  kind: "team" as const,
+  teamId: "app",
+  leadName: appLead.name,
+};
+
+function teamThreads() {
+  const first = put("app", "app-reader", "Read the code", "running", { instance: RESEARCHER });
+  const second = put("app", "app-tests", "Run tests", "completed");
+  const thread = threadWithHistory("app", 1, { instanceId: team.instanceId, model: MODEL });
+  return [{ ...thread, subagents: [first.record, second.record] }, first.thread, second.thread];
+}
 
 const NOW = Date.parse("2026-12-23T09:00:00Z");
 const ago = (seconds: number) => DateTime.makeUnsafe(NOW - seconds * 1000);
@@ -199,17 +229,18 @@ async function openLead(
   threads: ReadonlyArray<FakeThread>,
   size: readonly [number, number],
   host: Partial<NablaHost> = {},
+  id = "lead",
 ) {
   localStorage.clear();
   const stack = new AsyncDisposableStack();
   stack.use(
-    installFakeEnvironment(threads, {
+    installFakeEnvironment([...threads, ...teamThreads()], {
       acceptCommands: true,
       providers: [
         CLAUDE_PROVIDER,
         { ...CLAUDE_PROVIDER, instanceId: RESEARCHER, displayName: "Market Researcher" },
       ],
-      nablaAgents: AGENTS,
+      nablaAgents: { ...AGENTS, agents: [...AGENTS.agents, appLead, team] },
     }),
   );
   const settings = getClientSettings();
@@ -230,12 +261,12 @@ async function openLead(
   setNablaEmbedded(true);
   paintTheme("light");
   await page.viewport(...size);
-  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/lead`] }));
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${id}`] }));
   await router.load();
   // AppRoot brings its own router.
   stack.use(await render(<AppRoot router={router} />, { router: false }));
   // Not a locator: the first match is a copy nobody sees.
-  await vi.waitFor(() => expect(document.body.innerText).toContain("lead: question 0"), 10_000);
+  await vi.waitFor(() => expect(document.body.innerText).toContain(`${id}: question 0`), 10_000);
   return Object.assign(stack, { router });
 }
 
@@ -271,6 +302,59 @@ const one = <T extends Element = HTMLElement>(selector: string) =>
   document.querySelector<T>(selector);
 const texts = (root: ParentNode | null, selector: string) =>
   [...(root?.querySelectorAll(selector) ?? [])].map((node) => node.textContent);
+
+it("names a team's lead on the turn and opens all its members by keyboard", async () => {
+  await using _app = await openLead(crewThreads(), [1440, 900], {}, "app");
+  const menu = page.getByRole("button", {
+    name: /Thread actions for .*Nabla App Lead, leads Nabla App/,
+  });
+  await expect.element(menu).toBeVisible();
+  await expect.element(menu.getByText("Leads Nabla App")).toBeVisible();
+  const turn = one("[data-nabla-turn-header]")!;
+  expect(turn.textContent).toContain("Nabla App Lead");
+  expect(turn.textContent?.match(/Nabla App/g)).toHaveLength(1);
+  expect(turn.textContent).toContain("Opus 4.6");
+  expect(turn.querySelector('[data-profile-icon="code"]')).not.toBeNull();
+  const members = page.getByRole("button", { name: "Show 2 members of Nabla App" });
+  await expect.element(members).toBeVisible();
+  expect(members.element().querySelector("[data-nabla-agents-faces]")?.childElementCount).toBe(2);
+  await page.viewport(390, 844);
+  await expect.element(menu.getByText(appLead.name)).toBeVisible();
+  await expect.element(menu.getByText("Leads Nabla App")).not.toBeVisible();
+  await vi.waitFor(() =>
+    expect(one("[data-nabla-agents-trigger]")?.getBoundingClientRect().width).toBe(0),
+  );
+  await page.viewport(1440, 900);
+  await expect.element(members).toBeVisible();
+  members.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(one("[data-nabla-agents-all]")).not.toBeNull());
+});
+
+it("does not render the team sidebar row again for streamed reply text", async () => {
+  await using _app = await openLead(crewThreads(), [1440, 900], {}, "app");
+  const id = ThreadId.make("app");
+  // This hook runs once per card render, even if the compiler reuses its face.
+  const renders = () =>
+    vi.mocked(useThreadHasUnsentDraft).mock.calls.filter(([ref]) => ref.threadId === id).length;
+  await vi.waitFor(() => expect(renders()).toBeGreaterThan(0));
+  const update = (text: string) =>
+    act(() =>
+      emitThreadEvent(id, {
+        type: "turn-item.updated",
+        payload: assistantItem(id, RunId.make("app-run-0"), "app-assistant-0", 1, text, true),
+      }),
+    );
+  await update("Checking files");
+  await expect.element(page.getByText("Checking files", { exact: true })).toBeVisible();
+  const before = renders();
+  await update("Checking files and tests");
+  await update("Checking files and tests for regressions");
+  await expect
+    .element(page.getByText("Checking files and tests for regressions", { exact: true }))
+    .toBeVisible();
+  expect(renders()).toBe(before);
+});
 
 it("shows the agents of a turn beside its chat, and one's conversation in the panel", async () => {
   await using app = await openLead(crewThreads(), [1440, 900]);

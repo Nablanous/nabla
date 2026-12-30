@@ -10,15 +10,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
+import SavedTeamIcon from '../../components/cards/SavedTeamIcon.jsx'
+import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import AgentsHeaderMenu from '../../components/AgentsHeaderMenu.jsx'
-import HarnessLogo from '../../components/HarnessLogo.jsx'
 import { IconCheck, IconUsers } from '../../components/icons.jsx'
 import Button from '../../components/ui/Button.jsx'
-import { picturedAgent, useAgentPicture } from '../../lib/agentPictures.js'
 import { extensionSlot } from '../../lib/extensions.js'
 import { plainErrorLine } from '../../lib/plainText.js'
 import MessageBox, { Unconfirmed } from './MessageBox.jsx'
-import { firstTarget, lastAgent, lastTo, notSetUp, rememberAgent, rememberTo, usable, useChatTargets } from './agentTargets.js'
+import TargetLogo from './TargetLogo.jsx'
+import { firstTarget, lastAgent, lastTo, notSetUp, recipientGroups, recipientNote, rememberAgent, rememberTo, usable, useChatTargets } from './agentTargets.js'
 import { useDraft } from './drafts.js'
 import { hostKey, useHomeComputer, useHostApi } from './hostApi.js'
 import { useSessionRequest } from './model.js'
@@ -30,14 +31,6 @@ const NO_SHARED_AGENTS = 'No agents available for shared sessions.'
 const CHANGED = 'The account changed. Select an agent again to continue.'
 
 const check = (on) => <IconCheck size={14} className={on ? 'text-ink' : 'invisible'} />
-
-/** 상대의 로고 - 얼굴이 읽히지 않는 크기라 하네스를 보인다. 로컬 모델로 도는 에이전트는 그 모델의 로고이고(D810), 그 모델은 이 PC 의 로스터가 안다 */
-function TargetLogo({ target }) {
-  const home = useHomeComputer()
-  useAgentPicture(target.id)                            // 로스터가 뒤늦게 와도 다시 그린다
-  if (target.driver === 'localModel') return <HarnessLogo agent={home ? null : picturedAgent(target.id)} agentRef={target.driver} size={16} />
-  return <AgentAvatar agentRef={target.driver || target.id} size={16} />
-}
 
 /** 입력칸 줄의 고르기 하나 - 단추의 글이 지금 값이고 누르면 고를 것이 펴진다. `options` 는 `{value, label, why?}` 이고 `why` 가 있으면 그 까닭과 함께 흐려진다 */
 function Pick({ label, value, options, onChange, disabled, testId }) {
@@ -70,23 +63,24 @@ function useSharedAgents(wanted, owner) {
 
 /** `onStart(body, key)` 는 엔진 세션을 여는 모델의 동작(없으면 멤버 - 공유 세션만 연다), `onStarted(answer)` · `onShared(detail, {navigated})` 는 만들어진 뒤다.
  *  `onSay(글)` 은 이 방의 사람들에게 하는 말이다(D780 - 기다리지 않는다. 없으면 말할 수 없는 방이다). `offline` 이면 상대의 PC 가 꺼져 있어 보내지 못한다 - 쓰던 글은 그대로 남는다.
- *  `onFirstPrompt(글)` 은 그 첫 글이다(제목 제안). `claims` 는 조직 프로젝트의 맡은 일 칸이 여는 길 `{onOpenThread, canOpenThread, onOpenShared}` 이고 없으면 그 칸이 없다.
+ *  `onFirstPrompt(글, 주소)` 은 그 첫 글이다(제목 제안). `claims` 는 조직 프로젝트의 맡은 일 칸이 여는 길 `{onOpenThread, canOpenThread, onOpenShared}` 이고 없으면 그 칸이 없다.
  *  `warm` 이 참이 되면(방이 그려졌고 Chat 이 답한다) 상대 목록을 미리 읽어 누구에게 맡기는지 처음부터 보인다 */
-export default function RoomComposer({ projectId, projectName = '', orgId = null, canShare = false, warm = false, focusKey = null, offline = false, onStart = null, onStarted, onShared, onSay = null, onFirstPrompt = () => {}, claims = null }) {
+export default function RoomComposer({ projectId, folderId = projectId, teamAgent, projectName = '', orgId = null, canShare = false, warm = false, focusKey = null, offline = false, onStart = null, onStarted, onShared, onSay = null, onFirstPrompt = () => {}, claims = null }) {
   const { ClaimField, agentGroups, billingNote } = extensionSlot('team')
   const host = useHostApi()
   const computer = useHomeComputer()?.computer || ''    // 이 방이 본인의 다른 컴퓨터에 있으면 그 이름
   const owner = !!onStart
   const asks = owner || canShare                        // 에이전트를 부를 수 있다
-  const [to, setTo] = useState(() => lastTo(host, projectId))
+  const [last] = useState(() => lastTo(host, projectId))
+  const [to, setTo] = useState(last.to || '')
   const people = !!onSay && (!asks || (to || (owner ? 'agent' : 'people')) === 'people')
   const [text, setText] = useDraft(hostKey(host, `room:${projectId}`))
   const [wanted, setWanted] = useState(warm || !!focusKey)      // 상대 목록을 읽을 때가 왔다
   const [kind, setKind] = useState('private')
   const [where, setWhere] = useState('root')
-  const [picked, setPicked] = useState('')              // 사람이 고른 상대 - 비었으면 마지막에 고른 것이나 첫 상대(firstTarget)다
+  const [picked, setPicked] = useState(last.shared ? '' : last.id || '')              // 사람이 고른 상대 - 비었으면 마지막에 고른 것이나 첫 상대(firstTarget)다
   const [reselect, setReselect] = useState(false)       // 계정이 바뀌어 사람이 다시 골라야 한다
-  const [sharedPick, setSharedPick] = useState('')
+  const [sharedPick, setSharedPick] = useState(last.shared ? last.id : '')
   const [permission, setPermission] = useState('plan')
   const [claiming, setClaiming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -105,7 +99,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
   const targetIn = (list) => {
     const open = list.filter(usable)
     if (picked) return open.find((t) => t.id === picked) || null
-    return reselect ? null : open.find((t) => t.id === remembered?.id) || firstTarget(open)
+    return reselect ? null : open.find((t) => t.id === teamAgent) || open.find((t) => t.id === remembered?.id) || firstTarget(open)
   }
   const target = targetIn(targets.rows || [])
   const none = targets.rows !== null && !targets.rows.some(usable)
@@ -132,9 +126,9 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
       if (shared) {
         const chosen = team.rows === null ? mateIn(await team.reading.current || []) : mate
         if (!chosen || chosen.permissions[levelOf(chosen)]) return
-        const body = { project_id: projectId, agent_id: chosen.id, text: prompt, permission: levelOf(chosen) }
+        const body = { project_id: folderId, ...(folderId !== projectId ? { child: projectId } : {}), agent_id: chosen.id, text: prompt, permission: levelOf(chosen) }
         const detail = await request.run(retry, (key) => host.createSharedSession({ ...body, request_id: key }), 'id')
-        onFirstPrompt(prompt)
+        onFirstPrompt(prompt, 'shared:' + detail.id)
         const after = await settle(`shared:${detail.id}`)
         onShared(detail, { navigated: after?.navigated === true })
       } else {
@@ -142,7 +136,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
         if (!chosen) return
         const answer = await request.run(retry, (key) => onStart({ agent: { id: chosen.id, accountVersion: chosen.accountVersion }, where, text: prompt }, key), 'threadId')
         rememberAgent(host, chosen)
-        onFirstPrompt(prompt)
+        onFirstPrompt(prompt, 'thread:' + answer.threadId)
         await settle(`thread:${answer.threadId}`)
         onStarted(answer)
       }
@@ -157,23 +151,38 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
     }
   }
 
-  const turnTo = (next) => { if (!onSay) return; setTo(next); rememberTo(host, projectId, next) }
+  const turnTo = (next, id) => { if (!orgId) return; setTo(next); rememberTo(host, projectId, next, id, shared) }
   const loading = [{ id: 'loading', label: 'Loading agents', disabled: true }]
+  const logo = (t) => {
+    if (t.kind !== 'team') return t.kind === 'specialized' ? <AgentAvatar agentRef={t.id} size={16} /> : <TargetLogo target={t} />
+    return !computer && t.teamId ? <SavedTeamIcon teamId={t.teamId} size={20} /> : <TeamIcon size={20} />
+  }
   const chatItems = targets.rows === null ? loading : targets.rows.map((t) => ({
-    id: t.id, label: t.name, checked: !people && t.id === target?.id, disabled: !usable(t), title: t.refusal?.message ? plainErrorLine(t.refusal.message) : [t.providerName, t.accountName].filter(Boolean).join(' · ') || undefined,
-    leading: <TargetLogo target={t} />, testId: 'room-agent-item', onSelect: () => { edit(); setPicked(t.id); setReselect(false); rememberAgent(host, t); turnTo('agent') },
+    id: t.id, kind: t.kind, leadName: t.leadName, label: t.name, checked: !people && t.id === target?.id, disabled: !usable(t), title: t.refusal?.message ? plainErrorLine(t.refusal.message) : [t.providerName, t.accountName].filter(Boolean).join(' · ') || undefined,
+    leading: logo(t), testId: 'room-agent-item', onSelect: () => { edit(); setPicked(t.id); setReselect(false); rememberAgent(host, t); turnTo('agent', t.id) },
   }))
   const mateItem = (row) => ({
     id: row.id, label: row.name, checked: !people && row.id === mate?.id, disabled: blocked(row), title: blocked(row) ? row.permissions.plan : undefined,
-    leading: <AgentAvatar agentRef={row.id} size={16} />, testId: 'room-agent-item', onSelect: () => { edit(); setSharedPick(row.id); turnTo('agent') },
+    leading: <AgentAvatar agentRef={row.id} size={16} />, testId: 'room-agent-item', onSelect: () => { edit(); setSharedPick(row.id); turnTo('agent', row.id) },
   })
-  const peopleItem = onSay ? [
-    { id: 'people', label: 'People', checked: people, leading: <IconUsers size={16} />, testId: 'room-people-item', onSelect: () => { setError(''); turnTo('people') } }, { type: 'separator', id: 'agents' },
-  ] : []
+  const peopleItem = onSay ? (
+    { id: 'people', kind: 'people', label: projectName ? 'Everyone in ' + projectName : 'Everyone here', checked: people, leading: <IconUsers size={16} />, testId: 'room-people-item', onSelect: () => { setError(''); turnTo('people') } }
+  ) : null
   const groups = agentGroups(mates, team.billing)
-  const mateItems = team.rows === null ? loading
-    : groups && groups.length > 1 ? groups.flatMap((g) => [{ type: 'heading', id: g.key, label: g.label }, ...g.agents.map(mateItem)]) : mates.map(mateItem)
-  const face = shared ? mate && <AgentAvatar agentRef={mate.id} size={16} /> : agent && <TargetLogo target={agent} />
+  const mateItems = team.rows === null ? loading : (groups ? groups.flatMap((g) => g.agents) : mates).map(mateItem)
+  const items = shared ? mateItems : chatItems
+  const recipients = !orgId ? items : recipientGroups(items, peopleItem).flatMap(({ name, rows }) => [
+    { type: 'heading', id: name, label: name },
+    ...rows.map((item) => item === loading[0] ? item : {
+      ...item,
+      label: <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate" title={item.label}>{item.label}</span>
+        <span className="block truncate text-xs text-mut" title={recipientNote(item)}>{recipientNote(item)}</span>
+      </span>,
+      trailing: check(item.checked),
+    }),
+  ])
+  const face = shared ? mate && <AgentAvatar agentRef={mate.id} size={16} /> : agent && logo(agent)
   const name = people ? 'People' : (shared ? mate?.name : agent?.name) || (reselect ? 'Select an agent' : 'Agent')
   const cost = shared && owner && mate && team.billing ? billingNote(team.billing.get(mate.id)) : ''
 
@@ -189,7 +198,7 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
   return (
     <div className="room-composer">
       {claiming && !people && ClaimField && (
-        <ClaimField orgId={orgId} projectId={projectId} disabled={busy} gate={gate} onOpenThread={claims?.onOpenThread || null} canOpenThread={claims?.canOpenThread || null}
+        <ClaimField orgId={orgId} projectId={folderId} disabled={busy} gate={gate} onOpenThread={claims?.onOpenThread || null} canOpenThread={claims?.canOpenThread || null}
           onOpenShared={claims?.onOpenShared || null} onClose={() => setClaiming(false)} />
       )}
       <MessageBox label={people ? `Message people in ${projectName || 'this project'}` : `New session in ${projectName || 'this project'}`} placeholder={people ? 'Message people here' : 'Ask an agent to work here'}
@@ -199,8 +208,8 @@ export default function RoomComposer({ projectId, projectName = '', orgId = null
         bar={asks && (
           <>
             <AgentsHeaderMenu variant="secondary" size="sm" align="left" aria-label={`${onSay ? 'Send to' : 'Agent'}: ${name}`} menuLabel={onSay ? 'Send to' : 'Agent'} disabled={busy} testId="room-agent"
-              onOpenChange={(open) => { if (open) touch() }} items={[...peopleItem, ...(shared ? mateItems : chatItems)]}
-              label={<>{people ? <IconUsers size={16} /> : face}<span className="composer-pick">{name}</span></>} />
+              onOpenChange={(open) => { if (open) touch() }} long={!!orgId} items={recipients}
+              label={<>{orgId && 'To'}{people ? <IconUsers size={16} /> : face}<span className="composer-pick">{name}</span></>} />
             {!people && !shared && <Pick label="Where" value={where} options={WHERE} onChange={(next) => { edit(); setWhere(next) }} disabled={busy} testId="room-where" />}
             {!people && shared && <Pick label="The agent may" value={level} options={MAY.map((m) => ({ ...m, why: mate?.permissions[m.value] || '' }))} onChange={(next) => { edit(); setPermission(next) }} disabled={busy} testId="room-permission" />}
             {!people && owner && canShare && <Pick label="Who can see it" value={kind} options={SEEN_BY} onChange={(next) => { edit(); setKind(next) }} disabled={busy} testId="room-audience" />}

@@ -20,7 +20,7 @@ import { heldByTeams, lossHint, reloadHolders, setOnAgent } from './attach.js'
 import BundleEditor from './BundleEditor.jsx'
 import BundlePane from './BundlePane.jsx'
 import EvalDetail from './EvalDetail.jsx'
-import EvalEditor from './EvalEditor.jsx'
+import EvalEditor, { DESCRIPTION_LIMIT } from './EvalEditor.jsx'
 import { evalDefinition } from './libraryCopy.js'
 import LibraryStart from './LibraryStart.jsx'
 import RepositoryList, { NoMatches } from './RepositoryList.jsx'
@@ -47,6 +47,7 @@ export default function Evals({ active, roster = [], selectedItem = null, select
   const [detail, setDetail] = useState(null)      // { id, row } 또는 { id, error }
   const [problem, setProblem] = useState(null)
   const [retry, setRetry] = useState(0)
+  const [initialDescription, setInitialDescription] = useState('')
   const [draftKey, setDraftKey] = useState(0)
   const [toast, setToast] = useState(null)
   const [assisted, setAssisted] = useState(false)   // Chat 에 맡기는 만들기 창(CreateWithAgentDialog)
@@ -59,7 +60,10 @@ export default function Evals({ active, roster = [], selectedItem = null, select
 
   const remember = (id) => { setSel(id); writeStored(EVAL_KEY, id) }
   const toView = () => { setMode('view'); setProblem(null) }
-  const begin = (next) => { shelf.pick(null); setProblem(null); setDraftKey((k) => k + 1); setMode(next); onOpenDetail?.() }
+  const begin = (next, description = '') => {
+    setInitialDescription(description)
+    shelf.pick(null); setProblem(null); setDraftKey((k) => k + 1); setMode(next); onOpenDetail?.()
+  }
   useEffect(() => { if (selectedItem) { setSel(selectedItem); shelf.pick(null, { remember: false }); toView() } }, [selectedItem, selectedNonce])  // eslint-disable-line react-hooks/exhaustive-deps
   // 새 평가는 Chat 에 맡기는 창을 먼저 띄우고, 그 문이 없으면 빈 편집기를 연다(스킬과 같다). 떠남 확인은 부르는 쪽이 먼저 묻는다
   const beginNew = () => { if (isAssistedCreateAvailable()) setAssisted(true); else begin('new') }
@@ -86,7 +90,11 @@ export default function Evals({ active, roster = [], selectedItem = null, select
     shelf.pick({ id, path }); toView(); onOpenDetail?.()
   }
   const start = async (next) => { if (!confirmLeave || (await confirmLeave())) { if (next === 'new') beginNew(); else begin(next) } }
-  const cancelNew = () => { toView(); onReturnToList?.() }
+  const cancelNew = async () => {
+    if (initialDescription && confirmLeave && !(await confirmLeave())) return
+    toView()
+    onReturnToList?.()
+  }
   const saved = async (row) => {
     setMade(row.id); setDetail({ id: row.id, row: { ...row, definition: evalDefinition(row) } }); remember(row.id); toView()
     setToast(`Saved ${row.display_name || row.id}`)
@@ -145,7 +153,7 @@ export default function Evals({ active, roster = [], selectedItem = null, select
         {onBack && lead}
       </RepositoryList>
 
-      {mode === 'new' ? <EvalEditor key={`new-${draftKey}`} taken={(rows || []).map((row) => row.id)} onSaved={saved} onCancel={cancelNew} onBack={onBack} />
+      {mode === 'new' ? <EvalEditor key={`new-${draftKey}`} initialDescription={initialDescription} taken={(rows || []).map((row) => row.id)} onSaved={saved} onCancel={cancelNew} onBack={onBack} />
         : mode === 'new-bundle' ? <BundleEditor key={`new-bundle-${draftKey}`} onSaved={bundleSaved} onCancel={cancelNew} onBack={onBack} />
         : mode === 'edit' && current?.row ? <EvalEditor key={shownId} initial={current.row} onSaved={saved} onCancel={toView} onBack={onBack} />
         : shelf.picked ? <BundlePane id={shelf.picked.id} member={shelf.picked.path} version={shelf.version} active={active} roster={roster} resetNonce={resetNonce} onBack={onBack}
@@ -155,7 +163,7 @@ export default function Evals({ active, roster = [], selectedItem = null, select
         ) : <DetailPending label="Loading eval" error={current?.error} onRetry={() => setRetry((n) => n + 1)} onBack={onBack} />)}
 
       {askEl}
-      {assisted && <CreateWithAgentDialog kind="eval" portal onClose={() => setAssisted(false)} onManual={() => begin('new')} />}
+      {assisted && <CreateWithAgentDialog kind="eval" portal onClose={() => setAssisted(false)} manualLimit={DESCRIPTION_LIMIT} onManual={(idea) => begin('new', idea)} />}
       {toast && <Toast message={toast} onClose={() => setToast(null)} />}
     </div>
   )

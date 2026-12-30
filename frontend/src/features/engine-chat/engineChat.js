@@ -174,7 +174,7 @@ const isValidProjectRequestId = (value) =>
   typeof value === 'string' && value.length > 0 && value.length <= 128 && value === value.trim() && !CONTROL_CHARACTER.test(value)
 
 /**
- * 런타임이 청한 `{type: 'nabla:open', place, ...}` → `{place, section?, agentId?, signIn?, environmentId?, update?, teamId?, routineId?, runId?, action?, source?, requestId?}`(그 자리의 칸은 있을 때만), 아니면 null(통째로 버린다).
+ * 런타임이 청한 `{type: 'nabla:open', place, ...}` → `{place, section?, providers?, agentId?, signIn?, environmentId?, update?, teamId?, routineId?, runId?, action?, source?, requestId?}`(그 자리의 칸은 있을 때만), 아니면 null(통째로 버린다).
  * `signIn` 과 `update` 는 `agentId` 와 함께일 때만, 둘 가운데 하나만 받는다 - Chat 에서 `Sign in` · `Update` 를 누른 것이라 그 에이전트의 로그인 카드 · 갱신 칸까지 연다.
  * `environmentId` 는 `signIn` 과 함께일 때만 받는다(D883) - 대화가 도는 본인의 다른 컴퓨터이고, `agentId` 는 그 컴퓨터의 것이다. 여는 것은 Providers 의 그 계정까지이고 로그인은 사람이 거기서 시작한다.
  * `source` 와 `requestId` 는 workspace 의 `action: 'create-project'` 와 함께일 때만 받는다(D697 - 그 길로 Create project 창을 열고 같은 id 로 답한다).
@@ -185,6 +185,9 @@ export function readOpenMessage(data, sections) {
   // 고정판 런타임의 팀 · Studio 이동도 같은 허용 목록과 id 검사를 거친다. 두 칸이 함께 오면 거절한다.
   const place = data.place === 'squads' ? 'teams' : data.place
   if (!Object.prototype.hasOwnProperty.call(OPEN_PLACES, place)) return null
+  if (place === 'agents' && Object.hasOwn(data, 'providers')) {
+    return data.providers === true && Object.keys(data).length === 3 ? { place, providers: true } : null
+  }
   const field = OPEN_PLACES[place]
   const input = field === 'teamId' && Object.hasOwn(data, 'squadId') ? 'squadId' : field
   const keys = Object.keys(data)

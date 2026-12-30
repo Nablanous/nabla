@@ -741,6 +741,39 @@ export const NablaNextPlanResponse = Schema.Struct({
 });
 export type NablaNextPlanResponse = typeof NablaNextPlanResponse.Type;
 
+/** 4.15: which rules an agent follows for the settings a project brings, as Nabla measured them. */
+export type NablaFolderAgent =
+  | "claude"
+  | "claude-built"
+  | "codex"
+  | "opencode"
+  | "antigravity"
+  | "gemini"
+  | "grok"
+  | "kimi"
+  | "hermes"
+  | "other";
+
+/** 4.15: the engine asks before it starts an agent in a folder, never an agent. */
+export const NablaFolderTrustRequest = Schema.Struct({
+  threadId: Schema.optionalKey(TrimmedNonEmptyString),
+  folder: Schema.String,
+});
+export type NablaFolderTrustRequest = typeof NablaFolderTrustRequest.Type;
+
+export const NablaFolderTrust = Schema.Struct({
+  /**
+   * For each `NablaFolderAgent`: `none` (this folder starts nothing by itself with it), `trusted`,
+   * `without` or `ask`. A word or an agent this engine does not know counts as `ask`.
+   */
+  agents: Schema.Record(Schema.String, Schema.String),
+  /** A short hash, for each agent, of what was found; it changes with the settings. */
+  marks: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** The folders under which an agent's own program may have noted that it trusts this one. */
+  roots: Schema.Array(Schema.String),
+});
+export type NablaFolderTrust = typeof NablaFolderTrust.Type;
+
 export const NablaSkillsSearchRequest = Schema.Struct({
   query: Schema.String,
   limit: PositiveInt,
@@ -1276,6 +1309,7 @@ export const NablaOrgSessionClaimSummary = Schema.Struct({
 export type NablaOrgSessionClaimSummary = typeof NablaOrgSessionClaimSummary.Type;
 
 export const NablaOrgSession = Schema.Struct({
+  project: Schema.optionalKey(Schema.Struct({ id: Schema.String, name: Schema.String })),
   address: TrimmedNonEmptyString,
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
@@ -1405,6 +1439,168 @@ export const NablaOrgClaimReleaseResponse = Schema.Struct({
   state: Schema.Literal("released"),
 });
 export type NablaOrgClaimReleaseResponse = typeof NablaOrgClaimReleaseResponse.Type;
+
+// Keep new server fields intact as the reply crosses both the HTTP and MCP codecs.
+const orgRecord = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
+
+const OrgAuthor = orgRecord({
+  agent: Schema.NullOr(Schema.String),
+  personLabel: Schema.String,
+  mine: Schema.Boolean,
+});
+const TodoTeam = Schema.NullOr(orgRecord({ id: Schema.String, name: Schema.String }));
+export const NablaOrgTodo = orgRecord({
+  id: Schema.String,
+  title: Schema.String,
+  doneWhen: Schema.Array(Schema.String),
+  team: TodoTeam,
+  links: Schema.Array(Schema.String),
+  state: Schema.Literals(["todo", "working", "waiting", "stopped", "done"]),
+  session: Schema.NullOr(orgRecord({ address: Schema.String, mine: Schema.Boolean })),
+  author: OrgAuthor,
+  /** Another member, or an agent of theirs, wrote or changed the text. Absent: not known. */
+  wordsOfOthers: Schema.optionalKey(Schema.Boolean),
+  revision: Schema.String,
+});
+export type NablaOrgTodo = typeof NablaOrgTodo.Type;
+
+export const NablaOrgTodosRequest = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  team: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.Literals(["open", "done"])),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+});
+export type NablaOrgTodosRequest = typeof NablaOrgTodosRequest.Type;
+
+export const NablaOrgTodosResponse = orgRecord({
+  team: TodoTeam,
+  total: NonNegativeInt,
+  todos: Schema.Array(NablaOrgTodo),
+});
+export type NablaOrgTodosResponse = typeof NablaOrgTodosResponse.Type;
+
+export const NablaOrgTodoAddRequest = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  title: Schema.String,
+  doneWhen: Schema.Array(Schema.String),
+  team: Schema.NullOr(Schema.String),
+  links: Schema.Array(Schema.String),
+  at: Schema.Literals(["top", "end"]),
+  requestId: Schema.String,
+});
+export type NablaOrgTodoAddRequest = typeof NablaOrgTodoAddRequest.Type;
+
+const TodoRefused = orgRecord({
+  state: Schema.Literal("refused"),
+  code: Schema.String,
+  note: Schema.String,
+  todo: Schema.optionalKey(NablaOrgTodo),
+});
+export const NablaOrgTodoAddResponse = Schema.Union([
+  orgRecord({ state: Schema.Literals(["added", "existing"]), todo: NablaOrgTodo }),
+  TodoRefused,
+]);
+export type NablaOrgTodoAddResponse = typeof NablaOrgTodoAddResponse.Type;
+
+export const NablaOrgTodoUpdateRequest = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  id: NablaPathSegment,
+  baseRevision: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  doneWhen: Schema.optionalKey(Schema.Array(Schema.String)),
+  team: Schema.optionalKey(Schema.String),
+  links: Schema.optionalKey(Schema.Array(Schema.String)),
+  before: Schema.optionalKey(Schema.String),
+  start: Schema.optionalKey(Schema.Literal(true)),
+  done: Schema.optionalKey(Schema.Literal(true)),
+  reopen: Schema.optionalKey(Schema.Literal(true)),
+});
+export type NablaOrgTodoUpdateRequest = typeof NablaOrgTodoUpdateRequest.Type;
+
+export const NablaOrgTodoUpdateResponse = Schema.Union([
+  orgRecord({ state: Schema.Literal("updated"), todo: NablaOrgTodo }),
+  TodoRefused,
+]);
+export type NablaOrgTodoUpdateResponse = typeof NablaOrgTodoUpdateResponse.Type;
+
+export const NablaOrgProject = orgRecord({
+  id: Schema.String,
+  name: Schema.String,
+  goal: Schema.String,
+  team: Schema.NullOr(Schema.String),
+  parentId: Schema.NullOr(Schema.String),
+  createdAt: Schema.NullOr(Schema.String),
+  createdBy: Schema.NullOr(OrgAuthor),
+  /** Another member, or an agent of theirs, wrote or changed the name or goal. Absent: not known. */
+  wordsOfOthers: Schema.optionalKey(Schema.Boolean),
+  deletedAt: Schema.NullOr(Schema.String),
+  revision: Schema.NullOr(Schema.String),
+});
+export type NablaOrgProject = typeof NablaOrgProject.Type;
+
+export const NablaOrgProjectsRequest = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  deleted: Schema.optionalKey(Schema.Boolean),
+});
+export type NablaOrgProjectsRequest = typeof NablaOrgProjectsRequest.Type;
+export const NablaOrgProjectsResponse = orgRecord({
+  projects: Schema.Array(NablaOrgProject),
+  here: Schema.String,
+});
+export type NablaOrgProjectsResponse = typeof NablaOrgProjectsResponse.Type;
+
+const projectFields = {
+  goal: Schema.optionalKey(Schema.String),
+  team: Schema.optionalKey(Schema.NullOr(Schema.String)),
+};
+export const NablaOrgProjectCreateRequest = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  name: Schema.String,
+  ...projectFields,
+  parentId: Schema.optionalKey(Schema.String),
+  requestId: Schema.String,
+});
+export type NablaOrgProjectCreateRequest = typeof NablaOrgProjectCreateRequest.Type;
+export const NablaOrgProjectCreateResponse = orgRecord({
+  project: NablaOrgProject,
+  existing: Schema.Boolean,
+});
+export type NablaOrgProjectCreateResponse = typeof NablaOrgProjectCreateResponse.Type;
+
+export const NablaOrgProjectRef = Schema.Struct({
+  ...NablaOrgCallerRef.fields,
+  id: NablaPathSegment,
+});
+export type NablaOrgProjectRef = typeof NablaOrgProjectRef.Type;
+export const NablaOrgProjectUpdateRequest = Schema.Struct({
+  ...NablaOrgProjectRef.fields,
+  baseRevision: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  ...projectFields,
+});
+export type NablaOrgProjectUpdateRequest = typeof NablaOrgProjectUpdateRequest.Type;
+export const NablaOrgProjectResponse = orgRecord({ project: NablaOrgProject });
+export type NablaOrgProjectResponse = typeof NablaOrgProjectResponse.Type;
+
+export const NablaOrgProjectPlaceResponse = Schema.Struct({
+  workspaceRoot: TrimmedNonEmptyString,
+  projectTitle: TrimmedNonEmptyString,
+});
+export type NablaOrgProjectPlaceResponse = typeof NablaOrgProjectPlaceResponse.Type;
+
+export const NablaOrgProjectMoveRequest = Schema.Struct({
+  started: Schema.optionalKey(Schema.Boolean),
+  ...NablaOrgProjectRef.fields,
+  targetThreadId: NablaPathSegment,
+});
+export type NablaOrgProjectMoveRequest = typeof NablaOrgProjectMoveRequest.Type;
+export const NablaOrgProjectMoveResponse = orgRecord({
+  announced: Schema.optionalKey(Schema.Boolean),
+  threadId: Schema.String,
+  projectId: Schema.String,
+});
+export type NablaOrgProjectMoveResponse = typeof NablaOrgProjectMoveResponse.Type;
 
 // 4.10 Platform reads: core memory, evals, routines, tasks, spend, runs, apps.
 
@@ -1537,8 +1733,8 @@ export type NablaRoutineMode = typeof NablaRoutineMode.Type;
 export const NablaRoutineRunsIn = Schema.Literals(["report", "chat"]);
 export type NablaRoutineRunsIn = typeof NablaRoutineRunsIn.Type;
 
-/** What an agent may let a routine in Chat do. Only the person gives one more, in Nabla. */
-export const NablaRoutinePermission = Schema.Literals(["plan", "ask", "edits"]);
+/** A new Auto grant requires the person's approval (Nabla D894). */
+export const NablaRoutinePermission = Schema.Literals(["plan", "ask", "edits", "auto"]);
 export type NablaRoutinePermission = typeof NablaRoutinePermission.Type;
 
 /** The thread of each run: a new one, one that goes on, or one with a fresh session each time. */
@@ -1648,7 +1844,7 @@ export type NablaRoutineLimits = typeof NablaRoutineLimits.Type;
 export const NablaRoutineLimitsInput = Schema.Struct({
   dailyRuns: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 }))),
   runtimeSeconds: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 3600 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86_400 })),
   ),
   maxCalls: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
 });
@@ -1714,6 +1910,7 @@ export const NablaRoutineCreateRequest = Schema.Struct({
   mode: Schema.optionalKey(NablaRoutineMode),
   projectId: Schema.optionalKey(TrimmedNonEmptyString),
   runsIn: Schema.optionalKey(NablaRoutineRunsIn),
+  turnOn: Schema.optionalKey(Schema.Boolean),
   permission: Schema.optionalKey(NablaRoutinePermission),
   conversation: Schema.optionalKey(NablaRoutineConversation),
   worktree: Schema.optionalKey(Schema.Boolean),
@@ -1744,6 +1941,8 @@ export const NablaRoutineUpdateRequest = Schema.Struct({
   mode: Schema.optionalKey(NablaRoutineMode),
   projectId: Schema.optionalKey(Schema.String),
   runsIn: Schema.optionalKey(NablaRoutineRunsIn),
+  turnOn: Schema.optionalKey(Schema.Boolean),
+  turnOff: Schema.optionalKey(Schema.String),
   permission: Schema.optionalKey(NablaRoutinePermission),
   conversation: Schema.optionalKey(NablaRoutineConversation),
   worktree: Schema.optionalKey(Schema.Boolean),
@@ -1756,10 +1955,28 @@ export const NablaRoutineUpdateRequest = Schema.Struct({
 });
 export type NablaRoutineUpdateRequest = typeof NablaRoutineUpdateRequest.Type;
 
-export const NablaRoutineMutationResponse = Schema.Struct({
+export const NablaRoutineSaved = Schema.Struct({
   routine: NablaRoutineDetail,
   warnings: Schema.Array(Schema.String),
 });
+
+export const NablaRoutineRequested = Schema.Struct({
+  request: Schema.Struct({
+    id: TrimmedNonEmptyString,
+    kind: Schema.Literal("routine"),
+    routineId: NablaPathSegment,
+    change: Schema.Literals(["create", "update"]),
+    state: Schema.Literals(["pending", "applied", "declined", "replaced", "expired"]),
+    turnsOn: Schema.Boolean,
+    expiresAt: TrimmedNonEmptyString,
+  }),
+  warnings: Schema.Array(Schema.String),
+});
+
+export const NablaRoutineMutationResponse = Schema.Union([
+  NablaRoutineSaved,
+  NablaRoutineRequested,
+]);
 export type NablaRoutineMutationResponse = typeof NablaRoutineMutationResponse.Type;
 
 export const NablaRoutineProposalStatus = Schema.Literals([

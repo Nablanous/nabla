@@ -56,6 +56,7 @@ const NABLA_STUDIO_THREAD_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const NABLA_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  "nabla_report_problem",
   ...NABLA_MEMORY_READ_TOOLS,
   ...NABLA_MEMORY_WRITE_TOOLS,
   ...NABLA_SKILLS_TOOLS,
@@ -219,6 +220,7 @@ export const make = (
     McpInvocationContext.hiddenFromOutsideClients() &&
     McpInvocationContext.hiddenFromSubagents();
   const mayList = (tool: string, capabilities?: ReadonlySet<string>, memoryReadOnly = false) => {
+    if (tool === "nabla_report_problem" && !McpInvocationContext.canReportProblem()) return false;
     if (isNablaBuildToolName(tool)) return canBuild(capabilities);
     if (!NABLA_DIRECT_TOOLS.has(tool)) return true;
     if (!nablaLinked || capabilities?.has("nabla") !== true) return false;

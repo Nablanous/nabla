@@ -68,7 +68,7 @@ function parse(expr) {
     field(parts[3], 1, 12, MONTH_NAMES), field(parts[4], 0, 7, DAY_NAMES)]
   if (!minute || !hour || !dom || !month || !dow) return null
   if (dow.values.delete(7)) dow.values.add(0)
-  return { minute, hour, dom, month, dow }
+  return { minute, hour, dom, month, dow, hourRange: /^\d+-\d+(?:\/\d+)?$/.test(parts[1]) }
 }
 
 // 어느 날 도는가 - EVERY | { days } | { dates } | null(말로 옮길 수 없는 섞임)
@@ -103,15 +103,32 @@ export function cronText(expr) {
   const minutes = sorted(cron.minute.values)
   const hours = sorted(cron.hour.values)
   const allHours = hours.length === 24
-  if (minutes.length > 1) {
-    const step = days === EVERY && allHours ? cycle(minutes, 60) : 0
-    return step === 1 ? 'Every minute' : step ? `Every ${step} minutes` : ''
-  }
   const minute = minutes[0]
+  if (minutes.length > 1 && allHours) {
+    if (days !== EVERY) return ''
+    const step = cycle(minutes, 60)
+    if (step) return intervalText(step)
+    return minutes.length === 2 && minutes[1] - minute === 30 ? `Every hour at minutes ${and(minutes)}` : ''
+  }
   if (allHours) return days === EVERY ? `Every hour at minute ${minute}` : ''
-  if (hours.length > 3) {
-    const step = days === EVERY ? cycle(hours, 24) : 0
-    return step ? `Every ${step} hours at minute ${minute}` : ''
+  if (hours.length > 3 || minutes.length > 1) {
+    if (days.dates || hours.length < 2) return ''
+    const first = clock(hours[0], minute)
+    const hourStep = hours[1] - hours[0]
+    if (minutes.length === 1 && days === EVERY) {
+      if (cycle(hours, 24)) return `Every ${hourStep} hours at minute ${minute}`
+      if (cycle(hours.map((h) => h - hours[0]), 24)) return `Every ${hourStep} hours from ${first}`
+    }
+    if (!cron.hourRange) return ''
+    // 분 간격은 다음 시각의 첫 실행까지 같아야 한다.
+    let step = hourStep * 60
+    if (minutes.length > 1) {
+      step = cycle(minutes.map((m) => m - minute), 60)
+      if (hourStep !== 1 || !step) return ''
+    }
+    const interval = intervalText(step)
+    const words = days.days ? `${dayWords(days.days)}, ${interval.toLowerCase()}` : interval
+    return `${words}, ${first} to ${clock(hours.at(-1), minutes.at(-1))}`
   }
   const at = and(hours.map((h) => clock(h, minute)))
   if (days === EVERY) return `Every day at ${at}`

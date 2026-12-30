@@ -62,12 +62,13 @@ export interface NablaOrgSplit<T extends ThreadLike> {
   readonly view: NablaOrgView;
   /** My open organization threads in scope, in the sidebar's section order. */
   readonly regionThreads: readonly T[];
-  /** Those in scope that are put away, each kind in the sidebar's order: the region's quiet rows. */
+  /** Organization halves of the shared shelves, independent of the bar's fold. */
+  readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
   /** Every organization thread, which the personal list no longer holds, for the thread search. */
   readonly hiddenThreads: readonly T[];
-  /** My organization threads that are not settled, of every organization, whatever is in scope. */
+  /** Threads that belong under an organization bar, including the ones out of scope. */
   readonly openThreads: readonly T[];
   readonly entryFor: (thread: ThreadLike) => NablaOrgThread | undefined;
 }
@@ -97,10 +98,10 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
     if (view.primaryEnvironmentId && view.primaryEnvironmentId !== environmentId) return undefined;
     return local.get(id);
   };
-  const quiet = new Set<NablaOrgThread>();
+  const shelved = new Set<NablaOrgThread>();
   const hiddenThreads: T[] = [];
   const openThreads: T[] = [];
-  const split = (list: readonly T[], shelf?: "snoozed" | "settled") => {
+  const split = (list: readonly T[], shelf?: "working" | "snoozed" | "settled") => {
     const personal: T[] = [];
     const region: T[] = [];
     for (const thread of list) {
@@ -110,11 +111,11 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
         continue;
       }
       hiddenThreads.push(thread);
-      if (shelf !== "settled") openThreads.push(thread);
+      if (!shelf) openThreads.push(thread);
       // Live remote rows already have their own navigation target in the host message.
       if (thread.environmentId && remote.has(thread.environmentId)) {
         if (!shelf) continue;
-        quiet.add(entry);
+        shelved.add(entry);
       }
       if (inNablaOrgScope(entry.orgId, view.scope)) region.push(thread);
     }
@@ -122,16 +123,16 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
   };
   const pinned = split(partition.pinnedThreads);
   const active = split(partition.activeThreads);
-  const working = split(partition.workingThreads);
+  const working = split(partition.workingThreads, "working");
   const snoozed = split(partition.snoozedThreads, "snoozed");
   const settled = split(partition.settledThreads, "settled");
   const away =
-    quiet.size &&
+    shelved.size &&
     view.orgs.away?.map((home) => ({
       ...home,
       threads: home.threads.filter((thread) => {
         const entry = remote.get(home.environmentId)?.get(thread.threadId);
-        return !entry || !quiet.has(entry);
+        return !entry || !shelved.has(entry);
       }),
     }));
   return {
@@ -143,7 +144,8 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
     settledThreads: settled.personal,
     nablaOrg: {
       view: away ? { ...view, orgs: { ...view.orgs, away } } : view,
-      regionThreads: [...pinned.region, ...active.region, ...working.region],
+      regionThreads: [...pinned.region, ...active.region],
+      workingThreads: working.region,
       snoozedThreads: snoozed.region,
       settledThreads: settled.region,
       hiddenThreads,
@@ -187,7 +189,7 @@ export interface NablaOrgNeedYou {
 }
 
 /**
- * Counts my unsettled organization threads that wait on me over EVERY organization, whatever is in
+ * Counts my open organization rows that wait on me over EVERY organization, whatever is in
  * scope (interface 6): a thread of an organization not on screen leaves the personal list and is not
  * in the region, so the selector's number and the menu are its only signal.
  */

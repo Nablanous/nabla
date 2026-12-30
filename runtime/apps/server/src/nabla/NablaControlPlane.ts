@@ -16,6 +16,8 @@ import {
   NablaNetworkStatusResponse,
   type NablaNetworkTeamRequest,
   NablaNetworkTeamResponse,
+  NablaFolderTrust,
+  type NablaFolderTrustRequest,
   type NablaNextPlanRequest,
   NablaNextPlanResponse,
   NablaEngineAgent,
@@ -52,6 +54,22 @@ import {
   type NablaOrgCallerRef,
   type NablaOrgClaimReleaseRef,
   NablaOrgClaimReleaseResponse,
+  type NablaOrgProjectsRequest,
+  NablaOrgProjectsResponse,
+  type NablaOrgProjectCreateRequest,
+  NablaOrgProjectCreateResponse,
+  type NablaOrgProjectUpdateRequest,
+  NablaOrgProjectResponse,
+  type NablaOrgProjectRef,
+  NablaOrgProjectPlaceResponse,
+  type NablaOrgProjectMoveRequest,
+  NablaOrgProjectMoveResponse,
+  type NablaOrgTodosRequest,
+  NablaOrgTodosResponse,
+  type NablaOrgTodoAddRequest,
+  NablaOrgTodoAddResponse,
+  type NablaOrgTodoUpdateRequest,
+  NablaOrgTodoUpdateResponse,
   type NablaOrgClaimRequest,
   NablaOrgClaimResponse,
   type NablaOrgClaimsRequest,
@@ -60,10 +78,15 @@ import {
   NablaOrgMessageSendResponse,
   NablaOrgSessionsResponse,
   NablaOrgThreadsResponse,
+  NablaReportReceipt,
+  type NablaReportRequest,
+  NablaReportSettings,
   NablaOverlay,
   type NablaOverlayRequest,
   type NablaRoutineCreateRequest,
   NablaRoutineMutationResponse,
+  type NablaRoutinePermission,
+  NablaRoutineSaved,
   type NablaRoutineProposalsRequest,
   NablaRoutineProposalsResponse,
   NablaRoutineReadResponse,
@@ -162,6 +185,7 @@ const NablaControlPlaneOperation = Schema.Literals([
   "memoryCapture",
   "memoryStart",
   "nextPlan",
+  "folderTrust",
   "skillsSearch",
   "skillsRead",
   "skillsSave",
@@ -177,12 +201,24 @@ const NablaControlPlaneOperation = Schema.Literals([
   "runStatus",
   "runCancel",
   "usageReport",
+  "reportSettings",
+  "reportProblem",
   "orgThreads",
   "orgSessions",
   "orgMessageSend",
   "orgClaims",
   "orgClaim",
   "orgClaimRelease",
+  "orgProjects",
+  "orgProjectCreate",
+  "orgProjectUpdate",
+  "orgProjectDelete",
+  "orgProjectRestore",
+  "orgProjectPlace",
+  "orgProjectMove",
+  "orgTodos",
+  "orgTodoAdd",
+  "orgTodoUpdate",
   "memoryCore",
   "evalsSearch",
   "evalsRead",
@@ -313,6 +349,32 @@ export type NablaControlPlaneError =
   | NablaControlPlaneHttpError
   | NablaControlPlaneDecodeError;
 
+type RoutineWrite = NablaRoutineCreateRequest | NablaRoutineUpdateRequest;
+type DirectSave = {
+  readonly turnOn?: false;
+  readonly permission?: Exclude<NablaRoutinePermission, "auto">;
+};
+
+// Callers that cannot ask for approval still get a guaranteed saved routine.
+export function routineWriter<Input extends RoutineWrite>(
+  send: (
+    input: Input,
+    decode: typeof decodeRoutineResult,
+  ) => Effect.Effect<NablaRoutineMutationResponse, NablaControlPlaneError>,
+) {
+  function write(
+    input: Input & DirectSave,
+  ): Effect.Effect<typeof NablaRoutineSaved.Type, NablaControlPlaneError>;
+  function write(input: Input): ReturnType<typeof send>;
+  function write(input: Input) {
+    const canRequest =
+      !("turnOff" in input && input.turnOff !== undefined) &&
+      (input.turnOn || input.permission === "auto");
+    return send(input, canRequest ? decodeRoutineResult : decodeRoutineSaved);
+  }
+  return write;
+}
+
 /** Nabla's engine API (interface section 4), called with this engine's connection key. */
 export class NablaControlPlane extends Context.Service<
   NablaControlPlane,
@@ -352,6 +414,10 @@ export class NablaControlPlane extends Context.Service<
     readonly nextPlan: (
       request: NablaNextPlanRequest,
     ) => Effect.Effect<NablaNextPlanResponse, NablaControlPlaneError>;
+    /** Interface 4.15: whether a folder's own settings may start programs. */
+    readonly folderTrust: (
+      request: NablaFolderTrustRequest,
+    ) => Effect.Effect<NablaFolderTrust, NablaControlPlaneError>;
     readonly skillsSearch: (
       request: NablaSkillsSearchRequest,
     ) => Effect.Effect<NablaSkillsSearchResponse, NablaControlPlaneError>;
@@ -396,6 +462,13 @@ export class NablaControlPlane extends Context.Service<
     readonly usageReport: (
       request: NablaUsageReport,
     ) => Effect.Effect<NablaUsageReportReceipt, NablaControlPlaneError>;
+    readonly reportSettings: () => Effect.Effect<
+      typeof NablaReportSettings.Type,
+      NablaControlPlaneError
+    >;
+    readonly reportProblem: (
+      request: NablaReportRequest,
+    ) => Effect.Effect<typeof NablaReportReceipt.Type, NablaControlPlaneError>;
     /** Interface 4.9: organization session thread ids for tool visibility. */
     readonly orgThreads: () => Effect.Effect<NablaOrgThreadsResponse, NablaControlPlaneError>;
     readonly orgSessions: (
@@ -413,6 +486,36 @@ export class NablaControlPlane extends Context.Service<
     readonly orgClaimRelease: (
       request: NablaOrgClaimReleaseRef,
     ) => Effect.Effect<NablaOrgClaimReleaseResponse, NablaControlPlaneError>;
+    readonly orgProjects: (
+      request: NablaOrgProjectsRequest,
+    ) => Effect.Effect<NablaOrgProjectsResponse, NablaControlPlaneError>;
+    readonly orgProjectCreate: (
+      request: NablaOrgProjectCreateRequest,
+    ) => Effect.Effect<NablaOrgProjectCreateResponse, NablaControlPlaneError>;
+    readonly orgProjectUpdate: (
+      request: NablaOrgProjectUpdateRequest,
+    ) => Effect.Effect<NablaOrgProjectResponse, NablaControlPlaneError>;
+    readonly orgProjectDelete: (
+      request: NablaOrgProjectRef,
+    ) => Effect.Effect<NablaOrgProjectResponse, NablaControlPlaneError>;
+    readonly orgProjectRestore: (
+      request: NablaOrgProjectRef,
+    ) => Effect.Effect<NablaOrgProjectResponse, NablaControlPlaneError>;
+    readonly orgProjectPlace: (
+      request: NablaOrgProjectRef,
+    ) => Effect.Effect<NablaOrgProjectPlaceResponse, NablaControlPlaneError>;
+    readonly orgProjectMove: (
+      request: NablaOrgProjectMoveRequest,
+    ) => Effect.Effect<NablaOrgProjectMoveResponse, NablaControlPlaneError>;
+    readonly orgTodos: (
+      request: NablaOrgTodosRequest,
+    ) => Effect.Effect<NablaOrgTodosResponse, NablaControlPlaneError>;
+    readonly orgTodoAdd: (
+      request: NablaOrgTodoAddRequest,
+    ) => Effect.Effect<NablaOrgTodoAddResponse, NablaControlPlaneError>;
+    readonly orgTodoUpdate: (
+      request: NablaOrgTodoUpdateRequest,
+    ) => Effect.Effect<NablaOrgTodoUpdateResponse, NablaControlPlaneError>;
     readonly memoryCore: (
       request: NablaMemoryCoreRequest,
     ) => Effect.Effect<NablaMemoryCoreResponse, NablaControlPlaneError>;
@@ -428,12 +531,8 @@ export class NablaControlPlane extends Context.Service<
     readonly routineRead: (
       request: NablaRoutineRef,
     ) => Effect.Effect<NablaRoutineReadResponse, NablaControlPlaneError>;
-    readonly routineCreate: (
-      request: NablaRoutineCreateRequest,
-    ) => Effect.Effect<NablaRoutineMutationResponse, NablaControlPlaneError>;
-    readonly routineUpdate: (
-      request: NablaRoutineUpdateRequest,
-    ) => Effect.Effect<NablaRoutineMutationResponse, NablaControlPlaneError>;
+    readonly routineCreate: ReturnType<typeof routineWriter<NablaRoutineCreateRequest>>;
+    readonly routineUpdate: ReturnType<typeof routineWriter<NablaRoutineUpdateRequest>>;
     readonly routineProposals: (
       request: NablaRoutineProposalsRequest,
     ) => Effect.Effect<NablaRoutineProposalsResponse, NablaControlPlaneError>;
@@ -645,6 +744,7 @@ const decodeMemoryStart = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaMemoryStartResponse),
 );
 const decodeNextPlan = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaNextPlanResponse));
+const decodeFolderTrust = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaFolderTrust));
 const decodeSkillsSearch = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaSkillsSearchResponse),
 );
@@ -672,6 +772,9 @@ const decodeRunCancel = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaRu
 const decodeUsageReceipt = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaUsageReportReceipt),
 );
+const REPORT_ROUTES = { settings: "/share", reports: "/share/reports" } as const;
+const decodeReportSettings = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaReportSettings));
+const decodeReportReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaReportReceipt));
 const decodeOrgThreads = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgThreadsResponse));
 const decodeOrgSessions = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaOrgSessionsResponse),
@@ -684,6 +787,24 @@ const decodeOrgClaim = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrg
 const decodeOrgClaimRelease = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaOrgClaimReleaseResponse),
 );
+const decodeOrgProjects = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgProjectsResponse),
+);
+const decodeOrgProjectCreate = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgProjectCreateResponse),
+);
+const decodeOrgProject = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgProjectResponse));
+const decodeOrgProjectPlace = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgProjectPlaceResponse),
+);
+const decodeOrgProjectMove = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgProjectMoveResponse),
+);
+const decodeOrgTodos = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgTodosResponse));
+const decodeOrgTodoAdd = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgTodoAddResponse));
+const decodeOrgTodoUpdate = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgTodoUpdateResponse),
+);
 const decodeMemoryCore = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaMemoryCoreResponse));
 const decodeEvalsSearch = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaEvalsSearchResponse),
@@ -693,7 +814,8 @@ const decodeRoutines = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaRou
 const decodeRoutineRead = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaRoutineReadResponse),
 );
-const decodeRoutineMutation = Schema.decodeUnknownEffect(
+const decodeRoutineSaved = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaRoutineSaved));
+const decodeRoutineResult = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaRoutineMutationResponse),
 );
 const decodeRoutineProposals = Schema.decodeUnknownEffect(
@@ -802,12 +924,21 @@ const make = Effect.gen(function* () {
       );
       const body = yield* response.text;
       if (response.status < 200 || response.status >= 300) {
-        return yield* NablaControlPlaneHttpError.fromResponse(operation, response.status, body);
+        // A report response may echo the local excerpt. Only the HTTP status is needed.
+        return yield* NablaControlPlaneHttpError.fromResponse(
+          operation,
+          response.status,
+          operation === "reportProblem" ? "" : body,
+        );
       }
       return yield* decode(body).pipe(
         Effect.mapError(
           (cause) =>
-            new NablaControlPlaneDecodeError({ operation, status: response.status, cause }),
+            new NablaControlPlaneDecodeError({
+              operation,
+              status: response.status,
+              cause: operation === "reportProblem" ? "Invalid report receipt" : cause,
+            }),
         ),
       );
     },
@@ -822,7 +953,7 @@ const make = Effect.gen(function* () {
             new NablaControlPlaneUnreachableError({
               operation,
               reason: NablaLoopbackPeer.isPeerNotVerified(cause) ? "peer_unverified" : "transport",
-              ...(cause !== undefined ? { cause } : {}),
+              ...(cause !== undefined && operation !== "reportProblem" ? { cause } : {}),
             }),
           );
         },
@@ -957,6 +1088,10 @@ const make = Effect.gen(function* () {
     nextPlan: Effect.fn("NablaControlPlane.nextPlan")(function (request) {
       return send("nextPlan", postJson("/next-plan", withWireThreadId(request)), decodeNextPlan);
     }),
+    folderTrust: Effect.fn("NablaControlPlane.folderTrust")(function ({ threadId, folder }) {
+      const body = threadId === undefined ? { folder } : withWireThreadId({ threadId, folder });
+      return send("folderTrust", postJson("/folder-trust", body), decodeFolderTrust);
+    }),
     skillsSearch: Effect.fn("NablaControlPlane.skillsSearch")(function (request) {
       return send("skillsSearch", postJson("/skills/search", request), decodeSkillsSearch);
     }),
@@ -1041,6 +1176,16 @@ const make = Effect.gen(function* () {
       };
       return send("usageReport", postJson("/usage", body), decodeUsageReceipt);
     }),
+    reportSettings: Effect.fn("NablaControlPlane.reportSettings")(function () {
+      return send(
+        "reportSettings",
+        HttpClientRequest.get(REPORT_ROUTES.settings),
+        decodeReportSettings,
+      );
+    }),
+    reportProblem: Effect.fn("NablaControlPlane.reportProblem")(function (request) {
+      return send("reportProblem", postJson(REPORT_ROUTES.reports, request), decodeReportReceipt);
+    }),
     orgThreads: Effect.fn("NablaControlPlane.orgThreads")(function () {
       return send("orgThreads", HttpClientRequest.get("/org/threads"), decodeOrgThreads);
     }),
@@ -1086,6 +1231,90 @@ const make = Effect.gen(function* () {
       );
       return yield* send("orgClaimRelease", request, decodeOrgClaimRelease);
     }),
+    orgProjects: Effect.fn("NablaControlPlane.orgProjects")(function ({
+      threadId,
+      agentId,
+      deleted,
+    }) {
+      const request = HttpClientRequest.get("/org/projects").pipe(
+        HttpClientRequest.setUrlParams({
+          threadId: wireThreadId(threadId),
+          agentId,
+          ...(deleted ? { deleted: "1" } : {}),
+        }),
+      );
+      return send("orgProjects", request, decodeOrgProjects);
+    }),
+    orgProjectCreate: Effect.fn("NablaControlPlane.orgProjectCreate")(function (request) {
+      return send(
+        "orgProjectCreate",
+        postJson("/org/projects", withWireThreadId(request)),
+        decodeOrgProjectCreate,
+      );
+    }),
+    orgProjectUpdate: Effect.fn("NablaControlPlane.orgProjectUpdate")(function* ({ id, ...body }) {
+      const request = HttpClientRequest.patch(`/org/projects/${yield* pathSegment(id)}`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(withWireThreadId(body)),
+      );
+      return yield* send("orgProjectUpdate", request, decodeOrgProject);
+    }),
+    orgProjectDelete: Effect.fn("NablaControlPlane.orgProjectDelete")(function* ({
+      id,
+      ...caller
+    }) {
+      const request = HttpClientRequest.delete(`/org/projects/${yield* pathSegment(id)}`).pipe(
+        HttpClientRequest.setUrlParams(withWireThreadId(caller)),
+      );
+      return yield* send("orgProjectDelete", request, decodeOrgProject);
+    }),
+    orgProjectRestore: Effect.fn("NablaControlPlane.orgProjectRestore")(function* ({
+      id,
+      ...caller
+    }) {
+      const request = postJson(
+        `/org/projects/${yield* pathSegment(id)}/restore`,
+        withWireThreadId(caller),
+      );
+      return yield* send("orgProjectRestore", request, decodeOrgProject);
+    }),
+    orgProjectPlace: Effect.fn("NablaControlPlane.orgProjectPlace")(function* ({ id, ...caller }) {
+      const request = HttpClientRequest.get(`/org/projects/${yield* pathSegment(id)}/place`).pipe(
+        HttpClientRequest.setUrlParams(withWireThreadId(caller)),
+      );
+      return yield* send("orgProjectPlace", request, decodeOrgProjectPlace);
+    }),
+    orgProjectMove: Effect.fn("NablaControlPlane.orgProjectMove")(function* ({
+      id,
+      targetThreadId,
+      ...caller
+    }) {
+      const request = HttpClientRequest.put(
+        `/org/projects/${yield* pathSegment(id)}/threads/${yield* pathSegment(targetThreadId)}`,
+      ).pipe(HttpClientRequest.bodyJsonUnsafe(withWireThreadId(caller)));
+      return yield* send("orgProjectMove", request, decodeOrgProjectMove);
+    }),
+    orgTodos: Effect.fn("NablaControlPlane.orgTodos")(function (request) {
+      return send(
+        "orgTodos",
+        HttpClientRequest.get("/org/todos").pipe(
+          HttpClientRequest.setUrlParams(withWireThreadId(request)),
+        ),
+        decodeOrgTodos,
+      );
+    }),
+    orgTodoAdd: Effect.fn("NablaControlPlane.orgTodoAdd")(function (request) {
+      return send(
+        "orgTodoAdd",
+        postJson("/org/todos", withWireThreadId(request)),
+        decodeOrgTodoAdd,
+      );
+    }),
+    orgTodoUpdate: Effect.fn("NablaControlPlane.orgTodoUpdate")(function* ({ id, ...body }) {
+      const request = HttpClientRequest.patch(`/org/todos/${yield* pathSegment(id)}`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(withWireThreadId(body)),
+      );
+      return yield* send("orgTodoUpdate", request, decodeOrgTodoUpdate);
+    }),
     memoryCore: Effect.fn("NablaControlPlane.memoryCore")(function ({ threadId, agentId }) {
       const request = HttpClientRequest.get("/memory-core").pipe(
         HttpClientRequest.setUrlParams({ threadId: wireThreadId(threadId), agentId }),
@@ -1118,20 +1347,21 @@ const make = Effect.gen(function* () {
         decodeRoutineRead,
       );
     }),
-    routineCreate: Effect.fn("NablaControlPlane.routineCreate")(function (request) {
-      return send(
-        "routineCreate",
-        postJson("/routines", withWireThreadId(request)),
-        decodeRoutineMutation,
-      );
-    }),
-    routineUpdate: Effect.fn("NablaControlPlane.routineUpdate")(function* ({ routineId, ...body }) {
-      return yield* send(
-        "routineUpdate",
-        putJson(`/routines/${yield* pathSegment(routineId)}`, withWireThreadId(body)),
-        decodeRoutineMutation,
-      );
-    }),
+    routineCreate: routineWriter<NablaRoutineCreateRequest>(
+      Effect.fn("NablaControlPlane.routineCreate")(function (request, decode) {
+        return send("routineCreate", postJson("/routines", withWireThreadId(request)), decode);
+      }),
+    ),
+    routineUpdate: routineWriter<NablaRoutineUpdateRequest>(
+      Effect.fn("NablaControlPlane.routineUpdate")(function* (request, decode) {
+        const { routineId, ...body } = request;
+        return yield* send(
+          "routineUpdate",
+          putJson(`/routines/${yield* pathSegment(routineId)}`, withWireThreadId(body)),
+          decode,
+        );
+      }),
+    ),
     routineProposals: Effect.fn("NablaControlPlane.routineProposals")(function ({
       routineId,
       status,

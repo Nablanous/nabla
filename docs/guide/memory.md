@@ -216,8 +216,8 @@ curl -H "Authorization: Bearer $(nabla token)" http://127.0.0.1:8000/api/memory/
   "semantic": "semantic search is off (set NABLA_MEMORY_EMBEDDINGS_PROVIDER to ollama or openai to turn it on)",
   "scopes": {
     "personal": "enabled", "task": "enabled",
-    "workspace": "Workspace and organization memory are part of Pro and are not enabled on this install. Use personal or task memory",
-    "org": "Workspace and organization memory are part of Pro and are not enabled on this install. Use personal or task memory"
+    "workspace": "Shared workspace and organization memory is off here. It requires Nabla Pro. Access to organizations and their projects is unchanged. Use personal, task or agent memory where allowed.",
+    "org": "Shared workspace and organization memory is off here. It requires Nabla Pro. Access to organizations and their projects is unchanged. Use personal, task or agent memory where allowed."
   },
   "storage": {"backend": "sqlite", "path": "/home/you/nabla/memory/memory.sqlite", "exists": true},
   "embeddings": {"provider": "none", "model": null, "base_url": null, "enabled": false,

@@ -21,7 +21,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import PureWindowsPath
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from backend import audit, chat_engine, chat_engines, engine_threads, projects, tracking
 from backend.chat_engine import EngineError
@@ -29,7 +29,7 @@ from backend.chat_engine import EngineError
 ROOTS_MAX = 5                      # 한 프로젝트에서 읽는 클론 폴더의 상한(호출 한 번에 5초까지)
 LIST_LIMIT = 100
 COUNT_TTL = 10.0                   # 프로젝트별로 캐시하고 빠진 프로젝트만 한꺼번에 센다
-STOP_REASON = "Stopped from Workspace"
+STOP_REASON = "Stopped from Workspace"   # 엔진이 이 글로 사람의 Stop 을 알아본다(`stoppedChat.ts` 의 PERSON_STOPS)
 SESSION_TITLE = "New session"
 RUN_TEXT_MAX = 6_000               # 옆 칸의 답 하나(글자) - 더 긴 답은 Chat 에서 읽는다
 ASK_TEXT_MAX = 2_000               # 그 차례를 연 말
@@ -89,14 +89,30 @@ def roots(project: dict[str, Any], *, all_clones: bool = False) -> list[str]:
     return list(seen.values()) if all_clones else list(seen.values())[:ROOTS_MAX]
 
 
+def _session_agents(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """목록의 공개 범위를 먼저 적용하고, 실제로 나온 팀만 리드를 찾는다."""
+    from backend import chat_engine_leads
+
+    ids = {row["agentId"] for row in rows if isinstance(row.get("agentId"), str) and row["agentId"]}
+    visible = chat_engine.visible_agents() if ids else {}
+    agents = {aid: visible[aid] for aid in ids if aid in visible}
+    teams = {a["teamId"] for a in agents.values() if a.get("teamId")}
+    if teams:
+        leads = chat_engine_leads.team_leads(teams)
+        for aid, agent in agents.items():
+            if lead := leads.get(agent["teamId"]):
+                agents[aid] = {**agent, "lead": lead}
+    return agents
+
+
 def _agent_of(row: dict[str, Any], engine_name: Callable[[Any], str], agents: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """줄의 에이전트 `{agentName, teamId}` - 특화 에이전트와 팀은 Nabla 의 이름(`chat_engine.visible_agents`), 기본 instance 는 제품 이름(Claude · Codex …),
     Nabla 의 표에 없는 instance 는 Agent Hub 가 그리는 엔진 목록의 이름(`chat_engines.display_namer` - Usage 와 같은 하나, 읽기 하나에 하나), 모르면 빈 글이다
-    (화면이 `An agent`). `teamId` 는 저장된 팀의 스레드에만 있다 - 화면이 그 팀의 얼굴을 그린다."""
+    (화면이 `An agent`). `teamId` 는 저장된 팀의 스레드에만 있다. 리드를 알면 이름과 얼굴을 따로 준다."""
     agent_id = row.get("agentId")
     if isinstance(agent_id, str) and agent_id:
         known = agents.get(agent_id) or {"name": chat_engine.gone_agent_name(agent_id), "teamId": None}
-        return {"agentName": known["name"], "teamId": known["teamId"]}
+        return {"agentName": known["name"], "teamId": known["teamId"], **({"lead": known["lead"]} if "lead" in known else {})}
     return {"agentName": engine_name(row.get("instanceId") or row.get("driver")), "teamId": None}
 
 
@@ -222,7 +238,7 @@ def _engine_sessions(project: dict[str, Any]) -> dict[str, Any]:
     ids = set(active) | set(archived)
     made = _records()
     usage, spend, incomplete = _usage_by_thread(ids)
-    agents = chat_engine.visible_agents() if any(r.get("agentId") for r in (*active.values(), *archived.values())) else {}
+    agents = _session_agents((*active.values(), *archived.values()))
     for tid in ids:
         if tid not in made:
             found, doc = engine_threads.admission_record(tid)
@@ -338,7 +354,7 @@ def find_row(project: dict[str, Any], thread_id: str, *, fresh: bool = True) -> 
             break
     if row is None:
         raise EngineError(404, "session_not_found", "This session is not in this project's folders.")
-    agents = chat_engine.visible_agents() if row.get("agentId") else {}
+    agents = _session_agents([row])
     found, record = engine_threads.admission_record(thread_id)
     made = {thread_id: record["caller"]["kind"]} if found == "ok" else {}
     usage = {}
@@ -485,10 +501,17 @@ def peek(project: dict[str, Any], thread_id: str) -> dict[str, Any]:
     return {"session": row, "runs": runs, "pendingRequests": len(pending)}
 
 
-def create(project: dict[str, Any], *, agent: Any, where: Any, text: Any, request_key: Any) -> dict[str, Any]:
+def creation_ids(project_id: str, request_key: str) -> tuple[str, str]:
+    """할 일을 먼저 그 대화에 묶을 때와 실제로 열 때 같은 명령과 스레드 id 를 쓴다."""
+    command = engine_threads.workspace_command_id(project_id, "new", "create", _check_key(request_key))
+    return command, engine_threads.derived_uuid(f"{command}:thread")
+
+
+def create(project: dict[str, Any], *, agent: Any, where: Any, text: Any, request_key: Any,
+           scope_id: str | None = None, before_start: Callable[[str], None] | None = None) -> dict[str, Any]:
     """New session - 이 프로젝트의 첫 클론(또는 엔진이 짓는 새 worktree)에서 그 에이전트와 새 스레드를 연다. 첫 말은 주인이 쓴 글이다(없으면 빈 스레드).
     권한은 엔진의 가장 좁은 모드(TUI 의 기본과 같다 - 사람이 Chat 에서 넓힌다). 답 `{threadId, …}` - 화면이 그 스레드를 Chat 에서 연다."""
-    key = _check_key(request_key)
+    command, thread_id = creation_ids(scope_id or project["project_id"], request_key)
     if where not in engine_threads.STRATEGIES:
         raise EngineError(400, "invalid_request", "where must be root or worktree")
     # 선택한 에이전트와 계정 지문은 한 쌍이다. 지문이 없는 이전 화면도 새로 고르게 한다.
@@ -505,9 +528,9 @@ def create(project: dict[str, Any], *, agent: Any, where: Any, text: Any, reques
         mode = target.ceiling
     body = text if isinstance(text, str) and text.strip() else None
     first_line = body.strip().split("\n", 1)[0][:80] if body else ""
-    command = engine_threads.workspace_command_id(project["project_id"], "new", "create", key)
-    thread_id = engine_threads.derived_uuid(f"{command}:thread")
     message_id = engine_threads.derived_uuid(f"{command}:message") if body else None
+    if before_start:
+        before_start(thread_id)
     answer = engine_threads.person_thread(thread_id=thread_id, command=command, message_id=message_id, target=target, workspace=workspace,
                                           title=first_line or SESSION_TITLE, runtime_mode=mode, interaction_mode=interaction, text=body,
                                           project_title=project.get("name"))

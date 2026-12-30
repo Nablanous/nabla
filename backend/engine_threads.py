@@ -502,6 +502,7 @@ def candidates() -> list[dict[str, Any]]:
         refused = item.refusal or chat_harness_agents.only_person(item.summary)
         rows.append({**{k: item.summary[k] for k in agent_faces.PROFILE if k in item.summary},
                      "id": item.agent_id, "kind": kind, "name": item.summary["name"],
+                     **({"teamId": item.team["teamId"], "leadName": item.summary.get("leadName")} if item.team else {}),
                      "providerName": chat_harness_agents.provider_name(item.summary) or None,
                      "accountName": item.account_name or item.summary["name"], "accountVersion": item.summary["accountVersion"],
                      "agentId": item.agent_id, "rosterAgent": item.agent_id if kind == "specialized" else None, "driver": item.summary["baseDriver"],
@@ -1482,6 +1483,35 @@ def engine_id(value: Any) -> str:
     return value
 
 
+def _merged_pull_requests(items: Any) -> list[dict[str, str]]:
+    result = []
+    if not isinstance(items, list):
+        return result
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        host, repo = item.get("host"), item.get("repository")
+        number, at = item.get("number"), item.get("mergedAt")
+        if not isinstance(host, str) or host.lower() != "github.com":
+            continue
+        if not isinstance(repo, str) or not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/(?!\.\.?$)[a-z0-9_.-]{1,100}", repo, re.ASCII | re.IGNORECASE
+        ):
+            continue
+        if type(number) is not int or not 0 < number < 2**53:
+            continue
+        if not isinstance(at, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)", at, re.ASCII
+        ):
+            continue
+        try:
+            datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        result.append({"url": f"https://github.com/{repo.lower()}/pull/{number}", "mergedAt": at})
+    return result
+
+
 def _shell_row(row: Any) -> Optional[dict[str, Any]]:
     """껍데기 한 줄 - 계약의 칸만, 꼴이 틀린 줄은 버린다(화면에 지어낸 값이 서지 않게)."""
     if not isinstance(row, dict) or not isinstance(row.get("threadId"), str) or not _MESSAGE_RE.fullmatch(row["threadId"]):
@@ -1497,6 +1527,7 @@ def _shell_row(row: Any) -> Optional[dict[str, Any]]:
     out["title"] = _clean(out["title"] or "", TITLE_MAX) or DEFAULT_TITLE
     out["pendingRequest"] = row.get("pendingRequest") is True
     out["archived"] = row.get("archived") is True
+    out["mergedPullRequests"] = _merged_pull_requests(row.get("mergedPullRequests"))
     return out
 
 

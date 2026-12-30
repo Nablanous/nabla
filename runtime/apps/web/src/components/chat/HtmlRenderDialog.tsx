@@ -7,6 +7,7 @@ import {
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { useHtmlPage } from "~/nabla/htmlPageLoad";
 import { observeResize } from "~/lib/observeResize";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
@@ -14,12 +15,14 @@ import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 
 export function HtmlRenderDialog(props: {
-  readonly src: string;
+  readonly src: string | null;
+  readonly refresh: () => Promise<string | null>;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onClose: () => void;
 }) {
   const { title } = props.htmlRender;
+  const { src, alert, onFailure } = useHtmlPage(props.src, props.refresh);
   const [zoom, setZoom] = useState(1);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
@@ -59,47 +62,53 @@ export function HtmlRenderDialog(props: {
           </Button>
           <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
             <div ref={measureBox}>
-              <div style={{ zoom, height }}>
-                <HtmlRenderDocument
-                  src={props.src}
-                  title={title}
-                  threadRef={props.threadRef}
-                  className="block size-full"
-                  onContentHeight={setContentHeight}
-                />
-              </div>
+              {alert ??
+                (src && (
+                  <div style={{ zoom, height }}>
+                    <HtmlRenderDocument
+                      src={src}
+                      onFailure={onFailure}
+                      title={title}
+                      threadRef={props.threadRef}
+                      className="block size-full"
+                      onContentHeight={setContentHeight}
+                    />
+                  </div>
+                ))}
             </div>
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
             <span className="truncate">{title}</span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label="Zoom out"
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 0.5}
-                onClick={() => setZoom((value) => value - 0.25)}
-              >
-                <MinusIcon />
-              </Button>
-              <Button
-                aria-label="Reset zoom"
-                size="sm"
-                variant="overlay"
-                onClick={() => setZoom(1)}
-              >
-                {Math.round(zoom * 100)}%
-              </Button>
-              <Button
-                aria-label="Zoom in"
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 2}
-                onClick={() => setZoom((value) => value + 0.25)}
-              >
-                <PlusIcon />
-              </Button>
-            </div>
+            {!alert && (
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  aria-label="Zoom out"
+                  size="icon-sm"
+                  variant="overlay"
+                  disabled={zoom === 0.5}
+                  onClick={() => setZoom((value) => value - 0.25)}
+                >
+                  <MinusIcon />
+                </Button>
+                <Button
+                  aria-label="Reset zoom"
+                  size="sm"
+                  variant="overlay"
+                  onClick={() => setZoom(1)}
+                >
+                  {Math.round(zoom * 100)}%
+                </Button>
+                <Button
+                  aria-label="Zoom in"
+                  size="icon-sm"
+                  variant="overlay"
+                  disabled={zoom === 2}
+                  onClick={() => setZoom((value) => value + 0.25)}
+                >
+                  <PlusIcon />
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       </DialogPopup>

@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 
 import type { NablaBuilder } from "../builder/builderHost";
+import type { NablaReports } from "../reports/reportCard.logic";
 import type { NablaOpenRequest } from "../nablaOpen";
 import type { NablaView } from "../nablaViews";
 
@@ -17,9 +18,15 @@ export interface NablaTitlebarState {
   readonly height: number;
 }
 
+/** A change card keeps the face it reviewed, even if the id is later reused. */
+export type AgentPicture =
+  | { readonly icon: string; readonly color: string; readonly head: string }
+  | { readonly image: string };
+
 /** Props for drawing an agent's face, as Agent Hub shows it, inside the runtime tree. */
 export interface NablaAgentIconProps {
-  /** Nabla looks the agent up by this id first, so the face it is saved with wins. */
+  /** An explicit snapshot takes precedence over the live agent. */
+  readonly picture?: AgentPicture | undefined;
   readonly agentId: string;
   /**
    * Its harness: the logo in the face's corner, and the face of an agent that has none. The
@@ -97,8 +104,21 @@ export interface NablaTeamRuns {
   readonly review: (requestId: string) => void;
 }
 
+/** The host keeps the mark paired with the displayed snapshot (D894). */
+export interface NablaSetupSource extends NablaHostSource<unknown> {
+  readonly retry: () => void;
+  /** Merge with earlier picks and resolve once the server's new review is on the card. */
+  readonly choose?: (set: {
+    readonly permission?: string;
+    readonly runtime_seconds?: number;
+  }) => Promise<void>;
+  readonly decide: (display: unknown, choice: "approve" | "decline") => Promise<void>;
+}
+
 /** Nabla's Routines, for the card of one that a chat agent saved (contract 4.10). */
 export interface NablaRoutines {
+  /** Only on this computer, and only for the request's own conversation and Routine. */
+  readonly setup?: (requestId: string, routineId: string, threadId: string) => NablaSetupSource;
   /** A Routine as it is now: undefined until read, null when this Nabla has no such Routine. */
   readonly follow: (routineId: string) => NablaHostSource<unknown>;
   /** Lets it start by itself from here on: the person's own press, never the agent's. */
@@ -110,6 +130,19 @@ export interface NablaRoutines {
    * changes with what `follow` gives. Missing in an older host.
    */
   readonly trouble?: (routineId: string) => string | null;
+}
+
+/** What a project folder starts by itself, and the person's answer to it (Nabla D890). */
+export interface NablaFolderTrust {
+  /**
+   * What Nabla found in a folder (`readFolderTrust`): read when a page first follows it, when Chat or
+   * its window is shown again, and on `refresh`.
+   */
+  readonly follow: (
+    folder: string,
+  ) => NablaHostSource<unknown> & { readonly refresh: () => Promise<unknown> };
+  /** Keeps the person's answer to everything the card showed, and rejects with one line to show. */
+  readonly answer: (folder: string, keys: ReadonlyArray<string>, trust: boolean) => Promise<void>;
 }
 
 /**
@@ -148,8 +181,11 @@ export interface NablaHost {
   readonly teamRuns?: NablaTeamRuns | null;
   /** What the chat's cards of Routines follow and press (`readNablaRoutine`). */
   readonly routines?: NablaRoutines | null;
+  readonly reports?: NablaReports | null;
   /** The same for a chat on another of the person's computers, as `builderFor` is of `builder`. */
   readonly routinesFor?: (environmentId: string) => NablaRoutines | null;
+  /** What the chat asks before a project's own settings may start programs. */
+  readonly folderTrust?: NablaFolderTrust | null;
   /** Opens one of Nabla's places; the runtime asks, Nabla decides. */
   readonly openPlace: (place: NablaOpenRequest, onRecovered?: () => void) => void | boolean;
   /** The Inbox or Tasks page the chat shows, or null. */

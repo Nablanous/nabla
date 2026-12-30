@@ -98,6 +98,7 @@ const makeChat = (
   runs: ReadonlyArray<OrchestrationV2Run>,
   messages: ReadonlyArray<object>,
   { failure = "usage_limit", driver = "claudeAgent", thread = {} } = {},
+  background: ReadonlyArray<object> = [],
 ) =>
   ({
     thread: {
@@ -113,18 +114,21 @@ const makeChat = (
     runs,
     messages,
     providerThreads: [{ id: "provider-thread:1", driver }],
-    turnItems: runs
-      .filter((run) => run.status === "failed")
-      .map((run) => ({
-        id: `error:${run.id}`,
-        type: "error",
-        status: "failed",
-        runId: run.id,
-        nodeId: run.rootNodeId,
-        updatedAt: at(0),
-        ordinal: 1,
-        failure: { class: failure, message: "You have hit your limit.", resetAt: RESET },
-      })),
+    turnItems: [
+      ...background,
+      ...runs
+        .filter((run) => run.status === "failed")
+        .map((run) => ({
+          id: `error:${run.id}`,
+          type: "error",
+          status: "failed",
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          updatedAt: at(0),
+          ordinal: 1,
+          failure: { class: failure, message: "You have hit your limit.", resetAt: RESET },
+        })),
+    ],
   }) as unknown as OrchestrationV2ThreadProjection;
 
 const agent = {
@@ -296,6 +300,52 @@ describe("goOn", () => {
       assert.lengthOf(command?.attachments ?? [], 0);
       assert.deepEqual([steps, before, after], [["sent"], true, false]);
     }),
+  );
+
+  it.effect(
+    "reports only the former CLI's work, including native children missing from its roster",
+    () =>
+      Effect.gen(function* () {
+        const item = {
+          runId: onOpus.id,
+          providerThreadId: onOpus.providerThreadId,
+          status: "running",
+        };
+        const chat = makeChat([onOpus], [request], {}, [
+          {
+            ...item,
+            id: "native",
+            type: "subagent",
+            origin: "provider_native",
+            title: "Check the build",
+            providerThreadId: "child",
+          },
+          {
+            ...item,
+            id: "app",
+            type: "subagent",
+            origin: "app_owned",
+            title: "Review changes",
+            childThreadId: "review",
+          },
+          { ...item, id: "delegate", type: "dynamic_tool", toolName: "delegate_task" },
+          {
+            ...item,
+            id: "other",
+            type: "command_execution",
+            input: "other session",
+            providerThreadId: "peer",
+          },
+        ]);
+        const { sent } = yield* goOn(chat, {
+          answer: goes("Codex", { instanceId: CODEX, model: "gpt-test" }),
+        });
+        const text = sent[0]!.text;
+        assert.include(text, "- subagent: Check the build");
+        assert.notInclude(text, "Review changes");
+        assert.notInclude(text, "delegate_task");
+        assert.notInclude(text, "other session");
+      }),
   );
 
   it.effect("hands another company the whole request", () =>

@@ -22,6 +22,7 @@ export default function CreateWithAgentDialog({
   context = null,
   onClose,
   onManual,
+  manualLimit = null,
   manualLabel = null,
   secondaryAction = null,
   portal = false,
@@ -37,6 +38,16 @@ export default function CreateWithAgentDialog({
   }, [])
 
   if (!spec) return null
+
+  const setUpManually = () => {
+    if (manualLimit && idea.length > manualLimit) {
+      setProblem({ title: `Use ${manualLimit.toLocaleString('en-US')} characters or fewer` })
+      inputRef.current?.focus()
+      return
+    }
+    onClose()
+    onManual(idea)
+  }
 
   const continueInChat = async () => {
     if (busy) return
@@ -114,7 +125,7 @@ export default function CreateWithAgentDialog({
               {secondaryAction.label}
             </button>
           )}
-          <button type="button" disabled={busy} onClick={() => { onClose(); onManual() }} data-testid="assisted-create-manual" className="btn-secondary">
+          <button type="button" disabled={busy} onClick={setUpManually} data-testid="assisted-create-manual" className="btn-secondary">
             {manualLabel || spec.manualLabel}
           </button>
           <button type="button" disabled={busy} aria-busy={busy || undefined} onClick={continueInChat} data-testid="assisted-create-chat" className="btn-primary btn-lg">

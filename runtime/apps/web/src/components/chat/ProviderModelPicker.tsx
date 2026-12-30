@@ -41,7 +41,7 @@ import { shortcutLabelForCommand } from "../../keybindings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AgentFace, HarnessMark } from "../../nabla/AgentFace";
-import { nablaAgentIdentity } from "../../nabla/agentNames";
+import { nablaChatAgent } from "../../nabla/agentNames";
 import { selectedAgent } from "../../nabla/agentPicker.logic";
 import { isFixedNablaAgent } from "../../nabla/nablaComposer.logic";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
@@ -248,7 +248,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const agent =
     props.nablaAgents === undefined
       ? null
-      : nablaAgentIdentity(activeInstanceId, activeEntry, props.nablaAgents);
+      : nablaChatAgent(activeInstanceId, activeEntry, props.nablaAgents);
   const agentName = agent?.name ?? null;
   const dockedModelLabel =
     insideNabla && isFixedNablaAgent(pickedNablaAgent)
@@ -435,6 +435,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             ref={triggerRef}
             aria-label={[
               agentName,
+              agent?.teamName,
               props.triggerAriaLabel ?? props.triggerLabel ?? allModelNames ?? triggerLabel,
               props.triggerDetail,
             ]

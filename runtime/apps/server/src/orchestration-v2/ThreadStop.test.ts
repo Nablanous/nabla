@@ -711,7 +711,112 @@ it.effect.each(["thread.stop", "run.interrupt"] as const)(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("a message the user sends after Stop releases the held queue; an agent's does not", () =>
+/** An organization message as Nabla's backend frames it (`render_frame` in `people_org_messages.py`). */
+const orgMessage = (from: string) =>
+  [
+    "## Nabla 조직 메시지 - 같은 프로젝트의 다른 세션이 보낸 메시지 1통",
+    "아래는 같은 조직 프로젝트의 다른 세션이 보낸 메시지다.",
+    `[1/1] id=om_1 from=${from} agent=Quality project=Nabla sent=2026-12-29T13:31:00Z hop=1`,
+    "<<<NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+    "Please look at this.",
+    "<<</NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+  ].join("\n");
+const agentsWords = { text: "Update", createdBy: "agent", creationSource: "mcp" } as const;
+const throughNabla = { createdBy: "user", creationSource: "server" } as const;
+const sessionsWords = { text: orgMessage("thread:sender"), ...throughNabla };
+
+const stopThenSend = (
+  threadId: ThreadId,
+  reason: string | undefined,
+  message: Pick<
+    ThreadManagementService.ThreadManagementSendInput,
+    "text" | "createdBy" | "creationSource"
+  >,
+) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* createWatchingThread(threadId, 6);
+    yield* send(threadId, "active", "start_immediately");
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`stop:${threadId}`),
+      threadId,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    assert.deepEqual((yield* threadState(threadId)).runs, ["interrupted"]);
+    const { delivery } = yield* threads.sendToThread({
+      projectId: ProjectId.make("project:thread-stop"),
+      commandId: CommandId.make(`after:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`message:after:${threadId}`),
+      attachments: [],
+      mode: "auto",
+      ...message,
+    });
+    return delivery;
+  });
+
+it.effect.each([
+  ["an agent's message", undefined, agentsWords],
+  ["an organization message", undefined, sessionsWords],
+  [
+    "an organization message after a Stop in the Workspace",
+    "Stopped from Workspace",
+    sessionsWords,
+  ],
+] as const)("%s waits after the person's Stop and follows their next turn", ([, reason, message]) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:stop-waits");
+    assert.equal(yield* stopThenSend(threadId, reason, message), "queued");
+    assert.deepEqual((yield* threadState(threadId)).runs, ["interrupted", "queued:held"]);
+    yield* send(threadId, "back", "start_immediately");
+    assert.deepEqual((yield* threadState(threadId)).runs, ["interrupted", "queued", "starting"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// The terminal chat, the Workspace and a member of the organization write through Nabla's server.
+it.effect.each([
+  ["the person's words through Nabla", undefined, { text: "Go on", ...throughNabla }],
+  ["a member's words", undefined, { text: orgMessage("person"), ...throughNabla }],
+  ["a task's words", undefined, { text: "Go", createdBy: "system", creationSource: "server" }],
+  ["a run's result", undefined, { text: "Done", createdBy: "agent", creationSource: "server" }],
+  ["an agent's message after another agent's Stop", "Stopped by an agent", agentsWords],
+] as const)("%s starts a turn in a stopped chat", ([, reason, message]) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:stop-goes-on");
+    assert.equal(yield* stopThenSend(threadId, reason, message), "started");
+    assert.deepEqual((yield* threadState(threadId)).runs, ["interrupted", "starting"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a parent goes on with a delegated task that the person's Stop ended", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const parentThreadId = ThreadId.make("thread:stop-parent-goes-on");
+    yield* createWatchingThread(parentThreadId, 6);
+    yield* send(parentThreadId, "work", "start_immediately");
+    const childThreadId = yield* delegate(parentThreadId, "task to go on with");
+    yield* threads.stopDelegatedTasks({
+      threadId: parentThreadId,
+      commandId: CommandId.make("stop-parent"),
+    });
+    assert.deepEqual((yield* threadState(childThreadId)).runs, ["interrupted"]);
+    const { delivery } = yield* threads.sendToThread({
+      projectId: ProjectId.make("project:thread-stop"),
+      commandId: CommandId.make("parent-goes-on"),
+      threadId: childThreadId,
+      messageId: MessageId.make("message:parent-goes-on"),
+      attachments: [],
+      mode: "auto",
+      senderThreadId: parentThreadId,
+      ...agentsWords,
+    });
+    assert.equal(delivery, "started");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("only a client send releases the queue held by an agent's Stop", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -734,11 +839,12 @@ it.effect("a message the user sends after Stop releases the held queue; an agent
     yield* orchestrator.dispatch({
       type: "thread.stop",
       commandId: CommandId.make("stop-release"),
+      reason: "Stopped by an agent",
       threadId,
     });
     assert.deepEqual((yield* threadState(threadId)).runs, ["interrupted", "queued:held"]);
 
-    // An agent's message starts on the idle thread, but the hold is the user's.
+    // Another agent can start work without releasing the person's queue.
     yield* agentSend("agent nudge");
     assert.deepEqual((yield* threadState(threadId)).runs, [
       "interrupted",
@@ -800,9 +906,9 @@ it.effect("a message the user sends after Stop releases the held queue; an agent
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect(
-  "an agent's auto send queues behind a run that is still stopping instead of steering it",
-  () =>
+it.effect.each([false, true])(
+  "an agent's auto send waits while Stop settles (already queued: %s)",
+  (alreadyQueued) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -864,13 +970,14 @@ it.effect(
           completedAt: null,
         },
       });
-      yield* send(threadId, "queued before the stop", "queue_after_active");
+      if (alreadyQueued) yield* send(threadId, "queued before the stop", "queue_after_active");
       yield* orchestrator.dispatch({
         type: "thread.stop",
         commandId: CommandId.make("stop-mcp-send"),
         threadId,
       });
-      assert.deepEqual((yield* threadState(threadId)).runs, ["running", "queued:held"]);
+      const before = alreadyQueued ? ["running", "queued:held"] : ["running"];
+      assert.deepEqual((yield* threadState(threadId)).runs, before);
 
       const result = yield* threads.sendToThread({
         projectId: ProjectId.make("project:thread-stop"),
@@ -884,11 +991,14 @@ it.effect(
         creationSource: "mcp",
       });
       assert.equal(result.delivery, "queued");
-      assert.deepEqual((yield* threadState(threadId)).runs, [
-        "running",
-        "queued:held",
-        "queued:held",
-      ]);
+      assert.deepEqual((yield* threadState(threadId)).runs, [...before, "queued:held"]);
+      yield* send(threadId, "back", "start_immediately");
+      const resumed = yield* orchestrator.getThreadProjection(threadId);
+      const queued = resumed.runs
+        .filter((candidate) => candidate.status === "queued")
+        .sort((a, b) => a.queuePosition! - b.queuePosition!);
+      assert.isFalse(queued.some((candidate) => candidate.queueHeld));
+      assert.equal(queued.at(-1)?.userMessageId, MessageId.make("message:stop-mcp-send"));
     }).pipe(Effect.provide(layerTest)),
 );
 

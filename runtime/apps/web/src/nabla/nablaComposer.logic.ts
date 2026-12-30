@@ -24,7 +24,7 @@ export function isFixedNablaAgent(agent: NablaEngineAgent | null | undefined): b
  * every other provider or custom instance shows its display name.
  */
 function resolveNablaComposerAgentName(input: {
-  readonly nablaAgent: NablaEngineAgent | null;
+  readonly nablaAgent: Pick<NablaEngineAgent, "name" | "agentId"> | null;
   readonly selectedInstanceId: ProviderInstanceId;
   readonly selectedProviderEntry: Pick<
     ProviderInstanceEntry,
@@ -47,7 +47,7 @@ function resolveNablaComposerAgentName(input: {
 
 /** Nabla's idle composer placeholder when an agent or provider is ready. */
 export function resolveNablaComposerPlaceholder(input: {
-  readonly nablaAgent: NablaEngineAgent | null;
+  readonly nablaAgent: Pick<NablaEngineAgent, "name" | "agentId"> | null;
   readonly selectedInstanceId: ProviderInstanceId;
   readonly selectedProviderEntry: Pick<
     ProviderInstanceEntry,

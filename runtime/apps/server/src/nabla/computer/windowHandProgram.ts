@@ -104,6 +104,8 @@ export interface HandSteps {
    * with the person. Those of Nabla itself among `aside` move off it if they are always in front.
    */
   readonly show: { readonly at?: HandFrame; readonly aside?: ReadonlyArray<number> };
+  /** The actual owner of a top-level window, even when another program hosts it. */
+  readonly owner: {};
   /** Puts it back below the first of these windows that is still there. */
   readonly hide: { readonly under: ReadonlyArray<number> };
   /**
@@ -153,6 +155,7 @@ export interface HandResult {
     | "stale_geometry"
     | "window_minimized"
     | "window_target_not_found";
+  readonly owner?: { readonly id: number; readonly pid: number };
   /** The windows that were in front of one that was shown, the nearest first. */
   readonly under?: ReadonlyArray<number>;
   /** The window that is always in front of it, where it could not be shown. */
@@ -1385,6 +1388,11 @@ export const makeHand = (ffi: Ffi, wait: (ms: number) => void) => {
       if (isUp) return { ...DONE, under };
       return { ...failed("background_occluded"), under, over: coverOf() };
     },
+    owner: (window) => {
+      const id = near(window, 4); // GW_OWNER
+      const pid = id === 0 ? 0 : appOf(id).pid;
+      return pid === 0 ? failed("nothing") : { ok: true, owner: { id, pid } };
+    },
     hurry: (_window, { helpers }) => {
       for (const pid of [process.pid, ...helpers]) hurry(pid);
       return DONE;
@@ -1456,6 +1464,7 @@ export const makeHand = (ffi: Ffi, wait: (ms: number) => void) => {
     step: HandSteps[Name],
   ): HandResult => {
     if (appOf(window).pid !== pid) return failed("window_target_not_found");
+    if (name === "owner") return steps[name](window, step);
     hurry(pid);
     if (name !== "show" && name !== "hide" && name !== "hurry") {
       if (isMinimized(window) !== 0) return failed("window_minimized");

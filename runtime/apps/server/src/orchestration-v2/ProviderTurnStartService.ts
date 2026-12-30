@@ -39,6 +39,7 @@ import { withTurnStartReservation, withWorkspaceLease } from "../workspace/works
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as NablaAdmission from "../nabla/NablaAdmission.ts";
 import * as NablaChatStart from "../nabla/NablaChatStart.ts";
+import { isNextPlanRun } from "../nabla/NablaNextPlan.ts";
 import { redactDiagnosticError } from "../nabla/diagnosticLog.ts";
 import { stopRefusedProviderWake } from "../nabla/providerWake.ts";
 import { makeReadyForMessage } from "../nabla/readyForMessage.ts";
@@ -850,25 +851,36 @@ export const layer: Layer.Layer<
         run,
         checkpointScope,
       });
+      const discovery =
+        projection.providerTurns.length === 0 && nablaChatStart.discover
+          ? yield* nablaChatStart.discover(projection.thread)
+          : undefined;
+      const openSession = providerSessions.open({
+        nextPlan:
+          isNextPlanRun(run) &&
+          projection.runs.some(
+            (source) =>
+              source.id === run.usageLimitContinuationOfRunId &&
+              source.providerThreadId === providerThread.id,
+          ),
+        threadId: projection.thread.id,
+        providerSessionId,
+        modelSelection: run.modelSelection,
+        runtimePolicy: resolvedRuntimePolicy,
+        ...(existingSessionProjection === undefined || workspaceCwdChanged
+          ? {}
+          : { resumeFromSession: existingSessionProjection }),
+        ...(providerThread.nativeThreadRef?.nativeId == null || workspaceCwdChanged
+          ? {}
+          : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+          ? {}
+          : {
+              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
+            }),
+      });
       const sessionResult = yield* Effect.result(
-        providerSessions.open({
-          threadId: projection.thread.id,
-          providerSessionId,
-          modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
-          ...(existingSessionProjection === undefined || workspaceCwdChanged
-            ? {}
-            : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || workspaceCwdChanged
-            ? {}
-            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-            ? {}
-            : {
-                initialProviderItemIdentityVersion:
-                  providerThread.nativeMetadata.itemIdentityVersion,
-              }),
-        }),
+        discovery ? discovery.duringOpen(openSession) : openSession,
       );
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
@@ -1166,7 +1178,11 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from: 1, to: Math.max(1, run.ordinal - 1) },
             strategy: "full_thread_summary",
             runs: projection.runs,
-            items: (yield* projectionStore.getTurnStartHistory(input.threadId)).filter(
+            // Without what was rewound or taken out of the queue, as for a switch of provider.
+            items: ContextHandoffService.visibleConversationItems(
+              projection,
+              yield* projectionStore.getTurnStartHistory(input.threadId),
+            ).filter(
               (item) =>
                 (!keepsChatsInMemory || isSaid(item.type)) &&
                 (item.runId === null ||
@@ -1780,6 +1796,9 @@ export const layer: Layer.Layer<
           subagent.origin === "provider_native" &&
           RunExecutionService.canRouteRelatedSubagent(subagent.status),
       );
+      const isNewChat = projection.providerTurns.length === 0;
+      const continuingRoutine =
+        !isNewChat && message.scheduledTaskId?.startsWith("nabla-routine:") === true;
       const beginNablaChat = Effect.gen(function* () {
         const started = yield* nablaChatStart.begin({
           thread: projection.thread,
@@ -1788,7 +1807,11 @@ export const layer: Layer.Layer<
           instanceId: run.providerInstanceId,
           driver: session.driver,
           model: run.modelSelection.model,
-          isNewChat: projection.providerTurns.length === 0,
+          isNewChat,
+          todosOnly: continuingRoutine,
+          freshSession: run.freshContext === true,
+          discovery,
+          supportsMcpTools: session.providerSession.capabilities.tools?.supportsMcpTools === true,
           canLookUp: session.canLookUpMemories?.(run.modelSelection) ?? Effect.succeed(true),
           runsHere: session.runsOnThisComputer?.(run.modelSelection) ?? Effect.succeed(false),
           chats: projectionStore,
@@ -1975,9 +1998,12 @@ export const layer: Layer.Layer<
           !acceptedAttempts.some((source) => source.nativeThreadId !== undefined));
       // Nabla: a session that has read nothing yet learns what it could look up (D794). A native
       // fork learned it in the thread it came from, and a command has to reach the provider as typed.
-      if (
+      // A continuing Routine only gets its team's to-dos again (D893).
+      const freshSession =
         !nativeThreadHasTurns &&
-        (nativeForkTransfer === undefined || portableForkFallback !== undefined) &&
+        (nativeForkTransfer === undefined || portableForkFallback !== undefined);
+      if (
+        (freshSession || continuingRoutine) &&
         !(manualResume && unsentResumeMessage === undefined) &&
         !noteContinuation &&
         !userText.trimStart().startsWith("/")

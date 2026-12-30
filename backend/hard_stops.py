@@ -44,12 +44,18 @@ AUTH_NAMES = frozenset({"require_human", "require_session", "own_device", "Human
                         "backend.chat_engine_remote.startup_problem",        # D180 허용 목록 미설정 판정(D667 · D685 M2) - runtime_proxy 가 부른다
                         # 엔진 제어면의 연결 열쇠 · 루프백 문(계약 4) - 설계 어시스턴트의 모델 중계(D673, `backend/del_relay.py`)도 부른다
                         "backend.chat_engine_api._connection", "backend.chat_engine_api._on_this_computer",
+                        # 그 두 문을 지나 일하고 감사에 남기는 틀 - 신고(D897)의 엔진 라우트도 부른다
+                        "backend.chat_engine_api._serve", "backend.problem_reports_api._engine",
                         # 조직 라우트의 문(D676 - 멀티플레이) - 계정 세션의 멤버십 · 주인의 관리 문을 한 곳에서 잰다. 뒤 단위의 라우트가 모두 부른다
                         "backend.people_org_context.access",
+                        # 조직 도구의 엔진 문(계약 4) - 연결 열쇠를 재고 호출을 감사에 남긴다. 할 일의 도구(D893)도 부른다
+                        "backend.people_claims_api._serve_engine",
                         # 기억을 쓰는 사람(D785) - 어느 자격이 이 설치의 주인이고 누가 화면 앞의 사람인가. 팀 기억의 라우트도 부른다
                         "backend.memory.api.owner_caller",
                         # 본인의 다른 컴퓨터가 누르는 카드의 길(D886)마다 먼저 부르는 둘 - 누가 부탁하는가와, 쓰기 바로 앞에서 아직 승인돼 있는가
-                        "backend.away_door.asked_here", "backend.away_door.let_in"})
+                        "backend.away_door.asked_here", "backend.away_door.let_in",
+                        # New session 의 두 문 - 이 설치의 주인인가, 이 PC 나 허락한 원격 창인가. 할 일의 시작(D893)도 부른다
+                        "backend.projects_api._owner_only", "backend.projects_api._here_or_remote_owner"})
 # 비용 문(3). 문 자신, 문이 걸렸는지 읽는 칸(`app.state.run_admission` · 실행기의 `SPEND_BOUNDARY` · 모듈마다 문을 꽂는 `COST_DOOR`),
 # 면제 선언(`spends_money`), 호출별 예약(`_reserve` · `_spend_guard`), Pro 라이선스 문. 기존 호출 · 선언을 없애거나 바꿀 때만 승인이고
 # 문을 새로 부르는 기능(새 Task 길 · 새 라우트)은 맑다. 보호 경로 모듈의 칸(임베딩의 `CLOSE_PAID_PROVIDERS` 등)은 다른 파일의 쓰기를 따로 막는다
@@ -61,7 +67,8 @@ PROTECTED_NAMES = AUTH_NAMES | PAYMENT_NAMES
 # 보호 경로 밖에 사는 이음매 함수 - 그 정의가 바뀌면 그 영역의 승인이다(파일 전체가 아니라 그 함수만, D610). 위 표의 점 경로 이름도 제 정의를 이렇게 지킨다.
 # 이 둘은 비용 칸을 글자 키로만 만져(`getattr(…, "run_admission")` · `"_spend_guard"`) 가드 맥락이 생기지 않는다
 PROTECTED_DEFINITIONS = {"backend.run_manager.RunManager.start": "payment",            # 모든 run 이 `app.state.run_admission` 을 지난다
-                         "backend.executor.team_runner.TeamRunner._invoke": "payment"}  # 호출마다 비용 판정 · `_spend_guard`
+                         "backend.executor.team_runner.TeamRunner._invoke": "payment",  # 호출마다 비용 판정 · `_spend_guard`
+                         "backend.report_triage._subscription": "payment"}              # 신고 거르기는 구독으로만 부른다(D897)
 # 인증 설정 · 격리 플래그 · 훅 끄기(2)와 비밀 파일 · 토큰 이름(1). Python 은 문자열 상수, 그 밖의 글은 바뀐 줄에서 찾는다
 AUTH_TOKENS = ("NABLA_TRUST_TAILSCALE", "NABLA_TRUST_TAILSCALE_USERS", "NABLA_ALLOWED_ORIGINS", "NABLA_ALLOWED_HOSTS",
                "NABLA_DEV_ORIGINS", "--no-proxy-headers", "onFailure", "disableAllHooks", "--setting-sources",

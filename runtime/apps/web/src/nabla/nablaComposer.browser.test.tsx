@@ -385,7 +385,7 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
         '[data-chat-provider-unavailable="true"]',
       );
       expect(composerButton).not.toBeNull();
-      expect(composerButton?.textContent).toContain("Open Agent Hub");
+      expect(composerButton?.textContent).toContain("Connect a provider");
     });
     await expect.element(page.elementLocator(composerButton!)).toBeVisible();
     await vi.waitFor(() =>

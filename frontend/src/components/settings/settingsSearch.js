@@ -10,6 +10,7 @@ const SECTION_TERMS = Object.freeze({
   account: 'profile sign in sign out login logout nabla account plan license people members invite',
   appearance: 'theme dark light look colors',
   notifications: 'alerts sound push slack discord webhook',
+  privacy: 'sharing problem reports feedback',
   chat: 'composer messages conversation',
   voice: 'microphone dictation speech talk transcription',
   'new-threads': 'default model permission workspace worktree',
@@ -31,13 +32,16 @@ const SECTION_TERMS = Object.freeze({
   about: 'version update help licenses',
 })
 
-// 서는 조건 - `owner` 이 PC 의 주인(멤버 앱 · 계정 세션이 아니다) · `people` 사람을 더하는 판 · `desktop` 데스크톱 앱 · `mcp` MCP 꾸러미가 있는 판
+// 서는 조건 - `owner` 이 PC 의 주인(멤버 앱 · 계정 세션이 아니다) · `local` 이 PC 의 주인 창 · `people` 사람을 더하는 판 · `desktop` 데스크톱 앱 · `mcp` MCP 꾸러미가 있는 판
 const ROWS = [
   ['account', 'Nabla Connect', 'account sign in email devices', 'owner'],
   ['account', 'People on this computer', 'members invite roles share team', 'owner people'],
   ['account', 'This browser', 'sign out log out lock'],
   ['appearance', 'Theme', 'dark light system mode colors'],
   ['notifications', 'Notification channels', 'alerts slack discord telegram webhook buzz'],
+  ['privacy', 'Problem reports', 'ask first off sharing send'],
+  ['privacy', 'Delete all', 'remove problem reports', 'local'],
+  ['privacy', 'Privacy policy', 'data'],
   ['shortcuts', 'Open the command palette', 'ctrl k search'],
   ['shortcuts', 'Open quick chat', 'global hotkey window anywhere talk', 'owner desktop'],
   ['approvals', 'Mode', 'approval ask all auto none automatically'],
@@ -84,7 +88,8 @@ const ROWS = [
   ['about', 'Privacy policy', 'data'],
   ['about', 'Terms of service', 'license'],
   ['about', 'Source code', 'github open source'],
-  ['about', 'Report a problem', 'bug issue feedback support'],
+  ['about', 'Report a problem', 'bug issue feedback support', 'local'],
+  ['about', 'Public issues', 'github'],
 ].map(([section, title, terms, needs = '']) => Object.freeze({ section, title, terms, needs: needs ? needs.split(' ') : [] }))
 
 /** Nabla 가 스스로 그리는 설정 - `[{ section, title, terms, needs }]` */
@@ -93,7 +98,7 @@ export const NABLA_SETTINGS = Object.freeze(ROWS)
 const plain = (text) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 /**
- * 찾을 수 있는 것 - 서는 절(`sections`)과 그 안의 줄. `have` 는 갖춘 조건(`owner` · `people` · `desktop` · `mcp`)이고, `engineRows` 는 엔진이 준 줄(`{ section, id, title, terms, near?, secondary? }`)이다.
+ * 찾을 수 있는 것 - 서는 절(`sections`)과 그 안의 줄. `have` 는 갖춘 조건(`owner` · `local` · `people` · `desktop` · `mcp`)이고, `engineRows` 는 엔진이 준 줄(`{ section, id, title, terms, near?, secondary? }`)이다.
  * 절에 없는 줄, 조건이 모자란 줄은 뺀다 - 눌러도 갈 곳이 없는 결과를 보이지 않는다.
  */
 export function searchableSettings({ sections, have = [], engineRows = [] }) {

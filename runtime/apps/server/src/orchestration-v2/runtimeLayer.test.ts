@@ -36,6 +36,7 @@ import {
   ProviderTurnId,
   RunId,
   ScheduledTaskId,
+  nablaRoutineTaskId,
   ThreadId,
 } from "@nabla-engine/contracts";
 import * as Effect from "effect/Effect";
@@ -8099,11 +8100,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+      const send = (key: string, writer: "user" | "agent" | "other agent", start: boolean) =>
         orchestrator.dispatch({
           type: "message.dispatch",
-          createdBy,
-          creationSource: createdBy === "user" ? "web" : "server",
+          createdBy: writer === "user" ? "user" : "agent",
+          creationSource: ({ user: "web", agent: "server", "other agent": "mcp" } as const)[writer],
           commandId: CommandId.make(`${threadId}:message:${key}`),
           threadId,
           messageId: MessageId.make(`${threadId}:message:${key}`),
@@ -8297,6 +8298,149 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.equal(yield* Queue.take(startedRunIds), (yield* runFor("after-stop")).id);
       yield* releasedAfter("after-stop", "probe");
     }),
+  );
+
+  it.effect("releases a held organization message once a later run completes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-layer-failed-queue-organization");
+      const { send, runFor, end, startedRunIds, awaitHeld } = yield* queueTestThread(threadId);
+      const throughNabla = (key: string, text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "server",
+          commandId: CommandId.make(`${threadId}:message:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:${key}`),
+          text,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+      yield* send("active", "agent", true);
+      yield* throughNabla(
+        "organization",
+        [
+          "## Nabla 조직 메시지 - 같은 프로젝트의 다른 세션이 보낸 메시지 1통",
+          "아래는 같은 조직 프로젝트의 다른 세션이 보낸 메시지다.",
+          "[1/1] id=om_1 from=thread:sender agent=Quality project=Nabla hop=1",
+          "<<<NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+          "Please look at this.",
+          "<<</NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+        ].join("\n"),
+      );
+      yield* throughNabla("person", "Go on");
+      yield* end("active", "failed");
+      yield* awaitHeld("organization");
+      yield* send("tick", "agent", true);
+      yield* end("tick", "completed");
+      assert.equal(yield* Queue.take(startedRunIds), (yield* runFor("organization")).id);
+      assert.isTrue((yield* runFor("person")).queueHeld);
+    }),
+  );
+
+  it.effect("a person's Stop holds agent messages across recovery until the person writes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const replay = yield* ProjectionReplay.ProjectionReplay;
+      const threadId = ThreadId.make("runtime-layer-stopped-queue");
+      const { send, runFor, end, startedRunIds } = yield* queueTestThread(threadId);
+      yield* send("active", "user", true);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        threadId,
+        commandId: CommandId.make("stop-before-restart"),
+      });
+      yield* recovery.reconcile("startup");
+      assert.isTrue((yield* replay.rebuild).valid);
+      yield* send("waiting", "other agent", true);
+      assert.equal((yield* runFor("waiting")).status, "queued");
+      assert.isTrue((yield* runFor("waiting")).queueHeld);
+      yield* recovery.reconcile("startup");
+      assert.isTrue((yield* replay.rebuild).valid);
+      assert.equal(yield* orchestrator.resumeQueuedRuns, 0);
+      assert.isTrue((yield* runFor("waiting")).queueHeld);
+      yield* send("back", "user", true);
+      assert.equal((yield* runFor("back")).status, "starting");
+      assert.isFalse((yield* runFor("waiting")).queueHeld);
+      yield* end("back", "completed");
+      assert.equal(yield* Queue.take(startedRunIds), (yield* runFor("waiting")).id);
+    }),
+  );
+
+  it.effect.each(["scheduled", "routine", "provider", "delegated completion"] as const)(
+    "%s work keeps its turn after Stop without sending a waiting message",
+    (kind) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-layer-stop-${kind}`);
+        const { send, runFor, end } = yield* queueTestThread(threadId);
+        yield* send("active", "user", true);
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          threadId,
+          commandId: CommandId.make(`${threadId}:stop`),
+        });
+        yield* send("waiting", "other agent", true);
+        const waiting = yield* runFor("waiting");
+        assert.isTrue(waiting.queueHeld);
+        const messageId = MessageId.make(`${threadId}:message:tick`);
+        const taskIds = [NodeId.make("task:finished")];
+        if (kind === "delegated completion") {
+          // A turn that completed as it was stopped has a delivery ready for its parent.
+          yield* end("active", "completed", "", {
+            delegatedCompletion: {
+              disposition: "open",
+              nextGeneration: 2,
+              delivery: { generation: 1, messageId, taskIds },
+            },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:tick`),
+          threadId,
+          messageId,
+          text: "Tick",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          ...(kind === "delegated completion"
+            ? {
+                createdBy: "agent",
+                creationSource: "server",
+                delegatedCompletion: {
+                  parentRunId: (yield* runFor("active")).id,
+                  generation: 1,
+                  taskIds,
+                },
+              }
+            : kind === "provider"
+              ? { createdBy: "agent", creationSource: "provider" }
+              : {
+                  createdBy: "user",
+                  creationSource: kind === "routine" ? "server" : "web",
+                  scheduledTaskId:
+                    kind === "routine"
+                      ? nablaRoutineTaskId("morning")
+                      : ScheduledTaskId.make("daily"),
+                }),
+        });
+        assert.equal((yield* runFor("tick")).status, "starting");
+        yield* end("tick", "completed");
+        yield* send("another", "other agent", true);
+        assert.isTrue((yield* runFor("another")).queueHeld);
+        assert.isTrue((yield* runFor("waiting")).queueHeld);
+        yield* orchestrator.dispatch({
+          type: "queued-run.start",
+          commandId: CommandId.make(`${threadId}:send-now`),
+          threadId,
+          runId: waiting.id,
+        });
+        assert.equal((yield* runFor("waiting")).status, "starting");
+        assert.isFalse((yield* runFor("another")).queueHeld);
+      }),
   );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>

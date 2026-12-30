@@ -22,6 +22,7 @@ import {
   OrchestrationV2TurnItemJson,
 } from "@nabla-engine/contracts";
 import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
+import { acpUnfinishedStopMessage } from "@nabla-engine/provider-acp/server/adapter";
 import { deepSeekPromptFailure } from "@nabla-engine/provider-acp-registry/testing";
 import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure";
 import { describe, expect, it } from "@effect/vitest";
@@ -478,6 +479,24 @@ describe("why a turn failed, as clients see it", () => {
     return wired.type === "error" ? wired.failure.message : undefined;
   };
   const general = "Something went wrong. Try again.";
+
+  it.each(["refusal", "max_tokens", "max_turn_requests"] as const)(
+    "keeps the ACP stop reason %s on the wire",
+    (code) => {
+      const message = acpUnfinishedStopMessage(code)!;
+      expect(seen({ code, message })).toBe(
+        code === "refusal"
+          ? "The provider stopped this reply for safety. Another agent can continue."
+          : message,
+      );
+    },
+  );
+
+  it("reads a safety stop stored by 0.7.9 without changing the record", () => {
+    const stored = { code: "cyberPolicy", message: general, retryable: null };
+    expect(seen(stored)).toBe("OpenAI stopped this reply for safety. Another agent can continue.");
+    expect(stored).toEqual({ code: "cyberPolicy", message: general, retryable: null });
+  });
 
   it("is the reason itself when a model of this computer can't answer", () => {
     for (const reason of Object.values(LOCAL_MODEL_REASONS)) {

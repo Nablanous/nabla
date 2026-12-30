@@ -278,10 +278,16 @@ describe("DE3 chat chrome inside and outside Nabla", () => {
         await expect.element(sentence).toBeVisible();
         expect(sentence.elements()).toHaveLength(1);
         expect(document.querySelector("h1")).toBeNull();
-        const openButton = page.getByRole("button", { name: "Open Agent Hub" });
+        const openButton = page.getByRole("button", { name: "Connect a provider" });
         expect(openButton.elements()).toHaveLength(1);
+        const editor = page.getByTestId("composer-editor");
+        await userEvent.click(editor);
+        await userEvent.keyboard("First question{Enter}");
+        await expect.element(openButton).toHaveFocus();
+        await expect.element(editor).toHaveTextContent("First question");
+        expect(shell.opened()).toEqual([]);
         await userEvent.click(openButton);
-        expect(shell.opened()).toEqual([{ place: "agents" }]);
+        expect(shell.opened()).toEqual([{ place: "agents", providers: true }]);
       } else {
         await expect.element(page.getByRole("heading", { level: 1 })).toBeVisible();
       }

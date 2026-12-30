@@ -15,11 +15,12 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 from backend import chat_engine, chat_operate, open_work, pc_home, pc_home_links, roster, task_conditions, tasks
 from backend.version import app_version
 
-PARTS = ("threads", "chats", "defaults", "others")
+PARTS = ("threads", "projects", "chats", "defaults", "others")
 OTHERS_SECONDS = 2.0                 # 릴레이에 계정의 컴퓨터를 묻는 시간 - 늦으면 이 칸만 비운다
 AGENT_NAME = "Helper"
 AGENT_ROLE = "Answers questions and plans small jobs"
 CHATS_SHOWN = 5
+PROJECT_CONTEXT = ("organizations", "organizations_note", "teams")
 
 
 def card(settings: Any) -> dict[str, str]:
@@ -36,7 +37,11 @@ async def overview(args: Mapping[str, Any], app: Any, *, threads: Callable[[str,
     out: dict[str, Any] = {"ops": sorted(pc_home.OPS)}
     if args.get("threads") is True:
         out["threads"] = await _part(lambda: _threads(threads))
-        out["projects"] = await _part(lambda: _projects(threads))
+    # 옛 게이트웨이만 projects를 생략한다. 그때는 0.7.8처럼 담당 id와 이름만 보낸다.
+    projects = args.get("projects") is True
+    if projects or ("projects" not in args and args.get("threads") is True):
+        status = await _part(lambda: threads("project_status", {}))
+        out.update(project_summary(status, context=projects))
     if args.get("chats") is True:
         out["chats"] = await _part(lambda: _chats(chats))
     if args.get("defaults") is True:
@@ -61,9 +66,13 @@ async def _threads(ask: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]
     return open_work.counts(await ask("thread_list", {"status": None, "limit": str(chat_operate.LIST_MAX)}))
 
 
-async def _projects(ask: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]) -> list[dict[str, Any]]:
-    found = await ask("project_status", {})
-    return [{"project_id": row.get("project_id"), "name": row.get("name")} for row in found.get("projects") or () if isinstance(row, dict)]
+def project_summary(found: Mapping[str, Any], *, context: bool = True) -> dict[str, Any]:
+    """한 번 읽은 project_status에서 담당 목표나 보고 일정은 빼고, 첫 답에 쓸 칸만 남긴다."""
+    if "unavailable" in found:
+        return {"projects": {"unavailable": found["unavailable"]}}
+    fields = ("project_id", "name", "organization") if context else ("project_id", "name")
+    projects = [{key: row[key] for key in fields if key in row} for row in found.get("projects") or () if isinstance(row, dict)]
+    return {"projects": projects, **{key: found[key] for key in PROJECT_CONTEXT if context and key in found}}
 
 
 async def _chats(ask: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:

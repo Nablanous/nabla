@@ -109,10 +109,10 @@ class Two:
 async def connect(asking: ConnectManager, asked: ConnectManager, *, role: str = "client") -> str:
     """보는 쪽이 청하고 부탁받는 쪽 앞의 사람이 승인한다. `client` 는 `Remote access`, `peer` 는 `Agent delegation` 카드다."""
     device = asked.store.get_or_create_device_key()[2]
-    status, waiting = await asking.connect_device(device, requested_role=role)
+    status, waiting = await asking.connect_device(device, requested_role=role, manual_connect=True)
     assert (status, waiting["status"]) == (202, "approval_required"), waiting
     asked.approve_request(asked.list_approvals()["approvals"][0]["approval_id"])
-    status, done = await asking.connect_device(device, requested_role=role)
+    status, done = await asking.connect_device(device, requested_role=role, manual_connect=True)
     assert (status, done["status"]) == (200, "connected"), done
     return device
 

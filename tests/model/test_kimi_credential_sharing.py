@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import tomllib
 from pathlib import Path
 
+import pytest
+
+from _models import load_models
+from backend import model_catalog
 from backend.executor.adapters import isolation
 
 
@@ -15,6 +21,70 @@ def _real(tmp_path: Path) -> Path:
     (real / "credentials" / "kimi-code.json").write_text(json.dumps({"access_token": "T1"}))
     (real / "config.toml").write_text("x=1\n")
     return real
+
+
+FLASH = "kimi-code/k3.2-flash"
+MANAGED = b'[providers."managed:kimi-code"]\n'
+
+
+def test_old_login_gets_flash_only_in_the_sanitized_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(isolation, "cli_home_root", lambda: tmp_path / "cli")
+    src = tmp_path / "config.toml"
+    original = (b'[thinking]\nenabled = false\n[hooks]\npersonal = true\n' + MANAGED
+                + b'[models."kimi-code/k3"]\nmodel = "k3"')
+    src.write_bytes(original)
+    dst = isolation.isolated_kimi_code_home(tmp_path) / "config.toml"
+    config = tomllib.loads(dst.read_text(encoding="utf-8"))
+    assert "hooks" not in config and config["thinking"] == {"enabled": False}
+    assert set(config["models"]) == {"kimi-code/k3", FLASH}
+    rows = {m["id"]: m for m in load_models()}
+    assert rows["kimi"]["cli_model"] == rows["kimi-acp"]["cli_model"] == FLASH
+    combo = next(c for c in model_catalog.load(use_user=False).combos
+                 if c["endpoint"] == "moonshot-subscription" and c["model"] == FLASH)
+    assert config["models"][FLASH] == {
+        "provider": "managed:kimi-code", "model": FLASH.split("/")[1],
+        "max_context_size": combo["context"], "support_efforts": combo["efforts"],
+        "default_effort": combo["effort_default"],
+        "capabilities": ["thinking", "always_thinking", "image_in", "video_in", "tool_use"],
+    }
+    os.utime(dst, (1000000000, 1000000000))
+    before = dst.stat().st_mtime_ns
+    isolation.isolated_kimi_code_home(tmp_path)
+    assert dst.stat().st_mtime_ns == before
+    assert src.read_bytes() == original
+
+
+@pytest.mark.parametrize("original, copied", [
+    (MANAGED + b'[models."kimi-code/k3.2-flash"] # custom\r\nmodel="custom"\r\n', True),
+    (b'[providers.other]\n', True),
+    (b'models = {}\n' + MANAGED, True),
+    (None, False),
+    (MANAGED + b'[broken', False),
+], ids=["existing", "other-provider", "inline-models", "missing", "invalid"])
+def test_kimi_config_without_backfill(tmp_path, monkeypatch, original, copied):
+    monkeypatch.setattr(isolation, "cli_home_root", lambda: tmp_path / "cli")
+    src = tmp_path / "config.toml"
+    if original is not None:
+        src.write_bytes(original)
+    if original is not None and not copied:
+        dst = tmp_path / "cli" / "kimi-code-home" / "config.toml"
+        dst.parent.mkdir(parents=True)
+        dst.write_bytes(MANAGED)
+    dst = isolation.isolated_kimi_code_home(tmp_path) / "config.toml"
+    if copied:
+        assert dst.read_bytes() == original
+    else:
+        assert not dst.exists()
+    assert (src.read_bytes() if src.exists() else None) == original
+
+
+def test_missing_kimi_source_only_sanitizes_a_leftover_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(isolation, "cli_home_root", lambda: tmp_path / "cli")
+    dst = isolation.isolated_kimi_code_home(tmp_path) / "config.toml"
+    dst.write_bytes(MANAGED + b"[hooks]\npersonal = true\n")
+    isolation.isolated_kimi_code_home(tmp_path)
+    assert dst.read_bytes() == MANAGED
+    assert not (tmp_path / "config.toml").exists()
 
 
 def test_node_homes_share_one_credential_store(tmp_path, monkeypatch):
@@ -103,7 +173,6 @@ def test_codex_self_heals_a_token_trapped_in_a_copy(tmp_path, monkeypatch):
     trapped = d / "auth.json"
     trapped.unlink()                                   # 링크 제거 = rename 으로 갈아끼운 상황
     trapped.write_text(json.dumps({"tokens": {"refresh_token": "R_NEW"}}))
-    import os
     os.utime(trapped, (9e9, 9e9))                      # 실홈보다 확실히 새것
 
     isolation.isolated_codex_home(real, instance="verifier")   # 다음 진입에서 자가 치유
@@ -129,11 +198,7 @@ def test_codex_cleanup_never_deletes_real_auth(tmp_path, monkeypatch):
 
 
 # ── 심볼릭 링크 권한이 없는 Windows — junction 으로 건다 (A-21) ──────────────
-import os as _os  # noqa: E402
-
-import pytest  # noqa: E402
-
-_windows_only = pytest.mark.skipif(_os.name != "nt", reason="junction 은 Windows 전용")
+_windows_only = pytest.mark.skipif(os.name != "nt", reason="junction 은 Windows 전용")
 
 
 def _no_symlink_privilege(monkeypatch):

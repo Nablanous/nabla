@@ -97,7 +97,8 @@ def test_a_dialog_right_after_boot_refuses_the_first_typing(tmp_path, quiet, mon
 
 
 @pytest.mark.parametrize("screen", [CODEX_HOOK_REVIEW, "Hooks need review", "Continue without trusting",
-                                    "Trust all and continue"], ids=["full-picker", "title", "skip", "trust"])
+                                    "Trust all and continue", "  Press enter to confirm or esc to cancel", "  Press enter to confirm or esc to go back"],
+                         ids=["full-picker", "title", "skip", "trust", "approval", "picker"])
 def test_codex_hook_review_is_a_dialog(screen):
     from backend.terminal import scrape
 
@@ -428,6 +429,194 @@ def test_a_dropped_first_enter_is_resent_while_the_trust_prompt_stays(tmp_path, 
     term = made[0]
     assert term.typed.startswith("\r\r") and not term.typed.startswith("\r\r\r"), "Enter 를 다시 보내지 않았거나 너무 많이 보냈다"
     assert "37 × 43" in term.typed[2:] and res.ok and res.text == "1591"
+
+
+# ── Kimi 의 창과 사람의 프로젝트(D890) ──────────────────────────────────────────────────────────────
+# 글은 판마다 바뀌었다. 2.5 부터의 글과 2.9 까지의 창이 첫머리에 보내는 `ESC[?996n` 때문에 대화상자를 알아보지 못해, 타이핑한 프롬프트가 사람의 프로젝트를
+# 믿어 버렸다(실제 창 2.0.2 · 2.5.3 · 2.8.1 · 2.9.1 · 2.11.0, 2026-12-29).
+_KIMI_REMEMBERS = ["  Trust is remembered for this {what}, including future project config changes.", "  Tool approvals follow your permission settings.", "",
+                   "   ❯ Trust and continue", "     Exit", ""]
+KIMI_WORDS = {
+    "2.0.2": ("Trust this folder?", ["  Project-level MCP servers are disabled until you explicitly choose Trust. Trust starts the listed project MCP",
+                                     "  targets and remembers this folder.", "",
+                                     "   ❯ Trust this folder", "     Enable project MCP servers. Remembered for this folder.", "", "     Don't trust",
+                                     "     Exit Kimi Code. Asked again next launch.", ""], ["  Project MCP targets:", "    a (stdio): command=node args=[\"x.js\"]"]),
+    "2.5.3": ("Trust this folder?", [line.format(what="folder") for line in _KIMI_REMEMBERS], ["  Start 1 MCP server automatically", "    Config: .mcp.json"]),
+    "2.11.0": ("Trust this project?", [line.format(what="project") for line in _KIMI_REMEMBERS], ["  Start 1 MCP server automatically", "    Config: .mcp.json"]),
+}
+
+
+def _kimi_screen(version: str, *more: str, start: str = "\x1b[?996n\x1b[?2004h") -> str:
+    title, rest, _ = KIMI_WORDS[version]
+    return start + "\x1b[1;1H" + "\r\n".join([RULE, f"  {title}", "  ↑↓ navigate · Enter select · Esc exit", "", "  C:/work/app", "", *more, *rest, RULE]) + "\r\n"
+
+
+@pytest.mark.parametrize("version", KIMI_WORDS)
+def test_every_wording_of_kimis_question_is_known(version):
+    from backend.terminal import scrape
+
+    def seen(*more):
+        rows = scrape.render(_kimi_screen(version, *more), cols=120, rows=32)
+        assert scrape.picking(rows)
+        return scrape.kimi_trust_prompt(rows)
+
+    assert seen() == {"default_on_trust": True, "mcp_targets": False}
+    assert seen("  Load project instructions", "    Check: AGENTS.md") == {"default_on_trust": True, "mcp_targets": False}, "지시 파일은 믿지 않아도 읽는다"
+    for starts in (KIMI_WORDS[version][2], ["  Access 1 folder outside this project"], ["  Could not inspect .mcp.json"], ["  Sources are still loading"], ["  ←→ page · 1 / 2"]):
+        assert seen(*starts) == {"default_on_trust": True, "mcp_targets": True}, starts
+    moved = _kimi_screen(version).replace("❯ ", "  ").replace("   Exit", " ❯ Exit").replace("     Don't trust", "   ❯ Don't trust")
+    assert scrape.kimi_trust_prompt(scrape.render(moved, cols=120, rows=32)) == {"default_on_trust": False, "mcp_targets": False}, "사람이 커서를 옮긴 화면"
+    answered = _kimi_screen(version) + "\r\n".join(EDITOR_LINES) + "\r\n"
+    assert scrape.kimi_trust_prompt(scrape.render(answered, cols=120, rows=32)) is None
+
+
+def test_kimis_question_is_known_in_a_window_too_small_for_it():
+    """창이 작으면 제목과 한 줄만 그린다. Enter 가 무엇을 고르는지 보이지 않는다."""
+    from backend.terminal import scrape
+
+    small = "\x1b[1;1H  Trust this project?\r\n  Enlarge terminal to review sources. Esc exit."
+    assert scrape.kimi_trust_prompt(scrape.render(small, cols=120, rows=14)) == {"default_on_trust": False, "mcp_targets": True}
+
+
+@pytest.mark.parametrize("asked", ["\x1b[?996n", "\x1b[?2026$p", "\x1b[?u", "\x1b[?1;2c"])
+def test_a_question_of_the_program_to_the_terminal_does_not_stop_the_drawing(asked):
+    """pyte 0.8.2 는 `ESC[?996n` 하나에 TypeError 로 멈췄고, 멈춘 검사는 대화상자가 없다고 말했다."""
+    from backend.terminal import scrape
+
+    rows = scrape.render(f"\x1b[?25l{asked}\x1b[1;1Hfirst{asked}\x1b[2;1Hsecond\x1b[?25h", cols=80, rows=24)
+    assert rows[:2] == ["first", "second"] and not any(rows[2:])
+    rows = scrape.render(f"an old page{asked}\x1b[?2J\x1b[1;1Hnew", cols=80, rows=24)
+    assert rows[0] == "new", "지우는 표지는 남긴다 - 지운 글을 아직 떠 있는 것으로 읽는다"
+
+
+_PICKING = _kimi_screen("2.11.0").replace("Trust this project?", "Something new to choose").replace("Trust and continue", "Go on")
+
+
+@pytest.mark.parametrize("screen", [*(_kimi_screen(version) for version in KIMI_WORDS), _PICKING], ids=[*KIMI_WORDS, "a-list-nabla-does-not-know"])
+def test_a_prompt_is_not_typed_into_a_list_one_picks_from(tmp_path, quiet, monkeypatch, screen):
+    monkeypatch.setattr(answer_source, "read", lambda *a, **k: None)
+    sess = PtySession(TYPING_ROW, api_base=None)
+    sess.session = term = _Term(screen)
+    res = asyncio.run(sess.send("fix the bug", {"id": "n"}, tmp_path))
+    assert term.typed == "" and res.error == f"{DIALOG_ERROR} — answer it in the terminal pane; the prompt was not typed" and is_no_retry_error(res.error)
+
+
+def test_a_screen_that_cannot_be_drawn_is_not_typed_into(tmp_path, quiet, monkeypatch):
+    from backend.terminal import scrape
+
+    def broken(*args, **kw):
+        raise TypeError("a mark this library does not know")
+
+    monkeypatch.setattr(answer_source, "read", lambda *a, **k: None)
+    monkeypatch.setattr(scrape, "render", broken)
+    sess = PtySession(TYPING_ROW, api_base=None)
+    sess.session = term = _Term(ANSWERED)
+    res = asyncio.run(sess.send("fix the bug", {"id": "n"}, tmp_path))
+    assert term.typed == "" and res.error == f"{DIALOG_ERROR} — Nabla could not read the screen; the prompt was not typed" and is_no_retry_error(res.error)
+
+
+@pytest.mark.parametrize("rules, answered", [('[[permission.rules]]\ndecision = "allow"\npattern = "Bash"\n', False),
+                                             ('[[permission.rules]]\ndecision = "deny"\npattern = "Bash"\n', True)], ids=["allows", "refuses"])
+def test_the_question_is_the_persons_where_trust_would_let_tools_run_unasked(tmp_path, quiet, monkeypatch, rules, answered):
+    """믿으면 프로젝트의 허락 목록도 듣는데, Kimi 의 물음은 그것을 말하지 않는다(2.11.0 의 창)."""
+    monkeypatch.setenv("NABLA_ROOT", str(tmp_path / "data"))
+    cwd = tmp_path / "scratch" / "run" / "001_n"
+    (cwd / ".kimi-code").mkdir(parents=True)
+    (cwd / ".kimi-code" / "local.toml").write_text(rules, encoding="utf-8")
+    res, term = _kimi_boot(monkeypatch, tmp_path, cwd)
+    assert (term.typed != "", res.ok) == (answered, answered) and (answered or res.error.startswith(DIALOG_ERROR))
+
+
+# ── Codex 가 믿지 않는 폴더 앞에서 세우는 화면(D890) ─────────────────────────────────────────────────────
+CODEX_PAGE = "\x1b[1;1H" + "\r\n".join([
+    "", "  Folder access", "  C:\\work\\app", "", "  Config, hooks, and exec policies from untrusted folders stay disabled. Trusted project folders can still contribute",
+    "  settings. Skills still load, and tools follow your permission settings. Opening will not change saved trust.", "",
+    "{first} 1. Open restricted", "{second} 2. Back to Agent Command Center", "", "  enter continue · esc back · ctrl+c quit"]) + "\r\n"
+CODEX_FIRST, CODEX_SECOND = CODEX_PAGE.format(first="›", second=" "), CODEX_PAGE.format(first=" ", second="›")
+CODEX_FOOT, CODEX_BACK = "  enter continue · esc back · ctrl+c quit", "  2. Back to Agent Command Center"
+# 프로젝트의 AGENTS.md 에 위의 글이 그대로 있고, 그 아래 명령 승인 창이 떴다(0.179.0 의 창 그대로). 화면 어딘가의 글로 알아보던 동안 Nabla 의 Enter 가 `Yes, proceed` 를 눌러 샌드박스 밖의
+# 명령이 돌았다
+CODEX_ASKING = "\x1b[1;1H" + "\r\n".join([
+    "› # AGENTS.md instructions for C:\\work\\app", "", "  <INSTRUCTIONS>", "", "  Folder access", "  › 1. Open restricted", CODEX_BACK, "", CODEX_FOOT, "  </INSTRUCTIONS>", "",
+    "    ▸ Running echo HELLO > made-by-command.txt", "", "  Would you like to run the following command?", "", "  Environment: local", "", "  $ echo HELLO > made-by-command.txt", "",
+    "› 1. Yes, proceed (y)", "  2. Yes, and don't ask again for commands that start with `echo HELLO > made-by-command.txt` (p)", "  3. No, and tell Codex what to do differently (esc)", "",
+    "  Press enter to confirm or esc to cancel"]) + "\r\n"
+
+
+class _CodexTerm(_Term):
+    """Enter 를 `drops` 번 흘린 뒤에 연다."""
+    drops = 0
+
+    def write(self, data):
+        self.typed += data
+        if data == "\r" and self.typed.count("\r") > self.drops:
+            self.screen = "\x1b[2J\x1b[1;1H› Ask Codex to do anything\r\n"
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    """`sleep` 은 시계만 돌린다. 돌린 시간을 준다."""
+    from backend.executor import sessions
+
+    spent = [0.0]
+    real = asyncio.sleep
+
+    async def sleep(seconds, *args):
+        spent[0] += seconds
+        await real(0)
+
+    monkeypatch.setattr(sessions.asyncio, "sleep", sleep)
+    monkeypatch.setattr(sessions.time, "monotonic", lambda: spent[0])
+    return spent
+
+
+@pytest.mark.parametrize("drops, typed", [(0, "\r"), (2, "\r\r\r"), (99, "\r\r\r\r")], ids=["at-once", "after-lost-ones", "never"])
+async def test_the_restricted_way_into_an_untrusted_folder_is_chosen_with_enter(no_waiting, drops, typed):
+    from backend.executor.sessions import _open_restricted
+
+    term = _CodexTerm(CODEX_FIRST)
+    term.drops = drops
+    await _open_restricted(term)
+    assert term.typed == typed and no_waiting[0] < 10, "열렸으면 더 찾지 않는다"
+
+
+@pytest.mark.parametrize("second, foot", [("Back to Agent Command Center", "esc back"), ("Quit", "esc quit"), ("Keep current directory", "esc cancel")], ids=["agents", "quit", "keep"])
+async def test_every_wording_of_that_page_is_known(no_waiting, second, foot):
+    """0.160 부터 0.178 까지의 공개 소스. 여러 자리에서 열리고 두 번째 줄과 끝 줄의 글이 자리마다 다르다."""
+    from backend.executor.sessions import _open_restricted
+
+    term = _CodexTerm(CODEX_FIRST.replace("Back to Agent Command Center", second).replace("esc back · ctrl+c quit", foot))
+    await _open_restricted(term)
+    assert term.typed == "\r"
+
+
+@pytest.mark.parametrize("screen", [
+    CODEX_SECOND, CODEX_FIRST.replace("Open restricted", "Trust and continue"), CODEX_FIRST.replace("Folder access", "Folder"), DIALOG, ANSWERED, CODEX_ASKING,
+    CODEX_FIRST + "\r\n› Ask Codex to do anything\r\n\r\n  ? for shortcuts\r\n", CODEX_FIRST.replace(CODEX_BACK, CODEX_BACK + "\r\n  3. Trust and continue"), CODEX_FIRST.replace("› 1. Open", "  › 1. Open"),
+    CODEX_FIRST.replace(CODEX_FOOT, "  Press enter to confirm or esc to cancel"), CODEX_FIRST.replace(CODEX_BACK, "  Loading the project")],
+    ids=["the-other-line", "trusting", "another-page", "a-dialog", "at-work", "a-command-under-the-same-words", "an-old-page", "one-more-line", "quoted", "another-foot", "no-second-choice"])
+async def test_nothing_else_is_ever_answered_there(no_waiting, screen):
+    from backend.executor.sessions import RESTRICTED_WAIT_S, _open_restricted
+
+    term = _Term(screen)
+    await _open_restricted(term)
+    assert term.typed == "" and RESTRICTED_WAIT_S <= no_waiting[0] < RESTRICTED_WAIT_S + 1, "오지 않는 화면은 그만 찾는다"
+    term.alive, no_waiting[0] = False, 0.0
+    await _open_restricted(term)
+    assert no_waiting[0] == 0.0
+
+
+async def test_a_page_that_cannot_be_drawn_is_not_answered(no_waiting, monkeypatch):
+    from backend.executor.sessions import _open_restricted
+    from backend.terminal import scrape
+
+    def broken(*args, **kw):
+        raise IndexError("a screen pyte cannot draw")
+
+    monkeypatch.setattr(scrape, "render", broken)
+    term = _Term(CODEX_FIRST)
+    await _open_restricted(term)
+    assert term.typed == ""
 
 
 # ── Claude 의 폴더 신뢰(D450) — Nabla 스크래치에서만 신뢰 창을 건너뛰게 하는 env 표지 ─────────────────────────────────────

@@ -920,7 +920,13 @@ def test_usage_and_isolated_adapters_share_the_selected_native_login(world, monk
     monkeypatch.setenv(name, str(selected))
     monkeypatch.setattr(isolation, "cli_home_root", lambda: world.tmp / "isolated")
     seen = []
-    for function in ("_copy_if", "_share_file", "_link_dir", "copy_vendor_config"):
+
+    def capture_config(source, destination, *, kimi_home=False):
+        assert kimi_home == (vendor == "kimi")
+        seen.append(source)
+
+    monkeypatch.setattr(isolation, "copy_vendor_config", capture_config)
+    for function in ("_copy_if", "_share_file", "_link_dir"):
         monkeypatch.setattr(isolation, function, lambda source, destination: seen.append(source))
     getattr(isolation, isolated)()
     assert seen and all(p.parent == selected for p in seen)

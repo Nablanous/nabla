@@ -5,11 +5,14 @@ import {
   NablaInstanceId,
   type NablaOrgClaimResponse,
   type NablaOrgMessageSendResponse,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@nabla-engine/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -18,12 +21,16 @@ import * as NablaAgentDirectory from "../../../nabla/NablaAgentDirectory.ts";
 import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
 import * as NablaOrgDirectory from "../../../nabla/NablaOrgDirectory.ts";
 import * as NablaToolFiles from "../../../nabla/NablaToolFiles.ts";
+import * as NablaThreadLaunches from "../../../nabla/NablaThreadLaunches.ts";
+import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import * as Project from "../../../project/ProjectService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as NablaHandlers from "./handlers.ts";
+import { projectStartLayer } from "./orgProjectStart.testkit.ts";
 import { NOT_IN_ORGANIZATION_MESSAGE } from "./orgTools.ts";
 import { NablaToolkit } from "./tools.ts";
 
@@ -32,6 +39,9 @@ const basicOrgThreadId = ThreadId.make("thread:org-basic");
 const agentOrgThreadId = ThreadId.make("thread:org-agent");
 const nonOrgThreadId = ThreadId.make("thread:personal");
 const unlistedOrgThreadId = ThreadId.make("thread:org-unlisted");
+const planOrgThreadId = ThreadId.make("thread:org-plan");
+const linkedOrgThreadId = ThreadId.make("thread:org-linked");
+const limitedThreadId = ThreadId.make("thread:org-limited");
 
 const reviewer: NablaEngineAgent = {
   agentId: "code_reviewer",
@@ -52,6 +62,29 @@ const reviewer: NablaEngineAgent = {
   refusal: null,
 };
 
+const writer = {
+  ...reviewer,
+  agentId: "writer",
+  instanceId: NablaInstanceId.make("nabla-writer"),
+  delegatable: true,
+  model: "writer-model",
+};
+const website = {
+  id: ProjectId.make("chat:website"),
+  workspaceRoot: "/work/private/website",
+  title: "Nabla Website",
+  repositoryIdentity: null,
+  faviconPath: null,
+  defaultModelSelection: null,
+  defaultThreadEnvMode: null,
+  autoPull: false,
+  projectIcon: null,
+  scripts: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  deletedAt: null,
+};
+
 const shellOn = (threadId: ThreadId, instance: string) => {
   const providerInstanceId = ProviderInstanceId.make(instance);
   return {
@@ -66,6 +99,25 @@ const shells = new Map([
   [agentOrgThreadId, shellOn(agentOrgThreadId, reviewer.instanceId)],
   [nonOrgThreadId, shellOn(nonOrgThreadId, "claudeAgent")],
   [unlistedOrgThreadId, shellOn(unlistedOrgThreadId, "nabla-retired")],
+  [
+    planOrgThreadId,
+    { ...shellOn(planOrgThreadId, "claudeAgent"), interactionMode: "plan" as const },
+  ],
+  [
+    linkedOrgThreadId,
+    {
+      ...shellOn(linkedOrgThreadId, "claudeAgent"),
+      linkOrigin: { sessionId: "link", label: "Laptop", access: "approval-required" as const },
+    },
+  ],
+  [
+    limitedThreadId,
+    {
+      ...shellOn(limitedThreadId, "claudeAgent"),
+      runtimeMode: "approval-required" as const,
+      linkOrigin: { sessionId: "link", label: "Laptop", access: "approval-required" as const },
+    },
+  ],
 ]);
 
 const scopeFor = (
@@ -94,6 +146,17 @@ const ORG_TOOL_CALLS: ReadonlyArray<readonly [keyof typeof NablaToolkit.tools, S
   ["nabla_org_claims", {}],
   ["nabla_org_claim", { paths: ["src/auth/**"], note: "Token refresh", requestId: "req-c1" }],
   ["nabla_org_claim_release", { claimId: "claim-1" }],
+  ["nabla_org_projects", {}],
+  ["nabla_org_project_save", { name: "Release", requestId: "r1" }],
+  ["nabla_org_project_delete", { id: "release" }],
+  ["nabla_org_project_move", { id: "release" }],
+  ["nabla_org_project_start", { projectId: "release", text: "Review", requestId: "r2" }],
+  ["nabla_org_todos", {}],
+  ["nabla_org_todo_add", { title: "Fix login", requestId: "r1" }],
+  [
+    "nabla_org_todo_update",
+    { id: "todo_0123456789abcdef0123456789abcdef", baseRevision: "0123456789abcdef", start: true },
+  ],
 ];
 
 const sessionsResponse = {
@@ -101,6 +164,7 @@ const sessionsResponse = {
   sessions: [
     {
       address: "sess-2",
+      project: { id: "release", name: "Release" },
       title: "Login page",
       agent: "Codex",
       personLabel: "Paul",
@@ -152,10 +216,45 @@ const sampleClaim = {
   ends: "session" as const,
 };
 
+const project = {
+  id: "release",
+  name: "Release",
+  goal: "Ship",
+  team: "apps",
+  parentId: "web",
+  createdAt: "2026-12-29T00:00:00Z",
+  deletedAt: null,
+  revision: "0123456789abcdef",
+  createdBy: { personLabel: "Ada", agent: null, mine: false },
+  future: 1,
+};
+const projects = { projects: [project], here: "web", future: true };
+const removed = { project: { ...project, deletedAt: "2026-12-30T00:00:00Z" } };
+
+const todo = {
+  id: "todo_0123456789abcdef0123456789abcdef",
+  title: "Fix login",
+  doneWhen: ["Sign-in works"],
+  links: ["https://github.com/owner/repo/issues/1"],
+  state: "todo",
+  team: { id: "app", name: "App" },
+  author: { agent: "Reviewer", personLabel: "Owner", mine: true },
+  session: null,
+  revision: "0123456789abcdef",
+  future: 42,
+} as const;
+const listed = { team: todo.team, total: 1, todos: [todo] };
+const refused = { state: "refused", code: "stale_revision", note: "Read again.", todo } as const;
+
 const makeHarness = Effect.fn("makeOrgHarness")(function* (
   options: {
     readonly orgThreads?: ReadonlyArray<string>;
     readonly failure?: NablaControlPlane.NablaControlPlaneError;
+    readonly moveFailure?: NablaControlPlane.NablaControlPlaneError;
+    /** Where Nabla says the chat stands after a placement, when not where it was asked to. */
+    readonly standsIn?: string;
+    /** The project's folder is new to Chat; "raced" means another launch adds it first. */
+    readonly folder?: "new" | "raced";
     readonly sendResponse?: NablaOrgMessageSendResponse;
     readonly claimResponse?: NablaOrgClaimResponse;
   } = {},
@@ -173,23 +272,99 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
   const agentDirectory = Layer.effect(
     NablaAgentDirectory.NablaAgentDirectory,
     Effect.tap(NablaAgentDirectory.NablaAgentDirectory, (listed) =>
-      listed.replace({ revision: "r1", agents: [reviewer], installed: [] }),
+      listed.replace({ revision: "r1", agents: [reviewer, writer], installed: [] }),
     ),
   ).pipe(Layer.provide(NablaAgentDirectory.layer));
   const orgThreads = options.orgThreads ?? [
     basicOrgThreadId,
     agentOrgThreadId,
     unlistedOrgThreadId,
+    planOrgThreadId,
+    linkedOrgThreadId,
+    limitedThreadId,
   ];
+  let folderKnown = options.folder === undefined;
+  const launches: ThreadLaunch.ThreadLaunchInput[] = [];
+  const lineage = new Map<ThreadId, ThreadId>();
+  const opened = new Map<ThreadId, ReturnType<typeof liveThreadShell>>();
   const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
+        projectStartLayer,
         agentDirectory,
         NablaOrgDirectory.layerStatic(orgThreads),
         Layer.mock(NablaToolFiles.NablaToolFiles)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            {
+              instanceId: writer.instanceId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              installed: true,
+              version: "test",
+              status: "ready" as const,
+              auth: { status: "authenticated" as const },
+              checkedAt: "2026-11-16T00:00:00.000Z",
+              models: [],
+              slashCommands: [],
+              skills: [],
+            },
+          ]),
+        }),
+        Layer.mock(Project.ProjectService)({
+          bootstrap: ({ workspaceRoot, title }) =>
+            Ref.update(calls, (all) => [
+              ...all,
+              { operation: "bootstrap", request: { workspaceRoot, title } },
+            ]).pipe(
+              Effect.andThen(() => {
+                folderKnown = true;
+                return options.folder === "raced"
+                  ? Effect.fail(
+                      new Project.ProjectConflictError({
+                        projectId: ProjectId.make("chat:second"),
+                        workspaceRoot,
+                        conflictingProjectId: website.id,
+                      }),
+                    )
+                  : Effect.succeed({ project: website, created: true });
+              }),
+            ),
+          getByWorkspaceRoot: () =>
+            Effect.sync(() => (folderKnown ? Option.some(website) : Option.none())),
+          getById: (id) => Effect.succeed(id === website.id ? Option.some(website) : Option.none()),
+        }),
+        Layer.mock(NablaThreadLaunches.NablaThreadLaunches)({
+          record: (id, by) =>
+            Effect.sync(() => {
+              lineage.set(id, by);
+            }),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.sync(() => {
+              launches.push(input);
+              const id = input.threadId!;
+              const previous = opened.get(id);
+              const thread = previous ?? {
+                ...liveThreadShell(id, input),
+                providerInstanceId: input.modelSelection.instanceId,
+                projectId: input.projectId,
+                modelSelection: input.modelSelection,
+                title: input.title,
+                linkOrigin: input.linkOrigin,
+              };
+              opened.set(id, thread);
+              return {
+                threadId: id,
+                projection: idleThreadProjection(thread),
+                resumed: !!previous,
+              };
+            }),
+        }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+          getThreadShell: (threadId) =>
+            Effect.succeed(shells.get(threadId) ?? opened.get(threadId) ?? null),
         }),
         Layer.mock(NablaControlPlane.NablaControlPlane)({
           orgThreads: () => answer("orgThreads", undefined, { threads: orgThreads }),
@@ -205,11 +380,38 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
             ),
           orgClaimRelease: (request) =>
             answer("orgClaimRelease", request, { state: "released" as const }),
+          orgProjects: (request) => answer("orgProjects", request, projects),
+          orgProjectCreate: (request) =>
+            answer("orgProjectCreate", request, { project, existing: true }),
+          orgProjectUpdate: (request) => answer("orgProjectUpdate", request, { project }),
+          orgProjectDelete: (request) => answer("orgProjectDelete", request, removed),
+          orgProjectRestore: (request) => answer("orgProjectRestore", request, { project }),
+          orgProjectPlace: (request) =>
+            answer("orgProjectPlace", request, {
+              workspaceRoot: website.workspaceRoot,
+              projectTitle: website.title,
+            }),
+          orgProjectMove: (request) =>
+            options.moveFailure
+              ? Effect.fail(options.moveFailure)
+              : answer("orgProjectMove", request, {
+                  threadId: request.targetThreadId,
+                  projectId: options.standsIn ?? request.id,
+                  ...(options.standsIn === undefined ? {} : { announced: false }),
+                }),
+          orgTodos: (request) => answer("orgTodos", request, listed),
+          orgTodoAdd: (request) => answer("orgTodoAdd", request, { state: "added" as const, todo }),
+          orgTodoUpdate: (request) =>
+            answer(
+              "orgTodoUpdate",
+              request,
+              request.done ? refused : { state: "updated" as const, todo },
+            ),
         }),
       ),
     ),
   );
-  return { calls: Ref.get(calls), layer };
+  return { calls: Ref.get(calls), layer, opened, launches, lineage };
 });
 
 const call = (
@@ -223,7 +425,7 @@ const call = (
     return parts.at(-1)?.result;
   }).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
 
-it.effect("forwards all five organization tools as basic and specialized callers", () =>
+it.effect("forwards organization tools as basic and specialized callers", () =>
   Effect.gen(function* () {
     const harness = yield* makeHarness();
     yield* Effect.gen(function* () {
@@ -269,6 +471,20 @@ it.effect("forwards all five organization tools as basic and specialized callers
         expect(yield* call("nabla_org_claim_release", { claimId: " claim-1 " }, scope)).toEqual({
           state: "released",
         });
+        expect(yield* call("nabla_org_todos", { team: "mine", state: "open" }, scope)).toEqual(
+          listed,
+        );
+        expect(
+          yield* call("nabla_org_todo_add", { title: todo.title, requestId: "r1" }, scope),
+        ).toEqual({ state: "added", todo });
+        const ref = { id: todo.id, baseRevision: todo.revision };
+        expect(yield* call("nabla_org_todo_update", { ...ref, start: true }, scope)).toEqual({
+          state: "updated",
+          todo,
+        });
+        expect(yield* call("nabla_org_todo_update", { ...ref, done: true }, scope)).toEqual(
+          refused,
+        );
       }
     }).pipe(Effect.provide(harness.layer));
 
@@ -324,11 +540,376 @@ it.effect("forwards all five organization tools as basic and specialized callers
         },
       },
       { operation: "orgClaimRelease", request: { threadId, agentId, claimId: "claim-1" } },
+      { operation: "orgTodos", request: { threadId, agentId, team: "mine", state: "open" } },
+      {
+        operation: "orgTodoAdd",
+        request: {
+          threadId,
+          agentId,
+          title: todo.title,
+          requestId: "r1",
+          doneWhen: [],
+          links: [],
+          team: null,
+          at: "end",
+        },
+      },
+      {
+        operation: "orgTodoUpdate",
+        request: { threadId, agentId, id: todo.id, baseRevision: todo.revision, start: true },
+      },
+      {
+        operation: "orgTodoUpdate",
+        request: { threadId, agentId, id: todo.id, baseRevision: todo.revision, done: true },
+      },
     ];
     expect(yield* harness.calls).toEqual([
       ...expectedFor(basicOrgThreadId, "basic:claudeAgent"),
       ...expectedFor(agentOrgThreadId, "code_reviewer"),
     ]);
+  }),
+);
+
+it.effect("keeps the project caller and forwards only fields for the selected operation", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness();
+    const caller = { threadId: agentOrgThreadId, agentId: "code_reviewer" };
+    const ref = { id: project.id };
+    const create = {
+      name: project.name,
+      goal: project.goal,
+      team: project.team,
+      parentId: "web",
+      requestId: "new",
+    };
+    const edit = { ...ref, baseRevision: project.revision, team: null, goal: "" };
+    yield* Effect.gen(function* () {
+      const scope = scopeFor(agentOrgThreadId);
+      expect(yield* call("nabla_org_projects", { deleted: true }, scope)).toEqual(projects);
+      expect(yield* call("nabla_org_project_save", create, scope)).toEqual({
+        project,
+        existing: true,
+      });
+      expect(yield* call("nabla_org_project_save", edit, scope)).toEqual({ project });
+      expect(yield* call("nabla_org_project_delete", ref, scope)).toEqual(removed);
+      expect(yield* call("nabla_org_project_delete", { ...ref, restore: true }, scope)).toEqual({
+        project,
+      });
+      for (const target of [undefined, "another"]) {
+        const input = target === undefined ? ref : { ...ref, threadId: target };
+        expect(yield* call("nabla_org_project_move", input, scope)).toEqual({
+          threadId: target ?? agentOrgThreadId,
+          projectId: project.id,
+        });
+      }
+    }).pipe(Effect.provide(harness.layer));
+    expect(yield* harness.calls).toStrictEqual([
+      { operation: "orgProjects", request: { ...caller, deleted: true } },
+      { operation: "orgProjectCreate", request: { ...caller, ...create } },
+      { operation: "orgProjectUpdate", request: { ...caller, ...edit } },
+      { operation: "orgProjectDelete", request: { ...caller, ...ref } },
+      { operation: "orgProjectRestore", request: { ...caller, ...ref } },
+      {
+        operation: "orgProjectMove",
+        request: { ...caller, ...ref, targetThreadId: agentOrgThreadId },
+      },
+      { operation: "orgProjectMove", request: { ...caller, ...ref, targetThreadId: "another" } },
+    ]);
+  }),
+);
+
+it.effect("moves and deletes only what the calling chat may change", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness();
+    const id = project.id;
+    const failsWith = (code: string) => expect.objectContaining({ code });
+    yield* Effect.gen(function* () {
+      const plan = scopeFor(planOrgThreadId);
+      const linked = scopeFor(linkedOrgThreadId);
+      for (const [scope, code] of [
+        [plan, "interaction_mode_escalation_denied"],
+        [linked, "capability_denied"],
+      ] as const) {
+        const other = { id, threadId: basicOrgThreadId };
+        expect(yield* call("nabla_org_project_move", other, scope)).toEqual(failsWith(code));
+      }
+      expect(yield* call("nabla_org_project_delete", { id }, linked)).toEqual(
+        failsWith("capability_denied"),
+      );
+      expect(yield* harness.calls).toEqual([]);
+      // Either may still move its own chat.
+      for (const scope of [plan, linked]) {
+        expect(yield* call("nabla_org_project_move", { id }, scope)).toEqual({
+          threadId: scope.thread!.threadId,
+          projectId: id,
+        });
+      }
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("opens one chat in another folder with the named agent, caller limits and lineage", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    const scope = scopeFor(planOrgThreadId);
+    const input = {
+      projectId: project.id,
+      text: "Review the site",
+      agent: writer.instanceId,
+      requestId: "start-1",
+    };
+    yield* Effect.gen(function* () {
+      const saved = yield* call(
+        "nabla_org_project_save",
+        {
+          name: project.name,
+          parentId: project.parentId,
+          requestId: "save-1",
+        },
+        scope,
+      );
+      expect(saved).toMatchObject({ project: { id: input.projectId } });
+      const result = yield* call("nabla_org_project_start", input, scope);
+      expect(result).toMatchObject({ placed: true, link: expect.any(String) });
+      expect(JSON.stringify(result)).not.toContain(website.workspaceRoot);
+      expect(
+        yield* call("nabla_org_project_start", input, {
+          ...scope,
+          requestNamespace: "a-new-session",
+        }),
+      ).toEqual(result);
+      expect(h.opened.size).toBe(1);
+      const [id] = h.opened.keys();
+      expect(h.lineage.get(id!)).toBe(planOrgThreadId);
+      expect(h.launches[0]).toMatchObject({
+        threadId: id,
+        projectId: website.id,
+        runtimeMode: writer.runtimeModeCeiling,
+        interactionMode: "plan",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: writer.instanceId, model: writer.model },
+        initialMessage: { senderThreadId: planOrgThreadId, text: input.text },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const ref = { threadId: planOrgThreadId, agentId: "basic:claudeAgent", id: project.id };
+      expect((yield* h.calls).slice(1, 3)).toEqual([
+        { operation: "orgProjectPlace", request: ref },
+        { operation: "orgProjectMove", request: { ...ref, targetThreadId: id, started: true } },
+      ]);
+    }).pipe(Effect.provide(h.layer));
+  }),
+);
+
+it.effect("adds a folder new to Chat only for a chat that may add projects", () =>
+  Effect.gen(function* () {
+    const input = { projectId: project.id, text: "Work", requestId: "start" };
+    const operations = (h: {
+      readonly calls: Effect.Effect<ReadonlyArray<{ operation: string }>>;
+    }) => Effect.map(h.calls, (all) => all.map(({ operation }) => operation));
+    for (const threadId of [planOrgThreadId, limitedThreadId]) {
+      const h = yield* makeHarness({ folder: "new" });
+      const result = yield* call("nabla_org_project_start", input, scopeFor(threadId)).pipe(
+        Effect.provide(h.layer),
+      );
+      expect(result).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("Ask the person to add the folder in Chat"),
+      });
+      expect(JSON.stringify(result)).not.toContain(website.workspaceRoot);
+      expect(h.launches).toEqual([]);
+      expect(yield* operations(h)).toEqual(["orgProjectPlace"]);
+    }
+    for (const [threadId, folder] of [
+      [basicOrgThreadId, "new"],
+      [linkedOrgThreadId, "new"],
+      [basicOrgThreadId, "raced"],
+    ] as const) {
+      const h = yield* makeHarness({ folder });
+      const start = call("nabla_org_project_start", input, scopeFor(threadId)).pipe(
+        Effect.provide(h.layer),
+      );
+      expect(yield* start).toMatchObject({ placed: true });
+      expect(h.launches[0]).toMatchObject({ projectId: website.id });
+      expect((yield* h.calls)[1]).toEqual({
+        operation: "bootstrap",
+        request: { workspaceRoot: website.workspaceRoot, title: website.title },
+      });
+      // The folder is in Chat now, so a retry adds nothing.
+      yield* start;
+      expect(yield* operations(h)).toEqual([
+        "orgProjectPlace",
+        "bootstrap",
+        "orgProjectMove",
+        "orgProjectPlace",
+        "orgProjectMove",
+      ]);
+    }
+  }),
+);
+
+it.effect("says so when the request's chat already stands in another project", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({ standsIn: "another-project" });
+    const result = yield* call(
+      "nabla_org_project_start",
+      { projectId: project.id, text: "Work", requestId: "start" },
+      scopeFor(basicOrgThreadId),
+    ).pipe(Effect.provide(h.layer));
+    expect(result).toMatchObject({
+      threadId: h.launches[0]?.threadId,
+      placed: false,
+      note: "This request's chat is already in another project. It was not moved.",
+    });
+  }),
+);
+
+it.effect("keeps a linked launch within its caller's modes and reports a failed placement", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({
+      moveFailure: new NablaControlPlane.NablaControlPlaneHttpError({
+        operation: "orgProjectMove",
+        status: 404,
+        code: "not_found",
+        message: "Deleted",
+      }),
+    });
+    const result = yield* call(
+      "nabla_org_project_start",
+      {
+        projectId: project.id,
+        text: "Work",
+        requestId: "start",
+      },
+      scopeFor(limitedThreadId),
+    ).pipe(Effect.provide(h.layer));
+    expect(result).toMatchObject({
+      threadId: h.launches[0]?.threadId,
+      placed: false,
+      note: expect.stringContaining("parent project"),
+    });
+    expect(h.launches[0]).toMatchObject({
+      linkOrigin: { sessionId: "link" },
+      runtimeMode: "approval-required",
+      modelSelection: shells.get(limitedThreadId)!.modelSelection,
+    });
+  }),
+);
+
+it.effect("does not repeat placement after someone raises the new chat's permissions", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    const input = { projectId: project.id, text: "Work", requestId: "retry" };
+    const start = call("nabla_org_project_start", input, scopeFor(limitedThreadId));
+    yield* Effect.gen(function* () {
+      expect(yield* start).toMatchObject({ placed: true });
+      for (const [id, chat] of h.opened) h.opened.set(id, { ...chat, runtimeMode: "full-access" });
+      expect(yield* start).toMatchObject({ placed: false });
+      expect(h.opened.size).toBe(1);
+      expect(
+        (yield* h.calls).filter(({ operation }) => operation === "orgProjectMove"),
+      ).toHaveLength(1);
+    }).pipe(Effect.provide(h.layer));
+  }),
+);
+
+it.effect("stops before bootstrap when a viewer or a server without place refuses the call", () =>
+  Effect.gen(function* () {
+    for (const [status, code, expected] of [
+      [403, "viewer_only", "forbidden"],
+      [404, "not_found", "not_found"],
+    ] as const) {
+      const h = yield* makeHarness({
+        failure: new NablaControlPlane.NablaControlPlaneHttpError({
+          operation: "orgProjectPlace",
+          status,
+          code,
+          message: "Unavailable",
+        }),
+      });
+      const result = yield* call(
+        "nabla_org_project_start",
+        { projectId: project.id, text: "Work", requestId: "start" },
+        scopeFor(basicOrgThreadId),
+      ).pipe(Effect.provide(h.layer));
+      expect(result).toMatchObject({ code: expected });
+      expect(h.launches).toEqual([]);
+      expect((yield* h.calls).map(({ operation }) => operation)).toEqual(["orgProjectPlace"]);
+    }
+  }),
+);
+
+it.effect("refuses unavailable and non-delegatable agents before registering a folder", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    for (const agent of [reviewer.instanceId, "missing"]) {
+      expect(
+        yield* call(
+          "nabla_org_project_start",
+          {
+            projectId: project.id,
+            text: "Work",
+            agent,
+            requestId: "start",
+          },
+          scopeFor(basicOrgThreadId),
+        ).pipe(Effect.provide(h.layer)),
+      ).toMatchObject({ code: "invalid_request" });
+    }
+    expect(h.launches).toEqual([]);
+    expect((yield* h.calls).map(({ operation }) => operation)).toEqual([
+      "orgProjectPlace",
+      "orgProjectPlace",
+    ]);
+  }),
+);
+
+it.effect("names missing project save fields before calling Nabla", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeHarness();
+    for (const [params, field] of [
+      [{ name: "Release" }, "requestId"],
+      [{ id: "release", name: "Release" }, "baseRevision"],
+      [{ requestId: "new" }, "name"],
+    ] as const) {
+      expect(
+        yield* call("nabla_org_project_save", params, scopeFor(basicOrgThreadId)).pipe(
+          Effect.provide(harness.layer),
+        ),
+      ).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining(field),
+      });
+    }
+    expect(yield* harness.calls).toEqual([]);
+  }),
+);
+
+it.effect("gives next steps for missing projects and revision conflicts", () =>
+  Effect.gen(function* () {
+    for (const [status, code, message] of [
+      [404, "not_found", "Not found"],
+      [409, "stale_revision", "This project changed. Check the latest version."],
+      [409, "name_taken", "Choose a different project name."],
+    ] as const) {
+      const harness = yield* makeHarness({
+        failure: NablaControlPlane.NablaControlPlaneHttpError.fromResponse(
+          "orgProjectUpdate",
+          status,
+          JSON.stringify({ error: { code, message }, detail: message, current: project }),
+        ),
+      });
+      const result = yield* call(
+        "nabla_org_project_save",
+        { id: project.id, name: "Next", baseRevision: "old" },
+        scopeFor(basicOrgThreadId),
+      ).pipe(Effect.provide(harness.layer));
+      expect(result).toMatchObject({
+        code: status === 404 ? "not_found" : "invalid_request",
+        message,
+        hint: expect.stringContaining("nabla_org_projects"),
+      });
+    }
   }),
 );
 

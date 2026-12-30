@@ -1,18 +1,39 @@
 // 본인의 다른 컴퓨터에 있는 카드(D888). 이 PC의 편집기와 메뉴에는 그 컴퓨터의 id를 넘기지 않는다.
 import { useState } from 'react'
 import AgentAvatar, { OtherPictures } from '../../components/AgentAvatar.jsx'
+import StateWord from '../../components/StateWord.jsx'
 import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import { IconSearch } from '../../components/icons.jsx'
 import { Button, EmptyState, ErrorState, Modal, ModalActions, ModalHeader } from '../../components/ui/index.js'
 import { friendlyModelLabel } from '../../lib/format.js'
+import { activityOf } from '../../lib/useAgentActivity.js'
 import { onThisAccount } from '../../lib/ownComputer.js'
 import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
-import { HUB_FACE, HubCard, HubCardSkeletons, HubGrid } from './HubCards.jsx'
+import { HUB_FACE, HubCard, HubCardSkeletons, HubGrid, cardState } from './HubCards.jsx'
+
+// 상대의 응답도 카드에 쓰는 사실만 읽는다. 중복 여부는 계정 id를 받지 않는다.
+function cardStatus(status) {
+  const facts = {}
+  for (const key of ['installed', 'logged_in', 'uniqueness_verified']) {
+    if (typeof status?.[key] === 'boolean') facts[key] = status[key]
+  }
+  if (status?.duplicate_of === true) facts.duplicate_of = true
+  if (status?.key === 'missing') facts.key = 'missing'
+  const source = status?.snapshot?.auth?.source
+  if (['endpoint_key', 'harness_key'].includes(source)) facts.snapshot = { auth: { source } }
+  const state = status?.readiness?.state
+  if (['ready', 'offline', 'failing'].includes(state)) {
+    facts.readiness = { state }
+    const code = status.readiness.reason_code
+    if (['model_disabled', 'model_ended', 'model_unavailable'].includes(code)) facts.readiness.reason_code = code
+  }
+  return facts
+}
 
 const readHub = async (computer) => {
   const hub = await computer.agentHub()
   if (!Array.isArray(hub?.agents) || !Array.isArray(hub.teams)) throw new Error('Update Nabla there')
-  return hub
+  return { ...hub, agents: hub.agents.map((agent) => ({ ...agent, status: cardStatus(agent.status) })) }
 }
 const modelOf = (agent) => agent.model ? friendlyModelLabel(null, agent.model) : ''
 const membersOf = (team, agents) => team.members.map((member) => agents.get(member.agent) || member)
@@ -31,7 +52,7 @@ function Group({ id, title, cards, whole }) {
   )
 }
 
-function Details({ host, item, agents, onOpenChat, close }) {
+function Details({ host, item, state, agents, onOpenChat, close }) {
   const members = item.members && membersOf(item, agents)
   const twin = !members && [...agents.values()].some((other) => other.id !== item.id && other.name === item.name)
   const chat = !members && item.inChat && item.enabled && host.environmentId?.trim() && onOpenChat
@@ -53,6 +74,7 @@ function Details({ host, item, agents, onOpenChat, close }) {
           <div className="min-w-0 break-words">
             {item.description && <p className="text-sm">{item.description}</p>}
             <p className="text-xs text-dim">{[modelOf(item), item.effort].filter(Boolean).join(' · ')}</p>
+            {state && <p className="text-xs">{state}</p>}
             {twin && <p className="text-xs text-dim">{item.id}</p>}
           </div>
         </div>
@@ -83,13 +105,19 @@ function Cards({ hub, host, visible, needle, onOpenChat }) {
   const agents = new Map(hub.agents.map((agent) => [agent.id, agent]))
   // 사진은 이 컴퓨터가 읽는 웹 주소가 될 수 없다. 서버가 검사한 그림 자체만 그린다.
   const pictures = new Map()
-  for (const { id, picture } of hub.agents) {
+  const activity = { busyAgents: new Set(), waitingAgents: new Set() }
+  for (const { id, picture, busy, waiting } of hub.agents) {
+    if (busy === true) activity.busyAgents.add(id)
+    if (waiting === true) activity.waitingAgents.add(id)
     if (!picture?.image || /^data:image\/(png|jpeg|webp);base64,/.test(picture.image)) pictures.set(id, picture)
   }
+  const stateOf = (agent) => agent.enabled
+    ? cardState(agent.id, agent.status, activityOf(activity, agent.id))?.el
+    : <StateWord>Off</StateWord>
   const matches = (item) => !needle || item.name.toLowerCase().includes(needle) || item.id?.includes(needle)
   const agentCards = hub.agents.filter(matches).map((agent) => (
     <HubCard key={agent.id} className="agent-card" testId={`agent-row-${agent.id}`} buttonTestId={`agent-open-${agent.id}`}
-      face={<AgentAvatar agent={agent} size={HUB_FACE} />} title={agent.name} subtitle={agent.enabled ? modelOf(agent) : 'Off'}
+      face={<AgentAvatar agent={agent} size={HUB_FACE} />} title={agent.name} subtitle={modelOf(agent)} state={stateOf(agent)}
       onClick={() => setPicked({ id: agent.id })} />
   ))
   const teamCards = hub.teams.map((team, index) => matches(team) && (
@@ -105,7 +133,7 @@ function Cards({ hub, host, visible, needle, onOpenChat }) {
         <Group id="agent" title="Agents" cards={agentCards} whole={Boolean(needle)} />
         <Group id="team" title="Agent Teams" cards={teamCards} whole={Boolean(needle)} />
       </div>
-      {detail && visible && <Details host={host} item={detail} agents={agents} onOpenChat={onOpenChat} close={() => setPicked(null)} />}
+      {detail && visible && <Details host={host} item={detail} state={picked.id ? stateOf(detail) : null} agents={agents} onOpenChat={onOpenChat} close={() => setPicked(null)} />}
     </OtherPictures.Provider>
   )
 }

@@ -21,6 +21,7 @@ import { Spinner } from "../../components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { AgentFace } from "../AgentFace";
+import type { AgentPicture } from "../native/host";
 import type { NablaApp } from "../connectApps/appConnections";
 import { CardFoot } from "../inlineCard/CardFoot";
 import { CardPlace } from "../inlineCard/CardPlace";
@@ -257,7 +258,9 @@ export function ChoiceList(props: {
 
 /** Something to pick on a line of its own: a press anywhere on it checks it. */
 export function PickRow(props: {
+  readonly checkFirst?: boolean;
   readonly name: string;
+  readonly titleContent?: ReactNode;
   readonly icon: ReactNode;
   /** A line under the name. What can be pressed there stands above the row (`relative z-10`). */
   readonly sub?: ReactNode;
@@ -268,7 +271,28 @@ export function PickRow(props: {
   readonly children?: ReactNode;
   readonly [mark: `data-${string}`]: string;
 }) {
-  const { name, icon, sub, mark, picked, onPick, children, ...marks } = props;
+  const { name, titleContent, icon, sub, mark, picked, onPick, children, checkFirst, ...marks } =
+    props;
+  const checkbox = (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={picked}
+      aria-label={name}
+      disabled={!onPick}
+      onClick={onPick}
+      className={cn(
+        checkFirst ? "min-w-4.5 justify-center sm:min-w-4" : "order-last",
+        "flex cursor-pointer outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:cursor-default",
+      )}
+    >
+      {onPick ? (
+        <CheckboxMark checked={picked} />
+      ) : picked ? (
+        <CheckIcon aria-hidden className="size-4 shrink-0" />
+      ) : null}
+    </button>
+  );
   return (
     <div
       {...marks}
@@ -278,12 +302,15 @@ export function PickRow(props: {
         onPick && "hover:bg-accent/60",
       )}
     >
+      {checkFirst && checkbox}
       <span aria-hidden className="flex size-8 shrink-0 items-center justify-center">
         {icon}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-1.5 text-sm">
-          <span className="truncate">{name}</span>
+          {titleContent ?? (
+            <span className={checkFirst ? "wrap-anywhere" : "truncate"}>{name}</span>
+          )}
           {mark ? <span className="shrink-0 text-xs text-muted-foreground">{mark}</span> : null}
         </span>
         {typeof sub === "string" && sub !== "" ? (
@@ -292,21 +319,7 @@ export function PickRow(props: {
           sub
         )}
       </span>
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={picked}
-        aria-label={name}
-        disabled={!onPick}
-        onClick={onPick}
-        className="order-last flex cursor-pointer outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:cursor-default"
-      >
-        {onPick ? (
-          <CheckboxMark checked={picked} />
-        ) : picked ? (
-          <CheckIcon aria-hidden className="size-4 shrink-0" />
-        ) : null}
-      </button>
+      {!checkFirst && checkbox}
       {children}
     </div>
   );
@@ -331,7 +344,7 @@ export const controlLook = (place: ControlPlace, pressable = false) =>
 
 /** A word on a card that the person presses to change it. */
 export function Control(props: {
-  readonly label: string;
+  readonly label: ReactNode;
   readonly name: string;
   readonly place?: ControlPlace;
   /** What the person reads when they point at it. */
@@ -339,7 +352,8 @@ export function Control(props: {
   readonly menu: ReactNode;
 }) {
   const { place = "foot" } = props;
-  const label = <span className="truncate">{props.label}</span>;
+  const label =
+    typeof props.label === "string" ? <span className="truncate">{props.label}</span> : props.label;
   const hint = (
     <TooltipPopup side="top" className="max-w-72">
       {props.hint}
@@ -382,6 +396,7 @@ export function Control(props: {
 
 /** An agent on a card, new, specialized or installed: Nabla draws a face or a logo for each. */
 export function BuilderAgentIcon(props: {
+  readonly picture?: AgentPicture | undefined;
   readonly agentId: string;
   readonly name: string;
   readonly driver?: string | null;
@@ -397,6 +412,7 @@ export function BuilderAgentIcon(props: {
     <AgentFace
       agent={{
         agentId: props.agentId,
+        picture: props.picture,
         name: props.name,
         driverKind: props.driver ? ProviderDriverKind.make(props.driver) : null,
         harness: props.harness ?? null,

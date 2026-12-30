@@ -565,12 +565,18 @@ class FakeEngine:
         """진짜의 `latestActiveRun` - 도는(preparing · starting · running · waiting) run 가운데 가장 새것."""
         return next((run for run in reversed(thread["runs"]) if run["status"] in ACTIVE), None)
 
+    @staticmethod
+    def _held(run: dict[str, Any]) -> bool:
+        return run["status"] == "queued" and bool(run.get("held"))
+
+    def _latest(self, thread: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """진짜의 `latestUnheldRun` - 붙잡힌 것을 뺀 가장 새 run."""
+        return next((run for run in reversed(thread["runs"]) if not self._held(run)), None)
+
     def _status_word(self, thread: dict[str, Any]) -> str:
-        """스레드의 낱말 - 도는 run 의 낱말, 없으면 가장 새 run 의 낱말, run 이 없으면 `idle`. 사람의 답을 기다리는 요청은 낱말을 바꾸지 않는다."""
-        active = self._active(thread)
-        if active is not None:
-            return active["status"]
-        return thread["runs"][-1]["status"] if thread["runs"] else "idle"
+        """스레드의 낱말 - 도는 run 의 낱말, 없으면 붙잡히지 않은 가장 새 run 의 낱말, 그것도 없으면 `idle`. 사람의 답을 기다리는 요청은 낱말을 바꾸지 않는다."""
+        run = self._active(thread) or self._latest(thread)
+        return run["status"] if run is not None else "idle"
 
     def _admit(self, thread: dict[str, Any], phase: str, run: Optional[dict[str, Any]], message: Optional[dict[str, Any]]) -> dict[str, Any]:
         """계약 4.3 의 요청(+ `messageId` · 포크 3파 계보/모드/강도) - 엔진의 입구가 싣는 칸 그대로다."""
@@ -786,14 +792,15 @@ class FakeEngine:
 
     def _thread_row(self, thread: dict[str, Any]) -> dict[str, Any]:
         """묶음 상태의 한 줄 - run 은 새로운 것부터 20 개다(계약 6a)."""
-        active = self._active(thread)
+        active, latest = self._active(thread), self._latest(thread)
         return {"threadId": thread["threadId"], "status": self._status_word(thread),
-                "latestRunId": thread["runs"][-1]["runId"] if thread["runs"] else None, "activeRunId": active["runId"] if active else None,
+                "latestRunId": latest["runId"] if latest else None, "activeRunId": active["runId"] if active else None,
                 "pendingRequestCount": sum(1 for req in thread["requests"].values() if req["status"] == "pending"),
                 "undeliveredAnswerCount": len(self._undelivered(thread)),
                 "pendingRequests": [req for req in thread["requests"].values() if req["status"] == "pending"],
                 "undeliveredAnswers": self._undelivered(thread),
-                "runs": [{"runId": run["runId"], "status": run["status"], "completedAt": run["completedAt"], "userMessageId": run.get("userMessageId")}
+                "runs": [{"runId": run["runId"], "status": run["status"], "held": self._held(run), "completedAt": run["completedAt"],
+                          "userMessageId": run.get("userMessageId")}
                          for run in reversed(thread["runs"][-STATUS_RUNS:])]}
 
     @staticmethod
@@ -964,13 +971,17 @@ class FakeEngine:
 
     # ── 시험의 손잡이 ───────────────────────────────────────────────────
     def finish(self, thread_id: str, text: str = "Done.", *, status: str = "completed", problem: Optional[str] = None) -> dict[str, Any]:
-        """도는 run 을 끝낸다(마지막 어시스턴트 글 = `finalText`, 실패한 까닭 = `problem`). 붙잡히지 않은 대기열의 다음 run 이 있으면 문을 지나 시작한다."""
+        """도는 run 을 끝낸다(마지막 어시스턴트 글 = `finalText`, 실패한 까닭 = `problem`). 붙잡히지 않은 대기열의 다음 run 이 있으면 문을 지나 시작한다. 실패는 대기열을 붙잡는다."""
         with self._lock:
             thread = self._thread(thread_id)
             run = self._active(thread)
             assert run is not None, "no running run to finish"
             self._item(thread, run_id=run["runId"], kind="assistant_message", text=text, by=("agent", "provider"))
             run.update(status=status, completedAt=_now(), finalText=text, problem=problem)
+            if status == "failed":
+                for waiting in thread["runs"]:
+                    if waiting["status"] == "queued":
+                        waiting["held"] = True
             nxt = next((r for r in thread["runs"] if r["status"] == "queued" and not r.get("held")), None)
             if nxt is not None:
                 self._begin(thread, nxt)
@@ -1011,11 +1022,11 @@ class FakeEngine:
             run.update(status="cancelled", completedAt=_now())
             return run
 
-    def inject(self, thread_id: str, text: str = "Do this too.", *, created_by: str = "agent", source: str = "mcp") -> dict[str, Any]:
-        """다른 에이전트가 MCP 도구(`engine_thread_send`)로 넣은 말 - 그 run 이 문을 지난다."""
+    def inject(self, thread_id: str, text: str = "Do this too.", *, created_by: str = "agent", source: str = "mcp", queued: bool = False) -> dict[str, Any]:
+        """다른 에이전트가 MCP 도구(`engine_thread_send`)로 넣은 말 - 그 run 이 문을 지난다. `queued` 면 도는 차례 뒤에 줄을 선다."""
         with self._lock:
             thread = self._thread(thread_id)
-            return self._start_run(thread, {"messageId": str(uuid.uuid4()), "text": text, "createdBy": created_by, "creationSource": source})[0]
+            return self._start_run(thread, {"messageId": str(uuid.uuid4()), "text": text, "createdBy": created_by, "creationSource": source}, queued=queued)[0]
 
     def switch_model(self, thread_id: str, model: str) -> dict[str, Any]:
         with self._lock:

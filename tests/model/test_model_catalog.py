@@ -448,9 +448,25 @@ def test_the_names_and_context_checked_on_2026_12_27():
     assert deepseek["deepseek-v4-flash"] == "DeepSeek V4 Flash (old name, routed to V4.1-Flash-1214)"
     for name in ("kimi-code/kimi-for-coding", "kimi-code/k3"):
         c = _combo(DOC, "kimi-cli", "moonshot-subscription", name)
-        assert (c["context"], c["verified"]) == (1_048_576, "2026-12-27") and c["sources"], name
+        assert (c["context"], c["verified"]) == (1_048_576, "2026-12-29") and c["sources"], name
     for name in ("fugu-ultra-v1.1", "fugu-ultra-v1.0"):                        # 다른 모델의 이름을 적으면 표가 바뀔 때마다 낡는다
         assert _api_price("sakana-api", name)["note"] == "Not on Sakana's pricing page.", name
+
+
+@pytest.mark.parametrize("rid", ["kimi", "kimi-acp"])
+def test_kimi_retirement_notice_keeps_saved_names_runnable(rid):
+    row = ROWS[rid]
+    for mid, end in (("kimi-for-coding", "2027-01-12"), ("kimi-for-coding-highspeed", "2027-01-12"),
+                     ("k3", None), ("k3-256k", None)):
+        name = f"kimi-code/{mid}"
+        facts = row["catalog"]["combos"][name]
+        assert facts["verified"] == "2026-12-29"
+        assert "https://www.kimi.com/code/docs/en/kimi-code/models.html" in facts["sources"]
+        assert facts["status"] == ("deprecated" if end else "active")
+        assert facts["retires_on"] == end and facts["superseded_by"] is None
+        assert name in row["submodels"] and name not in row.get("retire_after", {})
+        # 종료 예고만으로는 날짜가 지나도 실행을 막지 않는다.
+        assert availability.retired_reason(row, name, today=date(2027, 1, 13)) is None
 
 
 @pytest.mark.parametrize("endpoint,model,limit,n", [

@@ -294,6 +294,17 @@ def test_a_multi_line_prompt_is_bracketed_so_it_is_not_submitted_early():
     assert "line one\nline two" in ks
 
 
+@pytest.mark.parametrize("text, typed", [
+    ("a\x1b[201~\rb", "a[201~\nb"),                                       # 붙여넣기를 끝내고 스스로 보낸다
+    ("a\x1b[13;28;13;1;0;1_b\nc", "a[13;28;13;1;0;1_b\nc"),                # Windows 콘솔에서는 이것이 진짜 Enter 다
+    ("a\x9b201~b\nc", "a201~b\nc"), ("one\x03\x04\x7f\x08\ntwo", "one\ntwo"), ("tab\there\nand 한글 → ✓", "tab\there\nand 한글 → ✓")],
+    ids=["ends-the-paste", "a-real-enter", "the-one-letter-form", "ctrl-c-and-others", "words-stay"])
+def test_what_is_written_in_a_prompt_presses_no_key(text, typed):
+    """앞 단계의 답이나 파일의 글도 여기로 온다. 글 안의 제어 문자는 창에서 글이 아니라 키다."""
+    assert inject.keystrokes(text) == f"{inject.PASTE_START}{typed}{inject.PASTE_END}\r"
+    assert inject.keystrokes(text.replace("\n", " ").replace("\r", " "), submit=False) == typed.replace("\n", " ")
+
+
 def test_keystrokes_without_submit_leave_the_enter_to_the_user():
     """설치·로그인 명령은 프롬프트에 놓기만 한다(S12) — `submit=False` 는 CR 을 안 붙이고, 여러 줄이면 paste 괄호는 그대로다."""
     assert inject.keystrokes("npm i -g @openai/codex", submit=False) == "npm i -g @openai/codex"
@@ -301,6 +312,33 @@ def test_keystrokes_without_submit_leave_the_enter_to_the_user():
     assert ks == inject.PASTE_START + "line one\nline two" + inject.PASTE_END
     assert not ks.endswith("\r")
     assert inject.keystrokes("hello") == "hello\r"                      # 기본은 옛 동작 그대로
+
+
+class _Pane:
+    """프로그램이 터미널에 한 말과, 거기 친 글."""
+    alive, last_output = True, 0.0
+
+    def __init__(self, said):
+        self.said, self.typed = said, ""
+
+    def buffer(self):
+        return self.said
+
+    def write(self, data):
+        self.typed += data
+
+
+@pytest.mark.parametrize("said, wrapped", [
+    ("\x1b[?2004h\x1b[1;1H> ", True), ("\x1b[1;1H> ", False), ("", False),
+    ("\x1b[?2004h> \x1b[?2004l", False), ("\x1b[?2004h\x1b[?2004l\x1b[?2004h> ", True)], ids=["takes-pastes", "never-said", "silent", "stopped", "again"])
+def test_one_line_is_pasted_where_the_program_takes_pastes(said, wrapped):
+    """Kimi 는 사람보다 빠르게 친 글을 붙여넣은 것으로 보고 바로 뒤의 Enter 를 줄바꿈으로 받았다. 한 줄짜리 일감은 입력 칸에 남은 채 보내지지 않았다(2.11.0 의 창)."""
+    pane = _Pane(said)
+    asyncio.run(inject.type_prompt(pane, "fix the bug", wait_boot=False))
+    assert pane.typed == (f"{inject.PASTE_START}fix the bug{inject.PASTE_END}\r" if wrapped else "fix the bug\r")
+    pane.typed = ""
+    asyncio.run(inject.type_prompt(pane, "npm i -g tool", wait_boot=False, submit=False))
+    assert pane.typed == "npm i -g tool", "셸에 놓아 두기만 하는 명령은 그대로다"
 
 
 def test_shell_mode_is_an_explicit_flag_not_an_empty_argv():

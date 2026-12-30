@@ -1049,13 +1049,17 @@ class RelayAuthService:
         """
         if self.config.auth_mode != "supabase":
             return {}
-        if account.email not in self.config.admin_emails:
-            return {"role_proof": ""}
         try:
-            await self.google_identity(account)       # an address alone proves nothing: the Google account behind it must be the verified one
+            await self.require_admin(account)
         except AuthError as exc:
             return {} if exc.status_code >= 500 else {"role_proof": ""}
         return {"role_proof": self.keyring.sign_account_role_proof(issuer=self.config.public_url, user_id=account.user_id, role="admin")}
+
+    async def require_admin(self, account: VerifiedAccount) -> None:
+        """D882. 로그인 때의 역할을 쓰지 않고 지금의 목록과 Google 신원을 함께 확인한다."""
+        if self.config.auth_mode != "supabase" or account.email not in self.config.admin_emails:
+            raise AuthError(403, "not_allowed")
+        await self.google_identity(account)
 
     def login_shared_secret(self, *, secret: str, account_id: str | None = None) -> dict[str, Any]:
         if self.config.auth_mode != "shared_secret":

@@ -26,7 +26,7 @@ const MODES = [
 ]
 const leadKey = (node) => node.id || `new:${node.agent_ref}`
 
-export default function TeamForm({ doc = null, registry: suppliedRegistry, focusAgents = false, onSaved, onClose, onEditStudio }) {
+export default function TeamForm({ doc = null, initialGoal = '', registry: suppliedRegistry, focusAgents = false, onSaved, onClose, onEditStudio }) {
   // 폼이 열린 시점의 문서에 저장 대상을 고정한다 — 열려 있는 동안 다른 팀 응답이 도착해도 다른 ID 로 덮어쓰지 않게
   const [target] = useState(() => doc)
   const { registry: currentRegistry, error: registryError, refresh } = useRegistry(!suppliedRegistry)
@@ -47,7 +47,7 @@ export default function TeamForm({ doc = null, registry: suppliedRegistry, focus
     swarm: swarmSettings(target),
   }))
   const [name, setName] = useState(initial.name)
-  const [goal, setGoal] = useState(initial.goal)
+  const [goal, setGoal] = useState(target ? initial.goal : initialGoal)
   const [checked, setChecked] = useState(initial.agentIds)
   const [preferredLead, setPreferredLead] = useState(initial.lead)
   const [mode, setMode] = useState(initial.mode)
@@ -70,8 +70,10 @@ export default function TeamForm({ doc = null, registry: suppliedRegistry, focus
   const lead = eligible.find((node) => leadKey(node) === preferredLead) || eligible[0]
   const dirty = name !== initial.name || goal !== initial.goal || checked.length !== initial.agentIds.length
     || checked.some((id) => !initial.agentIds.includes(id)) || preferredLead !== initial.lead || mode !== initial.mode || swarm !== initial.swarm
+  const tooFew = !workflow && checked.length < minMembers(mode)
+  const minimum = mode === SWARM ? 'Choose at least one agent' : 'Choose at least two agents'
   const why = !name.trim() ? 'Enter a name' : name.trim().length > 80 ? 'Use 80 characters or fewer'
-    : !workflow && checked.length < minMembers(mode) ? (mode === SWARM ? 'Choose at least one agent' : 'Choose at least two agents')
+    : tooFew ? minimum
       : !workflow && !lead ? `Choose an agent that can ${mode === SWARM ? 'coordinate' : 'lead'}` : ''
   // 전문 일꾼 — 스웜에 이미 선 멤버는 팀에 적힌 대로, 새 멤버는 분야를 정해 지은 에이전트다(저장할 때의 규칙은 teamDoc.poolTeam)
   const special = new Set(specialistsOf(target))
@@ -170,7 +172,8 @@ export default function TeamForm({ doc = null, registry: suppliedRegistry, focus
               {!shown.length && !workflow && !unread && <p className="settings-row text-sm text-dim">{registry ? 'No matching agents' : 'Loading agents…'}</p>}
             </div>
           </div>
-          {!workflow && checked.length >= minMembers(mode) && !eligible.length
+          {tooFew && checked.length > 0 && <p className="text-sm text-dim" role="status">{minimum}</p>}
+          {!workflow && !tooFew && !eligible.length
             && <p className="text-sm text-dim">Add an agent that runs in the background to {mode === SWARM ? 'coordinate' : 'lead'}</p>}
           {!workflow && checked.length >= 2 && eligible.length > 0 && <label className="block text-sm text-ink">{leadLabel(mode)}
             <select className="input mt-1 block w-full" value={leadKey(lead)} onChange={(event) => setPreferredLead(event.target.value)}>

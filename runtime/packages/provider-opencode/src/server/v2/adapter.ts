@@ -67,6 +67,16 @@ import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
+import {
+  CurrentEntry,
+  OTHER_FOLDER_TOOLS,
+  type ProjectLimits,
+  type ProjectRule,
+  projectInstructions,
+  providerRuledOut,
+  refusedAgain,
+  STAYS_IN_FOLDER,
+} from "../nablaFolders.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@nabla-engine/provider-core/server/runtimeInstructions";
@@ -175,7 +185,7 @@ const OpenCode2ProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
-    supportsMcpTools: false,
+    supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
   },
   approvals: {
@@ -311,8 +321,8 @@ interface ActiveTurn {
   unsent: boolean;
   readonly steers: Set<string>;
   readonly settledInbox: Set<string>;
-  // Reconnects replay finished tools, so each nested html_render takes a page only once.
-  readonly takenPages: Set<string>;
+  // Reconnects replay finished tools. A nested call must not consume a later call's answer.
+  readonly takenResults: Set<string>;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
   /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
@@ -428,6 +438,8 @@ interface ThreadState {
   mcp:
     | { readonly name: string; readonly directory: string; readonly credential: string }
     | undefined;
+  /** Nabla: the folder's settings when Nabla's MCP server was added there. */
+  folderKey?: string;
   instructions: string | undefined;
 }
 
@@ -545,6 +557,25 @@ const actionPattern = (action: string) =>
       .replaceAll("*", ".*")
       .replaceAll("?", ".")}$`,
   );
+
+const isRefusal = (entry: Rule) => entry.effect === "deny";
+const isQuestion = (entry: Rule) => entry.effect === "ask";
+
+/**
+ * Nabla: the limits of a project whose settings OpenCode does not read (interface 4.15), for one
+ * agent. A question of the project never opens what the agent's own rules refuse.
+ */
+const projectLimits = (
+  projectRules: ReadonlyArray<ProjectRule>,
+  agent: string,
+  agentRules: ReadonlyArray<Rule>,
+): ReadonlyArray<Rule> => {
+  const limits = projectRules
+    .filter((entry) => entry.agent === undefined || entry.agent === agent)
+    .map(({ action, resource, effect }): Rule => ({ action, resource, effect }));
+  const again = refusedAgain(agentRules, limits.filter(isQuestion));
+  return again.length === 0 ? limits : [...limits, ...again, ...limits.filter(isRefusal)];
+};
 
 /** Nabla: a standing answer about the web lifts the question, never a refusal. */
 const grantRules = (grant: Rule, agentRules: ReadonlyArray<Rule>): ReadonlyArray<Rule> => {
@@ -1738,30 +1769,40 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const returnedPage =
         turnItem.type === "dynamic_tool" ? htmlRenderFromToolItem(turnItem) : undefined;
       const mcpServerName = yield* mcpServerNameFor(turn.input.threadId);
-      const pages = openCodeCodeModeCalls(
+      const nested = openCodeCodeModeCalls(
         result?.metadata,
         mcpServerName,
-        (toolName) => toolName === HTML_RENDER_TOOL_NAME,
+        (name) =>
+          name === HTML_RENDER_TOOL_NAME ||
+          (tool.name === "execute" && McpProviderSessions.CARD_RESULT_TOOLS.has(name)),
       );
-      for (const { index, input } of pages) {
-        const pageId = `${nativeId}:${HTML_RENDER_TOOL_NAME}:${index}`;
-        if (turn.takenPages.has(pageId)) continue;
-        turn.takenPages.add(pageId);
-        const page = yield* mcpSessions.takeHtmlRender(turn.input.threadId, input);
-        if (page === undefined || page.attachmentId === returnedPage?.attachmentId) continue;
-        yield* emitNode(state, turn, pageId, "tool_call", "completed", startedAt, updatedAt);
+      for (const { index, toolName, input } of nested) {
+        const itemId = `${nativeId}:${toolName}:${index}`;
+        if (turn.takenResults.has(itemId)) continue;
+        turn.takenResults.add(itemId);
+        let shownInput = input;
+        let output: unknown;
+        if (toolName === HTML_RENDER_TOOL_NAME) {
+          const page = yield* mcpSessions.takeHtmlRender(turn.input.threadId, input);
+          if (page === undefined || page.attachmentId === returnedPage?.attachmentId) continue;
+          shownInput = { title: page.title, height: page.height };
+          output = { htmlRender: page };
+        } else {
+          output = yield* mcpSessions.takeCardResult(turn.input.threadId, toolName, input);
+          if (output === undefined) continue;
+        }
+        yield* emitNode(state, turn, itemId, "tool_call", "completed", startedAt, updatedAt);
         yield* emit({
           type: "turn_item.updated",
           driver,
-          // The nested page is a timeline projection; only the verified parent call
-          // can establish this turn's native execution.
+          // Only the verified parent call can establish this turn's native execution.
           lifecycle: { classification: "unknown", unprovenOrigin: true },
           turnItem: {
-            ...itemBase(state, turn, pageId, "completed", startedAt, updatedAt, updatedAt),
+            ...itemBase(state, turn, itemId, "completed", startedAt, updatedAt, updatedAt),
             type: "dynamic_tool",
-            toolName: `nabla-engine.${HTML_RENDER_TOOL_NAME}`,
-            input: { title: page.title, height: page.height },
-            output: { htmlRender: page },
+            toolName: `nabla-engine.${toolName}`,
+            input: shownInput,
+            output,
           },
         });
       }
@@ -1936,7 +1977,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       unsent: false,
       steers: new Set(),
       settledInbox: new Set(),
-      takenPages: new Set(),
+      takenResults: new Set(),
       heldEnd: undefined,
       awaitingStart: options.awaitingStart,
       scope: options.scope,
@@ -4338,7 +4379,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
         const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
-        return { next, stream: yield* next.events.pipe(Effect.provideService(Scope.Scope, scope)) };
+        const events = next.allEvents ?? next.events;
+        return { next, stream: yield* events.pipe(Effect.provideService(Scope.Scope, scope)) };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
       const previous = currentScope;
       connection = next;
@@ -4451,7 +4493,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     // Subscribed before any session or prompt call, so no event of theirs is missed.
     yield* follow(
-      yield* connection.events.pipe(Effect.provideService(Scope.Scope, currentScope)),
+      yield* (connection.allEvents ?? connection.events).pipe(
+        Effect.provideService(Scope.Scope, currentScope),
+      ),
     ).pipe(Effect.forkScoped);
 
     yield* Effect.gen(function* () {
@@ -4531,9 +4575,47 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
     const readModelsOnce = (cwd: string | null | undefined) =>
       contextWindows.has(directoryOf(cwd)) ? Effect.void : readModels(directoryOf(cwd));
-    yield* readModels(session.cwd);
 
     const agentRules = new Map<string, ReadonlyMap<string, ReadonlyArray<Rule>>>();
+    const projects = new Map<string, ProjectLimits>();
+    const folderKeys = new Map<string, string>();
+    /**
+     * Nabla: runs `effect` in a folder as the person allows it now (interface 4.15). A chat that
+     * still works there stays on the server where it does; a folder that changed is listed again.
+     */
+    const inFolder =
+      (cwd: string | null | undefined, sessionId?: string | null, enters = true) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (connection.enter === undefined || !enters) return yield* effect;
+          const state = sessionId == null ? undefined : threads.get(sessionId);
+          const entry = yield* connection.enter({
+            directory: cwd ?? undefined,
+            chat: sessionId ?? undefined,
+            busy:
+              state !== undefined &&
+              (state.active !== undefined || busy.has(state.sessionId) || hasBackground(state)),
+          });
+          return yield* Effect.gen(function* () {
+            // OpenCode reads the folder anew, and has forgotten what Nabla added to it.
+            if (state !== undefined && state.folderKey !== entry.key) {
+              state.folderKey = entry.key;
+              state.mcp = undefined;
+            }
+            const directory = cwd ?? entry.directory;
+            projects.set(directory, entry.limits);
+            const known = folderKeys.get(directory);
+            if (known !== entry.key) {
+              folderKeys.set(directory, entry.key);
+              agentRules.delete(directory);
+              connectedServers.delete(directory);
+              if (known !== undefined) yield* readModels(directory);
+            }
+            return yield* effect;
+          }).pipe(Effect.provideService(CurrentEntry, entry));
+        });
+    yield* readModels(session.cwd).pipe(inFolder(session.cwd), Effect.ignore({ log: true }));
+
     const pathsFor = Effect.fnUntraced(function* (
       directory: string,
       agents: ReadonlyArray<string>,
@@ -4578,14 +4660,33 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         policy.runtimeMode === "full-access" && !plan
           ? []
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
-      return sessionRules(
+      const own = agentRules.get(thread.directory)?.get(thread.agent) ?? [rule("*", "allow")];
+      const project = projects.get(thread.directory);
+      const limits = projectLimits(project?.rules ?? [], thread.agent, own);
+      const mcpServerName = appThreadId === null ? null : yield* mcpServerNameFor(appThreadId);
+      const rules = sessionRules(
         policy,
-        agentRules.get(thread.directory)?.get(thread.agent) ?? [rule("*", "allow")],
+        [...own, ...limits],
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
-        appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
+        mcpServerName,
         connectedTools.actions,
       );
+      if (connection.enter === undefined) return rules;
+      const held = project?.held ?? [];
+      const questions = held.filter(isQuestion);
+      return [
+        ...limits,
+        ...rules,
+        // Nabla: no rule of a chat lifts a project's policy. Nabla's own server is no part of it.
+        ...questions,
+        ...refusedAgain([...own, ...limits, ...rules], questions),
+        ...held.filter(isRefusal),
+        ...(held.length === 0 || mcpServerName === null
+          ? []
+          : rules.filter((entry) => entry.action.startsWith(`${mcpServerName}_`))),
+        ...OTHER_FOLDER_TOOLS.map((tool) => rule(tool, "deny")),
+      ];
     });
 
     /**
@@ -4604,7 +4705,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         owner.providerThread.appThreadId,
       );
       const own = askedRules(agentRules.get(owner.directory)?.get(agent) ?? []);
-      if (!own.some((entry) => entry.effect === "deny")) return;
+      const limited = projects.get(owner.directory)?.rules.some((entry) => entry.agent === agent);
+      if (!own.some((entry) => entry.effect === "deny") && limited !== true) return;
       yield* client.session.update({ sessionID: Session.ID.make(sessionId), permissions: rules });
     });
 
@@ -4922,12 +5024,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               ),
             ),
           );
-        if (mcpAvailable) state.mcp = wanted;
+        if (mcpAvailable) {
+          state.mcp = wanted;
+          yield* mcpSessions.enableCardResults(mcpSession!);
+        }
         // Before 2.2.6, OpenCode loads a new server's tools 100 ms after it connects, and a prompt sent sooner lacks them.
         if (mcpAvailable && fresh && compareSemverVersions(connection.version, "2.2.6") < 0) {
           yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
         }
       }
+      const entry = yield* CurrentEntry;
       const instructions = [
         buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model }),
         engineOrchestrationSystemPrompt(
@@ -4939,6 +5045,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ),
         mcpAvailable
           ? "To wait for a background shell you started (tests, a build), call `engine_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
+          : undefined,
+        connection.enter === undefined ? undefined : STAYS_IN_FOLDER,
+        entry?.side === "without"
+          ? yield* projectInstructions(entry.directory).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, paths),
+            )
           : undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
@@ -5348,6 +5461,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
         (effect, threadInput) =>
           effect.pipe(
+            inFolder(
+              directoryOf(threadInput.runtimePolicy.cwd),
+              undefined,
+              // An existing chat enters its folder in resumeThread.
+              threadInput.existingProviderThread?.nativeThreadRef == null,
+            ),
             Effect.mapError((cause) =>
               isProviderAdapterError(cause)
                 ? cause
@@ -5394,6 +5513,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
         (effect, threadInput) =>
           effect.pipe(
+            inFolder(
+              threadInput.runtimePolicy?.cwd,
+              threadInput.providerThread.nativeThreadRef?.nativeId,
+              // Without a policy nothing runs in the folder.
+              threadInput.runtimePolicy !== undefined,
+            ),
             Effect.mapError((cause) =>
               isProviderAdapterError(cause)
                 ? cause
@@ -5469,12 +5594,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 });
               }
               const model = listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd);
-              if (model === undefined) {
+              const ruledOut =
+                model === undefined
+                  ? malformedModel(turnInput.modelSelection.model)
+                  : providerRuledOut(
+                      (yield* CurrentEntry)?.limits.providers ?? [],
+                      model.providerID,
+                    );
+              if (model === undefined || ruledOut !== undefined) {
                 yield* begin;
                 return yield* finishTurn(state, {
                   status: "failed",
                   failure: makeProviderFailure({
-                    message: malformedModel(turnInput.modelSelection.model),
+                    message: ruledOut ?? malformedModel(turnInput.modelSelection.model),
                     class: "validation_error",
                   }),
                 });
@@ -5512,12 +5644,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
-              return { state, sessionId, turn };
-            }),
+              return { state, sessionId, turn, entry: yield* CurrentEntry };
+            }).pipe(
+              inFolder(
+                turnInput.runtimePolicy.cwd,
+                turnInput.providerThread.nativeThreadRef?.nativeId,
+                // A continuation shows what already ran.
+                !isContinuation(turnInput),
+              ),
+            ),
           );
           if (started === undefined) return;
-          const { state, sessionId, turn } = started;
+          const { state, sessionId, turn, entry } = started;
           yield* submit(sessionId, turnInput, state, turn).pipe(
+            Effect.provideService(CurrentEntry, entry),
             // Forget externally deleted sessions so the next turn recreates them with handoff.
             Effect.catchTags({
               SessionNotFoundError: () =>

@@ -1,14 +1,13 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { memo, useState } from "react";
+import type { EnvironmentThreadShell } from "@nabla-engine/client-runtime/state/models";
+import { resolveSettledThreadTimestamp } from "@nabla-engine/client-runtime/state/thread-sort";
 
-import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
-import { SidebarGroup, useSidebar } from "../components/ui/sidebar";
+import { useSidebar } from "../components/ui/sidebar";
 import { cn } from "../lib/utils";
 import { type NablaBotChatThread, useNablaBotChats } from "./nablaBotChats";
 import { useNablaEmbedded } from "./nablaEmbedded";
-import { NablaQuietRow, NablaShelfCount, NablaShelfHeading, NablaShowMore } from "./NablaQuietRow";
+import { NablaQuietRow } from "./NablaQuietRow";
 import { NablaRowTime } from "./NablaRowTime";
-import { useNablaSettledTail, useNablaShelf } from "./nablaSettledTail";
 import { NablaState } from "./NablaStateWord";
 import "./nablaSidebar.css";
 import type { NablaStateWords } from "./nablaThreadState";
@@ -72,12 +71,17 @@ function BotThreadRow(props: {
       <li className="list-none">
         <NablaQuietRow
           {...facts}
-          column="list"
           active={active}
           aria-label={`${row.title}, Settled, ${row.botName}`}
           title={row.title}
           face={<BotFace row={row} small />}
-          end={<NablaRowTime timestamp={row.updatedAt} />}
+          end={
+            STATE[row.status] === null ? (
+              <NablaRowTime timestamp={row.updatedAt} />
+            ) : (
+              <NablaState state={STATE[row.status]} />
+            )
+          }
           onClick={props.onOpen}
         />
       </li>
@@ -148,31 +152,8 @@ function useListedBotChats(searchQuery: string): readonly NablaBotChatThread[] {
     : [];
 }
 
-/** The thread list's name, which it needs only while the personal agents stand above it. */
-export function NablaThreadsHeading({ searchQuery }: { searchQuery: string }) {
-  return useListedBotChats(searchQuery).length === 0 ? null : (
-    <h2
-      data-testid="nabla-threads-heading"
-      className="flex h-8 items-center px-2.5 text-xs font-medium text-sidebar-muted-foreground"
-    >
-      Threads
-    </h2>
-  );
-}
-
-/**
- * The conversations of personal agents (`chat_start` sessions), above the thread list. Each opens
- * at `/nabla/bot-chat/$sessionId`; the settled ones are folded under a heading at the section's end.
- */
-export const NablaBotThreadsSection = memo(function NablaBotThreadsSection({
-  searchQuery = "",
-}: {
-  searchQuery?: string;
-}) {
+export function useNablaBotRows(searchQuery: string) {
   const found = useListedBotChats(searchQuery);
-  const [collapsed, setCollapsed] = useState(false);
-  const tail = useNablaSettledTail(null);
-  const shelf = useNablaShelf("personal-agents-settled");
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const activeSessionId = useLocation({
@@ -181,17 +162,6 @@ export const NablaBotThreadsSection = memo(function NablaBotThreadsSection({
       return decodeURIComponent(location.pathname.slice(BOT_CHAT_PREFIX.length));
     },
   });
-  if (found.length === 0) return null;
-
-  const openRows = found.filter((row) => !row.settled);
-  const settledRows = found.filter((row) => row.settled);
-  const searching = searchQuery.trim() !== "";
-  const waiting = openRows.filter((row) => row.status === "waiting").length;
-  // A search shows all it finds, and the open conversation is always in the list.
-  const shownSettled = settledRows.filter(
-    (row, index) =>
-      searching || (shelf.expanded && index < tail.count) || row.id === activeSessionId,
-  );
   const renderRow = (row: NablaBotChatThread) => (
     <BotThreadRow
       key={row.id}
@@ -204,40 +174,46 @@ export const NablaBotThreadsSection = memo(function NablaBotThreadsSection({
     />
   );
 
-  return (
-    <SidebarGroup data-testid="nabla-bot-threads">
-      <div className="mx-0.5">
-        <CollapsibleSectionHeader
-          expanded={!collapsed}
-          onClick={() => setCollapsed((value) => !value)}
-          data-testid="nabla-bot-threads-toggle"
-          accessory={
-            // Folded, the heading says what its rows would.
-            <NablaShelfCount waiting={collapsed ? waiting : 0} count={openRows.length} />
-          }
-        >
-          Personal agents
-        </CollapsibleSectionHeader>
-      </div>
-      {collapsed ? null : (
-        <ul data-nabla-bot-threads-menu="">
-          {openRows.map(renderRow)}
-          {searching || settledRows.length === 0 ? null : (
-            <NablaShelfHeading
-              column="list"
-              label="Settled"
-              shelf={shelf}
-              count={settledRows.length}
-              waiting={settledRows.filter((row) => row.status === "waiting").length}
-              first={openRows.length > 0}
-            />
-          )}
-          {shownSettled.map(renderRow)}
-          {searching || !shelf.expanded ? null : (
-            <NablaShowMore column="list" tail={tail} more={settledRows.length > tail.count} />
-          )}
-        </ul>
-      )}
-    </SidebarGroup>
-  );
-});
+  return {
+    activeSessionId,
+    renderRow,
+    results: searchQuery.trim() ? found.map(renderRow) : [],
+    active: found.filter((row) => !row.settled && row.status !== "running"),
+    working: found.filter((row) => !row.settled && row.status === "running"),
+    settled: found.filter((row) => row.settled),
+  };
+}
+
+export function botInsertionPoints(
+  threads: readonly EnvironmentThreadShell[],
+  bots: readonly NablaBotChatThread[],
+  section: "active" | "working" | "settled",
+  returnedAt: (thread: EnvironmentThreadShell) => number | undefined,
+) {
+  const before = new Map<EnvironmentThreadShell | undefined, NablaBotChatThread[]>();
+  const time = (bot: NablaBotChatThread) => Date.parse(bot.updatedAt ?? "") || 0;
+  // Only advance through the engine order. A manual drag must never reorder its neighbors.
+  let index = 0;
+  for (const bot of bots.toSorted((a, b) => time(b) - time(a))) {
+    while (index < threads.length) {
+      const thread = threads[index]!;
+      const timestamp =
+        section === "settled"
+          ? Date.parse(resolveSettledThreadTimestamp(thread) ?? "")
+          : Math.max(
+              Date.parse(thread.createdAt),
+              Date.parse(thread.latestRun?.requestedAt ?? "") || 0,
+              Date.parse(thread.latestRun?.completedAt ?? "") || 0,
+              Date.parse(thread.unsettledAt ?? "") || 0,
+              returnedAt(thread) ?? 0,
+            );
+      if (time(bot) > timestamp) break;
+      index++;
+    }
+    const key = threads[index];
+    const group = before.get(key) ?? [];
+    group.push(bot);
+    before.set(key, group);
+  }
+  return before;
+}

@@ -8,6 +8,8 @@
 import { useLayoutEffect, useRef } from 'react'
 import IconButton from '../../components/IconButton.jsx'
 import Skeleton from '../../components/Skeleton.jsx'
+import StateWord from '../../components/StateWord.jsx'
+import { readinessDot } from '../../lib/agentCard.js'
 import { IconChevronDown, IconMore } from '../../components/icons.jsx'
 import { useContextMenu } from '../../lib/useContextMenu.js'
 
@@ -18,6 +20,16 @@ const ROWS = 2
 
 /** 얼굴의 한 변(px) - 에이전트 · 팀 · 개인 에이전트가 같다 */
 export const HUB_FACE = 48
+
+// 카드의 상태 `{ label, el }` - 준비됐으면 없다(null). 도는 중 · 사람을 기다림이 먼저이고, 그다음이 막힌 까닭이다. `label` 은 카드의 툴팁에도 선다.
+// 아직 모르는 것(`Checking…` · `Not checked yet`)은 툴팁에만 있다 - 카드의 한 줄은 그대로 모델이다
+export function cardState(id, status, act, readiness = undefined) {
+  if (act === 'busy') return { label: 'Working', el: <StateWord tone="live">Working</StateWord> }
+  if (act === 'waiting') return { label: 'Needs approval', el: <StateWord tone="waiting">Needs approval</StateWord> }
+  const { state, label } = readinessDot(readiness !== undefined ? { readiness } : status)
+  if (state === 'ready') return null
+  return { label, el: state === 'unknown' ? null : <StateWord tone={state === 'failing' ? 'err' : 'warn'} data-testid={`agent-state-${id}`} data-state={state}>{label}</StateWord> }
+}
 
 /** `state` - 한 줄을 대신하는 상태(StateWord 나 단추) · `label` - 이름만으로 갈리지 않는 카드의 접근 이름(없으면 이름이다) · `quiet` - 아직 이어지지 않은 것이라 흐리게 선다 */
 export function HubCard({ face, title, subtitle = '', state = null, label = title, titleAttr, highlight = false, quiet = false, onClick, menuItems = null,

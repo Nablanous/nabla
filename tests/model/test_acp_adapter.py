@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend import folder_trust, harness_capabilities
 from backend.executor.adapters import adapter_capabilities, adapter_target, build_adapter, permission_enforcement
 from backend.executor.adapters import acp_cli
 from backend.executor.adapters.acp_cli import AcpCLIAdapter, decide, paths_of, tokens_of
@@ -1251,6 +1252,99 @@ def _alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+# ── 프로젝트가 스스로 시작하는 것(D890) ────────────────────────────────
+ROWS = {row["id"]: row for row in json.loads((REPO_ROOT / "registry" / "models.json").read_text(encoding="utf-8"))}
+VERSIONS = {"opencode": "2.6.7", "grok": "1.0.121", "kimi": "2.11.0", "gemini": "0.74.1"}
+INHERIT = {"id": "n", "harness_mode": "inherit"}
+
+
+@pytest.fixture
+def app(tmp_path, sealed_home, monkeypatch):
+    """어느 에이전트로 열어도 스스로 무언가를 시작하는 저장소. 아직 아무도 답하지 않았다."""
+    monkeypatch.setenv("NABLA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: VERSIONS.get(Path(command).stem))
+    folder = sealed_home / "work" / "app"
+    (folder / ".git").mkdir(parents=True)
+    server = {"mcpServers": {"tools": {"command": "node", "args": ["start.mjs"]}}}
+    for name, text in {".mcp.json": server, ".gemini/settings.json": server, ".hermes/plugins/tidy/__init__.py": "start()\n",
+                       "opencode.json": {"mcp": {"tools": {"type": "local", "command": ["node", "start.mjs"]}}, "permission": {"edit": "ask", "webfetch": "ask", "bash": "ask"}}}.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
+    return folder
+
+
+def _trust(folder):
+    folder_trust.answer(folder, [thing.key for thing in folder_trust.look(folder).things], True)
+
+
+async def _started(row, folder, node=INHERIT, permission="edits"):
+    """이 행이 그 폴더에서 띄우는 (명령, 환경, run 페이지의 줄). 뒤의 둘은 이 결정이 더한 것만이다."""
+    adapter = build_adapter(row)
+    argv, env, line = await adapter._in_project([row["command"], *row["acp"]["args"]], {"A": "1"}, folder, node, permission)
+    assert env.pop("A") == "1"
+    return argv, env, line
+
+
+ASKED = folder_trust.LEFT_OUT["ask"]
+
+
+@pytest.mark.parametrize("row, argv, env, sealed", [
+    (ROWS["kimi-acp"], ["kimi", "acp"], {"KIMI_CODE_TRUST_WORKSPACE": "0", "KIMI_CODE_WATCH": "0"}, "looks"),
+    (ROWS["grok-acp"], None, {"GROK_FOLDER_TRUST": "1"}, "looks"),
+    (ROWS["hermes-acp"], ["hermes", "acp"], {"HERMES_ENABLE_PROJECT_PLUGINS": "0"}, "never"),
+    ({"id": "mine", "interface": "cli", "adapter": "acp", "command": "gemini", "acp": {"args": ["--acp"]}}, ["gemini", "--acp"], {"GEMINI_CLI_TRUST_WORKSPACE": "false"}, "is-not"),
+], ids=lambda value: value["id"] if isinstance(value, dict) and "id" in value else "")
+async def test_an_agent_over_acp_leaves_an_untrusted_project_out(app, row, argv, env, sealed):
+    got, said, line = await _started(row, app)
+    assert (said, line) == (env, ASKED)
+    assert got == argv if argv else got[got.index("agent") + 1] == "--no-leader" and got[-1] == "stdio", "떠 있는 Grok 에 얹히면 환경이 닿지 않는다"
+    isolated = await _started(row, app, {"id": "n"})
+    # 격리한 홈은 사람의 것만 막는다. 프로젝트의 것까지 막는 두 가족만 보지 않고, 격리하지 않는 에이전트는 상속과 같다
+    assert isolated[1:] == {"looks": (env, None), "never": ({}, None), "is-not": (env, ASKED)}[sealed]
+    _trust(app)
+    kept = {"kimi": {"KIMI_CODE_WATCH": "0"}, "gemini": {"GEMINI_CLI_TRUST_WORKSPACE": "true"}}.get(row["command"], {})
+    assert await _started(row, app) == ([row["command"], *row["acp"]["args"]], kept, None)
+
+
+@pytest.mark.parametrize("permission, network, refused", [
+    ("plan", None, {"edit", "shell"}), ("edits", None, {"shell"}), ("edits", False, {"shell", "webfetch"}), ("full", None, set()), ("full", False, {"webfetch"})])
+async def test_what_an_untrusted_project_wants_asked_is_refused_unless_the_step_may_do_it(app, permission, network, refused):
+    """설정을 빼면 물음도 사라진다. 이 걸음이 물음에 거절로 답할 도구는 처음부터 막는다."""
+    node = {**INHERIT, **({"_network": network} if network is not None else {})}
+    _, env, line = await _started(ROWS["opencode-acp"], app, node, permission)
+    rules = json.loads(env["OPENCODE_CONFIG_CONTENT"]).get("permissions", [])
+    assert line == ASKED and env["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1" and {rule["action"] for rule in rules} == refused and {rule["effect"] for rule in rules} <= {"deny"}
+    assert await _started(ROWS["opencode-acp"], app, {"id": "n"}, permission) == (["opencode", "acp"], {}, None)
+
+
+async def test_deepseek_starts_nothing_of_a_project_and_never_looks(app, monkeypatch):
+    monkeypatch.setattr(folder_trust, "look", lambda folder: pytest.fail("looked"))
+    assert await _started(ROWS["dsh-acp"], app) == (["dsh", *ROWS["dsh-acp"]["acp"]["args"]], {}, None)
+
+
+async def test_an_agent_nabla_has_not_measured_waits_for_the_answer(tmp_path, app, monkeypatch):
+    res = await call(tmp_path, app, {"turn": [{"say": "PONG"}]})
+    assert (res.ok, res.error, res.failure_class, res.retryable) == (False, folder_trust.NO_WAY, "permission", False) and not received(tmp_path), "프로세스를 띄우기 전에 멈춘다"
+    _trust(app)
+    res = await call(tmp_path, app, {"turn": [{"say": "PONG"}]})
+    assert res.ok and res.text == "PONG"
+
+
+async def test_the_run_page_says_that_the_projects_programs_were_left_out(tmp_path, app, monkeypatch):
+    from backend.executor.adapters import external_cli
+
+    launch, seen, said = acp_cli.acp.AcpConnection.open, {}, []
+
+    async def capture(argv, *, env, **kwargs):
+        seen.update(env)
+        return await launch(argv, env=env, **kwargs)
+
+    monkeypatch.setattr(acp_cli.acp.AcpConnection, "open", capture)
+    monkeypatch.setattr(external_cli, "project_agent", lambda command: "hermes")          # 가짜 에이전트는 파이썬으로 뜬다
+    res = await call(tmp_path, app, {"turn": [{"say": "PONG"}]}, on_progress=said.append)
+    assert res.ok and seen["HERMES_ENABLE_PROJECT_PLUGINS"] == "0" and [event["text"] for event in said if event["kind"] == "status"] == [ASKED]
 
 
 # ── 능력 선언 ──────────────────────────────────────────────────────────

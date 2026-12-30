@@ -29,6 +29,13 @@ describe("resolveEffortGlyph", () => {
     expect(resolveEffortGlyph(claude, "max")?.special).toBe("Max");
   });
 
+  it("names Codex Ultra and Persistent and keeps both off the bar scale", () => {
+    const codex = descriptor(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    expect(resolveEffortGlyph(codex, "ultra")?.special).toBe("Ultra");
+    expect(resolveEffortGlyph(codex, "persistent")?.special).toBe("Persistent");
+    expect(resolveEffortGlyph(codex, "xhigh")).toMatchObject({ count: 4, filled: 4 });
+  });
+
   it("names Ultracode and Ultrathink instead of drawing a level", () => {
     expect(resolveEffortGlyph(claude, "ultracode")?.special).toBe("Ultracode");
     expect(resolveEffortGlyph(claude, "ultrathink")?.special).toBe("Ultrathink");

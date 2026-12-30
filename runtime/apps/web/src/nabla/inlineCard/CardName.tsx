@@ -36,6 +36,7 @@ export function CardName({
   target,
   note,
   about,
+  wrap = false,
   details,
   size,
 }: {
@@ -45,6 +46,7 @@ export function CardName({
   readonly note?: string | undefined;
   /** What a part does, which the person reads when they point at it. */
   readonly about?: string | undefined;
+  readonly wrap?: boolean;
   readonly details?: ReadonlyArray<InlineCardText> | undefined;
   /** An agent's name beside its face, another name at the top of a card, or one on a line of it. */
   readonly size: keyof typeof NAME;
@@ -62,7 +64,9 @@ export function CardName({
           if (open && !about && whole) change.cancel();
         }}
       >
-        <TooltipTrigger render={<p className={cn(cut(size), NAME[size])} />}>
+        <TooltipTrigger
+          render={<p className={cn(wrap ? "wrap-anywhere" : cut(size), NAME[size])} />}
+        >
           {title}
         </TooltipTrigger>
         <TooltipPopup className="max-w-72">{about || title}</TooltipPopup>
@@ -76,12 +80,14 @@ export function CardName({
         render={
           <Button
             variant="ghost"
-            size="sm"
+            size={wrap ? "sm-multiline" : "sm"}
             className="-ml-3 max-w-[calc(100%+--spacing(3))] self-start"
           />
         }
       >
-        <span className={cn("min-w-0 truncate", NAME[size])}>{title}</span>
+        <span className={cn("min-w-0", wrap ? "text-left wrap-anywhere" : "truncate", NAME[size])}>
+          {title}
+        </span>
         <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 opacity-60" />
       </DialogTrigger>
       <DialogPopup showCloseButton={false}>

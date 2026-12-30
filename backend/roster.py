@@ -1131,8 +1131,8 @@ def apply_memory_provider_default(row: dict[str, Any], previous: Optional[dict[s
 
 
 def visible_name(value: str) -> bool:
-    """공백, 제어 문자, 결합 부호, 한글 채움 문자와 빈 점자만으로는 이름을 지을 수 없다."""
-    return any(unicodedata.category(ch)[0] in "LNPS" and ord(ch) not in (0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
+    """공백, 제어 문자, 결합 부호, 한글 채움 문자, 빈 점자와 개체 자리 문자만으로는 이름을 지을 수 없다."""
+    return any(unicodedata.category(ch)[0] in "LNPS" and ord(ch) not in (0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0, 0xFFFC)
                for ch in value)
 
 

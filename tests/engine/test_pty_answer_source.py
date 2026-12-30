@@ -145,7 +145,7 @@ def test_the_sessions_are_asked_for_where_the_turn_ran(tmp_path, monkeypatch, co
 
 
 def test_opencode_2_reads_its_sessions_on_a_server_of_its_own(monkeypatch):
-    """2.x 의 두 명령은 사람과 함께 쓰는 배경 서버를 띄우지 않고, 사람이 예약한 일도 맡지 않는다."""
+    """2.x 의 두 명령은 사람과 함께 쓰는 배경 서버를 띄우지 않고, 사람이 예약한 일도 맡지 않고, 대화가 있던 폴더의 플러그인도 다시 돌리지 않는다."""
     from backend.executor.adapters import cli_common
 
     asked = []
@@ -153,7 +153,7 @@ def test_opencode_2_reads_its_sessions_on_a_server_of_its_own(monkeypatch):
     monkeypatch.setattr(cli_common, "run_sync", lambda args, *, env, **_kw: asked.append((args, env)) or subprocess.CompletedProcess(args, 0, "said", ""))
     assert [asrc._run_command(args, env={"A": "1"}) for args in (["opencode", "session", "list"], ["opencode", "export", "ses_1"])] == ["said", "said"]
     assert [args for args, _ in asked] == [["opencode", "session", "list", "--standalone"], ["opencode", "session", "export", "--standalone", "ses_1"]]
-    assert all(env["A"] == "1" and json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {"automations": False} for _, env in asked)
+    assert all(env["A"] == "1" and json.loads(env["OPENCODE_CONFIG_CONTENT"])["automations"] is False and env["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1" for _, env in asked)
 
 
 def test_the_hermes_profile_comes_from_the_manifest_not_a_constant():
@@ -313,28 +313,28 @@ def pty_screen(monkeypatch):
     monkeypatch.setattr(PtySession, "READER_GRACE_S", 0.0)     # 유예는 실 TUI 의 것
 
 
-def _pty(row, manifest=None):
+def _pty(folder, row, manifest=None):
     import asyncio
 
     from backend.executor.sessions import PtySession
 
     sess = PtySession(row, manifest=manifest, api_base=None)
-    return asyncio.run(sess.send(_PROMPT, {"id": "n"}, Path(r"C:\Users\Public\nabla-exec\run1\001_impl")))
+    return asyncio.run(sess.send(_PROMPT, {"id": "n"}, folder))
 
 
-def test_without_an_answer_source_the_scrape_fallback_keeps_its_own_confidence(pty_screen):
+def test_without_an_answer_source_the_scrape_fallback_keeps_its_own_confidence(pty_screen, tmp_path):
     """agy 는 리더가 없다 — 스크랩의 `high` 가 그대로 confidence 이고 `answer_source` 는 None 이다."""
     row = {"id": "antigravity", "detect": "agy", "launch": ["agy"], "inject": "flag-prompt-interactive"}
-    res = _pty(row)
+    res = _pty(tmp_path, row)
     assert res.ok and res.text == "42" and res.confidence == "high" and res.answer_source is None
 
 
-def test_a_corrupt_store_falls_back_to_the_scrape_instead_of_failing_the_node(pty_screen):
+def test_a_corrupt_store_falls_back_to_the_scrape_instead_of_failing_the_node(pty_screen, tmp_path):
     """저장소가 깨져 있어도 노드는 죽지 않는다 — 리더가 None 을 내고 스크랩이 받는다."""
     row = {"id": "claude", "detect": "claude", "launch": ["claude"], "inject": "argv"}
     corrupt = str(FIX / "corrupt.jsonl").replace("\\", "/")
     manifest = {"engine": {"answer_source": {"kind": "claude-jsonl", "path": corrupt, "token": "newest"}}}
-    res = _pty(row, manifest)
+    res = _pty(tmp_path, row, manifest)
     assert res.ok and res.text == "42" and res.confidence == "high" and res.answer_source is None
 
 

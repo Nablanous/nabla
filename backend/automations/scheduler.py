@@ -835,6 +835,11 @@ class Scheduler:
             routine = await asyncio.to_thread(store.definition, ident)
             if not routine:
                 raise ValueError('Routine not found')
+            request = None
+            if hook is not None:
+                request = await asyncio.to_thread(webhook.waiting_request, ident, hook, authoring.webhook_mark(routine))
+                if request is None:
+                    return {'status': 'skipped', 'reason': 'changed'}
             authoring.still_seen(routine, seen)
             binding = await asyncio.to_thread(store.binding, ident)
             state = await asyncio.to_thread(store.state, ident)
@@ -884,7 +889,7 @@ class Scheduler:
             if count >= cap['daily_runs']:
                 return await self._skip(ident, state, at, 'daily_cap')
             if webhook.is_hook(routine['trigger']):
-                routine = await asyncio.to_thread(webhook.filled, routine, hook)
+                routine = await asyncio.to_thread(webhook.filled, routine, request)
             if chat_runs.chat_of(routine):
                 return await self._fire_chat(routine, state, at, {'date': day, 'count': count + 1}, untouched=untouched, manual=manual, hook=hook, recheck=recheck)
 

@@ -38,6 +38,7 @@ from backend import engine_threads  # 끝내기 · 업데이트 앞의 물음이
 from backend import chat_engines  # Chat 에 쓸 엔진(D672)의 목록과 Agent Hub 의 스위치 - 위 줄들을 고치지 않고 더한다
 from backend import swarm_api  # 스웜으로 도는 run 의 조각별 진척(D765) - 위 줄들을 고치지 않고 더한다
 from backend import chat_swarms  # 대화의 카드에서 시작한 스웜(D808)을 그 대화의 에이전트가 읽고 멈춘다 - 위 줄들을 고치지 않고 더한다
+from backend import folder_trust  # 프로젝트가 스스로 시작하는 것과 사람의 답(D890) - 위 줄들을 고치지 않고 더한다
 from backend.optional_modules import lazy
 # 앱 중계(D661)의 두 길 - 위 줄들을 고치지 않고 더한다. 그 모듈은 다리 세션(`backend.mcp.client`)을 맨 위에서 부르고 MCP 처리 코드는 공개판에 없으므로
 # 처음 쓸 때 읽는다(backend/optional_modules.py, 2026-11-14 결정) - 그러지 않으면 MCP 없는 설치에서 앱이 기동부터 넘어진다
@@ -807,13 +808,13 @@ def engine_routine_read(conn_id: str, routine_id: str, request: Request):
 
 @router.post("/connections/{conn_id}/engine/routines")
 def engine_routine_create(conn_id: str, request: Request, body: Any = Body(None)):
-    """새 Nabla Routine 만들기(꺼진 채 저장, Routines 탭에 즉시 표시)."""
+    """새 Nabla Routine 을 꺼진 채 저장하거나 설정 승인을 청한다."""
     return _serve(request, conn_id, "routines.create", lambda conn: chat_engine.routine_create(conn, body), body)
 
 
 @router.put("/connections/{conn_id}/engine/routines/{routine_id}")
 def engine_routine_update(conn_id: str, routine_id: str, request: Request, body: Any = Body(None)):
-    """기존 Nabla Routine 부분 수정(켜짐 · 출처 유지)."""
+    """기존 Nabla Routine 을 부분 수정하거나 설정 승인을 청한다."""
     return _serve(request, conn_id, "routines.update", lambda conn: chat_engine.routine_update(conn, routine_id, body), body)
 
 
@@ -1017,3 +1018,68 @@ def engine_next_plan(conn_id: str, request: Request, body: Any = Body(None)):
     from backend import chat_next_plan
 
     return _serve(request, conn_id, "next_plan", lambda conn: chat_next_plan.begin(body), body)
+
+
+# ── 프로젝트가 스스로 시작하는 것(계약 4.15 와 5, D890) ─────────────────────────────────────
+# 엔진은 차례를 시작하거나 폴더를 살피기 전에 그 폴더의 상태를 읽고, 사람은 카드에서 무엇이 시작되는지 보고 답한다. 답은 이 PC 의 브라우저 세션만 한다 - 승인 정책이 꺼져
+# 있어도 토큰, 연결의 열쇠, 다른 기기로는 못 한다. 폴더의 경로가 접근 기록에 남지 않게 읽기도 본문으로 받는다. 기존 라우트 뒤에만 더한다.
+FOLDER_SESSION_ONLY = "Answer this in the Nabla app on this computer."
+FOLDER_AUDIT = "folder.trust"        # 사람의 답 하나의 감사 줄 - 어느 폴더에 무엇을 골랐는가(찾은 것은 수만)
+_FOLDER_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def _folder(body: Any, *others: str) -> str:
+    if not isinstance(body, dict) or set(body) - {"folder", *others} or not isinstance(body.get("folder"), str) or len(body["folder"]) > 4096:
+        raise EngineError(400, "invalid_request", "Send the full path of the folder")
+    return body["folder"]
+
+
+def _folder_work(work: Callable[[], Any]) -> Any:
+    try:
+        return work()
+    except folder_trust.FolderTrustError as exc:
+        raise EngineError(exc.status, exc.code, exc.detail) from None
+
+
+@router.post("/connections/{conn_id}/engine/folder-trust")
+def engine_folder_trust(conn_id: str, request: Request, body: Any = Body(None)):
+    """4.15 - 그 폴더에서 에이전트마다 어떻게 시작하는가 `{agents: {<에이전트>: none · trusted · without · ask}, roots}`. 찾은 것의 내용은 엔진에 주지 않는다."""
+    def work(_conn: dict[str, Any]) -> Any:
+        found = _folder_work(lambda: folder_trust.look(_folder(body, "threadId")))
+        return {"agents": folder_trust.states(found), "marks": folder_trust.marks(found), "roots": [str(at) for at in found.roots]}
+
+    return _serve(request, conn_id, "folder_trust", work, body)
+
+
+@router.post("/engine/folder-trust")
+def engine_owner_folder_trust(request: Request, body: Any = Body(None)):
+    """카드에 싣는 것 - 그 폴더에서 스스로 시작하는 것마다의 파일과 명령, 에이전트마다의 상태. 읽기만 한다."""
+    require_session(request, FOLDER_SESSION_ONLY)
+    try:
+        if not _on_this_computer(request.scope):
+            raise EngineError(403, "loopback_only", FOLDER_SESSION_ONLY)
+        return _folder_work(lambda: folder_trust.view(_folder(body)))
+    except EngineError as exc:
+        return _fail(exc)
+
+
+@router.put("/engine/folder-trust")
+def engine_owner_folder_answer(request: Request, body: Any = Body(None)):
+    """사람의 답 `{folder, keys, trust}`. `keys` 는 카드가 보인 것 모두이고, 그새 바뀌었으면 409 다. `trust: null` 은 답을 지운다. 답은 읽기와 같은 꼴이다."""
+    require_session(request, FOLDER_SESSION_ONLY)
+    proof = require_human(request)
+    try:
+        if not _on_this_computer(request.scope):
+            raise EngineError(403, "loopback_only", FOLDER_SESSION_ONLY)
+        folder = _folder(body, "keys", "trust")
+        trust, keys = body.get("trust"), body.get("keys", [])
+        if (trust is not None and not isinstance(trust, bool)) or "trust" not in body:
+            raise EngineError(400, "invalid_request", "trust must be true, false or null")
+        if not isinstance(keys, list) or len(keys) > folder_trust.MAX_THINGS + 1 or not all(isinstance(key, str) and _FOLDER_KEY.fullmatch(key) for key in keys):
+            raise EngineError(400, "invalid_request", "keys must be the keys of the settings that were shown")
+        seen = _folder_work(lambda: folder_trust.forget(folder) if trust is None else folder_trust.answer(folder, keys, trust))
+    except EngineError as exc:
+        return _fail(exc)
+    audit.record(FOLDER_AUDIT, "Folder settings trusted" if trust else "Folder settings left out" if trust is False else "Folder answer removed",
+                 actor=audit.actor(proof), detail={"folder": seen["folder"], "trust": trust, "things": len(seen["things"])})
+    return seen

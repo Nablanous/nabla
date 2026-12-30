@@ -908,6 +908,63 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
     }),
   );
 
+  it.effect("wakes the parent with the safety stop even without a result", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:safety");
+      const runId = RunId.make("run:safety");
+      const taskId = NodeId.make("node:safety-child");
+      const messageId = MessageId.make(`message:delegated-delivery:${threadId}`);
+      yield* seedParentWithTerminalTask({
+        threadId,
+        projectId: ProjectId.make("project:safety"),
+        runId,
+        rootNodeId: NodeId.make("node:safety"),
+        taskId,
+        deliveryState: "claimed",
+        completionWake: "always",
+        deliveryTaskIds: [taskId],
+        now,
+      });
+      const task = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!;
+      const safetyStop = {
+        code: "cyberPolicy",
+        message: "OpenAI stopped this reply for safety. Another agent can continue.",
+      };
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:safety"),
+            type: "subagent.updated",
+            threadId,
+            runId,
+            nodeId: taskId,
+            occurredAt: now,
+            payload: { ...task, status: "failed", result: null, safetyStop },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:safety"),
+        threadId,
+        messageId,
+        text: "Delegated tasks completed.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [taskId] },
+      });
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const wake = projection.messages.find((message) => message.id === messageId)!;
+      assert.include(wake.text, safetyStop.code);
+      assert.include(wake.text, safetyStop.message);
+    }),
+  );
+
   it.effect("does not re-offer when wake-policy upgrades after delivered ownership settled", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

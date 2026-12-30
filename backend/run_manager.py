@@ -537,7 +537,7 @@ def _live_heartbeats(runs: Path) -> list[Path]:
     return found
 
 
-def _disk_live_runs(seen: set[str]) -> list[dict[str, Any]]:
+def _disk_live_runs(seen: set[str], *, recover_orphans: bool = True) -> list[dict[str, Any]]:
     """디스크 하트비트(`runs/*/run_*/live.json`)로 도는 런 — **CLI 런의 유일한 창**.
 
     서버가 띄운 런은 메모리 핸들로 보이지만 `nabla` CLI 는 별개 프로세스라 거기 없다.
@@ -556,6 +556,8 @@ def _disk_live_runs(seen: set[str]) -> list[dict[str, Any]]:
     from backend import procinfo, run_recovery
 
     def close_if_orphaned(run_dir: Path) -> None:
+        if not recover_orphans:                 # 다른 컴퓨터의 Agent Hub 는 진행 중인 것만 읽는다
+            return
         try:
             run_recovery.recover(run_dir)          # 죽은 게 확인된 소유자만 닫는다(그 판정은 recover 안에 있다)
         except Exception as exc:  # noqa: BLE001 — 복구 실패가 목록을 죽이면 안 된다

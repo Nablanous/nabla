@@ -135,6 +135,8 @@ describe("Antigravity approvals", () => {
 
   it("asks nothing before Nabla's own reading tools", () => {
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_core"))).toBe(true);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_report_problem"))).toBe(true);
+    expect(antigravityRunsUnasked(connected("other", "nabla_report_problem"))).toBe(false);
     // The engine asks about each app itself.
     expect(antigravityRunsUnasked(connected("nabla-engine", "computer_use"))).toBe(true);
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_write"))).toBe(false);

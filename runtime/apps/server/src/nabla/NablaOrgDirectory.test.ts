@@ -3,6 +3,7 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@nabla-engine/contr
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
@@ -31,6 +32,39 @@ const configLayer = (configured: boolean) =>
       engineInstance: undefined,
     }),
   );
+
+/** The polling directory over a Nabla that refuses the first `refusals` reads. */
+const startingDirectory = Effect.fn(function* (refusals: number) {
+  const calls = yield* Ref.make(0);
+  const context = yield* Layer.build(
+    NablaOrgDirectory.layer.pipe(
+      Layer.provide(configLayer(true)),
+      Layer.provide(
+        Layer.mock(NablaControlPlane.NablaControlPlane)({
+          orgThreads: () =>
+            Ref.updateAndGet(calls, (n) => n + 1).pipe(
+              Effect.flatMap((call) =>
+                call > refusals
+                  ? Effect.succeed({ threads: [orgThreadId] })
+                  : Effect.fail(
+                      new NablaControlPlane.NablaControlPlaneUnreachableError({
+                        operation: "orgThreads",
+                        reason: "transport",
+                      }),
+                    ),
+              ),
+            ),
+        }),
+      ),
+    ),
+  );
+  // Let the forked first read run at t=0.
+  yield* TestClock.adjust(Duration.zero);
+  return {
+    calls: Ref.get(calls),
+    directory: Context.get(context, NablaOrgDirectory.NablaOrgDirectory),
+  };
+});
 
 const scopeFor = (options: {
   readonly threadId?: ThreadId;
@@ -121,6 +155,73 @@ describe("NablaOrgDirectory", () => {
         expect(yield* Ref.get(calls)).toBe(3);
         expect(yield* directory.has(orgThreadId)).toBe(false);
         expect(yield* directory.has("thread:org-2")).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("reads every second until Nabla first answers, then every 30 s", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { calls, directory } = yield* startingDirectory(2);
+        expect(yield* calls).toBe(1);
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(yield* calls).toBe(2);
+        expect(directory.hasSync(orgThreadId)).toBe(false);
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(yield* calls).toBe(3);
+        expect(directory.hasSync(orgThreadId)).toBe(true);
+
+        yield* TestClock.adjust(Duration.seconds(29));
+        expect(yield* calls).toBe(3);
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(yield* calls).toBe(4);
+      }),
+    ),
+  );
+
+  it.effect("reads every 30 s when Nabla has not answered for a minute", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { calls } = yield* startingDirectory(Number.POSITIVE_INFINITY);
+        yield* TestClock.adjust(Duration.minutes(1));
+        expect(yield* calls).toBe(61);
+        yield* TestClock.adjust(Duration.seconds(29));
+        expect(yield* calls).toBe(61);
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(yield* calls).toBe(62);
+      }),
+    ),
+  );
+
+  it.effect("lets a chat that opens before the first answer wait for it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { directory } = yield* startingDirectory(2);
+        const opening = yield* Effect.forkChild(directory.has(orgThreadId));
+        const personal = yield* Effect.forkChild(directory.has(personalThreadId));
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(opening.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(yield* Fiber.join(opening)).toBe(true);
+        expect(yield* Fiber.join(personal)).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("waits for the first answer once, for 3 seconds", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { directory } = yield* startingDirectory(5);
+        const opening = yield* Effect.forkChild(directory.has(orgThreadId));
+        yield* TestClock.adjust(Duration.millis(2_999));
+        expect(opening.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(Duration.millis(1));
+        expect(yield* Fiber.join(opening)).toBe(false);
+
+        // The clock stands still here: a later call must not wait again.
+        expect(yield* directory.has(orgThreadId)).toBe(false);
+        yield* TestClock.adjust(Duration.seconds(2));
+        expect(yield* directory.has(orgThreadId)).toBe(true);
       }),
     ),
   );

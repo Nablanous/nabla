@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from backend import atomic_io, audit, away_agents, away_door, chat_engine, ingre
 from backend.connect_client import _ClientRelayTunnel
 from backend.connect_errors import ConnectError
 from backend.connect_own import Line, Question
+from backend.run_manager import RunHandle
 
 pytestmark = pytest.mark.no_api_auth
 
@@ -115,7 +117,7 @@ async def test_the_hub_only_shows_the_cards_of_the_computer_asked(tmp_path, monk
         cards = {row["id"]: row for row in hub["agents"]}
         assert cards.keys() >= {"reviewer", "writer"} and "claude" not in cards
         for card in cards.values():
-            assert set(card) == {"id", "name", "description", "picture", "harness_id", "model", "effort", "enabled", "inChat"}
+            assert set(card) == {"id", "name", "description", "picture", "harness_id", "model", "effort", "enabled", "inChat", "status", "busy", "waiting"}
         assert cards["reviewer"]["inChat"] and cards["reviewer"]["description"] == "Reviews changes"
         assert cards["reviewer"]["model"] and cards["reviewer"]["harness_id"]
         assert cards["reviewer"]["picture"] and not cards["writer"]["inChat"] and not cards["writer"]["enabled"]
@@ -137,6 +139,154 @@ async def test_the_hub_only_shows_the_cards_of_the_computer_asked(tmp_path, monk
             assert away_agents._hub_text(fine) == fine
 
 
+async def test_hub_sends_only_card_facts_and_follows_active_runs(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        offline = {"state": "offline"}
+        facts = {
+            "reviewer": {"installed": True, "logged_in": False, "readiness": offline},
+            "writer": {"key": "missing", "readiness": offline},
+            "maker": {"logged_in": False, "snapshot": {"auth": {"source": "harness_key"}}, "readiness": offline},
+            "copy": {"duplicate_of": True, "readiness": offline},
+            "ended": {"readiness": {"state": "offline", "reason_code": "model_ended"}},
+            "odd": {},
+        }
+        for aid in facts:
+            custom(aid)
+
+        async def cached(doc, *, wait=0):
+            assert wait == 0
+            status = facts[doc["id"]]
+            return {"email": "private@example.test", "org": "Private label", "key_name": "PRIVATE_SERVICE_KEY",
+                    "path": "/private/path", "last_probe": {"error": "private failure"}, "installed": 1, "logged_in": "private value",
+                    "key": "private key", **status, "duplicate_of": "other-account-id" if status.get("duplicate_of") else None,
+                    "readiness": {"state": "private state", "reason_code": "private code", "reason": "private reason", **status.get("readiness", {})},
+                    "snapshot": {"auth": {"source": "private source", "label": "Private label", **status.get("snapshot", {}).get("auth", {})}}}
+
+        monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+        handle = RunHandle("private-run")
+        pc.there.state.manager.handles[handle.run_id] = handle
+        handle.runner = SimpleNamespace(
+            structure={"meta": {"name": "Private title"}, "graph": {"nodes": [{"id": "private-node", "agent_ref": "reviewer"}]}},
+            query="Private task", node_states={"a": {"state": "waiting", "agent_id": "writer", "reason": "Private question"},
+                                               "b": {"state": "running", "agent_id": "maker"}})
+        handle.append_event({"event": "node_start", "node": "private-node#1"})
+        status, hub = await pc.ask("GET", "/agent-hub")
+        assert status == 200
+        cards = {row["id"]: row for row in hub["agents"]}
+        assert {aid: cards[aid]["status"] for aid in facts} == facts
+        assert {aid for aid, card in cards.items() if card["busy"]} == {"reviewer", "maker"}
+        assert {aid for aid, card in cards.items() if card["waiting"]} == {"writer"}
+        for private in ("private", "other-account-id", "example.test", "service_key", "last_probe", "key_name"):
+            assert private not in json.dumps(hub).lower()
+        handle.done.set()
+        status, hub = await pc.ask("GET", "/agent-hub")
+        assert status == 200 and all(row["busy"] is False and row["waiting"] is False for row in hub["agents"])
+
+
+async def test_hub_does_not_wait_for_a_sign_in_or_lose_other_cards(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        for aid in ("slow", "failed", "checking", "known"):
+            custom(aid)
+        cancelled = asyncio.Event()
+
+        async def cached(doc):
+            if doc["id"] == "slow":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            if doc["id"] == "failed":
+                raise RuntimeError("private failure")
+            return {"checking": doc["id"] == "checking", "logged_in": False, "readiness": {"state": "offline"}}
+
+        monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+        status, hub = await asyncio.wait_for(pc.ask("GET", "/agent-hub"), timeout=3)
+        assert status == 200 and cancelled.is_set()
+        cards = {row["id"]: row for row in hub["agents"]}
+        for aid in ("slow", "failed", "checking"):
+            assert cards[aid]["status"] == {} and cards[aid]["model"]
+        assert cards["known"]["status"] == {"logged_in": False, "readiness": {"state": "offline"}}
+        assert "private failure" not in json.dumps(hub)
+
+
+async def test_hub_reads_live_runs_without_recovering_orphans(tmp_path, monkeypatch):
+    from backend import procinfo, run_recovery, runs_api
+
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        custom("reviewer")
+        day = storage.runs_dir() / "2026-12-29"
+        for rid, pid in (("live", 1), ("gone", 2)):
+            folder = day / f"run_{rid}"
+            folder.mkdir(parents=True)
+            atomic_io.write_json(folder / "live.json", {"run_id": rid, "pid": pid, "busy_agents": ["reviewer"]})
+        broken = day / "run_broken"
+        broken.mkdir()
+        atomic_io.write_text(broken / "live.json", "{")
+        recovered = []
+        monkeypatch.setattr(procinfo, "alive", lambda pid, *_: pid == 1)
+        monkeypatch.setattr(run_recovery, "recover", lambda folder: recovered.append(folder.name))
+
+        status, hub = await pc.ask("GET", "/agent-hub")
+        assert status == 200 and next(row for row in hub["agents"] if row["id"] == "reviewer")["busy"]
+        assert recovered == []
+        here = await runs_api.active_runs(pc.there.state.manager)
+        assert [run["run_id"] for run in here] == ["live"]
+        assert sorted(recovered) == ["run_broken", "run_gone"]
+
+
+async def test_hub_leaves_local_model_checks_to_this_computer(desk, monkeypatch):
+    from backend import local_models, roster_api
+
+    calls = []
+
+    def models(url, **kwargs):
+        calls.append(url)
+        return True, [], None
+
+    monkeypatch.setattr(local_models, "list_models_for_endpoint", models)
+    url = "http://127.0.0.1:43127/v1"
+    doc = custom("local_review", runtime="openai_compat", model_id="", engine={"base_url": url, "model": "sample", "submodel": "sample"})
+    for _ in range(2):
+        status, hub = await desk("GET", "/agent-hub")
+        assert status == 200
+        card = next(row for row in hub["agents"] if row["id"] == doc["id"])
+        assert not calls
+        assert card["status"] == {}
+    here = await roster_api.screen_status_async(doc)
+    assert calls == [url] and here["readiness"]["reason_code"] == "model_unavailable"
+
+
+async def test_hub_gives_the_screen_lane_more_time_than_one_http_check(desk, monkeypatch):
+    # 한 줄로 읽는 40편의 뒤쪽은 느린 HTTP 한 편의 기한이 지나야 차례가 온다.
+    docs = {f"worker{i}": {"id": f"worker{i}", "runtime": "cli"} for i in range(40)}
+    docs["http"] = {"id": "http", "runtime": "openai_compat"}
+    monkeypatch.setattr(away_agents, "_hub_cards", lambda: ({"agents": [{"id": aid} for aid in docs], "teams": []}, docs))
+    http_finished = asyncio.Event()
+    lane = asyncio.Lock()
+
+    async def cached(doc, *, check_local_model=True):
+        if doc["runtime"] == "openai_compat":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                http_finished.set()
+        async with lane:
+            if doc["id"] == "worker1":
+                await http_finished.wait()
+            return {"logged_in": False, "readiness": {"state": "offline"}}
+
+    monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+    status, hub = await asyncio.wait_for(desk("GET", "/agent-hub"), timeout=3)
+    assert status == 200 and http_finished.is_set()
+    cards = {row["id"]: row["status"] for row in hub["agents"]}
+    assert cards.pop("http") == {}
+    assert len(cards) == 40
+    assert all(row == {"logged_in": False, "readiness": {"state": "offline"}} for row in cards.values())
+
+
 def test_the_hub_leaves_out_the_pictures_that_do_not_fit(tmp_path, monkeypatch):
     world(tmp_path, monkeypatch)
     for name in ("first", "second", "third"):
@@ -144,7 +294,8 @@ def test_the_hub_leaves_out_the_pictures_that_do_not_fit(tmp_path, monkeypatch):
     face = {"icon": "pen", "color": "blue", "head": "helmet"}
     monkeypatch.setattr(away_agents.agent_pictures, "face", lambda doc: {"image": "data:image/png;base64," + "A" * 2000} if doc["id"] != "third" else dict(face))
     monkeypatch.setattr(away_agents.connect_own, "ANSWER_MAX", 4000)
-    shown = {row["id"]: row["picture"] for row in away_agents._hub_cards()["agents"]}
+    hub, _ = away_agents._hub_cards()
+    shown = {row["id"]: row["picture"] for row in hub["agents"]}
     assert len(shown["first"]["image"]) > 2000 and shown["second"] is None and shown["third"] == face
 
 
@@ -155,7 +306,7 @@ async def test_the_hub_checks_remote_access_again_after_reading(tmp_path, monkey
     def read_then_revoke():
         nonlocal approved
         approved = False
-        return {"agents": [{"name": "Private name"}], "teams": []}
+        return {"agents": [{"id": "private", "name": "Private name"}], "teams": []}, {}
 
     monkeypatch.setattr(away_agents, "_hub_cards", read_then_revoke)
     device = ingress.Device("laptop-key", "dev_laptop", "Laptop", lambda: approved)

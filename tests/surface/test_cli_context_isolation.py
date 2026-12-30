@@ -490,6 +490,7 @@ extra_skill_dirs = [
   "C:/Users/me/more-skills",
 ]
 merge_all_available_skills = true
+workspace.requireTrust = false
 telemetry = false
 
 [loop_control]
@@ -554,7 +555,7 @@ def test_kimi_isolated_config_drops_personal_hooks_mcp_and_skill_dirs(tmp_path):
     (real / "config.toml").write_text(_KIMI_REAL_CONFIG, encoding="utf-8")
     d = isolation.isolated_kimi_code_home(real=real)
     cfg = _parsed(d / "config.toml")
-    for gone in ("hooks", "mcp", "extra_skill_dirs", "merge_all_available_skills"):
+    for gone in ("hooks", "mcp", "extra_skill_dirs", "merge_all_available_skills", "workspace"):
         assert gone not in cfg, (gone, cfg)
     # 나머지(모델·프로바이더·루프 설정)는 원문 그대로 남는다 — 인증과 모델 선택이 살아야 한다
     assert cfg["default_model"] == "kimi-code/k3" and cfg["telemetry"] is False
@@ -563,6 +564,17 @@ def test_kimi_isolated_config_drops_personal_hooks_mcp_and_skill_dirs(tmp_path):
     assert cfg["loop_control"]["max_retries_per_step"] == 3
     # 실홈 원본은 건드리지 않는다
     assert (real / "config.toml").read_text(encoding="utf-8") == _KIMI_REAL_CONFIG
+
+
+def test_an_isolated_kimi_trusts_no_project_whatever_the_persons_shell_says(tmp_path, monkeypatch):
+    """사람이 물음을 꺼 둔 채로는 격리한 노드에서도 프로젝트의 서버가 시작됐다(2.11.0, 2026-12-29 실측)."""
+    from backend.executor.adapters import isolation
+
+    monkeypatch.setenv("NABLA_CLI_HOME", str(tmp_path / "cli-home"))
+    monkeypatch.setenv("KIMI_CODE_TRUST_WORKSPACE", "1")
+    monkeypatch.setenv("KIMI_CODE_WATCH", "1")
+    env = isolation.isolation_env("kimi", home=tmp_path / "kimi")
+    assert (env["KIMI_CODE_TRUST_WORKSPACE"], env["KIMI_CODE_WATCH"]) == ("0", "0")
 
 
 def test_grok_isolated_config_drops_personal_mcp_servers(tmp_path):

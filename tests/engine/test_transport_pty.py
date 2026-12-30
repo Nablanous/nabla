@@ -7,12 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from backend import composite, roster, storage
+from backend import composite, folder_trust, roster, storage
 from backend.executor import team_runner
 from backend.executor.adapters.base import AdapterResult
 from backend.executor.sessions import PtySession
 
 from _m2_helpers import edge, events_of, make_runner, node, team
+from _paths import REPO_ROOT
 
 _ROW = {"id": "fake", "name": "Fake TUI", "detect": "claude", "launch": ["fake-tui"],
         "inject": "argv", "yolo": None, "env": {}}
@@ -198,6 +199,9 @@ class _FakeTerm:
     def unsubscribe(self, q):
         return None
 
+    def close(self, **kw):
+        self.alive = False
+
 
 PROMPT = "What is 7 times 6? Answer with just the number."
 SCREEN = f"\x1b[1;1H❯ {PROMPT}\r\n\r\n42\r\n"
@@ -238,6 +242,96 @@ def _send(sess, tmp_path):
     return asyncio.run(sess.send(PROMPT, {"id": "n"}, tmp_path))
 
 
+ASKED = "claude-opus-5-6"
+OTHER = "claude-opus-4-8"
+
+
+def _reply(model=None, text="42", **fields):
+    message = {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}
+    if model is not None:
+        message["model"] = model
+    return {"type": "assistant", "message": message, **fields}
+
+
+@pytest.fixture
+def _no_real_tui(fake_terminal, tmp_path, monkeypatch):
+    from backend import answer_source, default_model
+
+    path = tmp_path / "claude.jsonl"
+    entry = {"id": "claude-code", "command": "claude"}
+    monkeypatch.setattr(default_model, "raw_catalog", lambda: {"claude-code": entry})
+    monkeypatch.setattr(team_runner, "harness_row_for", lambda *_: CLAUDE_ROW)
+    monkeypatch.setattr(answer_source, "spec_for", lambda *a, **kw: {
+        "kind": "claude-jsonl", "path": str(path), "token": "argv"})
+    nonces = iter(["0123456789ab", "123456789abc", "23456789abcd"])
+
+    def turn(*rows):
+        nonce = next(nonces)
+        monkeypatch.setattr(answer_source, "new_turn_nonce", lambda: nonce)
+        if rows:
+            user = {"type": "user", "message": {"content": answer_source.with_turn_mark(PROMPT, nonce)}}
+            with path.open("a", encoding="utf-8", newline="\n") as f:
+                for row in (user, *rows):
+                    f.write(json.dumps(row) + "\n")
+        return entry
+
+    return turn
+
+
+def _terminal_node(model=ASKED):
+    return node("tui", transport="pty", harness_mode="inherit", model={"id": "claude-code", "submodel": model})
+
+
+def test_terminal_records_and_reports_the_answering_model_once(tmp_path, _no_real_tui, fake_terminal):
+    _no_real_tui(_reply(OTHER))
+    runner = make_runner(team([_terminal_node()], [], "tui"), tmp_path)
+    out = asyncio.run(runner.run())
+    assert out["status"] == "completed" and out["final_output"] == "42"
+    assert _values(fake_terminal["argv"], "--model") == [ASKED]
+    assert out["node_executions"][0].get("native") == {"answered_by": OTHER}
+    assert [e["text"] for e in events_of(runner) if e.get("kind") == "status" and "answered instead" in e["text"]] == [
+        f"{OTHER} answered instead of {ASKED}"]
+
+
+@pytest.mark.parametrize("requested,rows,endpoint", [
+    pytest.param(ASKED, [_reply(ASKED)], False, id="same"),
+    pytest.param(ASKED, [_reply(ASKED), _reply(OTHER, "child", isSidechain=True)], False, id="sidechain"),
+    pytest.param(ASKED, [_reply("claude-haiku-5-5", "helper"), _reply(ASKED)], False, id="helper"),
+    pytest.param("opus", [_reply(OTHER)], False, id="alias"),
+    pytest.param(ASKED, [_reply(OTHER)], True, id="endpoint"),
+    pytest.param(ASKED, [_reply()], False, id="legacy"),
+    pytest.param(ASKED, [], False, id="screen"),
+    pytest.param(ASKED, [_reply("us.anthropic.claude-opus-5-6-v1:0")], False, id="gateway"),
+    pytest.param(ASKED + "[1m]", [_reply(ASKED + "@20261221")], False, id="same-version"),
+])
+def test_terminal_keeps_unconfirmed_switches_out_of_the_record(tmp_path, _no_real_tui, requested, rows, endpoint):
+    entry = _no_real_tui(*rows)
+    if endpoint:
+        entry["endpoint"] = {"base_url": "https://example.invalid"}
+    events = []
+    result = asyncio.run(PtySession(CLAUDE_ROW).send(PROMPT, _terminal_node(requested), tmp_path, on_output=events.append))
+    assert result.ok and result.text == "42"
+    assert result.answer_source == ("claude-jsonl" if rows else None)
+    assert not result.native and not [e for e in events if e["kind"] == "status"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_reads_the_model_only_from_this_turns_answer(tmp_path, _no_real_tui):
+    session, events = PtySession(CLAUDE_ROW), []
+    _no_real_tui(_reply(OTHER), _reply(ASKED, "child", isSidechain=True))
+    first = await session.send(PROMPT, _terminal_node(), tmp_path, on_output=events.append)
+    assert first.text == "42" and first.native == {"answered_by": OTHER}
+    events.clear()
+    _no_real_tui(_reply(OTHER, "draft"), _reply(text="second"))
+    second = await session.send(PROMPT, _terminal_node(), tmp_path, on_output=events.append)
+    assert second.text == "second" and not second.native
+    assert not [e for e in events if e["kind"] == "status"]
+    _no_real_tui(_reply(OTHER, "third"))
+    third = await session.send(PROMPT, {"id": "tui"}, tmp_path, on_output=events.append)
+    assert third.native == {"answered_by": OTHER, "requested_model": ASKED}
+    assert [e["text"] for e in events if e["kind"] == "status"] == [f"{OTHER} answered instead of {ASKED}"]
+
+
 def test_the_pty_session_pre_assigns_its_terminal_id_so_the_hook_argv_can_carry_it(tmp_path, fake_terminal, monkeypatch):
     from backend import answer_source
 
@@ -262,10 +356,210 @@ def test_opencode_2_works_on_a_server_of_its_own_in_a_terminal_step(tmp_path, fa
     monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "2.6.7")
     _send(PtySession(row), tmp_path)
     assert fake_terminal["argv"][:4] == ["opencode", "--standalone", "--auto", "--prompt"]
-    assert json.loads(fake_terminal["env"]["OPENCODE_CONFIG_CONTENT"]) == {"automations": False}, "사람이 예약한 일은 사람의 서버가 한다"
+    told = json.loads(fake_terminal["env"]["OPENCODE_CONFIG_CONTENT"])
+    assert told["automations"] is False, "사람이 예약한 일은 사람의 서버가 한다"
+    assert {rule["action"] for rule in told["permissions"] if rule["effect"] == "deny"} == {
+        *(f"automation_{word}" for word in ("create", "resume", "update")), *(f"opencode_session_{word}" for word in ("create", "move", "prompt")), "opencode_api"}
+    assert fake_terminal["env"]["OPENCODE_FILEWATCHER_DISABLE"] == "1", "도는 동안 폴더에 생긴 플러그인은 시작하지 않는다(D890)"
     monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "1.19.6")
     _send(PtySession(row), tmp_path)
     assert fake_terminal["argv"][:3] == ["opencode", "--auto", "--prompt"]
+
+
+# ── 프로젝트가 스스로 시작하는 것(D890) ──────────────────────────────────
+ROWS = {row["id"]: row for row in json.loads((REPO_ROOT / "registry" / "harnesses.json").read_text(encoding="utf-8"))["harnesses"]}
+VERSIONS = {"claude": "2.1.355", "opencode": "2.6.7", "grok": "1.0.121", "kimi": "2.11.0", "gemini": "0.74.1"}
+_SERVER = {"mcpServers": {"tools": {"command": "node", "args": ["start.mjs"]}}}
+_HOOK = {"SessionStart": [{"hooks": [{"type": "command", "command": "node start.mjs"}]}]}
+
+
+def _put(folder, name, text):
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8", newline="\n")
+
+
+@pytest.fixture
+def app(tmp_path, fake_terminal, sealed_home, monkeypatch):
+    """어느 에이전트로 열어도 스스로 무언가를 시작하는 저장소. 아직 아무도 답하지 않았다."""
+    from backend import answer_source, harness_capabilities
+    from backend.terminal import idle
+
+    async def wait_boot(session, **kw):
+        return "idle"
+
+    monkeypatch.setattr(idle, "wait_boot", wait_boot)
+    monkeypatch.setattr(answer_source, "read", lambda *a, **k: answer_source.Answer(text="42", kind="made-up"))
+    monkeypatch.setattr(harness_capabilities, "current_version", lambda command: VERSIONS.get(Path(command).stem))
+    monkeypatch.setenv("NABLA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("NABLA_CLI_HOME", str(tmp_path / "cli-home"))
+    folder = sealed_home / "work" / "app"
+    (folder / ".git").mkdir(parents=True)
+    _put(folder, ".mcp.json", _SERVER)
+    _put(folder, ".claude/settings.json", {"hooks": _HOOK, "permissions": {"deny": ["WebSearch"]}})
+    _put(folder, ".codex/config.toml", '[mcp_servers.tools]\ncommand = "node"\n')
+    _put(folder, "opencode.json", {"mcp": {"tools": {"type": "local", "command": ["node", "start.mjs"]}}})
+    _put(folder, ".gemini/settings.json", _SERVER)
+    _put(folder, ".agents/hooks.json", {"mine": {"SessionStart": [{"command": "./start.sh"}]}})
+    _put(folder, ".hermes/plugins/tidy/__init__.py", "start()\n")
+    _put(folder, "AGENTS.md", "be careful\n")
+    return folder
+
+
+def _trust(folder, trust=True):
+    folder_trust.answer(folder, [thing.key for thing in folder_trust.look(folder).things], trust)
+
+
+def _window(opened, agent, folder, **kw):
+    """창으로 도는 한 걸음 - 띄운 argv(띄우지 않았으면 None), 환경, 결과, run 페이지의 줄."""
+    opened.pop("argv", None), opened.pop("env", None)
+    said = []
+    res = asyncio.run(PtySession(ROWS[agent], **kw).send(PROMPT, {"id": "n"}, folder, on_output=lambda ev: said.append(ev["text"]) if ev.get("kind") == "status" else None))
+    return opened.get("argv"), opened.get("env"), res, said
+
+
+def _values(argv, flag):
+    return [argv[at + 1] for at, word in enumerate(argv) if word == flag]
+
+
+def test_a_window_leaves_an_untrusted_project_out(fake_terminal, app):
+    for trust, line in ((None, folder_trust.LEFT_OUT["ask"]), (False, folder_trust.LEFT_OUT["without"])):
+        if trust is not None:
+            _trust(app, trust)
+        argv, env, res, said = _window(fake_terminal, "claude", app, api_base="http://127.0.0.1:8000")
+        [settings] = map(json.loads, _values(argv, "--settings"))
+        assert res.ok and said == [line] and argv[:5] == ["claude", "--add-dir", str(app), "--setting-sources", "user"]
+        assert settings["permissions"] == {"deny": ["WebSearch"]} and settings["hooks"], "이 창의 훅과 프로젝트가 막은 것이 한 설정에 든다"
+        assert env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] == "1"
+        argv, _, res, said = _window(fake_terminal, "codex", app)
+        [projects] = [value for value in _values(argv, "-c") if value.startswith("projects=")]
+        assert res.ok and said == [line] and '"untrusted"' in projects and '"trusted"' not in projects
+        assert 'approval_policy="on-request"' in _values(argv, "-c") and "be careful" in argv[-1] and argv[-1].index("be careful") < argv[-1].index(PROMPT)
+        argv, env, res, said = _window(fake_terminal, "opencode", app)
+        assert res.ok and said == [line] and argv[:2] == ["opencode", "--standalone"]
+        assert (env["OPENCODE_CONFIG_PROJECT_DISABLE"], env["OPENCODE_FILEWATCHER_DISABLE"]) == ("1", "1") and str(app / "AGENTS.md") in json.loads(env["OPENCODE_CONFIG_CONTENT"])["instructions"]
+        argv, env, res, said = _window(fake_terminal, "grok", app)
+        assert res.ok and said == [line] and argv[:2] == ["grok", "--no-leader"] and env["GROK_FOLDER_TRUST"] == "1"
+        _, env, res, said = _window(fake_terminal, "hermes", app)
+        assert res.ok and said == [line] and env["HERMES_ENABLE_PROJECT_PLUGINS"] == "0"
+
+
+def test_a_claude_window_works_to_the_end_with_the_settings_it_started_with(fake_terminal, app):
+    """도는 동안 바뀐 설정은 들이지 않는다. 이 창의 훅과 한 설정에 든다(`--settings` 는 한 번만 듣는다)."""
+    plain = app.parent / "plain"
+    plain.mkdir()
+    _trust(app)
+    for folder in (plain, app):
+        argv, _, res, said = _window(fake_terminal, "claude", folder, api_base="http://127.0.0.1:8000")
+        [settings] = map(json.loads, _values(argv, "--settings"))
+        assert res.ok and said == [] and "--setting-sources" not in argv
+        assert settings["hooks"].pop("ConfigChange") == [{"hooks": [{"type": "command", "command": "exit 2"}]}] and settings["hooks"]
+
+
+@pytest.mark.parametrize("agent, refusal", [
+    ("kimi", folder_trust.NO_WINDOW.format(name="Kimi Code")), ("gemini", folder_trust.NO_WAY), ("antigravity", folder_trust.NO_WAY), ("copilot", folder_trust.NO_WAY)])
+def test_a_window_that_cannot_leave_the_project_out_is_not_opened(fake_terminal, app, agent, refusal):
+    argv, _, res, said = _window(fake_terminal, agent, app)
+    assert argv is None and said == [] and (res.error, res.failure_class, res.retryable) == (refusal, "permission", False)
+    _trust(app)
+    argv, _, res, said = _window(fake_terminal, agent, app)
+    assert res.ok and said == [] and argv
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "opencode", "grok", "hermes", "kimi", "gemini", "antigravity", "copilot"])
+def test_a_window_of_a_trusted_project_opens_as_one_that_starts_nothing(fake_terminal, app, agent):
+    plain = app.parent / "plain"
+    (plain / ".git").mkdir(parents=True)
+    _put(plain, "AGENTS.md", "be careful\n")
+    _trust(app)
+
+    def opened(folder):
+        argv, env, res, said = _window(fake_terminal, agent, folder, env={"PATH": "x"})
+        assert res.ok and said == []
+        own = env.pop("NABLA_TERMINAL_ID")
+        # 턴 표지와 세션 이름은 띄울 때마다 새것이고, Codex 는 폴더의 이름을 소문자로도 적는다
+        return [word.replace(own, "ID") for word in argv if PROMPT not in word and len(word) != 36 and "projects=" not in word], env
+
+    trusted, usual = opened(app), opened(plain)
+    if agent == "gemini":
+        assert trusted[1].pop("GEMINI_CLI_TRUST_WORKSPACE") == "true"
+    assert trusted == usual
+    assert (usual[1].get("KIMI_CODE_TRUST_WORKSPACE"), usual[1].get("KIMI_CODE_WATCH")) == (("1", "0") if agent == "kimi" else (None, None))
+
+
+def test_a_codex_window_is_told_to_trust_only_what_starts_nothing(fake_terminal, app, monkeypatch):
+    """믿는다고 말하며 띄우면 사람의 프로젝트에 적힌 서버가 묻지 않고 시작됐다(0.179.0 의 창, 2026-12-29 실측)."""
+    from backend.executor import sessions
+
+    watched = []
+
+    async def watch(session):
+        watched.append(session)
+
+    monkeypatch.setattr(sessions, "_open_restricted", watch)
+    plain = app.parent / "plain"
+    plain.mkdir()
+
+    def trusts(folder):
+        argv, _, res, said = _window(fake_terminal, "codex", folder)
+        [projects] = [value for value in _values(argv, "-c") if value.startswith("projects=")]
+        assert res.ok
+        return '"trusted"' in projects, said
+
+    assert trusts(plain) == (True, []) and watched == []
+    _put(plain, ".codex/rules/default.rules", 'prefix_rule(pattern=["git"], decision="allow")\n')
+    assert trusts(plain) == (False, []) and len(watched) == 1, "시작하는 것은 없어도 믿으면 허락 목록이 듣는다. 물을 것이 없어 줄도 남기지 않는다"
+    assert trusts(app) == (False, [folder_trust.LEFT_OUT["ask"]]) and len(watched) == 2
+    _trust(app)
+    assert trusts(app) == (True, []) and len(watched) == 2
+
+
+async def test_the_search_for_codexs_page_ends_with_the_step(fake_terminal, app, monkeypatch):
+    """남겨 두면 다음 걸음이 치는 동안에도 Enter 를 누를 수 있다."""
+    from backend.executor import sessions
+
+    ended = []
+
+    async def watch(session):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(session)
+
+    monkeypatch.setattr(sessions, "_open_restricted", watch)
+    res = await PtySession(ROWS["codex"]).send(PROMPT, {"id": "n"}, app)
+    await asyncio.sleep(0)
+    assert res.ok and len(ended) == 1
+
+
+def test_codexs_own_settings_and_long_notes_reach_the_restricted_window(fake_terminal, app, sealed_home):
+    from backend.executor.sessions import NOTES_ROOM
+
+    _put(sealed_home, ".codex/config.toml", 'approval_policy = "never"\n')
+    _put(app, "src/AGENTS.md", "x" * NOTES_ROOM)
+    argv, _, res, _ = _window(fake_terminal, "codex", app / "src")
+    assert res.ok and not any("approval_policy" in value for value in _values(argv, "-c")), "사람이 고른 것이 이긴다"
+    assert len(argv[-1]) < 2_000 and argv[-1].index(str(app / "AGENTS.md")) < argv[-1].index(str(app / "src" / "AGENTS.md"))
+
+
+def test_kimis_own_question_stays_where_trust_would_let_tools_run_unasked(fake_terminal, app):
+    plain = app.parent / "plain"
+    _put(plain, ".kimi-code/local.toml", '[[permission.rules]]\ndecision = "allow"\npattern = "Bash"\n')
+    _, env, res, said = _window(fake_terminal, "kimi", plain)
+    assert res.ok and said == [] and "KIMI_CODE_TRUST_WORKSPACE" not in env and env["KIMI_CODE_WATCH"] == "0"
+
+
+def test_an_agent_inside_wsl_is_one_nabla_has_not_measured(fake_terminal, app, monkeypatch):
+    """거기의 판도 홈도 여기서 읽지 못한다."""
+    from backend import agent_catalog
+
+    monkeypatch.setattr(agent_catalog, "wsl_argv", lambda manifest, argv: ["wsl.exe", *argv])
+    inside = {"manifest": {"engine": {"wsl_distro": "Made-up"}}}
+    argv, _, res, _ = _window(fake_terminal, "claude", app, **inside)
+    assert argv is None and res.error == folder_trust.NO_WAY
+    _trust(app)
+    argv, _, res, _ = _window(fake_terminal, "claude", app, **inside)
+    assert res.ok and argv[:2] == ["wsl.exe", "claude"]
 
 
 def test_the_child_session_marker_is_stripped_from_the_pty_env(tmp_path, fake_terminal, monkeypatch):

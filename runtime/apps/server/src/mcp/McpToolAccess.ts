@@ -119,6 +119,12 @@ export class Declaration<out Handler> {
   }
 }
 
+/** Compose local operations through the same access checks as their registered tools. */
+export const invokeLocal = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  params: P,
+) => checkedHandler(declaration)(params);
+
 const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) =>
     scope.client?.access === "read-only"

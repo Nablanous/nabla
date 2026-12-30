@@ -335,9 +335,10 @@ def test_a_settings_file_that_cannot_be_read_stops_a_sealed_run(monkeypatch, ws,
 
 @pytest.mark.parametrize("entry, said", [(OPENCODE_ENTRY, "{}"), (OPENCODE_ACP, "acp: {}")], ids=["run", "acp"])
 def test_a_sealed_step_does_not_start_where_the_first_version_would_run_a_plugin(monkeypatch, ws, real, entry, said):
-    """1.x 의 격리 스위치는 작업 폴더의 플러그인을 막지 못한다(1.19.6 실측). 2.x 에는 정책으로 막고, 사람의 홈에서 도는 단계는 사람의 설정 그대로다."""
-    from backend import harness_capabilities, opencode_cli
+    """1.x 의 격리 스위치는 작업 폴더의 플러그인을 막지 못한다(1.19.6 실측). 2.x 에는 정책으로 막고, 사람의 홈에서 도는 단계는 사람이 그 프로젝트를 믿었으면 사람의 설정 그대로다."""
+    from backend import folder_trust, harness_capabilities, opencode_cli
 
+    monkeypatch.setenv("NABLA_ROOT", str(ws.parent / "data"))
     plugin = ws / ".opencode" / "plugins" / "a.js"
     plugin.parent.mkdir(parents=True)
     plugin.write_text("", encoding="utf-8")
@@ -357,6 +358,9 @@ def test_a_sealed_step_does_not_start_where_the_first_version_would_run_a_plugin
     monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "1.19.6")
     result = asyncio.run(adapter.call("p", dict(ISOLATED), ws))
     assert (result.ok, result.error, started) == (False, said.format(opencode_cli.OLD_PLUGIN.format(path=plugin)), [])
+    result = asyncio.run(adapter.call("p", dict(INHERIT), ws))
+    assert (result.ok, result.error, started) == (False, folder_trust.TOO_OLD.format(name="OpenCode", since="2.2"), []), "아직 아무도 믿지 않은 프로젝트다(D890)"
+    folder_trust.answer(ws, [thing.key for thing in folder_trust.look(ws).things], True)
     asyncio.run(adapter.call("p", dict(INHERIT), ws))
     monkeypatch.setattr(harness_capabilities, "current_version", lambda command: "2.6.7")
     asyncio.run(adapter.call("p", dict(ISOLATED), ws))

@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId } from "@nabla-engine/contracts";
+import { NablaFolderTrust } from "@nabla-engine/provider-core/server/ProviderHost";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { createModelSelection } from "@nabla-engine/shared/model";
 import * as Effect from "effect/Effect";
@@ -447,6 +448,116 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
       }),
     ),
+  );
+
+  it.effect("leaves a project's settings out until the person trusts them, not its refusals", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-engine-claude-text-folder-" });
+      const calls = path.join(cwd, "calls.jsonl");
+      const settingsFile = path.join(cwd, ".claude", "settings.json");
+      yield* fs.makeDirectory(path.dirname(settingsFile));
+      yield* fs.writeFileString(
+        settingsFile,
+        '{ "permissions": { "deny": ["Read(./.env)"], "allow": ["Bash"] } }',
+      );
+      const reply = { subject: "Add a page", title: "Add a page", body: "", stops: [] };
+      const binaryPath = writeFakeCli({
+        directory: path.join(cwd, "bin"),
+        name: "claude",
+        source: [
+          'import * as NodeFS from "node:fs";',
+          "for await (const _ of process.stdin) {}",
+          "const notes = process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD;",
+          "const call = JSON.stringify({ args: process.argv.slice(2), notes });",
+          `NodeFS.writeFileSync(${JSON.stringify(calls)}, call);`,
+          `console.log(${JSON.stringify(JSON.stringify({ structured_output: reply }))});`,
+        ].join("\n"),
+      });
+      let word = "";
+      const routed: Array<string | null> = [];
+      const textGeneration = yield* makeClaudeTextGeneration(
+        decodeClaudeSettings({ binaryPath }),
+        undefined,
+        Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+        (catalog, folder) => Effect.sync(() => (routed.push(folder), catalog)),
+      ).pipe(
+        Effect.provideService(NablaFolderTrust, {
+          answerFor: (folder) =>
+            Effect.sync(() => ({ agents: { claude: folder === cwd ? word : "none" }, roots: [] })),
+          read: Effect.succeed,
+          unread: (policy) => policy,
+        }),
+      );
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+      };
+      const commit = { branch: null, stagedSummary: "page.ts", stagedPatch: "+" };
+      const pull = { number: 1, title: "Add a page", description: "", settledReview: "" };
+      const base = { baseBranch: "main", baseCommit: "a1b2c3" };
+      const write = Effect.fnUntraced(function* (
+        what: "commit" | "title" | "guide",
+        answer: string,
+      ) {
+        word = answer;
+        routed.length = 0;
+        yield* fs.remove(calls, { force: true });
+        yield* what === "commit"
+          ? textGeneration.generateCommitMessage({ cwd, ...commit, modelSelection })
+          : what === "title"
+            ? textGeneration.generateThreadTitle({ cwd, message: "Name this", modelSelection })
+            : textGeneration.generateReviewGuide({ cwd, ...pull, ...base, modelSelection });
+        const { args, notes } = JSON.parse(yield* fs.readFileString(calls));
+        const from = args.indexOf("--setting-sources");
+        const { permissions, disableAllHooks } = JSON.parse(args[args.indexOf("--settings") + 1]);
+        return {
+          sources: from < 0 ? [] : args.slice(from + 1, from + 4),
+          notes,
+          permissions,
+          disableAllHooks,
+          routed,
+        };
+      });
+
+      const left = {
+        sources: ["user", "--add-dir", cwd],
+        notes: "1",
+        disableAllHooks: true,
+        routed: [null],
+      };
+      const read = {
+        sources: [],
+        notes: undefined,
+        permissions: undefined,
+        disableAllHooks: true,
+        routed: [cwd],
+      };
+      for (const answer of ["ask", "without"]) {
+        expect(yield* write("commit", answer)).toEqual({ ...left, permissions: undefined });
+        // Only this one gets tools to look through the folder with.
+        const permissions = { deny: ["Read(./.env)"] };
+        expect(yield* write("guide", answer)).toEqual({ ...left, permissions });
+      }
+      for (const answer of ["trusted", "none"]) {
+        expect(yield* write("commit", answer)).toEqual(read);
+        expect(yield* write("guide", answer)).toEqual(read);
+      }
+      // A title is written outside the project.
+      const title = yield* write("title", "ask");
+      expect(title).toEqual({ ...read, routed: [expect.not.stringContaining(cwd)] });
+
+      // Without its settings nobody knows what the project refuses.
+      yield* fs.remove(settingsFile);
+      yield* fs.makeDirectory(settingsFile);
+      const refused = yield* write("guide", "ask").pipe(Effect.flip);
+      expect(refused.message).toContain(
+        "Nabla could not read this project's .claude/settings.json.",
+      );
+      expect(yield* fs.exists(calls)).toBe(false);
+      expect(yield* write("commit", "ask")).toEqual({ ...left, permissions: undefined });
+    }).pipe(Effect.scoped),
   );
 
   it.effect("does not report the raw result JSON when a failed run writes nothing to stderr", () =>

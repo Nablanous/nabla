@@ -10,12 +10,14 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { Profiler, useState, type ComponentProps } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
   workflow: null as unknown,
+  /** What the commands were given, oldest first. */
+  sent: [] as Array<unknown>,
 }));
 
 vi.mock(import("@nabla-engine/client-runtime/state/thread-workflows"), async (importOriginal) => ({
@@ -66,7 +68,9 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
 
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAtomCommand: (() => async () => undefined) as never,
+  useAtomCommand: (() => async (command: { readonly input: unknown }) => {
+    state.sent.push(command.input);
+  }) as never,
 }));
 
 vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
@@ -79,6 +83,8 @@ import "~/index.css";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@nabla-engine/client-runtime/state/threads";
 
 import { act, render as renderUi } from "../../../test/render";
+import { setNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
@@ -86,6 +92,7 @@ import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 
 function setup() {
   state.workflow = null;
+  state.sent = [];
 }
 
 const baseProps = {
@@ -323,6 +330,81 @@ it("shows who sent a queued message and folds automation and agent prompts", asy
 
   await expect.element(page.getByText("Sent by Nabla")).toBeVisible();
   await expect.element(page.getByText("Continue where you left off.")).toBeVisible();
+});
+
+it("leaves messages between agents to the agents while a turn runs", async () => {
+  setup();
+  setNablaEmbedded(true);
+  onTestFinished(() => setNablaEmbedded(false));
+  const fromAgent = (id: string, queueHeld?: boolean) => {
+    const text = [
+      "## Nabla 조직 메시지 - 같은 프로젝트의 다른 세션이 보낸 메시지 1통",
+      "아래는 같은 조직 프로젝트의 다른 세션이 보낸 메시지다.",
+      `[1/1] id=${id} from=thread:q agent=Nabla Quality project=Nabla sent=2026-12-29T13:31:00Z hop=1`,
+      "<<<NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+      "#1714 is merged.",
+      "<<</NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+    ].join("\n");
+    return {
+      run: { id: `run:${id}`, userMessageId: id, ...(queueHeld ? { queueHeld } : {}) },
+      text,
+      attachments: [],
+      message: { id, role: "user", createdBy: "user", creationSource: "server", text },
+    };
+  };
+  const own = {
+    run: { id: "run:own", userMessageId: "message:own" },
+    text: "Then update the notes.",
+    attachments: [],
+  };
+  const queue = page.getByRole("region", { name: /queued|other agents|another agent/ });
+  const running = { activeRun: { id: "run:active" }, canPromoteToSteer: true };
+  let handle: QueuedRunsControlHandle | null = null;
+  const show = () =>
+    renderUi(
+      <AppAtomRegistryProvider>
+        <QueuedRunsControl
+          {...baseProps}
+          ref={(value) => {
+            handle = value;
+          }}
+        />
+      </AppAtomRegistryProvider>,
+    );
+
+  // The person's own message stands there alone, and the shortcut sends that one.
+  state.workflow = { ...running, queuedRuns: [fromAgent("om_1"), own] };
+  {
+    await using _screen = await show();
+    await expect.element(page.getByRole("region", { name: "1 queued message" })).toBeVisible();
+    await expect.element(page.getByText("Then update the notes.")).toBeVisible();
+    expect(document.body.innerText).not.toMatch(/Nabla Quality|#1714|NABLA-UNTRUSTED/);
+    expect(handle!.steerNext(false)).toBe(true);
+    await vi.waitFor(() =>
+      expect(state.sent).toEqual([expect.objectContaining({ queuedRunId: "run:own" })]),
+    );
+  }
+  state.workflow = { ...running, queuedRuns: [fromAgent("om_1"), fromAgent("om_2")] };
+  {
+    await using _screen = await show();
+    await expect.element(queue).not.toBeInTheDocument();
+    expect(handle!.steerNext(false)).toBe(false);
+  }
+
+  // Once the person stops the turn the queue stands still, and one line says what waits in it.
+  state.sent = [];
+  state.workflow = {
+    activeRun: null,
+    canSendNow: true,
+    queuedRuns: [fromAgent("om_1", true), fromAgent("om_2", true)],
+  };
+  await using _screen = await show();
+  await expect
+    .element(page.getByRole("region", { name: "2 messages from other agents" }))
+    .toBeVisible();
+  expect(document.body.innerText).not.toMatch(/Nabla Quality|#1714|NABLA-UNTRUSTED/);
+  await page.getByRole("button", { name: "Send now", exact: true }).click();
+  expect(state.sent).toEqual([{ threadId: "thread:test", runId: "run:om_1" }]);
 });
 
 it("stays inside the timeline scroller instead of growing the chat column", async () => {

@@ -82,6 +82,7 @@ def definitions_lock(*, timeout=None):
     return filelock.exclusive(storage.root() / 'config/hermes-import.lock', timeout=timeout)
 
 
+_EVENT_LIMIT = 1000
 _events_held = threading.local()
 
 
@@ -124,7 +125,7 @@ def limits(value: dict | None = None) -> dict:
     ranges = {'daily_runs': (1, 1440), 'runtime_seconds': (1, 86400), 'max_calls': (1, 100), 'steps_per_run': (1, 500)}
     for key, (lo, hi) in ranges.items():
         if type(out[key]) is not int or not lo <= out[key] <= hi:
-            raise ValueError(f'Invalid {key} limit')
+            raise ValueError(f'Invalid {key} limit (expected {lo} to {hi})')
     return out
 
 
@@ -133,7 +134,26 @@ def event(ident: str, at: str, kind: str, **data):
     with events_lock(ident):
         events = read(file, [])
         events.append({'at': at, 'event': kind, **data})
-        atomic_io.write_json(file, events[-1000:])
+        atomic_io.write_json(file, events[-_EVENT_LIMIT:])
+
+
+def request_recorded(ident, request_id):
+    """정의 잠금 안에서 지금과 앞선 모든 생애의 승인 이력을 찾는다."""
+    file = path('state', ident, 'events.json')
+    if any(row.get('request_id') == request_id for row in read(file, [])):
+        return True
+    for archive in file.parent.glob('events.deleted-*.json'):
+        if any(row.get('request_id') == request_id for row in read(path('state', ident, archive.name), [])):
+            return True
+    return False
+
+
+def preserve_setup_request(ident, request_id, at):
+    """정의를 지우기 전에, 삭제 한 줄을 더해도 남을 자리에 적용의 증거를 둔다."""
+    with events_lock(ident):
+        events = read(path('state', ident, 'events.json'), [])
+        if not any(row.get('request_id') == request_id for row in events[1 - _EVENT_LIMIT:]):
+            event(ident, at, 'automation.changed', request_id=request_id, approved_by='human')
 
 
 def deleted_events_path(ident):
@@ -150,7 +170,7 @@ def archive_deleted_events(ident, at, stamp, *, new_lifetime=False):
         events = read(file, [])
         if not events or not events[-1].get('deleted'):
             events.append({'at': at, 'event': 'automation.changed', 'deleted': True})
-        atomic_io.write_json(file, events[-1000:])
+        atomic_io.write_json(file, events[-_EVENT_LIMIT:])
         atomic_io.rename(file, path('state', ident, 'events.deleted-' + stamp + '.json'))
         return True
 

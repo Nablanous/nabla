@@ -7,9 +7,8 @@ KIMI_CODE_HOME 을 크레덴셜(credentials/ + oauth/) + config 만 담은 throw
 → memory:session 은 stateless 로 강등.
 
 effort: 노드 effort 는 KIMI_MODEL_THINKING_EFFORT 환경변수로 전달 — wire 의
-thinking.effort 를 강제한다(kimi provider · thinking on 에서만). K3 가 low|high|max 를
-지원(신형 CLI config 의 support_efforts 실측 — registry submodel_efforts 가 단일 소스).
-K2.7(kimi-for-coding 류)은 effort 축 자체가 없다(thinking on/off 뿐).
+thinking.effort 를 정한다. 격리 기본인 K3.2 Flash 는 생각하기가 항상 켜지고
+low|high|max 를 받는다(기본 high). 모델별 강도는 카탈로그에서 읽는다.
 동적 워크플로 값(swarm)만은 강도 축이 아니라 모드라, env 대신 Swarm Mode 리마인더를
 프리앰블로 주입한다(_SWARM_REMINDER · registry dynamic_workflow 참조).
 
@@ -26,7 +25,7 @@ sessions/<wd>/session_*/agents/<agent>/wire.jsonl — 서브에이전트 wire �
 
 세션 격리(감사 [12]): 공유 홈 하나에 세션이 누적되면 mtime 창(started-1s) 필터가
 직전 노드(1초 미만 간격)·동시 호출(병렬 앙상블/spawn)의 wire 까지 통과시켜 토큰이
-체계적으로 과대집계된다. 그래서 **호출별 전용 홈** 에 크레덴셜만 복사해 실행 —
+체계적으로 과대집계된다. 그래서 **호출별 전용 홈** 에 정제한 설정을 복사하고 크레덴셜을 연결해 실행 —
 이번 호출의 세션만 그 홈에 생기므로 구조적으로 이번 호출 분만 합산된다. 세션 dir 은 종료 후
 base/sessions/ 로 옮겨 usage.kimi_usage 의 일/주 사용량 원장(kimi-code-home*/sessions 스캔)을
 보존한다.
@@ -42,20 +41,23 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
+import tomllib
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from backend import folder_trust
 from backend.executor.adapters import progress
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, network_of)
+    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, network_of, tell_status)
 from backend.executor.adapters.cli_common import clean_env, preamble_prompt, run_cli, strip_audit_fields
 from backend.chat_replay import REPLAY_KEY
 from backend.executor.adapters.isolation import (
-    INHERIT, PERSONAL_TOML_ROOT_KEYS, PERSONAL_TOML_TABLES, _copy_if, _link_dir, copy_vendor_config,
+    INHERIT, KIMI_NO_WATCH, PERSONAL_TOML_ROOT_KEYS, PERSONAL_TOML_TABLES, _copy_if, _link_dir, copy_vendor_config,
     harness_mode_of, home_name, isolated_kimi_code_home, isolation_args, isolation_env)
 from backend.single import fanout_limits, native_fanout
 
@@ -145,6 +147,52 @@ def _tool_config(src: Path, dst: Path, allow: tuple[str, ...], deny: tuple[str, 
     dst.write_text("\n".join([*lines, ""]).lstrip("\n"), encoding="utf-8", newline="")
 
 
+#: 쓰는 중이거나 쓰다 만 믿음 기록 - Kimi 도 건너뛴다
+_HALF_WRITTEN = re.compile(r".*\.tmp\.\d+\.[0-9a-f]+")
+
+
+def _trusts(home: Path, folder: str | Path) -> bool:
+    """Kimi Code 가 스스로 이 폴더를 믿는가 - 사람이 물음을 꺼 두었거나(`[workspace] requireTrust`, 두 이름 가운데 뒤의 것) 이 프로젝트를 믿은 기록이 있다. 환경으로는 되돌리지
+    못한다(2.11.0 실측)."""
+    reading = "Kimi Code's config.toml"
+    try:
+        try:
+            said = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig")).get("workspace")
+        except FileNotFoundError:
+            said = None
+        asks = [value for name, value in said.items() if name in ("requireTrust", "require_trust")] if isinstance(said, dict) else []
+        reading = "Kimi Code's list of trusted projects"
+        try:
+            kept = [path for path in (home / "workspace-trust").iterdir() if path.is_file() and not _HALF_WRITTEN.fullmatch(path.name)]
+        except (FileNotFoundError, NotADirectoryError):
+            kept = []
+        roots = [json.loads(path.read_text(encoding="utf-8-sig"))["root"] for path in kept]
+        return asks[-1:] == [False] or folder_trust.listed(folder, map(str, roots))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise folder_trust.FolderTrustError(folder_trust.UNREAD.format(what=reading)) from None
+
+
+def without_project(argv: list[str], env: dict[str, str], folder: str | Path) -> dict[str, str]:
+    """프로젝트의 설정 없이 띄우는 환경(D890)."""
+    folder_trust.needs(argv[0], "Kimi Code", "2.9")
+    if _trusts(Path(os.path.join(folder, env.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code")), folder):
+        raise folder_trust.FolderTrustError(folder_trust.ITSELF.format(name="Kimi Code"))
+    return {**env, **KIMI_NO_WATCH, "KIMI_CODE_TRUST_WORKSPACE": "0"}
+
+
+def in_window(env: dict[str, str], folder: str | Path, state: str) -> dict[str, str]:
+    """사람이 보는 창을 띄우는 환경(D890).
+
+    Kimi 의 창은 처음 보는 프로젝트마다 믿을지 묻고, 믿지 않으면 끝난다. 믿지 않은 채로 여는 길이 없다(2.0.2 ~ 2.11.1). 시작할 것이 없는 폴더와 사람이 Nabla 에서 믿은 프로젝트에서는
+    이 프로그램에만 믿는다고 말해 묻지 않게 한다. Kimi 의 믿음 기록에는 아무것도 적지 않는다. 2.3 보다 오래된 판은 이 말을 몰라 그대로 묻고, 그 답은 사람의 몫이다.
+    시작하는 것은 없어도 프로젝트가 묻지 않고 쓰게 한 도구가 있으면 Kimi 의 물음을 사람에게 남긴다 - 믿으면 그 허락이 듣는다."""
+    if state in folder_trust.LEFT_OUT:
+        raise folder_trust.FolderTrustError(folder_trust.NO_WINDOW.format(name="Kimi Code"))
+    if state == "none" and folder_trust.holds(folder, "kimi"):
+        return env
+    return {**env, "KIMI_CODE_TRUST_WORKSPACE": "1"}
+
+
 class KimiCLIAdapter(Adapter):
     # manifest `engine.resume`(M1 프로브 실측)를 argv 에 **실제로** 적용한다는 선언. 세션 층은 이것이
     # 있어야 재개 가능으로 내건다 — 토큰을 받기만 하고 버리는 어댑터가 재개를 광고하면 루프 노드가
@@ -199,9 +247,17 @@ class KimiCLIAdapter(Adapter):
         if inherit:
             # D111 — 자기 하네스 그대로: 실 KIMI_CODE_HOME 을 쓰고 거기에 아무것도 쓰지 않는다. 역할은 프리앰블.
             base = home = selected or Path(os.environ.get("KIMI_CODE_HOME") or (Path.home() / ".kimi-code"))
-            env = clean_env()
+            env = {**clean_env(), **KIMI_NO_WATCH}
             if selected is not None:
                 env["KIMI_CODE_HOME"] = str(selected)
+            # 작업 폴더의 설정이 스스로 시작하는 것(D890). 격리 홈은 그 폴더를 믿지 않는다(`isolation_env`)
+            left_out = await asyncio.to_thread(folder_trust.left_out, workspace_dir, "kimi")
+            if left_out:
+                try:
+                    env = await asyncio.to_thread(without_project, [self.command], env, workspace_dir)
+                except folder_trust.FolderTrustError as exc:
+                    return AdapterResult(text="", duration=0.0, ok=False, error=exc.detail)
+            tell_status(on_progress, node_spec, left_out)
         else:
             # 계정 노드는 계정별 격리 홈(`accounts.isolated_instance`) - 두 계정의 자격 링크가 한 폴더를 두고 다투지 않게
             base = await asyncio.to_thread(

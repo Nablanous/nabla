@@ -55,7 +55,7 @@ export default function BuildCard({ row }: { readonly row: OrchestrationV2Projec
     case "nabla_change_agents":
       return (
         <ChangeAgentsCard
-          card={card}
+          {...shared}
           key={item.id}
           plan={{
             ...call.input,

@@ -26,6 +26,7 @@ import { expect } from "vite-plus/test";
 import { CodexSettings, ProviderInstanceId } from "@nabla-engine/contracts";
 
 import * as ServerConfig from "../config.ts";
+import { NablaFolderTrust } from "../nabla/NablaFolderTrust.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import * as TextGenerators from "./TextGenerators.ts";
@@ -457,6 +458,80 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           expect(result.title).toBe("Remove default shapes");
         }),
     ),
+  );
+
+  // Codex starts a trusted project's servers when their list cannot be read, so an answer Nabla did
+  // not get must reach both calls. In "exec" our word stands after the person's launch arguments.
+  it.effect.each([
+    { state: "ask", leavesOut: true },
+    { state: "without", leavesOut: true },
+    { state: "trusted", leavesOut: false },
+    { state: "none", leavesOut: false },
+  ] as const)("starts Codex by the person's answer about the folder: $state", (each) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-codex-text-folder-" });
+      const behindLink = path.join(path.dirname(cwd), "behind-a-link");
+      const calls = path.join(cwd, "calls.jsonl");
+      const binaryPath = writeFakeCli({
+        directory: path.join(cwd, "bin"),
+        name: "codex",
+        source: [
+          'import * as NodeFS from "node:fs";',
+          "const args = process.argv.slice(2);",
+          `NodeFS.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");`,
+          'if (args.includes("list")) { process.stdout.write("[]"); process.exit(0); }',
+          "for await (const _ of process.stdin) {}",
+          'const output = args[args.indexOf("--output-last-message") + 1];',
+          `NodeFS.writeFileSync(output, ${JSON.stringify(JSON.stringify({ title: "A title" }))});`,
+        ].join("\n"),
+      });
+      const textGeneration = yield* makeCodexTextGeneration(
+        decodeCodexSettings({
+          binaryPath,
+          launchArgs: `-c 'projects={"/x"={trust_level="trusted"}}'`,
+        }),
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          realPath: () => Effect.succeed(behindLink),
+        }),
+        Effect.provideService(NablaFolderTrust, {
+          answerFor: (folder) =>
+            Effect.succeed(
+              folder === cwd
+                ? { agents: { codex: each.state }, roots: [cwd] }
+                : { agents: { codex: "none" }, roots: [] },
+            ),
+          read: Effect.succeed,
+          unread: (policy) => policy,
+        }),
+      );
+      const generated = yield* textGeneration.generateThreadTitle({
+        cwd,
+        message: "Name this",
+        modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+      });
+      expect(generated.title).toBe("A title");
+      const said = (yield* fs.readFileString(calls))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as ReadonlyArray<string>);
+      expect(said.map((args) => args.includes("exec"))).toEqual([false, true]);
+      for (const args of said) {
+        const tables = args.filter((arg) => arg.startsWith("projects={"));
+        expect(tables.length).toBe(each.leavesOut ? 2 : 1);
+        expect(tables[0]).toBe('projects={"/x"={trust_level="trusted"}}');
+        if (!each.leavesOut) continue;
+        const names = [...tables[1]!.matchAll(/("(?:[^"\\]|\\.)*")=\{trust_level="(\w+)"\}/gu)];
+        const levels = new Map(names.map(([, name, level]) => [JSON.parse(name!), level]));
+        for (const folder of [cwd, behindLink, path.dirname(cwd), path.parse(cwd).root]) {
+          expect(levels.get(folder)).toBe("untrusted");
+        }
+        expect(new Set(levels.values())).toEqual(new Set(["untrusted"]));
+      }
+    }).pipe(Effect.scoped),
   );
 
   it.effect("still generates when Codex cannot list its MCP servers", () =>

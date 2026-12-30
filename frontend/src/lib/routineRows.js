@@ -50,6 +50,17 @@ export function targetOf(row, ctx = {}) {
   return { kind: 'agent', id, name: words(obj(agent).name) || words(owner.name) || id, inferred }
 }
 
+/** 마지막으로 끈 에이전트는 지금 일하는 담당과 다를 수 있다. 기본 계정은 엔진의 이름을 로스터 id 로 푼다. */
+export function turnedOffBy(row, ctx) {
+  const off = obj(obj(row).definition?.turned_off)
+  const by = words(off.by)
+  if (obj(row).enabled || !by) return null
+  const id = by === 'basic:claudeAgent' ? 'claude' : by.replace(/^basic:/, '')
+  if (!id) return null
+  const owner = { kind: 'agent', id, name: humanize(id) }
+  return { by: targetOf({ owner }, ctx).name, reason: str(off.reason), ...(off.changed === true && { changed: true }) }
+}
+
 /** 줄의 이름. 서버가 가린 Hermes 잡 이름(`job-<id>`, 프롬프트 조각일 수 있어 내지 않는다)은 id 대신 `Unnamed job` 이고,
  *  시작 폴더의 꼬리표(`startup-<해시>`)는 띄우는 파일 이름이다 - 서버가 경로째 가렸으면(`<path>`) `Startup item` 이다. */
 export function routineTitle(row) {
@@ -218,7 +229,7 @@ const SKIPPED_WORDS = { overlap: 'Already running', daily_cap: 'Daily run limit 
   backpressure_pr_cap: 'Open autonomous PR limit reached', no_approved_proposals: 'No approved proposals waiting',
   scout_unchanged: 'No repository changes since last run', worktree_unavailable: 'Could not prepare a worktree',
   event_duplicate: 'Event already handled', event_cooldown: 'Event cooldown active',
-  event_unmatched: 'Event no longer matches this routine',
+  event_unmatched: 'Event no longer matches this routine', changed: 'Routine settings changed',
   unverified_recovery: 'Stopped before worktree verification finished',
   pr_closed: 'Its pull request is already closed', pr_head_moved: 'A person changed its pull request',
   pr_head_changed: 'Its pull request already has a newer commit', pr_not_published: 'Its pull request is not published yet',

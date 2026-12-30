@@ -3,6 +3,7 @@ import {
   type ChatFileAttachment,
   type GuestMessageAttribution,
   nablaMessageWords,
+  nablaOrgMessageFrame,
   type OrchestrationMessageContext,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
@@ -71,7 +72,8 @@ export function resolveUserMessagePresentation(message: {
   readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
 }): {
   readonly text: string;
-  readonly attribution: "automation" | "agent" | "nabla-engine" | "guest" | null;
+  /** "organization": from another session, or a person, of a Nabla organization. */
+  readonly attribution: "automation" | "agent" | "nabla-engine" | "guest" | "organization" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
@@ -113,7 +115,9 @@ export function resolveUserMessagePresentation(message: {
     text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : nablaMessageWords(message),
     attribution:
       message.createdBy !== "agent"
-        ? null
+        ? nablaOrgMessageFrame(message) === null
+          ? null
+          : "organization"
         : message.creationSource === "server"
           ? "nabla-engine"
           : "agent",

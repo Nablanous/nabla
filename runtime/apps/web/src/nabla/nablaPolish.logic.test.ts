@@ -57,6 +57,14 @@ describe("the older settled threads two lists ask for", () => {
     expect(demand([0, first], [first, first])).toHaveLength(first);
   });
 
+  it("fills a shared Show more request across both sides even when one is empty", () => {
+    const next = first + 25;
+    expect(demand([next, next], [0, next])).toHaveLength(next);
+    expect(demand([0, next], [next, next])).toHaveLength(next);
+    expect(demand([next - 2, next], [2, next])).toHaveLength(next);
+    expect(demand([next, next], [next, next], [false, false])).toHaveLength(0);
+  });
+
   it("asks for nothing on behalf of a folded list", () => {
     expect(demand([2, first], [4, first], [true, false])).toHaveLength(2);
     expect(demand([3, first + 25], [4, first], [false, true])).toHaveLength(4);

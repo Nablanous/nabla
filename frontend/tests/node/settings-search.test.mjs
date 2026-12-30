@@ -9,7 +9,7 @@ const ENGINE = [
   { section: 'shortcuts', id: 'keybinding-terminal.toggle', title: 'Terminal: Toggle', terms: ['mod+j'], secondary: true },
   { section: 'voice', id: 'terminal-voice', title: 'Voice in the terminal', terms: [] },
 ]
-const everything = searchableSettings({ sections: visibleSections({ engine: true }), have: ['owner', 'people', 'desktop', 'mcp'], engineRows: ENGINE })
+const everything = searchableSettings({ sections: visibleSections({ engine: true }), have: ['owner', 'people', 'desktop', 'mcp', 'local'], engineRows: ENGINE })
 const titles = (query, settings = everything) => searchSettings(query, settings).map((row) => row.title)
 
 test('every section answers to its own name, first', () => {
@@ -46,6 +46,8 @@ test('a keybinding ranks below the settings, whatever its title', () => {
 test('a setting that this window does not have is not a result', () => {
   const member = searchableSettings({ sections: visibleSections({ member: true }), have: [], engineRows: ENGINE })
   assert.deepEqual([...new Set(member.map((row) => row.section))].sort(), ['about', 'account', 'appearance', 'memory'])
+  assert.ok(!titles('report a problem', member).length)
+  assert.ok(!titles('problem reports', member).length)
   assert.ok(!titles('nabla connect', member).includes('Nabla Connect'))
   const web = searchableSettings({ sections: visibleSections({ engine: false, mcp: false }), have: ['owner'] })
   for (const [query, title] of [['sleep', 'Keep awake while agents work'], ['remote mcp', 'Remote MCP'], ['invite', 'People on this computer'], ['voice', 'Voice']]) {

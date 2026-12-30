@@ -1922,7 +1922,7 @@ def _add_connections(sub: argparse._SubParsersAction) -> None:
                     help="turn on coding thread tools (local or personal): thread_agents, thread_list, thread_get, thread_start, thread_send, "
                          "thread_archive, thread_stop. The connection reads the Chat threads in its folders, and asks you in its own chat "
                          "before it opens or messages one. A personal agent can also manage a project when you tell it to: "
-                         "project_manage, project_status, project_report")
+                         "project_manage, project_status, project_report, project_todos, project_todo_add")
     ka.add_argument("--research-scan", action="store_true",
                     help="a research connection (local only, stands alone, the ID must start with research-scan-): starts the "
                          "research-scan team read-only and reads its own scans through start_research_scan, get_research_scan "
@@ -2233,6 +2233,115 @@ def _add_network(sub: argparse._SubParsersAction) -> None:
     network_cli.add_parsers(sub)
 
 
+def _add_report(sub: argparse._SubParsersAction) -> None:
+    report = sub.add_parser("report", help="review local problem reports or draft one for the Nabla app")
+    actions = report.add_subparsers(dest="report_cmd", required=True)
+    actions.add_parser("list", help="list this computer's reports")
+    show = actions.add_parser("show", help="show the saved report and the text for review")
+    show.add_argument("report_id", metavar="ID")
+    new = actions.add_parser("new", help="draft a report without sending it")
+    new.add_argument("--title", required=True)
+    new.add_argument("--happened", required=True, help="what happened in Nabla")
+    new.add_argument("--expected", default="", help="what you expected")
+    new.add_argument("--kind", choices=("bug", "missing"), default="bug")
+    new.add_argument("--area", default="other", help="affected area, such as chat or settings")
+    new.add_argument("--severity", choices=("blocks", "slows", "minor"), default="slows")
+    new.add_argument("--step", action="append", default=[], help="repeat for each step to reproduce")
+    new.add_argument("--workaround", default="")
+    queue = actions.add_parser("next", help="get the next filtered report for admin review")
+    queue.add_argument("--accepted", action="store_true", help="get an accepted report that has no issue yet")
+    review = actions.add_parser("review", help="record an admin review without reading the original report")
+    review.add_argument("report_id", metavar="ID")
+    review.add_argument("--receipt", required=True, help="the receipt that `next` showed with the report you read")
+    review.add_argument("--verdict", required=True, choices=("accept", "ask_person", "decline"))
+    review.add_argument("--why", required=True)
+    review.add_argument("--note", default="")
+    plan = actions.add_parser("plan", help="link an accepted report to its issue")
+    plan.add_argument("report_id", metavar="ID")
+    plan.add_argument("--issue", type=int, required=True)
+    fixed = actions.add_parser("fixed", help="tell the sender which version has the fix")
+    fixed.add_argument("report_id", metavar="ID")
+    fixed.add_argument("--version", required=True)
+    report.set_defaults(fn=_cmd_report)
+
+
+def _next_report(client, accepted=False):
+    from urllib.parse import urlencode
+
+    # 사람이 받은 것은 아직 이슈가 없는 planned 이고, 검토자가 받은 것은 판정이 적힌 new 다.
+    states, best = ["new", "planned"] if accepted else ["new"], None
+    params = {"state": states.pop(0)}
+    while True:
+        page = client.get("/api/service/reports?" + urlencode(params))
+        for item in page["reports"]:
+            triage, review = item.get("triage"), item.get("review")
+            clear = triage and triage.get("suspicious") is False
+            if accepted:
+                # 사람이 받지 않았는데 지금 의심스러우면 이슈를 적을 수 없다. 뒤의 신고를 막지 않게 건너뛴다.
+                if (not review or review["verdict"] != "accept" or item["issue"]
+                        or not (clear or review["by"] == "person")):
+                    continue
+            elif not clear or review or item["kind"] != "bug":
+                continue
+            # 같은 수면 먼저 읽은 최근 신고를 남긴다. 설치 대수와 신고자의 긴급도는 순서에 쓰지 않는다.
+            if best is None or item["accounts"] > best["accounts"]:
+                best = {k: item[k] for k in ("id", "receipt", "version", "accounts", "triage", *(["review"] if accepted else []))}
+        if page["next"]:
+            params["after"] = page["next"]
+        elif states:
+            params = {"state": states.pop(0)}
+        else:
+            return best
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    import re
+
+    from backend import cli_api, self_address
+
+    base = self_address.loopback_origin(cli_api.api_url())
+    if not base:
+        _eprint("Problem reports require a local Nabla server.")
+        return 2
+    admin = args.report_cmd in ("review", "plan", "fixed")
+    path = "/api/service/reports" if admin else "/api/share/reports"
+    if admin or args.report_cmd == "show":
+        if not re.fullmatch(r"rep_[0-7][0-9A-HJKMNP-TV-Z]{25}", args.report_id):
+            _eprint("Invalid report ID.")
+            return 2
+        path += "/" + args.report_id
+    client = cli_api.Client(base=base)
+    try:
+        if args.report_cmd == "next":
+            result = _next_report(client, args.accepted)
+        elif admin:
+            change = ({"state": "planned", "issue": args.issue} if args.report_cmd == "plan"
+                      else {"state": "fixed", "fixed_in": args.version} if args.report_cmd == "fixed"
+                      else {"review": {"verdict": args.verdict, "why": args.why, "note": args.note}})
+            # 판정은 읽은 글에만 붙는다. 계획과 고친 판은 그 판정이 남아 있을 때만 적히므로 지금의 접수를 읽어 쓴다.
+            receipt = args.receipt if args.report_cmd == "review" else client.get(path)["receipt"]
+            answer = client.patch(path, {"receipt": receipt, **change})
+            result = {k: answer[k] for k in ("id", "state", "issue", "fixed_in", "review")}
+        elif args.report_cmd == "new":
+            draft = {key: getattr(args, key) for key in ("kind", "area", "severity", "title", "happened", "expected", "workaround")}
+            result = client.post(path, {**draft, "steps": args.step})
+        else:
+            result = client.get(path)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.report_cmd == "new":
+            _eprint("Open Nabla to review and send it.")
+        return 0
+    except cli_api.ServerUnavailable:
+        _eprint("Start Nabla on this computer and try again.")
+        return 2
+    except cli_api.ApiError as exc:
+        # 옛 서버나 프록시의 오류 본문에 신고 원문이 있을 수 있다.
+        _eprint(f"Nabla could not complete the report request (HTTP {exc.status}).")
+        return 1
+    finally:
+        client.close()
+
+
 def _add_engine(sub: argparse._SubParsersAction) -> None:
     # 채팅 엔진(D648) - 엔진의 연결 · 열쇠 파일 · embed 비밀을 준비하고 상태를 본다. 무거운 모듈은 실행할 때만 읽는다
     from backend import chat_engine_cli
@@ -2270,6 +2379,7 @@ _COMMANDS = {
     "home": _add_home,
     "network": _add_network,
     "engine": _add_engine,
+    "report": _add_report,
 }
 
 

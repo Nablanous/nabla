@@ -1120,7 +1120,11 @@ it("backs off twice from a continuation the provider never took, then lets it fa
   const first = failedStart("run:retry-1", runId);
   const second = failedStart("run:retry-2", first.id);
   const third = failedStart("run:retry-3", second.id);
-  const projection = (failureClass = "provider_error", providerTurns = base.providerTurns) =>
+  const projection = (
+    failureClass = "provider_error",
+    providerTurns = base.providerTurns,
+    code: string | null = null,
+  ) =>
     ({
       runs: [{ ...base.runs[0]!, status: "cancelled" }, first, second, third],
       providerTurns,
@@ -1132,7 +1136,7 @@ it("backs off twice from a continuation the provider never took, then lets it fa
         nodeId: run.rootNodeId,
         ordinal: 1,
         updatedAt: now,
-        failure: { class: failureClass, message: "Failed.", code: null, retryable: null },
+        failure: { class: failureClass, message: "Failed.", code, retryable: null },
       })),
     }) as unknown as Parameters<typeof continuationStartRetryDelayMs>[1];
   assert.deepEqual(
@@ -1141,6 +1145,9 @@ it("backs off twice from a continuation the provider never took, then lets it fa
   );
   for (const failureClass of ["usage_limit", "permission_error", "validation_error"])
     assert.isUndefined(continuationStartRetryDelayMs(first, projection(failureClass)));
+  assert.isUndefined(
+    continuationStartRetryDelayMs(first, projection("provider_error", [], "cyberPolicy")),
+  );
   // Once the provider took the prompt, starting again would repeat the turn.
   assert.isUndefined(
     continuationStartRetryDelayMs(

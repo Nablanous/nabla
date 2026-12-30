@@ -285,9 +285,14 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly spawnVia: "env" | "launcher-thread" | undefined;
   /** Nabla: true for specialized agents so user-level plugins, skills, and commands stay out. */
   readonly isolateUserConfig?: boolean;
+  /** Nabla: true until the person trusts what the project starts by itself (interface 4.15). */
+  readonly leaveProjectOut?: boolean;
 }): ClaudeQueryOptions {
   const probeEnv = providerProbeEnvironment(input.environment);
   const env = input.isolateUserConfig ? isolatedClaudeAgentEnvironment(probeEnv) : probeEnv;
+  const settingSources = input.isolateUserConfig
+    ? (["project"] as const)
+    : CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES;
   return {
     ...(input.spawnVia === "env" ? { spawnClaudeCodeProcess: spawnClaudeProbeThroughEnv } : {}),
     ...(input.spawnVia === "launcher-thread"
@@ -296,9 +301,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     persistSession: false,
     pathToClaudeCodeExecutable: input.executablePath,
     abortController: input.abortController,
-    settingSources: input.isolateUserConfig
-      ? ["project"]
-      : [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
+    settingSources: settingSources.filter((source) => !input.leaveProjectOut || source === "user"),
     ...(input.isolateUserConfig ? { plugins: [], skills: [] } : {}),
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
     settings: input.isolateUserConfig
@@ -516,6 +519,7 @@ const probeClaudeCapabilities = (
   cwd?: string,
   includeStatus = true,
   isolateUserConfig = false,
+  leaveProjectOut = false,
 ) => {
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
@@ -557,6 +561,7 @@ const probeClaudeCapabilities = (
             managedMcpConfig,
             spawnVia,
             ...(isolateUserConfig ? { isolateUserConfig: true } : {}),
+            ...(leaveProjectOut ? { leaveProjectOut: true } : {}),
           }),
         });
         const init = await q.initializationResult();
@@ -669,11 +674,12 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   cwd: string,
   environment?: NodeJS.ProcessEnv,
   isolateUserConfig = false,
+  leaveProjectOut = false,
 ): Effect.fn.Return<ProviderWorkspaceSnapshot, never, FileSystem.FileSystem | Path.Path> {
   if (!claudeSettings.enabled) return machineSnapshot;
   const skills = isolateUserConfig
     ? []
-    : yield* discoverClaudeSkills(claudeSettings, cwd, environment);
+    : yield* discoverClaudeSkills(claudeSettings, leaveProjectOut ? undefined : cwd, environment);
   const fileSystem = yield* FileSystem.FileSystem;
   // A deleted worktree can never answer the probe. Pending would make clients rescan it forever.
   const cwdExists = yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true));
@@ -684,6 +690,7 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
         cwd,
         false,
         isolateUserConfig,
+        leaveProjectOut,
       ).pipe(Effect.result)
     : undefined;
   const capabilities =

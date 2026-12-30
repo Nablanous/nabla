@@ -4,6 +4,8 @@ import {
   CheckpointId,
   MessageId,
   ModelSelection,
+  type NablaFolderAgent,
+  NablaFolderTrust,
   NodeId,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
@@ -59,8 +61,46 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   maxRuntimeMode: Schema.optional(RuntimeMode),
   /** Nabla: the specialized agent a turn runs as. Only the reference; adapters read its overlay. */
   agentProfile: Schema.optional(Schema.Struct({ id: Schema.String, revision: NonNegativeInt })),
+  /** Nabla: whether the project's own settings may start programs here; read it with `folderStart`. */
+  folderTrust: Schema.optional(NablaFolderTrust),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
+
+/**
+ * Nabla: how an agent starts in a folder (interface 4.15). `usual` where the project starts nothing
+ * by itself, `with` its settings where the person trusted them, and `without` them everywhere else.
+ */
+export type NablaFolderStart = "usual" | "with" | "without";
+
+export const folderStart = (
+  trust: NablaFolderTrust | undefined,
+  agent: NablaFolderAgent,
+): NablaFolderStart => {
+  // Without Nabla nobody looked, and agents start as they do upstream.
+  if (trust === undefined) return "usual";
+  const word = Object.hasOwn(trust.agents, agent) ? trust.agents[agent] : undefined;
+  return word === "none" ? "usual" : word === "trusted" ? "with" : "without";
+};
+
+/**
+ * Nabla: what a running agent was started with, undefined as usual. Another answer needs a new
+ * start, and so do settings that changed and were trusted again.
+ */
+export const folderStartKey = (
+  trust: NablaFolderTrust | undefined,
+  agent: NablaFolderAgent | undefined,
+): string | undefined => {
+  if (agent === undefined) return undefined;
+  const start = folderStart(trust, agent);
+  if (start === "usual") return undefined;
+  return start === "with" ? `with ${trust?.marks?.[agent] ?? ""}` : start;
+};
+
+/** Nabla: what the chat shows when an agent that cannot leave the project's settings out stays out. */
+export const folderNotTrusted = (trust: NablaFolderTrust | undefined, agent: NablaFolderAgent) =>
+  trust?.agents[agent] === "without"
+    ? "This agent can't leave out this project's programs. Trust the project or pick another agent."
+    : "This project starts programs by itself. Open it in Nabla on its computer to decide.";
 
 export const ProviderAdapterV2TurnMessage = Schema.Struct({
   messageId: MessageId,
@@ -654,6 +694,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** Nabla: the policy read for this rollback, for an agent whose process starts again with it. */
+  readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -840,6 +882,13 @@ export class ProviderAdapterV2 extends Context.Service<
   {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
+    /**
+     * Nabla: whose word in `NablaFolderTrust.agents` counts here. None where a project's own
+     * settings never start a program.
+     */
+    readonly folderAgent?: NablaFolderAgent;
+    /** Nabla: an open session follows a new answer about its folder by itself. */
+    readonly followsFolderAnswer?: boolean;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error

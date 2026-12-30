@@ -167,6 +167,7 @@ class AdapterResult:
     # 벤더가 **스스로 보고한** 실행 사실(D130) — 노드 안에서 벌어진 일 가운데 답에 안 실리는 것. 있는 것만 싣는다:
     #   subagents {spawned, completed, failed, refused, max_depth}  자식 세션(claude subagent_stats · codex collab_tool_call)
     #   models {<이름>: {input, output, cost_usd}}                    한 호출이 모델을 둘 이상 썼을 때(자식·보조 모델)
+    #   answered_by <이름>                                            부른 모델과 다른 모델이 답했을 때(원래 이름이 참조에 없으면 requested_model도)
     #   permission_denials [{tool}]                                   권한 천장에 걸려 거부된 호출
     #   web_searches <수>                                              벤더 내장 웹 검색 횟수
     # 러너는 해석하지 않고 기록에 옮긴다(`node_executions[].native`). 벤더가 말하지 않은 것을 0 으로 채우지 않는다.
@@ -242,6 +243,12 @@ class AgentSession:
         return None
 
 
+def tell_status(on_progress: Optional[Callable[[dict], None]], node_spec: dict[str, Any], text: Optional[str]) -> None:
+    """run 페이지에 알림 한 줄. 들을 곳이나 할 말이 없으면 아무 일도 없다."""
+    if on_progress is not None and text:
+        on_progress({"kind": "status", "text": text, "node": node_spec.get("id")})
+
+
 #: 프롬프트가 벤더에 닿는 길(`Adapter.prompt_channel`). argv 는 Windows 명령줄 한도(32,766자)를 탄다(A-4).
 PROMPT_CHANNELS = ("stdin", "argv", "http")
 #: 권한 다이얼 강제 수준(`Adapter.enforces_permission`). enforced = 세 단 모두 벤더 플래그로 강제 ·
@@ -308,6 +315,16 @@ class Adapter:
         self.model_entry = model_entry
         self.model_id = model_entry.get("id", "unknown")
         self.supports_session = bool(model_entry.get("supports_session", False))
+
+    def _report_answering_model(self, on_progress: Optional[Callable[[dict], None]], node_spec: dict[str, Any], native: dict[str, Any]) -> None:
+        """답이 정해진 뒤 한 번만 알린다. 별칭이나 기본값이면 기록의 모델 참조만으로는 부른 이름을 알 수 없다."""
+        if actual := native.get("answered_by"):
+            selected = (node_spec.get("model") or {}).get("submodel")
+            requested = native.get("requested_model") or selected or self.model_entry.get("cli_model")
+            if not selected:
+                native["requested_model"] = requested
+            labels = self.model_entry.get("submodel_labels") or {}
+            tell_status(on_progress, node_spec, f"{labels.get(actual) or actual} answered instead of {labels.get(requested) or requested}")
 
     @classmethod
     def capabilities_for(cls, model_entry: dict[str, Any]) -> dict[str, Any]:

@@ -1,6 +1,7 @@
 import type {
   BackgroundScope,
   ChatAttachment,
+  NablaFolderTrust as FolderAnswer,
   NablaOverlay,
   ServerSettings,
   ServerSettingsError,
@@ -85,6 +86,38 @@ export class ProviderHost extends Context.Service<
     ) => Effect.Effect<ProviderCredentials>;
   }
 >()("@nabla-engine/provider-core/server/ProviderHost") {}
+
+export interface NablaFolderTrustShape {
+  /** What the person answered for a folder, or undefined without Nabla. */
+  readonly answerFor: (
+    folder: string | null,
+    threadId?: ThreadId,
+  ) => Effect.Effect<FolderAnswer | undefined>;
+  /** The policy with that answer in it. */
+  readonly read: (
+    policy: ProviderAdapterV2RuntimePolicy,
+    threadId?: ThreadId,
+  ) => Effect.Effect<ProviderAdapterV2RuntimePolicy>;
+  /** The policy of a start that asks nobody. */
+  readonly unread: (policy: ProviderAdapterV2RuntimePolicy) => ProviderAdapterV2RuntimePolicy;
+}
+
+/** Without Nabla agents start as upstream does. */
+export const NO_FOLDER_TRUST: NablaFolderTrustShape = {
+  answerFor: () => Effect.undefined,
+  read: Effect.succeed,
+  unread: (policy) => policy,
+};
+
+/**
+ * Nabla: whether a project's own settings may start programs (interface 4.15). Whoever starts an
+ * agent in a folder, or only looks at the folder with one, asks here first. The engine's server
+ * always provides the real one.
+ */
+export class NablaFolderTrust extends Context.Reference<NablaFolderTrustShape>(
+  "@nabla-engine/provider-core/server/ProviderHost/NablaFolderTrust",
+  { defaultValue: () => NO_FOLDER_TRUST },
+) {}
 
 /** Nabla: what a turn of a specialized agent shows when its setup is gone. Only a new message loads it. */
 export const AGENT_SETUP_NOT_LOADED =

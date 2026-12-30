@@ -172,10 +172,13 @@ it("maps current Codex model capability fields", () => {
       },
     ],
     supportedReasoningEfforts: [
+      { reasoningEffort: "low", description: "" },
       {
         description: "Maximum reasoning",
         reasoningEffort: "super-high",
       },
+      { reasoningEffort: "ultra", description: "Maximum reasoning with automatic task delegation" },
+      { reasoningEffort: "persistent", description: "Keep working on long-running tasks" },
     ],
   });
 
@@ -184,7 +187,24 @@ it("maps current Codex model capability fields", () => {
       id: "reasoningEffort",
       label: "Reasoning",
       type: "select",
-      options: [{ id: "super-high", label: "super-high", isDefault: true }],
+      options: [
+        { id: "low", label: "Low" },
+        {
+          id: "super-high",
+          label: "super-high",
+          isDefault: true,
+        },
+        {
+          id: "ultra",
+          label: "Ultra",
+          description: "Maximum reasoning with automatic task delegation",
+        },
+        {
+          id: "persistent",
+          label: "Persistent",
+          description: "Keep working on long-running tasks",
+        },
+      ],
       currentValue: "super-high",
     },
     {

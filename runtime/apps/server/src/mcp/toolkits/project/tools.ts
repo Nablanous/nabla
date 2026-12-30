@@ -126,6 +126,19 @@ const ProjectCloneTool = Tool.make("engine_project_clone", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
+export const threadLaunchDependencies = [
+  ...shared.dependencies,
+  ThreadLaunchService.ThreadLaunchService,
+  ManagedProjectFolders.ManagedProjectFolders,
+  GitVcsDriver.GitVcsDriver,
+  FileSystem.FileSystem,
+  ServerConfig.ServerConfig,
+  ServerSettings.ServerSettingsService,
+  ProviderRegistry.ProviderRegistry,
+  DocumentText.DocumentText,
+  Digest.Digest,
+];
+
 const ThreadLaunchTool = Tool.make("engine_thread_launch", {
   ...shared,
   description:
@@ -171,18 +184,7 @@ const ThreadLaunchTool = Tool.make("engine_thread_launch", {
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
   }),
-  dependencies: [
-    ...shared.dependencies,
-    ThreadLaunchService.ThreadLaunchService,
-    ManagedProjectFolders.ManagedProjectFolders,
-    GitVcsDriver.GitVcsDriver,
-    FileSystem.FileSystem,
-    ServerConfig.ServerConfig,
-    ServerSettings.ServerSettingsService,
-    ProviderRegistry.ProviderRegistry,
-    DocumentText.DocumentText,
-    Digest.Digest,
-  ],
+  dependencies: threadLaunchDependencies,
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);

@@ -6,6 +6,15 @@ import { askText, cadenceText, managerState, manages, managing, untilText } from
 import { allowAll, canEditFiles, limitsText, saveCanEdit } from '../../src/lib/assistantAccess.js'
 import { factGroups, projectSource } from '../../src/lib/projectReport.js'
 import { letterFace } from '../../src/lib/projects.js'
+import { capabilitiesOf } from '../../src/features/agent-hub/personalCapabilities.js'
+
+test('project to-dos follow the coding thread permissions of the remote app', () => {
+  const connection = { kind: 'personal', can: { threads: true } }
+  const state = (...tools) => capabilitiesOf(connection, true, { tools }).find(row => row.key === 'threads').state
+  assert.equal(state('project_todos').label, 'Read only')
+  assert.equal(state('project_todos', 'project_todo_add').label, '')
+  assert.deepEqual(state('project_todo_add').tools, ['project_todo_add'])
+})
 
 const entry = (key, over = {}) => ({ key, service: null, row: null, card: { key, name: key }, ...over })
 const remote = (id, bot = null) => entry(`pc-caller:${id}${bot ? `:${bot.id}` : ''}`, { pcCaller: { id }, ...(bot ? { bot } : {}) })

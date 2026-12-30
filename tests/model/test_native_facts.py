@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.executor.adapters import claude_cli, codex_cli
 from backend.executor.adapters.base import AdapterResult
 from backend.executor.adapters.claude_cli import ClaudeCLIAdapter, _model_usage_totals, _native_facts
 from backend.executor.adapters.cli_common import ProcResult
@@ -91,6 +92,64 @@ def test_a_broken_model_usage_table_is_ignored(value):
     assert _native_facts({"modelUsage": value, "subagent_stats": "x", "permission_denials": "x"}) == {}
 
 
+ASKED = "claude-opus-5-6"
+OTHER = "claude-opus-4-8"
+NOTICE = {"type": "system", "subtype": "model_refusal_fallback", "original_model": ASKED, "fallback_model": OTHER, "direction": "retry"}
+INIT = {"type": "system", "subtype": "init", "model": ASKED}
+
+
+def _assistant(model, **fields):
+    return {"type": "assistant", "message": {"model": model}, **fields}
+
+
+@pytest.mark.parametrize("requested,frames,result,endpoint,expected", [
+    (ASKED, [NOTICE, _assistant(ASKED)], SOLO, False, None),  # 옛 알림은 자식의 것일 수 있다
+    (ASKED, [_assistant(OTHER), _assistant(ASKED), _assistant(OTHER, parent_tool_use_id="tool")], FANNED, False, None),
+    (ASKED, [{**NOTICE, "scope": "local"}], SOLO, False, None),
+    (ASKED, [_assistant(OTHER, parent_tool_use_id="child")], SOLO, False, None),
+    (ASKED, [_assistant("unknown")], SOLO, False, None),
+    (ASKED, [_assistant("<synthetic>")], SOLO, False, None),
+    (ASKED, [_assistant(ASKED + "-20261221")], SOLO, False, None),
+    (ASKED, [_assistant(ASKED + "@20261221")], SOLO, False, None),
+    (ASKED, [_assistant("us.anthropic.claude-opus-5-6-v1:0")], SOLO, False, None),  # 같은 모델의 다른 표기다
+    (ASKED, [_assistant("anthropic/claude-opus-5.6")], SOLO, False, None),
+    (ASKED, None, {**SOLO, "modelUsage": {"us.anthropic.claude-opus-5-6-v1:0": SOLO["modelUsage"]["claude-sonnet-5"]}}, False, None),
+    (ASKED + "[1m]", [_assistant(ASKED)], SOLO, False, None),
+    ("opus", [INIT, _assistant(ASKED)], SOLO, False, None),
+    ("opus", [{**INIT, "model": "opus"}, _assistant(ASKED)], SOLO, False, None),
+    ("opus", [_assistant(OTHER)], SOLO, False, None),
+    (None, None, SOLO, False, None),
+    (ASKED, None, FANNED, False, None),
+    (ASKED, None, SOLO, True, None),
+    (ASKED, [_assistant(OTHER)], SOLO, True, None),
+    (ASKED, [NOTICE], SOLO, True, OTHER),
+    ("opus", [INIT, _assistant(OTHER)], SOLO, False, OTHER),
+    (None, [INIT, NOTICE], SOLO, False, OTHER),
+    (None, [INIT, NOTICE, _assistant(OTHER), {**INIT, "model": OTHER}, _assistant(OTHER)], SOLO, False, OTHER),  # 넘어간 뒤에 시작 줄이 한 번 더 왔다
+    (ASKED, [_assistant(OTHER + "-20261101"), _assistant("<synthetic>")], SOLO, False, OTHER + "-20261101"),
+])
+def test_claude_only_attributes_a_known_main_answer(tmp_path, monkeypatch, requested, frames, result, endpoint, expected):
+    async def fake(*args, **kw):
+        return ProcResult(0, "\n".join(map(json.dumps, [*(frames or []), result])), "", 0.1)
+
+    monkeypatch.setattr(claude_cli, "run_cli", fake)
+    monkeypatch.setattr(claude_cli, "isolated_claude_config", lambda **kw: tmp_path)
+    monkeypatch.setattr(claude_cli, "endpoint_claude_config", lambda *a, **kw: tmp_path)
+    monkeypatch.setattr(claude_cli, "accepts_thinking_display", lambda cmd: False)
+    entry = {"id": "claude-code", "endpoint": {"id": "test", "base_url": "https://example.invalid"} if endpoint else None}
+    adapter, events = ClaudeCLIAdapter(entry), []
+    res = asyncio.run(adapter.call("test", {"id": "n", "model": {"submodel": requested}}, tmp_path, on_progress=events.append if frames is not None else None))
+    assert res.ok and res.native.get("answered_by") == expected
+    if expected and requested in (None, "opus"):
+        assert res.native["requested_model"] == ASKED
+    if not endpoint:
+        before = _claude(result)
+        assert res.tokens == before.tokens and res.cost_usd == before.cost_usd
+        if not expected:
+            assert res.native == before.native
+    assert events == ([{"kind": "status", "node": "n", "text": f"{expected} answered instead of {ASKED}"}] if expected else [])
+
+
 # ── codex ──────────────────────────────────────────────────────────────
 ROOT, CHILD, GRAND, OTHER = "01a0-root", "01a0-child", "01a0-grand", "01a0-other"
 
@@ -146,6 +205,29 @@ def test_a_broken_rollout_is_skipped(tmp_path):
 
 def _item(kind, item_type, **fields):
     return json.dumps({"type": kind, "item": {"type": item_type, **fields}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["HighRiskCyberActivity", "AReasonAddedLater", None])
+async def test_codex_only_reports_the_reroute_notification(tmp_path, monkeypatch, reason):
+    message = "model rerouted: gpt-6-luna -> gpt-6-astra (HighRiskCyberActivity)"
+    lines = [_item("item.completed", "agent_message", text=message), _item("item.completed", "error", message="other " + message),
+             _item("item.completed", "error", message=message + " extra"), _item("item.started", "error", message=message),
+             _item("item.completed", "error", message=message, severity="warning"), _item("item.completed", "error", message=message.replace(" -> ", " to "))]
+    if reason:
+        lines.append(_item("item.completed", "error", message=message.replace("HighRiskCyberActivity", reason)))
+    lines.append(_item("item.completed", "agent_message", text="done"))
+
+    async def fake(*args, **kw):
+        return ProcResult(0, "\n".join(lines), "", 0.1)
+
+    monkeypatch.setattr(codex_cli, "run_cli", fake)
+    monkeypatch.setattr(codex_cli, "isolated_codex_home", lambda **kw: tmp_path)
+    adapter, events = codex_cli.CodexCLIAdapter({"id": "codex", "cli_model": "gpt-6-luna"}), []
+    res = await adapter.call("test", {"id": "n"}, tmp_path, on_progress=events.append)
+    assert res.ok and res.text == "done"
+    assert res.native.get("answered_by") == ("gpt-6-astra" if reason else None)
+    assert events == ([] if not reason else [{"kind": "status", "node": "n", "text": "gpt-6-astra answered instead of gpt-6-luna"}])
 
 
 def test_spawn_items_in_the_stream_are_counted_once():

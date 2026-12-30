@@ -557,7 +557,7 @@ function RunHistory({ active = true, initialRun = null, newSwarmRequest = 0, tea
       : (
         <div className="flex flex-1 min-h-0 flex-col">
           {detailError}
-          <EmptyState className="flex-1" icon={IconActivity} title="Select a run" />
+          {(filtered.length > 0 || filteredLive.length > 0) && <EmptyState className="flex-1" icon={IconActivity} title="Select a run" />}
         </div>
       )
   ) : (

@@ -12,6 +12,7 @@ from tests._chat_engine_world import world
 from tests.model.test_chat_engine import team as saved_team
 from tests.model.test_chat_harness_agents import listed
 
+from _grok_cli import ENTRY as GROK, home  # noqa: F401 - home 은 픽스처다
 from _optional import has, needs
 
 #: 고르는 모듈의 답(모델 · 강도 · 회사의 차례)을 재는 시험 - 없는 설치에서는 그 프로그램의 기본 모델로 옮기고, 그 길은 표지가 없는 시험이 잰다
@@ -84,6 +85,23 @@ def stored() -> dict:
 
 
 # ── 평범한 대화 ───────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("default,model,allowed", [
+    ("claude-opus-5-6", None, False),
+    (None, None, True),
+    ("composer-2.5", None, True),
+    ("claude-opus-5-6", "grok-4.7", True),
+    ("grok-4.7", "claude-opus-5-6", False),
+])
+def test_grok_move_checks_the_model_chat_will_use(home, monkeypatch, default, model, allowed):
+    grok_home = home / ".grok"
+    monkeypatch.setenv("GROK_HOME", str(grok_home))
+    (grok_home / "config.toml").write_text(f'[models]\ndefault = "{default}"\n' if default else "", encoding="utf-8")
+    monkeypatch.setattr(roster, "model_entry", lambda doc: GROK)
+    identity = {"vendor": "plan", "auth_method": "plan", "logged_in": True}
+    monkeypatch.setattr(spend_gate, "evidence_for", lambda *args, **kwargs: {"identity": identity})
+    assert chat_next_plan._allows("grok", {"id": "grok"}, {})(model) is allowed
+
+
 def test_the_other_account_of_the_same_company_keeps_the_model(plans):
     got = ask()
     assert got["next"] == {"instanceId": "hub-claude-work", "model": "claude-opus-5-5", "effort": "high"} and got["why"] is None

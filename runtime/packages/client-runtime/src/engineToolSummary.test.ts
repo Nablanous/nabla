@@ -7,11 +7,41 @@ function completed(input: unknown, output?: unknown): EngineToolSummaryCall {
 }
 
 describe("summarizeEngineToolCalls", () => {
+  it("labels problem reports without claiming they were sent", () => {
+    expect(summarizeEngineToolCalls("nabla-report-problem", [completed({})]).label).toBe(
+      "Reported 1 Nabla problem",
+    );
+  });
+
   it("counts distinct saved skills separately from lookups", () => {
     const save = completed({ id: "review" });
     expect(summarizeEngineToolCalls("nabla-skills-save", [save, save]).label).toBe(
       "Saved 1 Nabla skill",
     );
+  });
+
+  it("distinguishes a project restore from a deletion and a replay from a save", () => {
+    const deleted = completed({ id: "p1" });
+    const restored = completed({ id: "p2", restore: true });
+    expect(summarizeEngineToolCalls("nabla-org-project-delete", [deleted, restored]).label).toBe(
+      "Deleted 1 project, restored 1 project",
+    );
+    expect(
+      summarizeEngineToolCalls("nabla-org-project-save", [completed({}, { existing: true })]).label,
+    ).toBe("Found 1 existing project");
+    expect(
+      summarizeEngineToolCalls("nabla-org-project-move", [
+        completed({}, { threadId: "a", projectId: "b" }),
+      ]).label,
+    ).toBe("Moved 1 chat to a project");
+  });
+
+  it("distinguishes to-do changes from existing and refused replies", () => {
+    const add = (state: string) =>
+      summarizeEngineToolCalls("nabla-org-todo-add", [completed({}, { state })]);
+    expect(add("added").label).toBe("Added 1 to-do");
+    expect(add("existing").label).toBe("Found 1 existing to-do");
+    expect(add("refused")).toEqual({ label: "Tried to add 1 to-do", failedCount: 0 });
   });
 
   it("says a chat carries on from the last one", () => {

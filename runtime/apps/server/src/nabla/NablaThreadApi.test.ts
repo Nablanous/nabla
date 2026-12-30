@@ -571,6 +571,7 @@ const writeEvents = (
   threadId: string,
   payloads: ReadonlyArray<
     | { readonly type: "thread.created"; readonly payload: OrchestrationV2AppThread }
+    | { readonly type: "thread.pull-request-synced"; readonly payload: OrchestrationV2AppThread }
     | { readonly type: "run.updated"; readonly payload: OrchestrationV2Run }
     | { readonly type: "node.updated"; readonly payload: OrchestrationV2ExecutionNode }
     | { readonly type: "turn-item.updated"; readonly payload: OrchestrationV2TurnItem }
@@ -1140,6 +1141,56 @@ describe("NablaThreadApi", () => {
         }),
       undefined,
       { newWorktreesStartFromOrigin: false },
+    ),
+  );
+
+  it.effect("lists only visible, dated merges on active and archived shells", () =>
+    withApi(({ api, folders, threads }) =>
+      Effect.gen(function* () {
+        const { threadId } = yield* api.create(createRequest(folders));
+        const { thread } = yield* threads.getThreadRecords(ThreadId.make(threadId), ["runs"]);
+        const repo = { host: "github.com", repository: "example/repo" };
+        const mergedAt = "2026-11-19T10:00:41Z";
+        const merged = {
+          state: "merged" as const,
+          mergedAt,
+          syncedAt: mergedAt,
+          title: "Fix it",
+          headBranch: "fix",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: null,
+        };
+        const link = (number: number) => ({
+          ...repo,
+          number,
+          url: `https://github.com/example/repo/pull/${number}`,
+          source: "manual" as const,
+          linkedAt: mergedAt,
+          snapshot: merged,
+          stack: null,
+        });
+        yield* writeEvents(threadId, [
+          {
+            type: "thread.pull-request-synced",
+            payload: {
+              ...thread,
+              pullRequests: [
+                link(1),
+                { ...link(2), snapshot: { ...merged, state: "closed" } },
+                { ...link(3), snapshot: { ...merged, mergedAt: null } },
+                { ...link(4), source: "stack-dismissed" },
+                { ...link(5), snapshot: null },
+              ],
+            },
+          },
+        ]);
+        const query = { workspaceRoot: folders.repo, limit: 100 };
+        const expected = [{ ...repo, number: 1, mergedAt }];
+        expect((yield* api.list(query)).threads[0]?.mergedPullRequests).toEqual(expected);
+        yield* api.archive(threadId, { commandId: commandId(), archived: true });
+        expect((yield* api.list(query)).archivedThreads[0]?.mergedPullRequests).toEqual(expected);
+      }),
     ),
   );
 
@@ -1775,6 +1826,53 @@ describe("NablaThreadApi", () => {
               userMessageId: run.userMessageId,
               status: "queued",
             })),
+        });
+      }),
+    ),
+  );
+
+  it.effect("tells a message the queue holds from one that starts by itself", () =>
+    withApi(({ api, threads, folders }) =>
+      Effect.gen(function* () {
+        const { threadId, runId } = yield* api.create(
+          createRequest(folders, { message: { messageId: uuid(), text: "Start" } }),
+        );
+        const [first] = (yield* threads.getThreadRecords(ThreadId.make(threadId), ["runs"])).runs;
+        const waiting = {
+          ...first!,
+          ordinal: 2,
+          id: RunId.make("run:waiting"),
+          userMessageId: MessageId.make(uuid()),
+          status: "queued" as const,
+          queueHeld: true,
+        };
+        const status = api
+          .status({ threadIds: [threadId] })
+          .pipe(Effect.map((batch) => batch.threads[0]));
+        yield* writeEvents(threadId, [
+          {
+            type: "run.updated",
+            payload: { ...first!, status: "failed", completedAt: yield* DateTime.now },
+          },
+          { type: "run.updated", payload: waiting },
+        ]);
+        expect(yield* status).toMatchObject({
+          status: "failed",
+          latestRunId: runId,
+          activeRunId: null,
+          runs: [
+            { runId: waiting.id, status: "queued", held: true },
+            { runId, status: "failed", held: false },
+          ],
+        });
+
+        yield* writeEvents(threadId, [
+          { type: "run.updated", payload: { ...waiting, queueHeld: false } },
+        ]);
+        expect(yield* status).toMatchObject({
+          status: "queued",
+          latestRunId: waiting.id,
+          runs: [{ held: false }, { held: false }],
         });
       }),
     ),

@@ -269,10 +269,16 @@ const teamCalls = (base) => {
   return {
     organizations: () => apiFetch(`${base}/organizations`).then(J),
     // 그 Workspace 의 공유 프로젝트(호스트 내용을 걷은 행)
+    workspaceProjects: (id) => apiFetch(`${org(id)}/projects?children=1&deleted=1&workspace=1`).then(EJ),
+    createChild: (id, body) => send(`${org(id)}/projects`, body).then(EJ),
+    editChild: (id, pid, body) => send(project(id, pid), body, 'PATCH').then(EJ),
+    deleteChild: (id, pid) => send(project(id, pid), undefined, 'DELETE').then(EJ),
+    restoreChild: (id, pid) => send(`${project(id, pid)}/restore`, {}).then(EJ),
+    moveConversation: (id, pid, row) => send(`${project(id, pid)}/threads/${seg(row.id)}${row.source === 'shared' ? '?shared=1' : ''}`, undefined, 'PUT').then(EJ),
     organizationProjects: (id) => apiFetch(`${org(id)}/projects`).then(J),
     // 방 하나 - 사람들의 말 · 함께 쓰는 세션 · 지금 있는 사람. `after` 를 주면 바뀐 묶음만 오고, 바뀔 때까지 `waitMs` 를 기다린다. 읽는 동안은 이 방에 있는 것이다
     teamRoom: (id, projectId, { after = '', waitMs = 0, signal } = {}) =>
-      apiFetch(`${project(id, projectId)}/room${query({ here: 1, after, wait_ms: waitMs || null })}`, { signal }).then(EJ),
+      apiFetch(`${project(id, projectId)}/room${query({ here: 1, split: 1, after, wait_ms: waitMs || null })}`, { signal }).then(EJ),
     leaveTeamRoom: (id, projectId) => apiFetch(`${project(id, projectId)}/presence/leave`, { method: 'POST', keepalive: true }).then(EJ),
     sayInRoom: (id, projectId, text, requestId) => send(`${project(id, projectId)}/room/messages`, { text, request_id: requestId }).then(EJ),
     unsayInRoom: (id, projectId, messageId) => send(`${project(id, projectId)}/room/messages/${seg(messageId)}`, undefined, 'DELETE').then(none),
@@ -289,7 +295,16 @@ const teamCalls = (base) => {
     releaseOrganizationProjectClaim: (id, projectId, claimId, baseRevision = null) =>
       send(`${project(id, projectId)}/claims/${seg(claimId)}${query({ base_revision: baseRevision })}`, undefined, 'DELETE').then(none),
     // 조직 프로젝트 과제 보드(D679 - 멀티플레이 M4)
-    organizationProjectBoard: (id, projectId, { includeOlder = false } = {}) => apiFetch(`${project(id, projectId)}/board${query({ include_older: includeOlder ? 1 : null })}`).then(EJ),
+    organizationProjectBoard: (id, projectId, { includeOlder = false } = {}) => apiFetch(`${project(id, projectId)}/board${query({ split: 1, include_older: includeOlder ? 1 : null })}`).then(EJ),
+    // 조직 프로젝트의 할 일(D893). 적기 · 고치기 · 차례 · 끝내기는 Editor 와 주인, 시작은 주인, 지우기는 적은 사람과 주인이다.
+    // 그새 바뀌었으면 409 `code: 'stale_revision'` 이고 `err.body.current` 에 지금의 할 일이 온다
+    createOrganizationTodo: (id, projectId, body) => send(`${project(id, projectId)}/todos`, body).then(EJ),
+    updateOrganizationTodo: (id, projectId, todoId, body) => send(`${project(id, projectId)}/todos/${seg(todoId)}`, body, 'PATCH').then(EJ),
+    moveOrganizationTodo: (id, projectId, todoId, beforeId) => send(`${project(id, projectId)}/todos/${seg(todoId)}/move`, { before_id: beforeId }).then(EJ),
+    startOrganizationTodo: (id, projectId, todoId, body) => send(`${project(id, projectId)}/todos/${seg(todoId)}/start`, body).then(EJ),
+    finishOrganizationTodo: (id, projectId, todoId) => send(`${project(id, projectId)}/todos/${seg(todoId)}/finish`, {}).then(EJ),
+    reopenOrganizationTodo: (id, projectId, todoId) => send(`${project(id, projectId)}/todos/${seg(todoId)}/reopen`, {}).then(EJ),
+    removeOrganizationTodo: (id, projectId, todoId) => send(`${project(id, projectId)}/todos/${seg(todoId)}`, undefined, 'DELETE').then(none),
     // 공유 세션(D582) - 한 프로젝트의 목록(`{ sessions, can_share }`) · 상세 · 만들기 · 요청 보내기(202 `{ queued, session }`). 팀 모듈의 라우트라 공개판 · 볼 수 없는
     // 사람에게는 404 · 403 이고 화면은 물러난다. 보낼 수 있는지는 서버가 정하고 거절의 `detail` 이 화면에 그대로 선다. 만들기와 보내기는 누를 때마다 지은 `request_id` 를 싣는다 -
     // 답을 잃고 같은 이름으로 다시 보낸 것은 앞의 것을 돌려받는다
@@ -307,22 +322,30 @@ const teamCalls = (base) => {
 // truncated}`, 쓰기는 누를 때마다 지은 `requestKey` 를 싣는다(답을 잃고 다시 보내면 엔진이 같은 명령으로 되풀이한다). 목록의 Sessions 칸은 `projectSessionCounts` 다
 const projectCalls = (base) => {
   const project = (id) => `${base}/projects/${seg(id)}`
+  const scopeQuery = (scope, params = {}) => {
+    const q = new URLSearchParams(params)
+    if (scope) {
+      q.set('org_id', scope.orgId)
+      if (scope.child) q.set('child', scope.child)
+    }
+    return q.size ? `?${q}` : ''
+  }
   const session = (id, threadId) => `${project(id)}/sessions/${seg(threadId)}`
   return {
     // 방 하나를 한 번에 읽는다(D766 - backend/project_room.py) - `{cursor, engine, sessions, reports}`. `after` 가 지금과 같으면 바뀔 때까지 `waitMs` 를 기다렸다가 답하고,
     // 그대로면 `{cursor, unchanged: true}` 다
-    projectRoom: (id, { after = '', waitMs = 0, signal } = {}) => apiFetch(`${project(id)}/room?${new URLSearchParams({ after, wait_ms: String(waitMs) })}`, { signal }).then(J),
-    projectSessions: (id) => apiFetch(`${project(id)}/sessions`).then(J),
+    projectRoom: (id, { after = '', waitMs = 0, signal } = {}, scope) => apiFetch(`${project(id)}/room${scopeQuery(scope, { after, wait_ms: String(waitMs) })}`, { signal }).then(J),
+    projectSessions: (id, scope) => apiFetch(`${project(id)}/sessions${scopeQuery(scope)}`).then(J),
     projectSession: (id, threadId) => apiFetch(session(id, threadId)).then(J),
     projectSessionCounts: () => apiFetch(`${base}/projects/session-counts`).then(J),
-    createProjectSession: (id, body) => apiFetch(`${project(id)}/sessions`, {
+    createProjectSession: (id, body, scope) => apiFetch(`${project(id)}/sessions${scopeQuery(scope)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
     stopProjectSession: (id, threadId, requestKey) => POST(`${session(id, threadId)}/stop`, { requestKey }),
     archiveProjectSession: (id, threadId, archived, requestKey) => POST(`${session(id, threadId)}/archive`, { archived, requestKey }),
     messageProjectSession: (id, threadId, text, requestKey) => POST(`${session(id, threadId)}/messages`, { text, requestKey }),
     // Overview 의 수 · Activity 의 기록(D669)
     projectOverview: (id) => apiFetch(`${project(id)}/overview`).then(J),
-    projectActivity: (id) => apiFetch(`${project(id)}/activity`).then(J),
+    projectActivity: (id, scope) => apiFetch(`${project(id)}/activity${scopeQuery(scope)}`).then(J),
   }
 }
 
@@ -431,6 +454,18 @@ export const api = {
   importHermes: (body, signal) => POST('/api/hermes-import/import', body, signal),
   hermesRoutines: (signal) => apiFetch('/api/hermes-import/status', { signal }).then(J),
   routines: (projectId = '') => apiFetch(projectId ? `/api/automations/routines?project_id=${encodeURIComponent(projectId)}` : '/api/automations/routines').then(J),
+  share: () => apiFetch('/api/share').then(J),
+  setReportMode: (reports) => PUT('/api/share', { reports }),
+  deleteReports: () => SEND('DELETE', '/api/share'),
+  reports: () => apiFetch('/api/share/reports').then(J),
+  createReport: (draft) => POST('/api/share/reports', draft),
+  report: (id) => apiFetch(`/api/share/reports/${seg(id)}`).then(J),
+  editReport: (id, patch) => SEND('PATCH', `/api/share/reports/${seg(id)}`, patch),
+  sendReport: (id, digest) => POST(`/api/share/reports/${seg(id)}/send`, { digest }),
+  dismissReport: (id) => POST(`/api/share/reports/${seg(id)}/dismiss`),
+  setupRequest: (id, set) => apiFetch(`/api/setup-requests/${seg(id)}${set ? '?' + new URLSearchParams(set) : ''}`).then(J),
+  approveSetup: (id, seen, set) => POST(`/api/setup-requests/${seg(id)}/approve`, { seen, set }),
+  declineSetup: (id) => POST(`/api/setup-requests/${seg(id)}/decline`),
   createRoutine: (body) => POST('/api/automations/routines', body),
   updateRoutine: (id, body) => PUT(`/api/automations/routines/${seg(id)}`, body),
   routineEvents: (id, signal) => apiFetch(`/api/automations/routines/${seg(id)}/events`, { signal }).then(J),
@@ -1287,6 +1322,11 @@ export const api = {
     swarm: (thread, item) => apiFetch('/api/engine/swarms?' + new URLSearchParams({ thread, item })).then(EJ),
     startSwarm: (body) => apiFetch('/api/engine/swarms', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
+    // 프로젝트가 스스로 시작하는 것과 사람의 답(D890) - `{folder, agents, things}`. 답은 이 PC 의 브라우저 세션만이고 `keys` 는 화면에 보인 것 모두다. `trust: null` 은 답을 지운다
+    folderTrust: (folder) => apiFetch('/api/engine/folder-trust', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder }) }).then(EJ),
+    answerFolderTrust: (folder, keys, trust) => apiFetch('/api/engine/folder-trust', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder, keys, trust }) }).then(EJ),
     // 시험 카드의 Start(D806) - 답은 `startSwarm` 과 같고, 어디까지 왔는지는 `swarm` 이 채점표(`run.test`)와 함께 답한다
     startTest: (body) => apiFetch('/api/engine/tests', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
@@ -1371,6 +1411,12 @@ export function onConnectSignOut(listener) {
 }
 
 // ── Nabla Connect — remote device-to-device hosting, pairing, approvals & PeerLinks ──
+// 승인을 기다리는 창은 처음 받은 번호로만 이어 간다. 옛 서버는 이 칸을 무시한다.
+function connectionAttempt(options) {
+  if (options?.waitId != null) return { wait_id: options.waitId }
+  return options?.manual ? { manual_connect: true } : {}
+}
+
 export const connectApi = {
   getStatus: () => apiFetch('/api/connect/status').then(J),
   updateSettings: (patch) => PUT('/api/connect/settings', patch),
@@ -1394,8 +1440,9 @@ export const connectApi = {
   },
   listDevices: () => apiFetch('/api/connect/devices').then(J),
   deleteDevice: (deviceId) => apiFetch(`/api/connect/devices/${seg(deviceId)}`, { method: 'DELETE' }).then(JE),
+  pairDevice: (deviceId) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, { requested_role: 'pair' }),
   resumeDevice: (deviceId) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, { requested_role: 'resume' }),
-  connectDevice: (deviceId, options) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, {}, options?.signal),
+  connectDevice: (deviceId, options) => POST(`/api/connect/devices/${seg(deviceId)}/connect`, connectionAttempt(options), options?.signal),
   disconnectDevice: (deviceId) => POST(`/api/connect/devices/${seg(deviceId)}/disconnect`, {}),
   listApprovals: () => apiFetch('/api/connect/approvals').then(J),
   approveRequest: (approvalId) => POST(`/api/connect/approvals/${seg(approvalId)}/approve`, {}),
@@ -1410,7 +1457,7 @@ export const connectApi = {
   createDirectPairing: () => POST('/api/connect/direct-pairing/create', {}),
   redeemDirectPairing: (pairingCode, options) => POST('/api/connect/direct-pairing/redeem', { pairing_code: pairingCode }, options?.signal),
   listPeerLinks: () => apiFetch('/api/connect/peer-links').then(J),
-  enablePeerLink: (deviceId) => POST('/api/connect/peer-links', { device_id: deviceId }),
+  enablePeerLink: (deviceId, options) => POST('/api/connect/peer-links', { device_id: deviceId, ...connectionAttempt(options) }),
   disablePeerLink: (environmentId) => apiFetch(`/api/connect/peer-links/${seg(environmentId)}`, { method: 'DELETE' }).then(JE),
 }
 

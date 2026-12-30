@@ -1,4 +1,10 @@
-import { NablaMcpAgentKitInput, teamToolArguments } from "./nablaMcp.ts";
+import {
+  NablaMcpAgentKitInput,
+  NablaMcpReportProblemInput,
+  NablaMcpRoutineCreateInput,
+  NablaMcpRoutineUpdateInput,
+  teamToolArguments,
+} from "./nablaMcp.ts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -422,6 +428,40 @@ describe("Nabla contract", () => {
     }
     for (const launch of ["dsh", { command: "" }, { command: "dsh", args: "-I" }, null]) {
       expect(decodeOne({ ...onDeepSeek, launch })?.launch).toBeNull();
+    }
+  });
+
+  it("accepts approval requests on both routine tools and refuses full access", () => {
+    const create = Schema.decodeUnknownSync(NablaMcpRoutineCreateInput);
+    const update = Schema.decodeUnknownSync(NablaMcpRoutineUpdateInput);
+    const routine = { name: "Brief", task: "Summarize.", everyMinutes: 60, runsIn: "chat" };
+    for (const write of [
+      (fields: object) => create({ ...routine, ...fields }),
+      (fields: object) => update({ routineId: "brief", ...fields }),
+    ]) {
+      for (const turnOn of [true, false]) {
+        const fields = { permission: "auto", turnOn, limits: { runtimeSeconds: 14_400 } };
+        expect(write(fields)).toMatchObject(fields);
+      }
+      expect(() => write({ permission: "full" })).toThrow();
+      expect(() => write({ turnOn: "false" })).toThrow();
+    }
+  });
+
+  it("accepts 10 seconds through one day per run and tells the caller both bounds", () => {
+    const create = Schema.decodeUnknownSync(NablaMcpRoutineCreateInput);
+    const update = Schema.decodeUnknownSync(NablaMcpRoutineUpdateInput);
+    for (const write of [
+      (runtimeSeconds: number) =>
+        create({ name: "Brief", task: "Summarize.", everyMinutes: 60, limits: { runtimeSeconds } }),
+      (runtimeSeconds: number) => update({ routineId: "brief", limits: { runtimeSeconds } }),
+    ]) {
+      for (const seconds of [9, 86_401]) {
+        expect(() => write(seconds)).toThrow(/10.*86400/);
+      }
+      for (const seconds of [10, 86_400]) {
+        expect(write(seconds).limits?.runtimeSeconds).toBe(seconds);
+      }
     }
   });
 
@@ -906,6 +946,7 @@ describe("Nabla contract", () => {
       project: "web-app",
       sessions: [
         {
+          project: { id: "release", name: "Release" },
           address: "shared:sess-1",
           title: "Login page",
           agent: "Claude Code",
@@ -929,6 +970,8 @@ describe("Nabla contract", () => {
       sent: [{ id: "om_01", to: "shared:sess-1", state: "held", at: "2026-11-20T10:01:00Z" }],
     });
     expect(sessions.project).toBe("web-app");
+    expect(sessions.sessions[0]?.project).toEqual({ id: "release", name: "Release" });
+    expect(sessions.sessions[1]).not.toHaveProperty("project");
     expect(sessions.sessions).toHaveLength(2);
     expect(sessions.sent[0]?.state).toBe("held");
 
@@ -1035,4 +1078,25 @@ describe("Nabla contract", () => {
     }
     expect(isOrgClaimReleaseRef({ ...caller, claimId: "cl_01" })).toBe(true);
   });
+});
+
+it("bounds problem reports in Unicode code points and limits steps to six", () => {
+  const valid = Schema.is(NablaMcpReportProblemInput);
+  const report = {
+    kind: "missing",
+    area: "computer_use",
+    severity: "slows",
+    title: "🧭".repeat(120),
+    happened: "🧭".repeat(600),
+    expected: "🧭".repeat(300),
+    workaround: "🧭".repeat(300),
+    steps: Array.from({ length: 6 }, () => "🧭".repeat(160)),
+  };
+  expect(valid(report)).toBe(true);
+  for (const field of ["title", "happened", "expected", "workaround"] as const) {
+    expect(valid({ ...report, [field]: report[field] + "!" })).toBe(false);
+  }
+  expect(valid({ ...report, steps: [...report.steps, "more"] })).toBe(false);
+  expect(valid({ ...report, steps: ["🧭".repeat(161)] })).toBe(false);
+  expect(valid({ ...report, area: "custom" })).toBe(false);
 });

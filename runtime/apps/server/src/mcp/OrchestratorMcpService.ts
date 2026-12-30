@@ -74,6 +74,7 @@ import {
   withLegacyUltracodeEffort,
 } from "@nabla-engine/shared/model";
 import { backgroundWorkHoldsCompletion } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import { runRanAfter } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@nabla-engine/shared/projectSettings";
 import { formatThreadLink } from "@nabla-engine/shared/threadLinks";
@@ -403,14 +404,33 @@ function advertisedModelsHint(models: ReadonlyArray<ServerProviderModel>, reques
   }.`;
 }
 
-/** Option ids and allowed values are all a delegating agent needs; labels are UI copy. */
+/**
+ * The Codex levels that change how it works, which their names do not say. The words are Nabla's:
+ * what a provider writes about a level stays out of another agent's context.
+ */
+const WORKING_LEVELS: ReadonlyMap<string, string> = new Map([
+  [
+    "ultra",
+    "Maximum reasoning that also hands work to its own subagents, which can multiply usage",
+  ],
+  ["persistent", "Keeps working through long-running tasks on its own"],
+]);
+
 function capabilityModelOption(descriptor: ProviderOptionDescriptor): OrchestratorMcpModelOption {
   const defaultValue = getProviderOptionCurrentValue(descriptor);
+  const descriptions: Record<string, string> = {};
+  if (descriptor.type === "select" && descriptor.id === "reasoningEffort") {
+    for (const { id } of descriptor.options) {
+      const words = WORKING_LEVELS.get(id);
+      if (words !== undefined) descriptions[id] = words;
+    }
+  }
   return {
     id: descriptor.id,
     values:
       descriptor.type === "boolean" ? [false, true] : descriptor.options.map((choice) => choice.id),
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
+    ...(Object.keys(descriptions).length ? { descriptions } : {}),
   };
 }
 
@@ -1244,7 +1264,9 @@ function timelineItem(input: {
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
   const { compact } = input;
-  const text = turnItemText(input.row.item);
+  const failure = input.row.item.type === "error" ? input.row.item.failure : undefined;
+  const stop = providerSafetyStop(failure?.code, failure);
+  const text = stop?.message ?? turnItemText(input.row.item);
   const offset = input.textOffset ?? 0;
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1283,6 +1305,7 @@ function timelineItem(input: {
       : {}),
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
+    ...(stop === undefined ? {} : { code: stop.code }),
     ...(!compact || input.row.item.status !== "completed" ? { status: input.row.item.status } : {}),
     ...(!compact || input.row.item.title !== null ? { title: input.row.item.title } : {}),
     text: text === null ? null : text.slice(offset, end),
@@ -1901,12 +1924,12 @@ const make = Effect.gen(function* () {
           : runStatus === "queued" || runStatus === "starting"
             ? runStatus
             : "running";
-    const derivedResult =
-      task.result !== null
-        ? task.result
-        : taskResultRun !== undefined && isTerminalTaskStatus(status)
-          ? subagentResultForRun(childProjection, taskResultRun).text
-          : null;
+    const pendingResult =
+      task.result === null && taskResultRun !== undefined && isTerminalTaskStatus(status)
+        ? subagentResultForRun(childProjection, taskResultRun)
+        : undefined;
+    const stop = task.safetyStop ?? pendingResult?.safetyStop;
+    const derivedResult = task.result ?? task.safetyStop?.message ?? pendingResult?.text ?? null;
     const resultTransfers = childControls.contextTransfers.filter(
       (transfer) =>
         transfer.type === "subagent_result" &&
@@ -1957,6 +1980,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(stop === undefined ? {} : { code: stop.code }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2151,6 +2175,7 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       summary: task.result,
+      ...(task.safetyStop === undefined ? {} : { code: task.safetyStop.code }),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from starlette.testclient import TestClient
@@ -15,7 +18,7 @@ from starlette.testclient import TestClient
 import _engine_fake
 from _engine_fake import Refused, engine_world, write_record
 from _git_template import copy_empty_repo
-from backend import assistant_threads, audit, connection_keys, connection_reach, projects, reports, storage, tasks
+from backend import assistant_threads, audit, chat_engine, connection_keys, connection_reach, optional_modules, projects, reports, storage, tasks
 from backend.chat_engine_leads import team_agent_id
 from backend.main import create_app
 from backend.project_managers import desk, rule, store, take
@@ -129,10 +132,23 @@ def later(monkeypatch, **delta) -> None:
     monkeypatch.setattr(reports, "utc_now", lambda: real() + ahead)
 
 
+def test_project_status_builds_the_agent_list_once_per_request(world):
+    bot = world.connect()
+    with patch.object(chat_engine, "_all_agents", wraps=chat_engine._all_agents) as build:
+        for request in (1, 2):
+            assert [row["team_id"] for row in bot.desk("GET")["teams"]] == ["dev", "docs"]
+            assert build.call_count == request
+
+
 # ── 말로 맡기기 ────────────────────────────────────────────────────────────────
 def test_an_assistant_takes_a_project_after_one_yes_in_its_own_chat(world):
     bot = world.connect()
-    assert bot.desk("GET") == {"projects": [], "others": [{"project_id": world.shop, "name": "Shop"}], "note": desk.NONE}
+    teams = [{"team_id": key, "name": key.title() + " team", "description": "Builds the change"} for key in ("dev", "docs")]
+    expected = {"projects": [], "others": [{"project_id": world.shop, "name": "Shop"}], "note": desk.NONE,
+                "organizations": [], "organizations_note": desk.VISIBLE_ONLY, "teams": teams}
+    if not optional_modules.present("backend.tenancy_orgs"):
+        expected["organizations_note"] = "This installation of Nabla does not include organizations"
+    assert bot.desk("GET") == expected
     asked = bot.asks(bot.manage, "shop")                                                        # 이름은 대소문자를 가리지 않는다
     assert asked["question"].startswith('May I manage the project "Shop" in Nabla? Goal: "Keep the shop working". I check it every hour and report every day at 18:00.')
     assert "without asking each time" in asked["question"] and "edit files in new worktrees" in asked["question"]
@@ -195,6 +211,30 @@ def test_only_projects_the_assistant_can_use_exist_for_it(world):
     assert bot.manage(expect=409) == take.SEVERAL
     assert bot.takes(twin)["workspaces"] == ["shop-2"]
     assert {row["name"]: row.get("managed_by") for row in bot.desk("GET")["others"]} == {"Shop": None, "Repo": "Narrow"}
+
+
+def test_a_local_assistant_can_follow_and_stop_its_team_in_an_organization_project(world, monkeypatch):
+    # 조직 모듈을 싣지 않는 공개판에서도 같은 프로젝트와 팀으로 대화의 동작을 잰다.
+    shop = projects.get_project(world.shop)
+    org = SimpleNamespace(id="orchard", name="Orchard", members=(), projects=(shop["project_key"],))
+    monkeypatch.setitem(sys.modules, "backend.people", SimpleNamespace(for_root=lambda root: SimpleNamespace(list_invite_links=lambda: [])))
+    monkeypatch.setitem(sys.modules, "backend.people_guests", SimpleNamespace(GuestBook=lambda root: SimpleNamespace(links_of=lambda org_id: set())))
+    monkeypatch.setitem(sys.modules, "backend.tenancy_license", SimpleNamespace(organizations_allowed=lambda root: True))
+    monkeypatch.setitem(sys.modules, "backend.tenancy_orgs", SimpleNamespace(for_root=lambda root: SimpleNamespace(load=lambda: (org,))))
+    bot = world.connect()
+    bot.takes()
+    first = bot.desk("GET")
+    assert first["organizations"] == [{"name": "Orchard", "projects": [{"project_id": world.shop, "name": "Shop"}]}]
+    team = next(row for row in first["teams"] if row["name"] == "Dev team")
+    opened = bot.team(team_id=team["team_id"], workspace=bot.status(world.shop)["workspaces"][0])
+    thread = opened["thread_id"]
+    assert bot.read(thread)["status"] == "running" and bot.status(world.shop)["threads"][0]["thread_id"] == thread
+    assert world.ends(opened, "Fixed.")["agentId"] == team_agent_id("dev")
+    assert bot.read(thread)["turns"][-1]["answer"] == "Fixed."
+    assert bot.send(thread, "Add a test")["requests"][-1]["status"] == "sent"
+    assert [word["from"]["name"] for word in world.fake.agent_words] == ["Claude Duet", "Claude Duet"]
+    assert bot.stop(thread)["status"] == "idle"
+    assert world.told(thread)["runs"][-1]["status"] == "interrupted"
 
 
 def test_the_same_assistant_changes_the_goal_without_a_question_and_another_one_always_asks(world, monkeypatch):
@@ -346,6 +386,8 @@ def test_a_folder_the_owner_takes_away_ends_the_work_but_not_the_way_out(world):
     bot = world.connect()
     bot.takes()
     allow(bot, all=False, agents=["claude"], workspace_roots=[{"name": "work", "path": str(world.work)}])
+    [managed] = bot.desk("GET")["projects"]
+    assert managed["project_id"] == world.shop and "organization" not in managed
     now = bot.status(world.shop)
     assert (now["you_may"], now["workspaces"], now["teams"]) == (rule.OUT_OF_REACH, [], [])
     assert bot.work(expect=403) and bot.manage(expect=404) == take.UNKNOWN

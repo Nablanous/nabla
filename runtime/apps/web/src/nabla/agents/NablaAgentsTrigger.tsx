@@ -12,15 +12,24 @@ const FACES = 3;
  * Who is at work for a thread, in its header while neither the card beside the chat nor the panel
  * says so. A click opens them in the panel.
  */
-export function NablaAgentsTrigger(props: { readonly threadRef: ScopedThreadRef }) {
-  const { threadRef } = props;
-  const { shown } = nablaCrewSplit(useNablaCrew(threadRef), useNablaCrewTurn(threadRef));
+export function NablaAgentsTrigger(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly teamName?: string | undefined;
+}) {
+  const { threadRef, teamName } = props;
+  const crew = useNablaCrew(threadRef);
+  const turn = useNablaCrewTurn(teamName ? null : threadRef);
+  const shown = teamName ? crew : nablaCrewSplit(crew, turn).shown;
   const open = useNablaAgentsOpen(threadRef);
   if (open || shown.length === 0) return null;
   const faces = shown.filter(
     (agent, index) =>
       shown.findIndex((other) => other.providerInstanceId === agent.providerInstanceId) === index,
   );
+  const count = teamName
+    ? `${shown.length} ${shown.length === 1 ? "member" : "members"}`
+    : nablaCrewCount(shown);
+  const label = teamName ? `Show ${count} of ${teamName}` : "Show agents";
   return (
     <Tooltip>
       <TooltipTrigger
@@ -28,7 +37,8 @@ export function NablaAgentsTrigger(props: { readonly threadRef: ScopedThreadRef 
           <button
             type="button"
             data-nabla-agents-trigger=""
-            aria-label={`Show agents (${nablaCrewCount(shown)})`}
+            className={teamName ? "@max-md/header:hidden!" : undefined}
+            aria-label={teamName ? label : `Show agents (${count})`}
             onClick={() => openNablaAgents(threadRef, null)}
           />
         }
@@ -38,9 +48,9 @@ export function NablaAgentsTrigger(props: { readonly threadRef: ScopedThreadRef 
             <TriggerFace key={agent.key} threadRef={threadRef} agent={agent} />
           ))}
         </span>
-        {nablaCrewCount(shown)}
+        {count}
       </TooltipTrigger>
-      <TooltipPopup side="bottom">Show agents</TooltipPopup>
+      <TooltipPopup side="bottom">{label}</TooltipPopup>
     </Tooltip>
   );
 }

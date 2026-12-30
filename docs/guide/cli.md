@@ -25,7 +25,7 @@ nabla                 # opens the chat when run in a terminal
 nabla --no-motion     # the same, with the logo standing still
 ```
 
-The chat talks to the Nabla server (`NABLA_API_URL`, default `http://127.0.0.1:8000`) through the same API as the web app. A conversation with an agent is a conversation in the chat engine, the separate app that the web app's **Chat** tab shows (see [Chat](chat.md)): the same conversation appears in the Chat tab's sidebar, where you can read it and continue it. Agent conversations need the chat engine to be set up and running. When it is not, the first screen says so and how to start it (`nabla engine setup` once, then `scripts/windows/serve-engine.ps1`), and `/workflows` still runs your teams. A team run you start here shows up in the web app's **Runs**. The chats your assistants run through MCP are under **Personal agents** in the same sidebar. If the server is not running, the chat says so — saved teams can still run with [`nabla run`](#subcommands).
+The chat talks to the Nabla server (`NABLA_API_URL`, default `http://127.0.0.1:8000`) through the same API as the web app. A conversation with an agent is a conversation in the chat engine, the separate app that the web app's **Chat** tab shows (see [Chat](chat.md)): the same conversation appears in the Chat tab's sidebar, where you can read it and continue it. Agent conversations need the chat engine to be set up and running. When it is not, the first screen says so and how to start it (`nabla engine setup` once, then `scripts/windows/serve-engine.ps1`), and `/workflows` still runs your teams. A team run you start here shows up in the web app's **Runs**. The chats your assistants run through MCP appear alongside your other chats, with the assistant’s picture and name. If the server is not running, the chat says so — saved teams can still run with [`nabla run`](#subcommands).
 
 The logo animates on the welcome screen only. `--no-motion` or `NABLA_NO_MOTION=1` keeps it still. In a pipe, a script or with `nabla --plain`, `nabla` prints its help instead; `nabla chat` opens the chat explicitly.
 
@@ -483,11 +483,11 @@ Nabla keeps one ledger of what a person can do in the web app and which `nabla` 
 
 | In the web app | `nabla` command | MCP tool |
 |---|---|---|
-| Chat › Personal agents (a connection starts the chat; your own chats run in the chat engine) | `nabla chat start` | `chat_start` (an assistant asks you in its own chat first) |
-| Chat › Personal agents › a bot chat | `nabla chat send` | `chat_send` |
-| Chat › Personal agents › a bot chat · Runs (earlier chats) | `nabla chat show` | `chat_get` |
-| Chat › Personal agents | `nabla chat sessions` · `nabla chat agents` | `chat_list` · `chat_agents` |
-| Chat › Personal agents › a bot chat › Stop · Close chat | `nabla chat stop` | `chat_stop` |
+| Chat (a connection starts the chat; your own chats run in the chat engine) | `nabla chat start` | `chat_start` (an assistant asks you in its own chat first) |
+| Chat › a personal agent’s chat | `nabla chat send` | `chat_send` |
+| Chat › a personal agent’s chat · Runs (earlier chats) | `nabla chat show` | `chat_get` |
+| Chat › conversation list | `nabla chat sessions` · `nabla chat agents` | `chat_list` · `chat_agents` |
+| Chat › a personal agent’s chat › Stop · Close chat | `nabla chat stop` | `chat_stop` |
 | Agent Teams › Run | `nabla run` | `request_team_run` (personal connections; the assistant asks you in its own chat, then the run starts) |
 | Tasks · Team › Tasks | `nabla tasks` · `nabla tasks list` · `nabla tasks show` | `list_tasks` · `get_task` (a connection sees the tasks it delegated) |
 | Chat › `/swarm` · Runs › New swarm | `nabla swarm run` | `delegate_task` · `request_team_run` (a team that runs as a swarm) |
@@ -909,6 +909,7 @@ nabla mcp call --connection release-bot --key-file release-bot.key thread_start 
 - **Retries and restarts.** The same `request_id` never starts a second thread or sends a message twice. If Chat is not running, the request goes out when the connection next reads the thread, for up to 30 minutes.
 - **Limits.** A connection has at most 5 of its own threads working at a time and sends at most 30 requests in 10 minutes. Each turn uses that agent's plan like any other.
 - **Remote assistants.** Claude Duet, ChatGPT, Grok and Muse reach the threads on this computer through the remote gateway once it is paired (see [Personal assistants](assistants.md)). They need no switch: you allow it when you sign in to Nabla from that app, and an app you signed in to earlier asks for your permission the first time it uses a thread. To close them all, turn off **Coding threads** for `pc-home` in **Settings › Agent access**. `thread_stop` is not offered there.
+- **Project to-dos.** A personal agent with coding thread access can use `nabla mcp call project_todos` and `nabla mcp call project_todo_add` in organizations you use alone. Pass the connection with `--connection` and the arguments with `--json-file`. Use the parent `project_id` from `project_status` and, for a separate board, a `subproject_id` from `project_todos`. Adding an item takes a `title` and a unique `request_id`. A team routine may pick it up, so the agent asks before adding it unless you already allow it to start work there.
 - **Managing a project.** With the same permission a personal agent can run a project for you: `project_manage` takes it on after your yes, `project_status` reads where it stands and `project_report` tells you. You ask for it in the agent's own chat (see [Let an assistant run the project](workspace.md#let-an-assistant-run-the-project)).
 
 ### Dev loop

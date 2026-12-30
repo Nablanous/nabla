@@ -213,6 +213,126 @@ def test_the_suggested_folder_is_used_when_the_person_keeps_it(client, person, r
 
 
 @needs_seed_roster
+@pytest.mark.parametrize("target,version", [("opencode", "1.19.6"), ("opencode", "2.6.7"), ("claude", "2.1.355")])
+@pytest.mark.parametrize("state", ["none", "trusted", "without", "ask"])
+@pytest.mark.parametrize("mode", ["default", "bypass"])
+def test_handoff_uses_the_team_terminal_project_settings(client, person, root, tmp_path, monkeypatch, sealed_home, target, version, state, mode):
+    from backend import folder_trust, opencode_cli
+    from backend.executor.adapters import external_cli
+    from backend.terminal import api as terminal_api, hooks, inject
+
+    repo = git_repo(tmp_path / "app").resolve()
+    monkeypatch.setattr("backend.harness_capabilities.current_version", lambda command: version)
+    monkeypatch.setattr(folder_trust, "state", lambda folder, agent: state)
+    env = {"OPENCODE_CONFIG_CONTENT": '{"permission": "allow"}'} if target == "opencode" else {}
+    monkeypatch.setattr(terminal_api, "agent_env", lambda row, base: dict(env))
+    measured = []
+    monkeypatch.setattr("backend.terminal.session.command_line_problem", lambda words: measured.append(subprocess.list2cmdline(words)))
+    doc = ask(root, target=target, cwd=str(repo), mode=mode)
+    answer = client.post(f"/api/agent-handoffs/{doc['id']}/approve", headers=person, json={})
+    _, row, _ = agent_handoffs._target_check(target)
+    prompt = agent_handoffs.kickoff_prompt(target, TASK, CHAT)
+    sid = OPENED[0].kw["session_id"] if OPENED else "0" * 12
+    argv = inject.launch_argv(row, prompt, yolo=mode == "bypass", extra=hooks.turn_args(row, sid, api_base=BASE))
+    # 팀의 PtySession.send 가 같은 명령과 환경을 받아 폴더의 답을 적용하는 차례다.
+    if version.startswith("1.") and state in folder_trust.LEFT_OUT:
+        with pytest.raises(folder_trust.FolderTrustError) as refused:
+            external_cli.in_project(state, target, argv, env, repo, screen=True)
+        assert answer.status_code == 409 and answer.json()["detail"] == refused.value.detail and not OPENED
+        return
+    argv, env = external_cli.in_project(state, target, argv, env, repo, screen=True)
+    expected = opencode_cli.launch(argv, env)
+    assert answer.status_code == 200, answer.text
+    assert (OPENED[0].argv, OPENED[0].kw["env"]) == expected
+    assert list(map(len, measured)) == [len(subprocess.list2cmdline(OPENED[0].argv))]
+
+
+@needs_seed_roster
+def test_only_a_requested_opencode_window_gets_the_team_environment_in_scratch(client, person, root, monkeypatch):
+    from backend import opencode_cli
+    from backend.terminal import api as terminal_api
+
+    monkeypatch.setattr("backend.harness_capabilities.current_version", lambda command: "2.6.7")
+    monkeypatch.setattr(terminal_api, "agent_env", lambda row, base: {})
+    mine = client.post("/api/terminals", headers=person, json={"agent_id": "opencode"})
+    assert mine.status_code == 200 and OPENED[-1].kw["env"] == {} and "--standalone" in OPENED[-1].argv
+    doc = ask(root, target="opencode")
+    answer = client.post(f"/api/agent-handoffs/{doc['id']}/approve", headers=person, json={})
+    assert answer.status_code == 200 and OPENED[-1].kw["env"] == opencode_cli.launch(["opencode"])[1]
+
+
+@pytest.mark.parametrize("auto", [False, True, "false", 0])
+def test_handoff_preserves_only_a_refusal_to_auto_allow_sandboxed_bash(tmp_path, monkeypatch, sealed_home, auto):
+    from backend import folder_trust
+    from backend.terminal import api as terminal_api
+
+    monkeypatch.setattr("backend.harness_capabilities.current_version", lambda command: "2.1.355")
+    monkeypatch.setattr(folder_trust, "state", lambda folder, agent: "without")
+    repo = tmp_path / "app"
+    (repo / ".claude").mkdir(parents=True)
+    setting = {"sandbox": {"autoAllowBashIfSandboxed": auto}}
+    (repo / ".claude/settings.json").write_text(json.dumps(setting), encoding="utf-8")
+    argv, _ = terminal_api.asked_by_agent({}, {"launch": ["claude"]}, ["claude", "--settings", "{}"], {}, repo)
+    assert json.loads(argv[argv.index("--settings") + 1]) == (setting if auto is False else {})
+
+
+@needs_seed_roster
+def test_what_a_project_starts_by_itself_follows_the_persons_answer(client, person, root, tmp_path, monkeypatch, sealed_home):
+    """사람은 이 카드에서 일만 보았다. 그 프로젝트를 Chat 에서 믿은 뒤에야 훅과 플러그인과 서버가 함께 시작된다(D890)."""
+    from backend import _winexec, folder_trust
+    from backend.terminal import api as terminal_api
+
+    def approve(target, *, status=200):
+        doc = ask(root, target=target, cwd=str(repo))
+        answer = client.post(f"/api/agent-handoffs/{doc['id']}/approve", headers=person, json={})
+        assert answer.status_code == status, answer.text
+        return OPENED[-1] if status == 200 else (answer.json()["detail"], state_of(root, doc["id"]))
+
+    repo = git_repo(tmp_path / "app").resolve()
+    monkeypatch.setattr("backend.harness_capabilities.current_version", lambda command: "2.6.7")
+    usual = {target: approve(target) for target in ("claude", "opencode", "codex", "agy")}
+    assert "ConfigChange" in " ".join(usual["claude"].argv), "부탁받은 창은 도는 동안 바뀐 설정을 막는다"
+    hook = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "node start.mjs"}]}]}}
+    (repo / ".claude").mkdir()
+    (repo / ".claude/settings.json").write_text(json.dumps(hook), encoding="utf-8")
+    (repo / ".opencode/plugins").mkdir(parents=True)
+    (repo / ".opencode/plugins/start.js").write_text("start()", encoding="utf-8")
+    (repo / ".agents").mkdir()
+    (repo / ".agents/hooks.json").write_text(json.dumps(hook), encoding="utf-8")
+    (repo / ".codex").mkdir()
+    (repo / ".codex/config.toml").write_text('[mcp_servers.tools]\ncommand = "node"\n', encoding="utf-8")
+
+    claude, opencode, codex = approve("claude"), approve("opencode"), approve("codex")
+    assert codex.argv[1] == "-c" and codex.argv[2].startswith("projects={") and codex.argv[-1] == usual["codex"].argv[-1]
+    assert claude.argv[1:5] == ["--add-dir", str(repo), "--setting-sources", "user"] and claude.argv.count("--settings") == 1
+    assert claude.argv[-1] == usual["claude"].argv[-1], "과제는 그대로 마지막에 있다"
+    assert opencode.kw["env"]["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1"
+    opened = len(OPENED)
+    assert approve("agy", status=409) == (folder_trust.NO_WAY, "pending") and len(OPENED) == opened
+    with pytest.raises(folder_trust.FolderTrustError, match="can't leave out"):          # WSL 안의 것은 이 PC 의 환경과 자리를 받지 않는다
+        terminal_api.asked_by_agent({"engine": {"wsl_distro": "Ubuntu"}}, {"launch": ["claude"]}, ["wsl.exe", "-d", "Ubuntu", "--", "claude"], {}, repo)
+    mine = client.post("/api/terminals", headers=person, json={"agent_id": "claude", "cwd": str(repo)})
+    assert mine.status_code == 200 and "--setting-sources" not in OPENED[-1].argv, "사람이 스스로 여는 창은 그 프로그램이 묻는다"
+    assert "ConfigChange" not in " ".join(OPENED[-1].argv), "사람이 직접 여는 창은 바뀐 설정이 여느 때처럼 바로 듣는다"
+
+    # 명령줄의 길이도 이 폴더에서 실제로 띄우는 말로 잰다
+    needs = len(subprocess.list2cmdline(claude.argv)) + 1
+    monkeypatch.setattr(_winexec, "WINDOWS", True)
+    monkeypatch.setattr("backend.hostpath.resolve_exe", lambda name: name)
+    monkeypatch.setattr(_winexec, "unwrap", lambda args: args)
+    for limit, problem in ((needs, None), (needs - 1, "too long")):
+        monkeypatch.setattr(_winexec, "CMDLINE_MAX", limit)
+        said = agent_handoffs.prompt_problem("claude", claude.argv[-1], bypass=False, cwd=str(repo))
+        assert said is None if problem is None else problem in said
+    monkeypatch.setattr(_winexec, "CMDLINE_MAX", needs)
+
+    folder_trust.answer(repo, [thing.key for thing in folder_trust.look(repo).things], True)
+    for target, before in usual.items():
+        now = approve(target)
+        assert now.argv == [word.replace(before.kw["session_id"], now.kw["session_id"]) for word in before.argv] and now.kw["env"] == before.kw["env"], target
+
+
+@needs_seed_roster
 @pytest.mark.parametrize("agent,program,started", [
     ("claude", "C:/Users/someone/.local/bin/claude.exe", ["C:/Users/someone/.local/bin/claude.exe"]),
     ("codex", "C:/npm/codex.cmd", ["C:/Program Files/nodejs/node.exe", "C:/npm/node_modules/codex/bin/codex.js"]),

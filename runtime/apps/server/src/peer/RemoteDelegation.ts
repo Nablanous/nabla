@@ -31,6 +31,7 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import { withExecutedModelNote } from "@nabla-engine/provider-core/server/subagentProjection";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -540,6 +541,7 @@ const make = Effect.gen(function* () {
     stoppedThere: "ran-out" | "stopped" | undefined,
     stopCount?: number,
     executedModel?: string,
+    safetyStop?: OrchestrationV2Subagent["safetyStop"],
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -550,6 +552,7 @@ const make = Effect.gen(function* () {
         taskId,
         status,
         result,
+        ...(safetyStop === undefined ? {} : { safetyStop }),
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
@@ -645,9 +648,11 @@ const make = Effect.gen(function* () {
     }
     reply = error ?? reply;
     const executedModel = run?.executedModel ?? undefined;
-    if (reply === undefined) return { text: undefined, executedModel };
-    let text = reply.text ?? "";
-    let textOffset = reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
+    if (reply === undefined) return { text: undefined, executedModel, safetyStop: undefined };
+    const stop = providerSafetyStop(error?.code, { message: reply.text });
+    let text = stop?.message ?? reply.text ?? "";
+    let textOffset =
+      stop === undefined && reply.textTruncated ? (reply.nextTextOffset ?? null) : null;
     while (textOffset !== null) {
       const rest = yield* forwarding.readThread(scope, remote.environmentId, {
         threadId: remote.threadId,
@@ -663,6 +668,7 @@ const make = Effect.gen(function* () {
     return {
       text: run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel),
       executedModel,
+      safetyStop: stop === undefined ? undefined : { code: stop.code, message: stop.message },
     };
   });
 
@@ -870,6 +876,7 @@ const make = Effect.gen(function* () {
       "ran-out",
       undefined,
       result.executedModel,
+      result.safetyStop,
     );
     return yield* settled(parentThreadId, taskId);
   });

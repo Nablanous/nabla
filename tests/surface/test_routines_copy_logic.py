@@ -656,6 +656,7 @@ def test_a_webhook_says_which_requests_run_it_and_what_came(tmp_path):
     assert when == "On a webhook" and next(fact for fact in facts if fact["key"] == "schedule")["value"] == "On a webhook" and renewed == "New webhook address"
 
     requests = [({"outcome": "waiting"}, "Waiting", "idle"), ({"outcome": "waiting", "reason": "daily_cap"}, "Waiting · Daily run limit reached", "idle"),
+                ({"outcome": "skipped", "reason": "changed"}, "Skipped · Routine settings changed", "warn"),
                 ({"outcome": "started", "run_id": "r"}, "Started a run", "idle"), ({"outcome": "filtered", "detail": "body.action"}, "Filtered out · body.action", "idle"),
                 ({"outcome": "failed", "reason": "needs_cost_approval"}, "Couldn't start · Waiting for a cost approval in Inbox", "err"),
                 ({"outcome": "failed", "reason": "launch_failed"}, "Couldn't start", "err"), ({"outcome": "something_new"}, "Received", "unknown")]

@@ -512,6 +512,7 @@ const makeUpdateState = (status: ServerProviderUpdateState["status"]) =>
 // One Codex instance whose probe returns whatever `snapshot` currently holds.
 const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
   snapshot: Ref.Ref<ServerProvider>,
+  adapter: Partial<ProviderInstance["orchestrationAdapter"]> = {},
 ) {
   const driver = ProviderDriverKind.make("codex");
   const instance = {
@@ -530,7 +531,7 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
       streamChanges: Stream.empty,
       applyUsageLimits: () => Effect.void,
     },
-    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    orchestrationAdapter: adapter as ProviderInstance["orchestrationAdapter"],
     textGeneration: {} as ProviderInstance["textGeneration"],
   } satisfies ProviderInstance;
   const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -3911,6 +3912,30 @@ it.layer(
             withBundledCompatibility(cachedProvider),
           ]);
         }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("names whose answer about a project counts for an agent", () =>
+      Effect.gen(function* () {
+        const row = codexUpdateSnapshot("current");
+        const rows = Effect.fnUntraced(function* (
+          adapter: Partial<ProviderInstance["orchestrationAdapter"]>,
+        ) {
+          const snapshot = yield* Ref.make<ServerProvider>(row);
+          const runtimeServices = yield* buildRegistryOverSnapshot(snapshot, adapter);
+          return yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            return [
+              ...(yield* registry.getProviders),
+              ...(yield* registry.refreshInstance(row.instanceId)),
+            ];
+          }).pipe(Effect.provide(runtimeServices));
+        });
+        for (const provider of yield* rows({ folderAgent: "codex" })) {
+          assert.equal(provider.folderAgent, "codex");
+        }
+        // No program starts with its projects, so the person is not asked either.
+        for (const provider of yield* rows({})) assert.notProperty(provider, "folderAgent");
       }),
     );
 

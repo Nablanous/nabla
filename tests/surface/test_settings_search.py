@@ -23,6 +23,7 @@ DRAWN_IN = {
     "account": ["components/settings/SettingsPane.jsx"],
     "appearance": ["components/settings/SettingsParts.jsx"],
     "notifications": ["components/NotificationChannels.jsx"],
+    "privacy": ["components/settings/PrivacySection.jsx"],
     "shortcuts": ["components/settings/SettingsPane.jsx", "features/quick-window/QuickWindowRow.jsx"],
     "approvals": ["components/ApprovalSettings.jsx"],
     "spend": ["components/SpendSettings.jsx"],
@@ -38,6 +39,8 @@ DRAWN_IN = {
 
 # 화면에 제목으로 서지만 찾을 설정은 아닌 것 - 상태를 말하는 줄, 다른 이름으로 이미 찾는 묶음
 NOT_A_SETTING = {
+    "Waiting for review": "확인할 신고가 있을 때만 서는 상태다",
+    "Sent": "보낸 신고가 있을 때만 서는 기록이다",
     "Your access": "멤버가 무엇을 할 수 있는지 알리는 글이다",
     "Chat": "About 의 Chat 판 번호",
     "Version": "About 의 Chat 판 번호",

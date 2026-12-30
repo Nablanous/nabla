@@ -27,7 +27,7 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@nabla-engine/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import * as TestProviderHost from "@nabla-engine/provider-testing/TestProviderHost";
-import { OPENCODE_PROVIDER } from "@nabla-engine/provider-opencode/testing";
+import { OPENCODE_PROVIDER, type Enter } from "@nabla-engine/provider-opencode/testing";
 import {
   OpenCodeReplayController,
   OpenCodeReplayTranscriptDecodeError,
@@ -228,6 +228,7 @@ export const replayServer = (
     readonly onPrompt?: (input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
+    readonly enter?: Enter;
   },
 ) =>
   Effect.gen(function* () {
@@ -249,12 +250,21 @@ export const replayServer = (
         ),
       ),
     );
+    const api = yield* opencode.connect({ baseUrl: BASE_URL, password: "replay" });
     const connection = {
-      ...(yield* opencode.connect({ baseUrl: BASE_URL, password: "replay" })),
+      ...api,
       url: BASE_URL,
       version: transcript.version,
       external: options?.external ?? false,
       ...(options?.external ? {} : { processExit: options?.processExit ?? Effect.never }),
+      // With folders to enter, only the joined events hold those of every server.
+      ...(options?.enter === undefined
+        ? {}
+        : {
+            enter: options.enter,
+            allEvents: api.events,
+            events: Effect.die("These events miss a server."),
+          }),
     };
     const borrowers = options?.borrowers;
     return OpenCode2Server.OpenCode2Server.of({
@@ -285,6 +295,7 @@ const makeReplayAdapter = (
     readonly onPrompt?: (input: unknown) => void;
     readonly replayGate?: ProviderReplayGate;
     readonly borrowers?: { current: number };
+    readonly enter?: Enter;
   },
 ) =>
   Effect.gen(function* () {
@@ -346,6 +357,7 @@ export const openCode2ReplayRuntime = (
     readonly version?: string;
     readonly onPrompt?: (input: unknown) => void;
     readonly borrowers?: { current: number };
+    readonly enter?: Enter;
     readonly replayGate?: ProviderReplayGate;
     readonly attachmentsDir?: string;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;

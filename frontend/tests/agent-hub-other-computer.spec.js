@@ -13,6 +13,18 @@ const hub = {
   agents: [agent, { ...agent, id: 'writer', name: 'Writer', enabled: false, inChat: false, picture: { icon: 'pen', color: 'blue' } }],
   teams: [{ name: 'Review team', members: [{ agent: 'reviewer' }, { agent: 'writer' }] }],
 }
+const signedOut = { installed: true, logged_in: false, readiness: { state: 'offline' } }
+const withStatus = {
+  ...hub,
+  agents: [
+    { ...agent, status: signedOut },
+    { ...hub.agents[1], status: signedOut, busy: true },
+    { ...agent, id: 'researcher', name: 'Researcher', picture: { icon: 'research', color: 'teal', head: 'antenna' },
+      status: { key: 'missing', readiness: { state: 'offline' } } },
+    { ...agent, id: 'translator', name: 'Translator', picture: { icon: 'globe', color: 'amber', head: 'cat' }, status: signedOut, busy: true },
+  ],
+}
+const card = (page, id) => page.getByTestId(`agent-row-${id}`)
 const trigger = (page) => page.getByTestId('agent-hub-host-selector-trigger')
 async function pick(page, id = LAPTOP.device_id) {
   await trigger(page).click()
@@ -49,6 +61,10 @@ test('picking a computer changes both lists and Chat opens that agent there', as
   await expect(trigger(page)).toHaveText('Laptop')
   await expect(page.getByTestId('agent-row-reviewer').locator('.bot-face')).toHaveAttribute('data-face', agent.picture.icon + ' ' + agent.picture.color)
   await expect(page.getByTestId('agent-list')).toContainText('Reviewer')
+  // 0.7.8 응답에는 상태가 없다.
+  await expect(card(page, 'reviewer').getByTestId('hub-card-subtitle')).toHaveText('GPT-5.4')
+  await expect(card(page, 'reviewer').getByTestId('hub-card-state')).toHaveCount(0)
+  await expect(card(page, 'writer')).toContainText('Off')
   await expect(page.getByTestId('team-list')).toHaveText('Review team')
   for (const id of ['agents-add', 'agents-more', 'teams-group-add', 'personal-agents', 'ready-teams']) await expect(page.getByTestId(id)).toHaveCount(0)
   await page.getByTestId('team-open').click()
@@ -82,10 +98,55 @@ test('two agents with one name are told apart by their id', async ({ page }) => 
   await expect(detail.getByText('writer', { exact: true })).toHaveCount(0)
 })
 
+test('invalid status fields leave the rest of the Hub usable', async ({ page }) => {
+  const agents = [
+    { ...agent, status: { ...signedOut, duplicate_of: 'false', readiness: { state: 'offline', reason_code: { toString: 1 } } } },
+    { ...agent, id: 'writer', name: 'Writer', status: { installed: 'false', logged_in: 'false', readiness: { state: ['offline'] } } },
+    { ...agent, id: 'editor', name: 'Editor', status: { ...signedOut, duplicate_of: true } },
+  ]
+  await start(page, { answer: () => ({ json: { ...hub, agents } }) })
+  await pick(page)
+  await expect(card(page, 'reviewer').getByTestId('hub-card-state')).toHaveText('Signed out')
+  await expect(card(page, 'writer').getByTestId('hub-card-subtitle')).toHaveText('GPT-5.4')
+  await expect(card(page, 'editor').getByTestId('hub-card-state')).toHaveText('Already connected')
+  await page.getByTestId('agent-open-reviewer').press('Enter')
+  await expect(page.getByRole('dialog').getByText('Signed out')).toBeVisible()
+})
+
+test('card and open details follow approval and work on the next read', async ({ page }) => {
+  let row = { ...agent, status: signedOut, busy: true, waiting: true }
+  await start(page, { answer: () => ({ json: { agents: [row], teams: [] } }) })
+  await pick(page)
+  const reviewer = card(page, 'reviewer')
+  const detail = page.getByRole('dialog')
+  const refresh = async (changes) => {
+    row = { ...row, ...changes }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+  await expect(reviewer.getByTestId('hub-card-state')).toHaveText('Needs approval')
+  await page.getByTestId('agent-open-reviewer').press('Enter')
+  await expect(detail.getByText('Needs approval')).toBeVisible()
+  await refresh({ waiting: false })
+  await expect(detail.getByText('Working')).toBeVisible()
+  await expect(reviewer.getByTestId('hub-card-state')).toHaveText('Working')
+  await refresh({ busy: false })
+  await expect(detail.getByText('Signed out')).toBeVisible()
+  await expect(reviewer.getByTestId('hub-card-state')).toHaveText('Signed out')
+  await refresh({ status: { ...signedOut, snapshot: { auth: { source: 'endpoint_key' } } } })
+  await expect(detail.getByText('Key missing')).toBeVisible()
+  await expect(reviewer.getByTestId('hub-card-state')).toHaveText('Key missing')
+  await refresh({ status: {} })
+  await expect(detail.getByText('Key missing')).toHaveCount(0)
+  await expect(reviewer.getByTestId('hub-card-subtitle')).toHaveText('GPT-5.4')
+  await expect(reviewer.getByTestId('hub-card-state')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('agent-open-reviewer')).toBeFocused()
+})
+
 for (const theme of ['light', 'dark']) {
   test(`the hub starts here whatever computer Chat runs on, then shows the picked one in ${theme}`, async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('nabla.connect.selectedHostId', 'dev_laptop'))
-    await start(page, { theme })
+    await start(page, { theme, answer: () => ({ json: withStatus }) })
     await expect(trigger(page)).toHaveText('Office PC')
     await expect(page.getByTestId('agents-add')).toBeVisible()
     await expect(page.getByTestId('team-list')).toContainText('Daily digest')
@@ -94,11 +155,21 @@ for (const theme of ['light', 'dark']) {
     expect(await page.evaluate(() => localStorage.getItem('nabla.connect.selectedHostId'))).toBe('dev_laptop')
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(page.getByTestId('team-list')).toHaveText('Review team')
+    for (const [id, word] of Object.entries({ reviewer: 'Signed out', writer: 'Off', researcher: 'Key missing', translator: 'Working' })) {
+      await expect(card(page, id).getByTestId('hub-card-state')).toHaveText(word)
+      await expect(card(page, id).getByTestId('hub-card-subtitle')).toHaveCount(0)
+    }
     for (const width of [1360, 390]) {
       await page.setViewportSize({ width, height: 844 })
       await drawn(page)
+      await page.mouse.move(0, 0)
       await shot(page, `hub-${width}-${theme}`)
       await expect(page.getByTestId('agent-open-reviewer')).toBeInViewport()
+      await page.getByTestId('agent-open-researcher').press('Enter')
+      await expect(page.getByRole('dialog').getByText('Key missing')).toBeVisible()
+      await drawn(page)
+      await shot(page, `detail-${width}-${theme}`)
+      await page.keyboard.press('Escape')
     }
     await pick(page, 'dev_self')
     await expect(trigger(page)).toHaveText('Office PC')
@@ -143,7 +214,7 @@ test('offline, older versions and a revoked approval clear both lists and retry 
   await page.setViewportSize({ width: 390, height: 844 })
   await shot(page, 'older')
   const longName = '배포 전 마지막 검토와 보고를 담당하는 에이전트'.repeat(4)
-  response = { json: { ...hub, agents: [{ ...agent, name: longName, description: longName }] } }
+  response = { json: { ...hub, agents: [{ ...agent, name: longName, description: longName, status: signedOut }] } }
   await error.getByRole('button', { name: 'Retry' }).click()
   await expect(page.getByTestId('agent-open-reviewer')).toHaveAccessibleName(longName)
   await page.getByTestId('agent-hub-search').click()

@@ -82,6 +82,46 @@ test('a saved team stands under its own name with its agents\' faces, and a work
   await expect(view).not.toContainText(mark)
 })
 
+test('a lead replaces a repeated title without losing the keyboard or click target', async ({ page }) => {
+  const team = { agentId: 'team--app', teamId: 'app', agentName: 'Nabla App', lead: { id: 'app_lead', name: 'Nabla App Lead' } }
+  const { view } = await openRoom(page, 'docs', {
+    roster: [{ ...team.lead, harness_id: 'codex', runtime: 'cli' }],
+    on: { 'GET /api/registry/agent-pictures': () => ({ json: { app_lead: { icon: 'review', color: 'blue' } } }) },
+    rooms: { [DOCS]: { threads: [
+      thread('lead', '  nabla APP ', { ...team, lastActivityAt: ago(3) }),
+      thread('other', 'Check links', { ...team, lead: { id: 'claude', name: 'Claude Code' }, lastActivityAt: ago(2) }),
+      thread('plain', 'Claude', { lastActivityAt: ago(1) }),
+    ] } },
+  })
+  const lead = message(page, 'lead')
+  const button = titleOf(page, 'lead')
+  await expect(button).toHaveAccessibleName('Nabla App Lead')
+  await expect(lead.locator('.room-message-face [data-face]')).toHaveAttribute('data-face', 'review blue')
+  await expect(lead.locator('.room-message-title, .room-message-meta')).toHaveCount(0)
+  await expect(message(page, 'other').locator('.room-message-name')).toHaveText('Claude Code')
+  await expect(message(page, 'other').locator('.room-message-meta')).toHaveText('Nabla App')
+  await expect(titleOf(page, 'other')).toHaveText('Check links')
+  await titleOf(page, 'other').focus()
+  await page.keyboard.press('ArrowUp')
+  await expect(button).toBeFocused()
+  await page.keyboard.press('Enter')
+  const panel = view.getByTestId('session-panel')
+  await expect(panel).toHaveAttribute('data-session-id', 'lead')
+  await expect(panel.getByRole('heading')).toHaveText('Nabla App Lead')
+  const [name, close] = await Promise.all([panel.getByRole('heading').locator('.room-panel-who'), panel.getByTestId('session-panel-close')].map((part) => part.boundingBox()))
+  expect(Math.abs(name.y + name.height / 2 - close.y - close.height / 2)).toBeLessThanOrEqual(1)      // 이름과 Close 가 한 줄에 선다
+  await expect(panel.locator('.room-panel-sub')).not.toContainText('Nabla App')
+  await page.keyboard.press('ArrowDown')
+  await expect(titleOf(page, 'other')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('heading')).toHaveText('Check links')
+  await expect(panel.locator('.room-panel-who')).toHaveText('Claude Code')
+  await expect(panel.locator('.room-panel-sub')).toContainText('Nabla App')
+  await message(page, 'plain').getByRole('button', { name: 'Claude', exact: true }).click()
+  await expect(panel).toHaveAttribute('data-session-id', 'plain')
+  await expect(panel.locator('.room-panel-sub')).not.toContainText('Claude')
+})
+
 // 연결 하나를 여러 봇이 나눠 쓴다(D593) - 봇이 말한 이름과 그림이 먼저이고 없으면 그 연결의 이름과 기본 얼굴이다. 이름에 꼬리표를 달지 않는다(D596)
 test('a chat a bot opened stands under the bot\'s own name and face, and opens in its own window', async ({ page }) => {
   const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='

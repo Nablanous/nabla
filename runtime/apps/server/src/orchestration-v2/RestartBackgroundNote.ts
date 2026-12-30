@@ -12,6 +12,7 @@ import type {
 } from "@nabla-engine/contracts";
 import { subagentHoldsCompletion } from "@nabla-engine/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import {
   latestRootProviderFailure,
   runRanAfter,
@@ -293,7 +294,9 @@ export function continuationStartRetryDelayMs(
 ): number | undefined {
   if (!continuationFailedBeforePrompt(run, projection.providerTurns)) return;
   // These fail the same way however often they start.
-  const failureClass = latestRootProviderFailure(run, projection.turnItems)?.class;
+  const failure = latestRootProviderFailure(run, projection.turnItems);
+  if (providerSafetyStop(failure?.code) !== undefined) return;
+  const failureClass = failure?.class;
   if (
     failureClass === "usage_limit" ||
     failureClass === "permission_error" ||

@@ -15,6 +15,7 @@ export const NABLA_SETTINGS_SECTIONS = [
   "account",
   "appearance",
   "notifications",
+  "privacy",
   "chat",
   "voice",
   "new-threads",
@@ -48,6 +49,7 @@ export type NablaOpenRequest =
   | { readonly place: "settings"; readonly section?: NablaSettingsSection }
   | {
       readonly place: "agents";
+      readonly providers?: true;
       readonly agentId?: string;
       /** Only with `agentId`: the person pressed Sign in, so that agent's sign-in opens with it. */
       readonly signIn?: true;
@@ -169,6 +171,11 @@ export function readNablaOpenMessage(data: unknown): NablaOpenMessage | null {
     place !== "workspace"
   ) {
     return null;
+  }
+  if (place === "agents" && Object.hasOwn(record, "providers")) {
+    return record.providers === true && Object.keys(record).length === 3
+      ? { type: "nabla:open", place, providers: true }
+      : null;
   }
   const optionalKey =
     (place === "teams" || place === "studio") && Object.hasOwn(record, "squadId")
@@ -313,6 +320,9 @@ export function openInNabla(request: NablaOpenRequest, onRecovered?: () => void)
   if (onRecovered && request.place === "agents" && request.agentId) {
     return host.openPlace(request, onRecovered) !== false;
   }
-  host.openPlace(request);
+  const opened = host.openPlace(request);
+  if (opened === false && request.place === "agents" && request.providers) {
+    return host.openPlace({ place: "agents" }) !== false;
+  }
   return true;
 }

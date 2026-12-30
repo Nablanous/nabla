@@ -473,37 +473,40 @@ const TEST = {
 };
 
 const SAVES = [
-  ["nabla_build_team", TEAM, "saveTeam", "✓ Editors"],
-  ["nabla_build_workflow", WORKFLOW, "saveWorkflow", "✓ Publish"],
-  ["nabla_build_tools", TOOLS, "saveTool", "✓ Gear ratio"],
-  ["nabla_build_evals", EVALS, "saveEval", "✓ Wall check"],
+  ["nabla_build_team", TEAM, "saveTeam", "✓ Editors", "Create team"],
+  ["nabla_build_workflow", WORKFLOW, "saveWorkflow", "✓ Publish", "Create workflow"],
+  ["nabla_build_tools", TOOLS, "saveTool", "✓ Gear ratio", "Create"],
+  ["nabla_build_evals", EVALS, "saveEval", "✓ Wall check", "Create"],
 ] as const;
 
-it.each(SAVES)("saves %s there, and says why it couldn't", async (tool, input, save, reply) => {
-  const there = laptop();
-  const saves = there[save].mockRejectedValueOnce(shut(OFF)).mockRejectedValueOnce(shut(OFF));
-  // Its answer got lost on the way back, so it may be saved: the same save finds that out.
-  saves.mockRejectedValueOnce(new Error("Couldn't save it — the connection was lost"));
-  const { stack, here } = await openCard(`saves-${tool}`, there, { tool, input });
-  await using _chat = stack;
-  await expect.element(text("Saves on Laptop")).toBeVisible();
-  await button("Create").click();
-  for (const tries of [1, 2]) {
-    await vi.waitFor(() => expect(saves).toHaveBeenCalledTimes(tries));
-    await expect.element(page.getByText(new RegExp(OFF))).toBeVisible();
+it.each(SAVES)(
+  "saves %s there, and says why it couldn't",
+  async (tool, input, save, reply, label) => {
+    const there = laptop();
+    const saves = there[save].mockRejectedValueOnce(shut(OFF)).mockRejectedValueOnce(shut(OFF));
+    // Its answer got lost on the way back, so it may be saved: the same save finds that out.
+    saves.mockRejectedValueOnce(new Error("Couldn't save it — the connection was lost"));
+    const { stack, here } = await openCard(`saves-${tool}`, there, { tool, input });
+    await using _chat = stack;
+    await expect.element(text("Saves on Laptop")).toBeVisible();
+    await button(label).click();
+    for (const tries of [1, 2]) {
+      await vi.waitFor(() => expect(saves).toHaveBeenCalledTimes(tries));
+      await expect.element(page.getByText(new RegExp(OFF))).toBeVisible();
+      await button("Retry").click();
+    }
+    await expect.element(page.getByText(/the connection was lost/)).toBeVisible();
+    expect(replies()).toEqual([]);
     await button("Retry").click();
-  }
-  await expect.element(page.getByText(/the connection was lost/)).toBeVisible();
-  expect(replies()).toEqual([]);
-  await button("Retry").click();
-  await vi.waitFor(() => expect(replies()).toEqual([reply]));
-  const [first, ...again] = saves.mock.calls;
-  expect(again).toEqual([first, first, first]);
-  expect(here[save]).not.toHaveBeenCalled();
-  await expect.element(text("On Laptop")).toBeVisible();
-  await expect.element(text("Saves on Laptop")).not.toBeInTheDocument();
-  expect(faces.every(({ away }) => away === true)).toBe(true);
-});
+    await vi.waitFor(() => expect(replies()).toEqual([reply]));
+    const [first, ...again] = saves.mock.calls;
+    expect(again).toEqual([first, first, first]);
+    expect(here[save]).not.toHaveBeenCalled();
+    await expect.element(text("On Laptop")).toBeVisible();
+    await expect.element(text("Saves on Laptop")).not.toBeInTheDocument();
+    expect(faces.every(({ away }) => away === true)).toBe(true);
+  },
+);
 
 it("tells the agent what that computer's own tests found, as on this one", async () => {
   const there = laptop();
@@ -1017,6 +1020,36 @@ it("picks a team from that computer's agents, and opens none of them here", asyn
   expect(host.openPlace).not.toHaveBeenCalled();
   expect(faces.length).toBeGreaterThan(0);
   expect(faces.every(({ away }) => away === true)).toBe(true);
+});
+
+it("saves team-only changes on the chat computer", async () => {
+  const there = laptop();
+  const { stack, here } = await openCard("teams-only", there, {
+    tool: "nabla_change_agents",
+    input: { changes: [], teams: [TEAM] },
+  });
+  await using _chat = stack;
+  await expect.element(text("Saves on Laptop")).toBeVisible();
+  await button("Create 1 team").click();
+  await vi.waitFor(() => expect(replies()).toEqual(["✓ created editors"]));
+  expect(there.saveTeam).toHaveBeenCalledTimes(1);
+  expect(here.saveTeam).not.toHaveBeenCalled();
+});
+
+it("does not offer a partial approval for mixed changes on another computer", async () => {
+  const there = { ...laptop(), agentChanges: { preview: vi.fn(), decide: vi.fn() } };
+  const { stack } = await openCard("mixed-away", there, {
+    tool: "nabla_change_agents",
+    input: { changes: [{ id: "artist", action: "remove" }], teams: [TEAM] },
+  });
+  await using _chat = stack;
+  await expect.element(text("Open on this chat's computer")).toBeVisible();
+  await expect.element(button("Save 1 and remove 1 agent")).not.toBeInTheDocument();
+  await button("Cancel").click();
+  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+  expect(there.agentChanges.preview).not.toHaveBeenCalled();
+  expect(there.agentChanges.decide).not.toHaveBeenCalled();
+  expect(there.saveTeam).not.toHaveBeenCalled();
 });
 
 it("can cancel an agent change away from the chat computer without a decision request", async () => {

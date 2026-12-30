@@ -38,6 +38,8 @@ function toEvalSlug(value) {
     .slice(0, 64)
 }
 
+export const DESCRIPTION_LIMIT = 1000
+
 const blankCriterion = (n) => ({ id: `criterion_${n}`, description: '', min: 1, max: 5 })
 const blankCheck = () => ({ op: 'contains', target: 'output', expected: '' })
 
@@ -56,12 +58,12 @@ function initChecks(list) {
 }
 
 /** `initial` - 고칠 평가(`definition` · `base_version`, 없으면 새 평가) · `taken` - 이미 쓰인 id · `onCommit(글)` - 번들 초안의 구성원을 고칠 때(저장하지 않는다) */
-export default function EvalEditor({ initial = null, taken = [], onSaved, onCancel, onCommit = null, onBack = null }) {
+export default function EvalEditor({ initial = null, initialDescription = '', taken = [], onSaved, onCancel, onCommit = null, onBack = null }) {
   const from = initial?.definition || {}
   const [doc, setDoc] = useState(() => ({
     id: from.id || '',
     display_name: from.display_name || '',
-    description: from.description || '',
+    description: from.description || initialDescription,
     kind: from.kind || 'rubric',
     applies_to: from.applies_to || 'node_output',
     version: from.version ?? 0,
@@ -123,7 +125,9 @@ export default function EvalEditor({ initial = null, taken = [], onSaved, onCanc
   catch (e) { valueError = errorText(e).line }
   const snapshot = JSON.stringify([doc, tagsText, criteria, checks, reference, tasks])
   // 열 때의 값 - 지금 값과 다르면 저장하지 않은 편집이다(떠남 보호, D492)
-  const [opened, setOpened] = useState(() => snapshot)
+  const [opened, setOpened] = useState(() => initialDescription
+    ? JSON.stringify([{ ...doc, description: '' }, tagsText, criteria, checks, reference, tasks])
+    : snapshot)
 
   useEffect(() => {
     if (valueError) { setCheck({ reasons: [valueError] }); return undefined }
@@ -185,7 +189,7 @@ export default function EvalEditor({ initial = null, taken = [], onSaved, onCanc
   return (
     <DetailFrame testId="eval-editor" outerTitle={doc.display_name || heading} aria-label={heading} onBack={onBack} backLabel="Back to the list"
       mark="eval"
-      fields={<HeadFields nameLabel="Eval name" nameMax={120} name={doc.display_name} aboutLabel="Eval description" about={doc.description} aboutMax={1000} aboutPlaceholder="What does it check?"
+      fields={<HeadFields nameLabel="Eval name" nameMax={120} name={doc.display_name} aboutLabel="Eval description" about={doc.description} aboutMax={DESCRIPTION_LIMIT} multiline aboutPlaceholder="What does it check?"
         autoFocus={!initial} onName={setName} onAbout={(description) => patch({ description })} />}>
       <div className="settings-group">
         <BoardRow title="Type" text>

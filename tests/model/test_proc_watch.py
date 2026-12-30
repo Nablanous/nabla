@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from _paths import REPO_ROOT
 from backend import _winexec, proc_watch
 from backend.executor import acp
 from backend.executor.adapters import cli_common
@@ -64,6 +65,41 @@ def _ranks(pids):
     return out
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows priority classes")
+def test_only_local_pytest_yields_cpu_to_other_work():
+    probe = """
+import pytest, subprocess, sys
+import psutil
+
+class Probe:
+    def pytest_sessionstart(self):
+        from backend.executor.adapters.cli_common import clean_env
+        code = "import psutil; print(int(psutil.Process().nice()))"
+        child = subprocess.check_output([sys.executable, "-c", code], env=clean_env())
+        print("ranks", int(psutil.Process().nice()), int(child))
+
+sys.exit(pytest.main(["-s", "--collect-only", "-q", sys.argv[1]], plugins=[Probe()]))
+"""
+
+    def ranks(actions):
+        env = {k: v for k, v in clean_env().items() if not k.startswith("PYTEST_XDIST_")}
+        env.pop("PYTEST_ADDOPTS", None)
+        env.pop("GITHUB_ACTIONS", None)
+        if actions:
+            env["GITHUB_ACTIONS"] = "true"
+        # 두 경우 모두 바깥 pytest 의 우선순위를 물려받지 않고 보통에서 시작한다.
+        result = subprocess.run(
+            [sys.executable, "-c", probe, __file__], cwd=REPO_ROOT, env=env,
+            creationflags=subprocess.NORMAL_PRIORITY_CLASS, capture_output=True, timeout=120,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return [int(x) for x in result.stdout.split(b"ranks ")[1].splitlines()[0].split()]
+
+    local, ci = ranks(False), ranks(True)
+    assert local == [_winexec.BELOW_NORMAL_PRIORITY_CLASS] * 2
+    assert ci == [_winexec.NORMAL_PRIORITY_CLASS] * 2
+
+
 def test_nobody_watching_means_nothing_changes():
     assert proc_watch.begin(os.getpid()) is None
     with proc_watch.watching(Seen()):
@@ -90,6 +126,23 @@ def test_a_watcher_is_told_once_and_its_trouble_stays_its_own():
 
 def test_a_command_line_agent_is_watched_from_start_to_end(tmp_path):
     """뜬 때와 첫 줄과 끝, 그리고 자식까지 더한 메모리. Windows 에서는 보통 우선순위로 뜨고 양보는 뒤에 정한다 — 낮춰 띄우면 CPU 가 꽉 찬 PC 에서 첫 줄도 못 낸다."""
+    # 로컬 pytest 는 CPU 를 양보하지만, 이 시험은 보통 우선순위의 부모에서 CLI 를 띄워야 한다.
+    if os.name == "nt":
+        code = """
+import runpy, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tests").resolve()))
+runpy.run_path(sys.argv[1])["_check_cli_watch"](Path(sys.argv[2]))
+"""
+        subprocess.run(
+            [sys.executable, "-c", code, __file__, str(tmp_path)], cwd=REPO_ROOT, env=clean_env(),
+            creationflags=subprocess.NORMAL_PRIORITY_CLASS, check=True, timeout=120,
+        )
+    else:
+        _check_cli_watch(tmp_path)
+
+
+def _check_cli_watch(tmp_path):
     async def main():
         watch = Seen(gentle=True)
 

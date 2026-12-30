@@ -2,7 +2,12 @@ import type { EnvironmentThreadShell } from "@nabla-engine/client-runtime/state/
 import { isThreadWorking } from "@nabla-engine/client-runtime/state/thread-inbox";
 import { resolveSettledThreadTimestamp } from "@nabla-engine/client-runtime/state/thread-sort";
 import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
-import type { ScopedThreadRef } from "@nabla-engine/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type NablaEngineAgent,
+  type ScopedThreadRef,
+} from "@nabla-engine/contracts";
 import { useMatches, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ChevronDownIcon, ChevronsUpDownIcon, MonitorIcon } from "lucide-react";
@@ -15,7 +20,10 @@ import { useSidebar } from "../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { cn } from "../lib/utils";
+import { useEnvironmentScope } from "../state/session";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { AgentFace } from "./AgentFace";
+import { nablaThreadAgent, nablaTeamStart } from "./agentNames";
 import { useNablaEmbedded } from "./nablaEmbedded";
 import {
   activeNablaOrgs,
@@ -34,10 +42,15 @@ import {
   resolveNablaOrgScope,
   scopedNablaTeamSessions,
 } from "./nablaOrgThreads.logic";
-import { NablaQuietRow, NablaShelfHeading, NablaShowMore, NablaWakeTime } from "./NablaQuietRow";
+import { NablaRowStatus } from "./NablaRowStatus";
+import {
+  NablaQuietContent,
+  nablaQuietRowClass,
+  NablaRestoreButton,
+  NablaWakeTime,
+} from "./NablaQuietRow";
 import { NablaRowTime } from "./NablaRowTime";
 import { NablaRunningArc } from "./NablaRunningArc";
-import { type NablaSettledTail, type NablaShelf, useNablaShelf } from "./nablaSettledTail";
 import { nablaSettledRowState } from "./nablaSettledWaiting";
 import { NablaState } from "./NablaStateWord";
 import { NablaThreadFace } from "./NablaThreadFace";
@@ -72,24 +85,26 @@ const waitsOnMe = (thread: EnvironmentThreadShell): boolean =>
   nablaThreadNeedsPerson(resolveSidebarRowStatus(thread));
 
 type RegionProps = {
-  activeThreadId: string | null;
-  /** Whether the region's settled threads are open, how many it shows, and whether it can show more. */
-  settledShelf: NablaShelf;
-  /** How many there are; `null` while older ones are not held here. */
-  settledCount: number | null;
-  settledTail: NablaSettledTail;
-  moreSettled: boolean;
-  /** How the older settled threads this client does not hold yet are doing. */
-  olderSettled: { loading: boolean; failed: boolean; retry: () => void };
+  nablaAgentsByEnvironment: ReadonlyMap<string, ReadonlyArray<NablaEngineAgent>>;
+  activeThread: ScopedThreadRef | null;
+  shelf?: {
+    kind: "working" | "snoozed" | "settled";
+    rows: readonly EnvironmentThreadShell[];
+    divided: boolean;
+  };
+  settlementSupported: (id: EnvironmentId) => boolean;
+  snoozeSupported: (id: EnvironmentId) => boolean;
+  onSettle: (ref: ScopedThreadRef) => void;
+  onUnsettle: (ref: ScopedThreadRef) => void;
+  onUnsnooze: (ref: ScopedThreadRef) => void;
   onOpenThread: (thread: EnvironmentThreadShell) => void;
   onThreadContextMenu: (threadRef: ScopedThreadRef, position: { x: number; y: number }) => void;
 };
 
-/**
- * My organization threads and teammates' sessions, below the personal list (interface 6): the bar
- * folds them away, and unfolded their rows take at most half of the thread area. Without a view,
- * nothing.
- */
+const rowKey = ({ environmentId, id }: { readonly environmentId: string; readonly id: string }) =>
+  JSON.stringify([environmentId, id]);
+
+/** The fold only controls the open threads and teammates, never the shared shelves. */
 export function NablaOrgRegion({
   split,
   ...props
@@ -132,7 +147,8 @@ function OrgBar({
   return (
     <div
       data-testid="nabla-org-bar"
-      className="relative mx-(--sidebar-content-inset) mt-1 flex h-8 shrink-0 items-center gap-2 px-2.5 text-xs font-medium text-sidebar-muted-foreground"
+      data-nabla-org-bar=""
+      className="flex h-8 border-t border-sidebar-border shrink-0 items-center gap-2 px-2.5 text-xs font-medium text-sidebar-muted-foreground"
     >
       {/* The whole bar folds and unfolds, behind the menu and the counts. */}
       <button
@@ -311,14 +327,16 @@ function MenuItemLabel({ name, count }: { name: string; count: number }) {
 
 function OrgRegion({
   split,
-  activeThreadId,
-  settledShelf,
-  settledCount,
-  settledTail,
-  moreSettled,
-  olderSettled,
+  nablaAgentsByEnvironment,
+  activeThread,
+  shelf,
   onOpenThread,
   onThreadContextMenu,
+  settlementSupported,
+  snoozeSupported,
+  onSettle,
+  onUnsettle,
+  onUnsnooze,
 }: RegionProps & { split: NablaOrgSplit<EnvironmentThreadShell> }) {
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -349,23 +367,7 @@ function OrgRegion({
     (n, row) => n + row.threads.length + Number(Boolean(row.problem)),
     0,
   );
-  const snoozedShelf = useNablaShelf("organization-snoozed");
-  // The open conversation is always in the list.
-  const snoozed = split.snoozedThreads.filter(
-    (thread) => snoozedShelf.expanded || thread.id === activeThreadId,
-  );
-  const settled = split.settledThreads.filter(
-    (thread, index) =>
-      (settledShelf.expanded && index < settledTail.count) || thread.id === activeThreadId,
-  );
-  const rowsAbove = split.regionThreads.length + sessions.length + awayCount > 0;
-  const empty =
-    split.regionThreads.length +
-      split.snoozedThreads.length +
-      split.settledThreads.length +
-      awayCount +
-      sessions.length ===
-    0;
+  const empty = split.regionThreads.length + sessions.length + awayCount === 0;
   const closeMobileSheet = () => {
     if (isMobile) setOpenMobile(false);
   };
@@ -376,30 +378,89 @@ function OrgRegion({
       : projectName;
   const threadRow = (thread: EnvironmentThreadShell) => {
     const entry = split.entryFor(thread);
+    const agents = nablaAgentsByEnvironment.get(thread.environmentId);
+    const agent = agents && nablaThreadAgent(thread, undefined, agents);
+    const lead = agent?.teamName ? agent : null;
+    const project = entry ? projectLine(entry.orgId, entry.projectName) : "";
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    const wake = shelf?.kind === "snoozed";
+    const supported = wake
+      ? snoozeSupported(thread.environmentId)
+      : settlementSupported(thread.environmentId);
+    const action = wake ? onUnsnooze : shelf?.kind === "settled" ? onUnsettle : onSettle;
     return {
-      active: activeThreadId === thread.id,
+      thread,
+      onAction: supported ? () => action(ref) : undefined,
+      active:
+        activeThread?.threadId === thread.id && activeThread.environmentId === thread.environmentId,
       title: thread.title,
-      detail: entry ? projectLine(entry.orgId, entry.projectName) : "",
-      face: <NablaThreadFace thread={thread} size={20} />,
+      detail: lead ? [lead.name, lead.teamName, project].join(", ") : project,
+      lead,
+      face: lead ? (
+        <AgentFace agent={lead} size={shelf && shelf.kind !== "working" ? 20 : 32} />
+      ) : (
+        <NablaThreadFace thread={thread} size={20} />
+      ),
       onClick: () => {
         closeMobileSheet();
         onOpenThread(thread);
       },
-      onMenu: (position: { x: number; y: number }) =>
-        onThreadContextMenu(scopeThreadRef(thread.environmentId, thread.id), position),
+      onMenu: (position: { x: number; y: number }) => onThreadContextMenu(ref, position),
     };
   };
+
+  const openRow = (thread: EnvironmentThreadShell, onClick?: () => void) => {
+    const state = nablaThreadState(resolveSidebarRowStatus(thread));
+    return (
+      <RegionRow
+        key={rowKey(thread)}
+        {...threadRow(thread)}
+        {...(onClick && { onClick })}
+        unread={state === null && hasUnseenCompletion(thread)}
+        state={state}
+      />
+    );
+  };
+  if (shelf) {
+    if (!shelf.rows.length) return null;
+    return (
+      <li className="list-none" data-nabla-org-shelf={shelf.kind}>
+        {shelf.divided ? (
+          <div role="separator" className="mx-2 my-1 h-px bg-sidebar-border" />
+        ) : null}
+        <ul onKeyDown={moveRowFocus} className="flex flex-col gap-px">
+          {shelf.rows.map((thread) => {
+            if (shelf.kind === "working") return openRow(thread);
+            const state = nablaSettledRowState(resolveSidebarRowStatus(thread));
+            return (
+              <PutAwayRow
+                key={rowKey(thread)}
+                {...threadRow(thread)}
+                word={shelf.kind === "settled" ? "Settled" : "Snoozed"}
+                end={
+                  state !== null ? (
+                    <NablaState state={state} />
+                  ) : shelf.kind === "settled" ? (
+                    <NablaRowTime timestamp={resolveSettledThreadTimestamp(thread)} />
+                  ) : thread.snoozedUntil == null ? null : (
+                    <NablaWakeTime until={thread.snoozedUntil} />
+                  )
+                }
+              />
+            );
+          })}
+        </ul>
+      </li>
+    );
+  }
+
+  const loaded = new Map(split.openThreads.map((thread) => [rowKey(thread), thread]));
 
   return (
     <section
       aria-label="Organization threads"
       data-nabla-org-region={open ? "open" : "folded"}
-      className={cn(
-        "flex min-h-0 w-full flex-col border-t border-sidebar-border bg-sidebar",
-        // 펼치면 개인 목록과 남는 높이를 반씩 나누되 내용보다 커지지 않는다:
-        // 개인 쪽은 늘 절반 이상을 갖고 따로 스크롤한다. 위아래 여백을 여기 두면 절반을 넘긴다.
-        open ? "max-h-max flex-1" : "shrink-0 pb-1",
-      )}
+      className="contents"
     >
       <OrgBar split={split} listId={open ? listId : null} />
       {open ? (
@@ -407,19 +468,9 @@ function OrgRegion({
           id={listId}
           aria-label={`Organization threads: ${scopeLabel}`}
           onKeyDown={moveRowFocus}
-          className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto overscroll-contain px-(--sidebar-content-inset) pb-1"
+          className="flex flex-col gap-px pb-1"
         >
-          {split.regionThreads.map((thread) => {
-            const state = nablaThreadState(resolveSidebarRowStatus(thread));
-            return (
-              <RegionRow
-                key={`thread:${thread.environmentId}:${thread.id}`}
-                {...threadRow(thread)}
-                unread={state === null && hasUnseenCompletion(thread)}
-                state={state}
-              />
-            );
-          })}
+          {split.regionThreads.map((thread) => openRow(thread))}
           {away.map((home) =>
             home.problem ? (
               <li
@@ -435,20 +486,30 @@ function OrgRegion({
                       : `Can't reach ${home.computer}`}
               </li>
             ) : (
-              home.threads.map((thread) => (
-                <RegionRow
-                  key={JSON.stringify([home.orgId, thread.threadId])}
-                  active={false}
-                  title={thread.title}
-                  detail={projectLine(home.orgId, thread.projectName)}
-                  face={<MonitorIcon className="size-4" />}
-                  state={null}
-                  onClick={() => {
-                    closeMobileSheet();
-                    void navigate(nablaOrgThreadTarget(home, thread.threadId));
-                  }}
-                />
-              ))
+              home.threads.map(({ threadId, title, projectName }) => {
+                const open = () => {
+                  closeMobileSheet();
+                  void navigate(nablaOrgThreadTarget(home, threadId));
+                };
+                // The host's message names the thread only. Who runs it and how it stands is known
+                // once this client has loaded it from that computer.
+                const thread = loaded.get(
+                  rowKey({ environmentId: home.environmentId, id: threadId }),
+                );
+                return thread ? (
+                  openRow(thread, open)
+                ) : (
+                  <RegionRow
+                    key={JSON.stringify([home.orgId, threadId])}
+                    active={false}
+                    title={title}
+                    detail={projectLine(home.orgId, projectName)}
+                    face={<MonitorIcon className="size-4" />}
+                    state={null}
+                    onClick={open}
+                  />
+                );
+              })
             ),
           )}
           {sessions.map((session) => (
@@ -469,60 +530,6 @@ function OrgRegion({
               }}
             />
           ))}
-          {split.snoozedThreads.length > 0 ? (
-            <NablaShelfHeading
-              column="region"
-              label="Snoozed"
-              shelf={snoozedShelf}
-              count={split.snoozedThreads.length}
-              first={rowsAbove}
-            />
-          ) : null}
-          {snoozed.map((thread) => (
-            <PutAwayRow
-              key={`thread:${thread.environmentId}:${thread.id}`}
-              {...threadRow(thread)}
-              word="Snoozed"
-              end={
-                thread.snoozedUntil == null ? null : <NablaWakeTime until={thread.snoozedUntil} />
-              }
-            />
-          ))}
-          {settledCount !== 0 ? (
-            <NablaShelfHeading
-              column="region"
-              label="Settled"
-              shelf={settledShelf}
-              count={settledCount}
-              waiting={split.settledThreads.filter(waitsOnMe).length}
-              first={rowsAbove && split.snoozedThreads.length === 0}
-            />
-          ) : null}
-          {settled.map((thread) => {
-            const state = nablaSettledRowState(resolveSidebarRowStatus(thread));
-            return (
-              <PutAwayRow
-                key={`thread:${thread.environmentId}:${thread.id}`}
-                {...threadRow(thread)}
-                word="Settled"
-                end={
-                  state === null ? (
-                    <NablaRowTime timestamp={resolveSettledThreadTimestamp(thread)} />
-                  ) : (
-                    <NablaState state={state} />
-                  )
-                }
-              />
-            );
-          })}
-          {settledShelf.expanded ? (
-            <NablaShowMore
-              column="region"
-              tail={settledTail}
-              more={moreSettled}
-              older={olderSettled}
-            />
-          ) : null}
           {empty ? <EmptyRegion split={split} scopeLabel={scopeLabel} /> : null}
         </ul>
       ) : null}
@@ -575,7 +582,7 @@ function moveRowFocus(event: KeyboardEvent<HTMLUListElement>) {
   if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-nabla-org-row]")];
   if (rows.length === 0) return;
-  const index = rows.indexOf(document.activeElement as HTMLElement);
+  const index = rows.findIndex((row) => row.contains(document.activeElement));
   const next =
     event.key === "Home"
       ? 0
@@ -609,14 +616,22 @@ function Initials({ session }: { session: NablaTeamSession }) {
 }
 
 /** The thread list's row menu, by pointer and by its keys (ContextMenu, Shift+F10). */
-function rowMenu(onMenu: ((position: { x: number; y: number }) => void) | undefined) {
-  if (onMenu === undefined) return {};
+function rowHandlers(onClick: RowProps["onClick"], onMenu: RowProps["onMenu"]) {
   return {
+    onClick,
     onContextMenu: (event: MouseEvent) => {
+      if (!onMenu) return;
       event.preventDefault();
       onMenu({ x: event.clientX, y: event.clientY });
     },
     onKeyDown: (event: KeyboardEvent) => {
+      if (event.currentTarget !== event.target) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        onClick();
+        return;
+      }
+      if (!onMenu) return;
       if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
       event.preventDefault();
       const box = event.currentTarget.getBoundingClientRect();
@@ -635,22 +650,72 @@ interface RowProps {
   readonly onMenu?: (position: { x: number; y: number }) => void;
 }
 
+type ThreadAction = {
+  thread: EnvironmentThreadShell;
+  onAction: (() => void) | undefined;
+};
+
+function useRowAction({ thread, onAction }: ThreadAction) {
+  const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  if (!canOperate || !onAction) return undefined;
+  return (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onAction();
+  };
+}
+
+function ThreadStatus({ state, ...action }: ThreadAction & { state: RegionRowState }) {
+  const onSettle = useRowAction(action);
+  if (!onSettle && !state) return null;
+  return <NablaRowStatus thread={action.thread} state={state} onSettle={onSettle} />;
+}
+
 /** My thread that is put away: one quiet line, whose organization is in its name. */
 function PutAwayRow({
   word,
   detail,
   onMenu,
-  ...row
-}: RowProps & { readonly word: "Settled" | "Snoozed"; readonly end: ReactNode }) {
+  onClick,
+  active,
+  title,
+  face,
+  end,
+  ...action
+}: RowProps & ThreadAction & { readonly word: "Settled" | "Snoozed"; readonly end: ReactNode }) {
+  const restore = useRowAction(action);
   return (
     <li className="list-none">
-      <NablaQuietRow
-        {...row}
-        {...rowMenu(onMenu)}
-        column="region"
+      <div
+        {...rowHandlers(onClick, onMenu)}
+        role="button"
+        tabIndex={0}
         data-nabla-org-row=""
-        aria-label={[row.title, detail, word].filter(Boolean).join(", ")}
-      />
+        data-nabla-quiet-row=""
+        aria-current={active ? "page" : undefined}
+        className={cn("group/sidebar-row", nablaQuietRowClass(active))}
+        aria-label={[title, detail, word].filter(Boolean).join(", ")}
+      >
+        <NablaQuietContent
+          title={title}
+          face={face}
+          end={
+            restore ? (
+              <span className="relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end">
+                <span className="inline-flex justify-end transition-opacity group-any-hover/sidebar-row:opacity-0 has-[+button:focus-visible]:opacity-0">
+                  {end}
+                </span>
+                <NablaRestoreButton
+                  action={word === "Settled" ? "unsettle" : "unsnooze"}
+                  onClick={restore}
+                />
+              </span>
+            ) : (
+              end
+            )
+          }
+        />
+      </div>
     </li>
   );
 }
@@ -663,49 +728,76 @@ function RegionRow({
   title,
   detail,
   state,
+  lead,
   unread = false,
   muted = false,
   face,
   onClick,
   onMenu,
-}: RowProps & {
-  readonly state: RegionRowState;
-  /** Finished since it was last opened: the title is bold, as in the thread list. */
-  readonly unread?: boolean;
-  readonly muted?: boolean;
-}) {
+  thread,
+  onAction,
+}: RowProps &
+  Partial<ThreadAction> & {
+    readonly lead?: ReturnType<typeof nablaThreadAgent>;
+    readonly state: RegionRowState;
+    /** Finished since it was last opened: the title is bold, as in the thread list. */
+    readonly unread?: boolean;
+    readonly muted?: boolean;
+  }) {
   const word = state === "running" ? "Working" : state?.word;
+  const started = thread && lead ? nablaTeamStart(thread, lead) : null;
   return (
     <li className="list-none">
-      <button
-        {...rowMenu(onMenu)}
-        type="button"
+      <div
+        {...rowHandlers(onClick, onMenu)}
+        role="button"
+        tabIndex={0}
         data-nabla-org-row
         aria-current={active ? "page" : undefined}
-        aria-label={[title, detail, unread ? "Done" : word].filter(Boolean).join(", ")}
-        onClick={onClick}
+        aria-label={[title, started, detail, unread ? "Done" : word].filter(Boolean).join(", ")}
         className={cn(
-          "flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "group/sidebar-row flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           // 스레드 목록의 열린 행과 같은 판: 밝은 판에서는 흰 행이 흰 사이드바에 묻히지 않게 가는 테를 두른다.
           active &&
             "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70",
           muted && "opacity-70",
         )}
       >
-        <span className="flex size-5 shrink-0 items-center justify-center">{face}</span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span
-            className={cn(
-              "truncate text-sm text-sidebar-foreground",
-              unread ? "font-semibold" : "font-medium",
-            )}
-          >
-            {title}
+        <span className="flex w-8 shrink-0 items-center justify-center">{face}</span>
+        {lead && thread ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 truncate text-sm font-medium">{lead.name}</span>
+              <ThreadStatus thread={thread} onAction={onAction} state={state} />
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 text-xs">
+              <span className={cn("min-w-0 truncate", unread && "font-semibold")}>{title}</span>
+              <span className="max-w-[45%] shrink-0 truncate text-sidebar-muted-foreground">
+                {started ?? lead.teamName}
+              </span>
+            </span>
           </span>
-          <span className="truncate text-xs text-sidebar-muted-foreground">{detail}</span>
-        </span>
-        <NablaState state={state !== "running" && state?.quiet ? null : state} />
-      </button>
+        ) : (
+          <>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span
+                className={cn(
+                  "truncate text-sm text-sidebar-foreground",
+                  unread ? "font-semibold" : "font-medium",
+                )}
+              >
+                {title}
+              </span>
+              <span className="truncate text-xs text-sidebar-muted-foreground">{detail}</span>
+            </span>
+            {thread ? (
+              <ThreadStatus thread={thread} onAction={onAction} state={state} />
+            ) : (
+              <NablaState state={state !== "running" && state?.quiet ? null : state} />
+            )}
+          </>
+        )}
+      </div>
     </li>
   );
 }
@@ -729,7 +821,7 @@ export function NablaThreadOrgBadge({ threadId }: { threadId: string }) {
             variant="outline"
             // 기본 크기: sm(10px, 줄 높이 1)은 잘라내는 span 이 글자 아래를 자른다.
             data-testid="nabla-thread-org"
-            className="max-w-48 min-w-0 shrink"
+            className="max-w-48 min-w-0 shrink @max-md/header:hidden"
           />
         }
       >

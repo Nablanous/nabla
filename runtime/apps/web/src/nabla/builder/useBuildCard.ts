@@ -47,6 +47,8 @@ export interface BuildCardState {
   readonly saved: ReadonlySet<string>;
   /** The card's own reply to the agent, once the person gave it here. */
   readonly reply: string | null;
+  /** A reply in flight can still fail. */
+  readonly answered: boolean;
   /** 대기열에서 취소된 이 카드의 마지막 답장. */
   readonly cancelledReply: string | undefined;
   /** Whether the card still waits for the person, and this person may answer it here. */
@@ -119,7 +121,7 @@ const UNTOUCHED: CardProgress = {
 };
 
 // The timeline unmounts a card that scrolls away, and what the person approved goes on without it.
-const cardProgressAtom = Atom.family((_itemId: string) =>
+export const cardProgressAtom = Atom.family((_itemId: string) =>
   Atom.make(UNTOUCHED).pipe(Atom.keepAlive),
 );
 
@@ -227,8 +229,9 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
   const reply = answered ?? queued ?? sending;
   const unsent = problem?.unsent;
   const { builder, computer } = useChatNabla(environmentId);
+  const delivered = accepted !== undefined && accepted !== cancelledReply;
   const waits =
-    (accepted === undefined || accepted === cancelledReply) &&
+    !delivered &&
     reply === null &&
     thread !== undefined &&
     !thread.delegatedFrom &&
@@ -242,6 +245,7 @@ export function useBuildCard(row: OrchestrationV2ProjectedTurnItem): BuildCardSt
     waits && closed && builder !== null && buildToolOf(row.item) !== "nabla_build_ask";
   return {
     reply,
+    answered: delivered || answered !== undefined || queued !== undefined,
     cancelledReply,
     open: waits && !closed,
     reopen: reopens ? () => update({ reopenedAfter: closedBy }) : undefined,

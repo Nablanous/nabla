@@ -36,6 +36,7 @@ import {
   isNablaHarness,
   NablaSharedProbes,
   sharedProbeKey,
+  startInProject,
 } from "./nablaHarness.ts";
 import type { ProviderTextGeneration } from "@nabla-engine/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@nabla-engine/provider-core/server/errors";
@@ -672,6 +673,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const path = yield* Path.Path;
     const hostEnvironment = yield* HostProcess.Environment;
     const host = yield* ProviderHost.ProviderHost;
+    const folderTrust = yield* ProviderHost.NablaFolderTrust;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -974,6 +976,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       ),
     );
 
+    // Nabla: these calls run in a project, so they start the agent there as a chat does (D890).
+    const inProject = (cwd: string, resolved: AcpRegistrySupport.ResolvedAcpRegistryAgent) =>
+      Effect.flatMap(folderTrust.answerFor(cwd), (trust) =>
+        startInProject(effectiveConfig, resolved, trust, host.paths.stateDir, { fileSystem, path }),
+      );
     const provideAcpManagementServices = <A, E>(
       effect: Effect.Effect<
         A,
@@ -1064,6 +1071,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               settings: effectiveConfig,
               cwd,
               environment: processEnvironment,
+              inProject,
               ...(cursor === undefined ? {} : { cursor }),
             }),
           ),
@@ -1074,6 +1082,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               settings: effectiveConfig,
               cwd,
               environment: processEnvironment,
+              inProject,
               sessionId,
             }),
           ),
@@ -1084,6 +1093,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               settings: effectiveConfig,
               cwd,
               environment: processEnvironment,
+              inProject,
             }),
           ),
         setProvider: ({ cwd, providerId, apiType, baseUrl, headers }) =>
@@ -1093,6 +1103,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               settings: effectiveConfig,
               cwd,
               environment: processEnvironment,
+              inProject,
               providerId,
               apiType,
               baseUrl,
@@ -1106,6 +1117,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
               settings: effectiveConfig,
               cwd,
               environment: processEnvironment,
+              inProject,
               providerId,
             }),
           ).pipe(Effect.tap(() => liveSnapshotSemaphore.withPermit(invalidateEnrichmentCache))),
@@ -1115,6 +1127,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             settings: effectiveConfig,
             cwd,
             environment: processEnvironment,
+            inProject,
           }).pipe(
             Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

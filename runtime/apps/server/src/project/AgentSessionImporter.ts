@@ -32,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as NablaFolderTrust from "../nabla/NablaFolderTrust.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -202,6 +203,7 @@ const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+  const folderTrust = yield* NablaFolderTrust.NablaFolderTrust;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
@@ -563,11 +565,14 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         providerSessionId,
         modelSelection: thread.modelSelection,
-        runtimePolicy: {
-          runtimeMode: thread.runtimeMode,
-          interactionMode: thread.interactionMode,
-          cwd: thread.worktreePath ?? input.workspaceRoot,
-        },
+        runtimePolicy: yield* folderTrust.read(
+          {
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            cwd: thread.worktreePath ?? input.workspaceRoot,
+          },
+          input.threadId,
+        ),
         initialNativeThreadId: nativeThreadId,
         ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
           ? {}

@@ -20,8 +20,11 @@ import { NablaCardAuthor } from "../../nabla/NablaFoldAuthor";
 import { TeamRunCard } from "../../nabla/agents/TeamRunCard";
 import { teamRunRequestOf } from "../../nabla/agents/teamRun.logic";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
-import { RoutineCard } from "../../nabla/routines/RoutineCard";
-import { savedRoutineOf } from "../../nabla/routines/routineCard.logic";
+import { NablaSentOrgMessageRow } from "../../nabla/NablaOrgMessageRow";
+import { sentOrgMessageOf } from "../../nabla/orgMessage.logic";
+import { ReportCard } from "../../nabla/reports/ReportCard";
+import { reportCardOf } from "../../nabla/reports/reportCard.logic";
+import { RoutineCards } from "../../nabla/routines/RoutineCards";
 
 const NablaBuildCard = lazy(() => import("../../nabla/builder/BuildCard"));
 
@@ -69,11 +72,26 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       </WorkLogBlock>
     );
   }
-  const savedRoutine = savedRoutineOf(item);
-  if (savedRoutine !== undefined) {
+  const sentOrgMessage = sentOrgMessageOf(item);
+  if (sentOrgMessage !== undefined) {
+    return <NablaSentOrgMessageRow row={row} sent={sentOrgMessage} />;
+  }
+  const reportId = reportCardOf(item);
+  if (reportId !== undefined) {
     return (
-      <RoutineCard
-        routineId={savedRoutine}
+      <ReportCard
+        key={reportId}
+        id={reportId}
+        threadId={item.threadId}
+        environmentId={ctx.activeThreadEnvironmentId}
+      />
+    );
+  }
+  if (row.routineRows) {
+    return (
+      <RoutineCards
+        cardId={row.id}
+        rows={row.routineRows}
         environmentId={ctx.activeThreadEnvironmentId}
         onOpenThread={ctx.onOpenThread}
       />

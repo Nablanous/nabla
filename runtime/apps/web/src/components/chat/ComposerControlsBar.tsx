@@ -41,6 +41,7 @@ import { isFixedNablaAgent } from "../../nabla/nablaComposer.logic";
 import { useNablaAgents } from "../../nabla/nablaAgents";
 import { openInNabla } from "../../nabla/nablaOpen";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { NablaFolderTrustItem } from "../../nabla/NablaFolderTrust";
 import { useNablaAgentPick } from "../../nabla/useNablaAgentPick";
 import { getProviderModelCapabilities } from "../../providerModels";
 
@@ -224,7 +225,15 @@ export function ComposerControlsBar(props: {
               accessDisplay={accessDisplay}
               emphasized={!accessMatchesDefault}
               onRuntimeModeChange={handleRuntimeModeChange}
-            />
+            >
+              <NablaFolderTrustItem
+                environmentId={environmentId}
+                folder={props.workspaceCwd}
+                picked={providerInstanceEntries.filter(
+                  (entry) => entry.instanceId === selectedInstanceId,
+                )}
+              />
+            </ComposerFooterModeControls>
           ),
         },
       ]
@@ -354,12 +363,12 @@ export function ComposerControlsBar(props: {
       <div className="min-w-0 flex-1" aria-hidden="true" />
       <ComposerControl
         type="button"
-        onClick={() => openInNabla({ place: "agents" })}
+        onClick={() => openInNabla({ place: "agents", providers: true })}
         data-chat-provider-unavailable="true"
         className="shrink-0"
       >
         <CircleAlertIcon className="size-4" />
-        Open Agent Hub
+        Connect a provider
       </ComposerControl>
     </>
   ) : showProviderUnavailable ? (

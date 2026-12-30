@@ -36,7 +36,7 @@ You need Claude Code, Codex or Antigravity first. Nabla picks the models from th
 1. In **Agent Hub**, select **New team** beside **Agent Teams**.
 2. Describe the goal and select **Continue in Chat**. Your message opens as a draft, so you can still change it.
 3. Send it. The agent asks who should be in the team and shows you a card to confirm.
-4. Select **Create**, then **Try it** to give the team its first task.
+4. Select **Create team**, then **Try it** to give the team its first task.
 
 To choose everything yourself, select **Set up manually** in the same window. Give the team a name, choose at least two agents and the one that leads, then select **Create team**.
 
@@ -95,6 +95,7 @@ An agent in Chat can ask to run one of your teams once you allow it. On the team
 ## Good to know
 
 - Every agent in a team uses its own plan, so a team uses more than one agent alone does.
+- Programs that a project's own settings start, such as hooks and MCP servers, are left out until you trust the project in Chat. See [When a project starts programs by itself](chat.md#when-a-project-starts-programs-by-itself).
 - A workflow follows its drawn steps only in a run. In Chat, its first agent leads the work.
 - Work you do with a team in Chat stays in Chat. It is not listed in **Runs**.
 - **⋯ › Export team** saves a team as a file, and **⋯ › Import team…** in Agent Hub reads one. Nabla first shows you which parts of it can run a command or reach an address. They stay off unless you choose to trust them. The file holds the team but not its agents, so an agent it uses must already be on your computer: Nabla names the ones you are missing. Text that only an AI could read is taken out, and Nabla tells you when it found some.

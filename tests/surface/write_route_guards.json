@@ -528,7 +528,8 @@
     "method": "POST",
     "path": "/api/connect/approvals/{approval_id}/approve",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
@@ -599,28 +600,32 @@
     "method": "POST",
     "path": "/api/connect/direct-pairing/create",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
     "method": "POST",
     "path": "/api/connect/direct-pairing/redeem",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
     "method": "POST",
     "path": "/api/connect/pairing-codes",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
     "method": "POST",
     "path": "/api/connect/pairing-codes/redeem",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
@@ -634,7 +639,8 @@
     "method": "POST",
     "path": "/api/connect/pairing-link",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
@@ -683,7 +689,8 @@
     "method": "POST",
     "path": "/api/connect/peer-links",
     "guards": [
-      "human"
+      "human",
+      "session"
     ]
   },
   {
@@ -779,6 +786,11 @@
   },
   {
     "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/folder-trust",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/connections/{conn_id}/engine/inbox",
     "guards": []
   },
@@ -844,6 +856,41 @@
   },
   {
     "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/projects",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/connections/{conn_id}/engine/org/projects/{project_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/connections/{conn_id}/engine/org/projects/{project_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore",
+    "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/todos",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/connections/{conn_id}/engine/org/todos/{todo_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/connections/{conn_id}/engine/overlay",
     "guards": []
   },
@@ -860,6 +907,16 @@
   {
     "method": "POST",
     "path": "/api/connections/{conn_id}/engine/runs/{run_id}/cancel",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/connections/{conn_id}/engine/service/reports/{report_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/share/reports",
     "guards": []
   },
   {
@@ -961,6 +1018,11 @@
   {
     "method": "POST",
     "path": "/api/connections/{conn_id}/managed-projects/{project_id}/reports",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/managed-projects/{project_id}/todos",
     "guards": []
   },
   {
@@ -1122,6 +1184,21 @@
     "path": "/api/engine/engines/{instance_id}",
     "guards": [
       "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/folder-trust",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/engine/folder-trust",
+    "guards": [
+      "human",
+      "session"
     ]
   },
   {
@@ -1666,7 +1743,17 @@
     ]
   },
   {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects",
+    "guards": []
+  },
+  {
     "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
     "path": "/api/organizations/{org_id}/projects/{project_id}",
     "guards": []
   },
@@ -1712,6 +1799,11 @@
   },
   {
     "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/restore",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/organizations/{org_id}/projects/{project_id}/room/messages",
     "guards": []
   },
@@ -1719,6 +1811,48 @@
     "method": "DELETE",
     "path": "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}",
     "guards": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos",
+    "guards": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start",
+    "guards": [
+      "human"
+    ]
   },
   {
     "method": "PATCH",
@@ -2360,6 +2494,18 @@
     ]
   },
   {
+    "method": "DELETE",
+    "path": "/api/service/people/{person_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/service/reports/{report_id}",
+    "guards": []
+  },
+  {
     "method": "POST",
     "path": "/api/session-state/seen",
     "guards": []
@@ -2390,6 +2536,62 @@
     "method": "PUT",
     "path": "/api/settings/usage-accounts",
     "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/setup-requests/{id}/approve",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/setup-requests/{id}/decline",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/share",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/api/share",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/share/reports",
+    "guards": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/share/reports/{report_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/share/reports/{report_id}/dismiss",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/share/reports/{report_id}/send",
+    "guards": [
+      "session"
+    ]
   },
   {
     "method": "POST",

@@ -648,6 +648,9 @@ export function summarizeEngineToolCalls(
     case "nabla-spend":
       label = phrase("Checked", "check", `Nabla spend status ${times}`);
       break;
+    case "nabla-report-problem":
+      label = phrase("Reported", "report", quantity(selected.length, "Nabla problem"));
+      break;
     case "nabla-inbox":
       label = phrase("Sent", "send", `${quantity(selected.length, "report")} to the Nabla Inbox`);
       break;
@@ -691,6 +694,55 @@ export function summarizeEngineToolCalls(
     case "nabla-org-claim":
       label = phrase("Claimed", "claim", `organization work ${times}`);
       break;
+    case "nabla-org-projects":
+      label = phrase("Listed", "list", `projects ${times}`);
+      break;
+    case "nabla-org-project-save": {
+      const existing = completed.filter((call) => call.output?.existing === true).length;
+      const saved = selected.length - existing;
+      label = [
+        saved && phrase("Saved", "save", quantity(saved, "project")),
+        existing && `Found ${quantity(existing, "existing project")}`,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      break;
+    }
+    case "nabla-org-project-delete": {
+      const restored = selected.filter((call) => call.input?.restore === true).length;
+      const deleted = selected.length - restored;
+      label = [
+        deleted && phrase("Deleted", "delete", quantity(deleted, "project")),
+        restored &&
+          phrase(deleted ? "restored" : "Restored", "restore", quantity(restored, "project")),
+      ]
+        .filter(Boolean)
+        .join(", ");
+      break;
+    }
+    case "nabla-org-project-move":
+      label = phrase("Moved", "move", `${quantity(countEntities(threadIds), "chat")} to a project`);
+      break;
+    case "nabla-org-todos":
+      label = phrase("Listed", "list", `to-dos ${times}`);
+      break;
+    case "nabla-org-todo-add":
+    case "nabla-org-todo-update": {
+      const adding = action === "nabla-org-todo-add";
+      const changed = completed.filter(
+        (call) => call.output?.state !== "existing" && call.output?.state !== "refused",
+      );
+      const existing = completed.filter((call) => call.output?.state === "existing");
+      const labels = [];
+      if (changed.length > 0)
+        labels.push(`${adding ? "Added" : "Updated"} ${quantity(changed.length, "to-do")}`);
+      if (existing.length > 0) labels.push(`Found ${quantity(existing.length, "existing to-do")}`);
+      const attempts = selected.length - changed.length - existing.length;
+      if (attempts > 0)
+        labels.push(`Tried to ${adding ? "add" : "update"} ${quantity(attempts, "to-do")}`);
+      label = labels.join(", ");
+      break;
+    }
     case "nabla-org-claim-release":
       label = phrase(
         "Released",

@@ -92,6 +92,39 @@ test('confirms a committed team before the list refresh ends and verifies an int
   }
 })
 
+test('a conflicting team or workflow ID succeeds only for the same document', async () => {
+  const { chatBuilder } = await loadChatBuilder()
+  const plan = { id: 'editors', name: 'Editors' }
+  const team = { ...plan, goal: 'Review', lead: 'editor', members: [{ agent: 'editor', role: 'Lead' }] }
+  const workflow = { ...plan, description: 'Review', steps: [{ id: 'review', agent: 'editor', name: 'Review', task: 'Read', after: [] }] }
+  for (const [kind, save] of [['team', () => chatBuilder.saveTeam(team)], ['workflow', () => chatBuilder.saveWorkflow(workflow)]]) {
+    let existing
+    resetMocks({ api: {
+      saveStructure: async (doc) => {
+        existing ??= structuredClone(doc)
+        throw Object.assign(new Error('This document changed. Reload or merge it before saving'), { status: 409 })
+      },
+      structure: async () => existing,
+    } })
+    await save()
+    existing.meta.name = 'Archive'
+    await assert.rejects(save(), { cause: `A ${kind} with this ID already exists` })
+  }
+})
+
+for (const status of [404, 503]) {
+  test(`a repository lock keeps its reason when reading the team returns ${status}`, async () => {
+    const { chatBuilder } = await loadChatBuilder()
+    const team = { id: 'editors', name: 'Editors', goal: 'Review', lead: 'editor', members: [{ agent: 'editor', role: 'Lead' }] }
+    const reason = 'This Repository is being edited. Try again'
+    resetMocks({ api: {
+      saveStructure: async () => { throw Object.assign(new Error(reason), { status: 409 }) },
+      structure: async () => { throw Object.assign(new Error('Cannot read team'), { status }) },
+    } })
+    await assert.rejects(chatBuilder.saveTeam(team), { cause: reason })
+  })
+}
+
 test('a team lets the members its card named take work before it is saved, and is not saved when that fails', async () => {
   const { chatBuilder } = await loadChatBuilder()
   const team = { id: 'editors', name: 'Editors', goal: 'Review', lead: 'codex', members: [{ agent: 'codex', role: 'Lead' }, { agent: 'editor', role: 'Reviewer' }] }

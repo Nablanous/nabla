@@ -13,6 +13,7 @@ import * as NablaChatStart from "./NablaChatStart.ts";
 import * as NablaConfig from "./NablaConfig.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
 import * as NablaEngineApi from "./NablaEngineApi.ts";
+import * as NablaFolderTrust from "./NablaFolderTrust.ts";
 import * as NablaMemoryCapturer from "./NablaMemoryCapturer.ts";
 import * as NablaOrgDirectory from "./NablaOrgDirectory.ts";
 import * as NablaRemoteAccess from "./NablaRemoteAccess.ts";
@@ -32,11 +33,12 @@ import * as NablaHttp from "./http.ts";
 export const layerServices = NablaChatStart.layer.pipe(
   Layer.provideMerge(
     Layer.merge(
-      Layer.merge(
+      Layer.mergeAll(
         NablaAgentOverlayResolver.hostLayer.pipe(
           Layer.provideMerge(NablaAgentOverlayResolver.layer),
         ),
         NablaOrgDirectory.layer,
+        NablaFolderTrust.layer,
       ).pipe(
         Layer.provideMerge(
           Layer.mergeAll(

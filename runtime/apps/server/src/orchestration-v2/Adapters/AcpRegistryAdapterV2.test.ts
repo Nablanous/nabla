@@ -1535,25 +1535,32 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("starts Gemini CLI, Grok Build and Kimi Code so that they ask, below full access", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { stateDir } = (yield* ProviderHost.ProviderHost).paths;
-      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nabla-asks-first-" });
-      // An agent that writes down what it was started with.
-      const agentPath = path.join(directory, "agent.cjs");
-      yield* fileSystem.writeFileString(
-        agentPath,
-        `const [, , log, hello, ...args] = process.argv;
-        const seen = { args, home: process.env.KIMI_CODE_HOME, theirs: process.env.THEIRS };
+  /** Agents that a person added. Each writes down what it was started with. */
+  const addedAgents = Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { stateDir } = (yield* ProviderHost.ProviderHost).paths;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nabla-asks-first-" });
+    const agentPath = path.join(directory, "agent.cjs");
+    yield* fileSystem.writeFileString(
+      agentPath,
+      `const [, , log, hello, ...args] = process.argv;
+        if (args.includes("--version")) {
+          console.log(JSON.parse(hello).agentInfo.version);
+          process.exit();
+        }
+        const seen = {
+          args,
+          home: process.env.KIMI_CODE_HOME,
+          theirs: process.env.THEIRS,
+          trusts: process.env.GEMINI_CLI_TRUST_WORKSPACE,
+        };
         const lines = require("node:readline").createInterface({ input: process.stdin });
         lines.on("line", (line) => {
           const { id, method, params } = JSON.parse(line);
-          if (method === "session/new") {
-            seen.meta = params._meta;
-            require("node:fs").writeFileSync(log, JSON.stringify(seen));
-          }
+          if (method === "session/new") seen.meta = params._meta;
+          if (method === "session/prompt") seen.heard = true;
+          require("node:fs").writeFileSync(log, JSON.stringify(seen));
           const [plugin] = seen.meta?.pluginDirs ?? [];
           const hook = { event: "pre_tool_use", disabled: false, sourceDir: plugin + "/hooks" };
           const answer = JSON.parse(hello);
@@ -1562,68 +1569,145 @@ describe("AcpRegistryAdapterV2", () => {
             : method === "session/new" ? { sessionId: "s" }
             : method === "_x.ai/hooks/list" && !answer._meta.withoutHooks
               ? { result: { hooks: [hook] } }
+              : method === "session/prompt" ? { stopReason: "end_turn" }
               : {};
           if (id !== undefined) {
             process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
           }
         });`,
-      );
-      const selfInvocation = yield* resolveSelfInvocation();
-      const instanceId = ProviderInstanceId.make("added-agent");
-      const threadId = ThreadId.make("thread-asks-first");
-      const modelSelection = { instanceId, model: "default" } as const;
-      let started = 0;
-      const start = Effect.fn("start")(
-        function* (
-          commandPath: string,
-          hello: Record<string, unknown>,
-          runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
-        ) {
-          const log = path.join(directory, `${(started += 1)}.json`);
-          const adapter = yield* makeAcpRegistryAdapterV2({
-            selfInvocation,
-            instanceId,
-            settings: yield* decodeAcpRegistryAdapterSettings({ source: "local", commandPath }),
-            environment: { HOME: directory, USERPROFILE: directory, THEIRS: "kept" },
-          }).pipe(
-            Effect.provide(
-              Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
-                resolve: (_settings, _cwd, env = {}) =>
-                  Effect.succeed({
-                    distribution: "local" as const,
-                    spawn: {
-                      command: process.execPath,
-                      args: [agentPath, log, JSON.stringify(hello)],
-                      env,
-                    },
-                  }),
-              }),
-            ),
-          );
-          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode,
-            interactionMode: "default",
-            cwd: directory,
-          });
-          const runtime = yield* adapter.openSession({
-            threadId,
-            providerSessionId: ProviderSessionId.make("provider-session-asks-first"),
-            modelSelection,
-            runtimePolicy,
-          });
-          yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
-          return JSON.parse(yield* fileSystem.readFileString(log)) as Record<string, unknown>;
-        },
-        Effect.scoped,
-        Effect.catchTags({
-          ProviderAdapterOpenSessionError: (error) =>
-            Effect.succeed<Record<string, unknown>>({
-              waits: error.requiresSignIn === true,
-              says: makeProviderFailure({ cause: error }).message,
+    );
+    const selfInvocation = yield* resolveSelfInvocation();
+    const instanceId = ProviderInstanceId.make("added-agent");
+    const threadId = ThreadId.make("thread-asks-first");
+    const modelSelection = { instanceId, model: "default" } as const;
+    let started = 0;
+    const start = Effect.fn("start")(
+      function* (
+        commandPath: string,
+        hello: Record<string, unknown>,
+        runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
+        { answer, say }: { readonly answer?: string; readonly say?: string } = {},
+      ) {
+        const log = path.join(directory, `${(started += 1)}.json`);
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation,
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings({ source: "local", commandPath }),
+          environment: { HOME: directory, USERPROFILE: directory, THEIRS: "kept" },
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
+              resolve: (_settings, _cwd, env = {}) =>
+                Effect.succeed({
+                  distribution: "local" as const,
+                  spawn: {
+                    command: process.execPath,
+                    args: [agentPath, log, JSON.stringify(hello)],
+                    env,
+                  },
+                }),
             }),
-        }),
-      );
-      const folder = (id: string) => path.join(stateDir, "providers", id);
+          ),
+        );
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode,
+          interactionMode: "default",
+          cwd: directory,
+          ...(answer === undefined
+            ? {}
+            : { folderTrust: { agents: { [adapter.folderAgent ?? ""]: answer }, roots: [] } }),
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-asks-first"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const thread = { threadId, modelSelection, runtimePolicy };
+        const providerThread = yield* runtime.ensureThread(thread);
+        const seen = fileSystem
+          .readFileString(log)
+          .pipe(Effect.map((text) => JSON.parse(text) as Record<string, unknown>));
+        if (say === undefined) return yield* seen;
+        const ended = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const now = yield* DateTime.now;
+        const turn = { ...thread, providerThread, instanceId, now, messageText: say };
+        yield* runtime.startTurn(makeTurnInput(turn));
+        const end = Option.getOrThrow(yield* Fiber.join(ended));
+        const { heard = false } = yield* seen;
+        return {
+          heard,
+          ...(end.type === "turn.terminal" && end.status === "failed"
+            ? { says: end.failure.message }
+            : {}),
+        };
+      },
+      Effect.scoped,
+      Effect.catchTags({
+        ProviderAdapterOpenSessionError: (error) =>
+          Effect.succeed<Record<string, unknown>>({
+            waits: error.requiresSignIn === true,
+            says: makeProviderFailure({ cause: error }).message,
+          }),
+      }),
+    );
+    const folder = (id: string) => path.join(stateDir, "providers", id);
+    return { path, directory, folder, start };
+  });
+
+  it.effect("starts an agent in a project by the person's answer, and keeps it that way", () =>
+    Effect.gen(function* () {
+      const { path, directory, folder, start } = yield* addedAgents;
+      const gemini = { agentInfo: { name: "gemini-cli", version: "0.74.1" } };
+      const grok = { _meta: { grokShell: true, "x.ai/pluginDirs": true } };
+      const plain = { args: [], theirs: "kept" };
+      const says = (says: string) => ({ waits: true, says });
+      const decide =
+        "This project starts programs by itself. Open it in Nabla on its computer to decide.";
+      const cannot =
+        "This agent can't leave out this project's programs. Trust the project or pick another agent.";
+
+      for (const [answer, trusts] of [
+        ["none", undefined],
+        ["trusted", "true"],
+        ["without", "false"],
+        ["ask", "false"],
+      ] as const) {
+        const started = trusts === undefined ? plain : { ...plain, trusts };
+        assert.deepEqual(yield* start("gemini", gemini, "full-access", { answer }), started);
+        const { args, ...asks } = yield* start("gemini", gemini, "approval-required", { answer });
+        assert.deepEqual<Record<string, unknown>>({ ...asks, args: [] }, started);
+        const [, theirs, , ours = ""] = args as ReadonlyArray<string>;
+        assert.equal(theirs, path.join(directory, ".gemini", "policies"));
+        assert.equal(path.dirname(ours), folder("gemini"));
+        assert.deepEqual(
+          yield* start("my-agent", gemini, "full-access", { answer }),
+          answer === "ask" ? says(decide) : answer === "without" ? says(cannot) : plain,
+        );
+      }
+
+      // Grok's own command would write into its list of trusted folders.
+      const say = "/hooks-trust";
+      const kept = (instead: string) => ({
+        heard: false,
+        says: `Nabla keeps "${say}" back here. ${instead}`,
+      });
+      const asks = yield* start("grok", grok, "approval-required", { answer: "trusted", say });
+      assert.deepEqual(asks, kept("Choose Full access in this chat to use it."));
+      const full = yield* start("grok", grok, "full-access", { answer: "none", say });
+      assert.deepEqual(full, { heard: true });
+      const other = yield* start("my-agent", gemini, "approval-required", { answer: "none", say });
+      assert.deepEqual(other, { heard: true });
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("starts Gemini CLI, Grok Build and Kimi Code so that they ask, below full access", () =>
+    Effect.gen(function* () {
+      const { path, directory, folder, start } = yield* addedAgents;
       const gemini = (version: string) => ({ agentInfo: { name: "gemini-cli", version } });
       const kimi = { agentInfo: { name: "Kimi Code CLI", version: "2.11.0" } };
       const grok = { _meta: { grokShell: true, "x.ai/pluginDirs": true } };

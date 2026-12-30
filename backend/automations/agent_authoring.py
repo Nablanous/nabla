@@ -3,8 +3,8 @@
 실제 검증과 원자적 파일 쓰기는 `backend.automations.authoring` 한 곳만 쓴다.
 - 새로 만든 Routine 은 언제나 `enabled=False` 로 `registry/automations/<id>.json` 에 저장되어 Routines 탭에 곧바로 보이고,
   켜기(`PUT /api/automations/routines/{ident}/enabled`)는 사람의 문(`require_human`)을 그대로 유지한다.
-- 고치기는 기존 `enabled` 와 `origin` 을 그대로 두고, 넘긴 칸만 부분 병합한다. 하는 일을 바꾼 것은 꺼진다 -
-  웹도 없는 읽기 전용 보고서만 켜 둔 채다(D823, `authoring.outgrows_consent`).
+- 고치기는 기존 `origin` 을 그대로 두고, 넘긴 칸만 부분 병합한다. Chat 의 `turnOff` 는 바로 끈다. 하는 일을 바꾼 것도 꺼진다 -
+  웹도 없는 읽기 전용 보고서만 켜 둔 채다. 시간 제한을 늘리면 그 보고서도 꺼진다(D823, `authoring.outgrows_consent`).
 - 이 모듈은 FastAPI 와 MCP 전송을 모른다.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 from zoneinfo import available_timezones
 
-from backend import roster
+from backend import agent_ids, roster, text_clean
 from backend.automations import authoring, chat_runs, proposals, schedule, team_routines, store, webhook
 
 # Windows 표준 시간대 이름 · 약어 → IANA 이름. `zoneinfo.available_timezones()` 로 한 번 더 확인한다.
@@ -81,7 +81,8 @@ _LIMIT_KEY_MAP = {
 
 
 RUNS_IN = ("report", "chat")
-TURNED_OFF = "This changes what the routine does or what runs it, so it is now turned off. The user turns it back on in Nabla Routines."
+TURN_OFF_SEPARATELY = "Send turnOff alone in a routine update. Make any edits in a separate call."
+TURNED_OFF = "This changes what the routine does, what runs it or how long it may run, so it is now turned off. The user turns it back on in Nabla Routines."
 
 
 class RoutineAuthoringError(Exception):
@@ -224,7 +225,7 @@ def _webhook_terms(data: dict[str, Any]) -> dict[str, Any]:
     return {**{key: given[key] for key in ("filters", "combine") if key in given}, **({"dedupe_key": dedupe_key} if has_key else {})}
 
 
-def _chat_block(data: dict[str, Any], saved: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+def _chat_block(data: dict[str, Any], saved: Optional[dict[str, Any]] = None, *, for_review: bool = False) -> Optional[dict[str, Any]]:
     """도는 자리의 칸들(`runs_in` 과 Chat 의 다섯) → 제안 문서의 `chat`. 보고서를 내는 Routine 이면 None 이다. 고칠 때는 준 칸만 바꾸고 null 이나 빈 글은 그 칸을 비운다."""
     place = _pick(data, "runsIn", "runs_in")[1]
     if place not in (None, *RUNS_IN):
@@ -236,7 +237,9 @@ def _chat_block(data: dict[str, Any], saved: Optional[dict[str, Any]] = None) ->
         return None
     saved = saved or {}
     permission = given.get("permission")
-    if permission != saved.get("permission") and permission in [name for name in chat_runs.PERMISSIONS if name not in chat_runs.AGENT_PERMISSIONS]:
+    # D894. 별도 요청을 검토할 때만 auto 를 제안한다. 두 즉시 저장 경로에는 이 선택을 받는 칸이 없다.
+    allowed = (*chat_runs.AGENT_PERMISSIONS, "auto") if for_review else chat_runs.AGENT_PERMISSIONS
+    if permission != saved.get("permission") and permission in tuple(chat_runs.PERMISSIONS) and permission not in allowed:
         raise RoutineAuthoringError(422, "invalid_request", "An agent can give a routine plan, ask or edits. The user gives auto or full access in Nabla Routines")
     return {key: value for key, value in {**saved, **given}.items() if value is not None}
 
@@ -270,7 +273,31 @@ def _normalize_task(raw: Any) -> dict[str, Any]:
     raise RoutineAuthoringError(400, "invalid_request", "task must be a non-empty instruction string")
 
 
-def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str] = None) -> dict[str, Any]:
+def _check_agent_text(fields: dict[str, Any]) -> None:
+    """저장본과 합치기 전에 받은 칸만 본다. 이름의 HTML 문자는 다른 칸만 고쳐도 한 겹씩 더 풀리므로(`authoring.validate`) 끝까지 풀어 본다."""
+    for field, raw in fields.items():
+        if field == "name" and isinstance(raw, str):
+            shown = agent_ids.display_name(raw)
+            while shown != raw and len(shown.strip()) <= authoring.NAME_MAX:    # 더 긴 이름은 저장이 거절한다
+                raw, shown = shown, agent_ids.display_name(shown)
+            raw = shown
+        pending = [raw]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, str) and field != "task" and value and value.splitlines() != [value]:
+                raise RoutineAuthoringError(422, "invalid_request", f"Remove line breaks from {field} and try again.")
+            elif isinstance(value, str) and text_clean.strip_unseen(value)[1]:
+                raise RoutineAuthoringError(
+                    422, "invalid_request",
+                    f"Remove invisible or bidirectional control characters from {field} and try again.",
+                )
+
+
+def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str] = None, for_review: bool = False) -> dict[str, Any]:
     """에이전트 입력(camelCase 또는 snake_case) → `authoring.validate` 제안 문서."""
     if not isinstance(payload, dict):
         raise RoutineAuthoringError(400, "invalid_request", "Routine payload must be a JSON object")
@@ -284,6 +311,7 @@ def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str
     if unknown:
         raise RoutineAuthoringError(400, "invalid_request", "Unknown routine fields: " + ", ".join(unknown))
 
+    _check_agent_text(payload)
     name = payload.get("name")
     if not isinstance(name, str) or not name.strip():
         raise RoutineAuthoringError(400, "invalid_request", "name must be a non-empty string")
@@ -300,7 +328,7 @@ def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str
         raise RoutineAuthoringError(400, "invalid_request", "teamId must be a non-empty team id")
     if agent_val and team_val:
         raise RoutineAuthoringError(400, "invalid_request", "Give either agentId or teamId, not both")
-    chat = _chat_block(payload)
+    chat = _chat_block(payload, for_review=for_review)
     if team_val:
         owner: dict[str, str] = {"team_id": team_val}
     elif agent_val:
@@ -342,7 +370,7 @@ def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str
     return doc
 
 
-def build_update_proposal(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+def build_update_proposal(current: dict[str, Any], patch: dict[str, Any], *, for_review: bool = False) -> dict[str, Any]:
     """부분 수정 본문 → 기존 저장본에 병합한 `authoring.validate` 제안 문서."""
     if not isinstance(patch, dict):
         raise RoutineAuthoringError(400, "invalid_request", "Routine update payload must be a JSON object")
@@ -350,7 +378,7 @@ def build_update_proposal(current: dict[str, Any], patch: dict[str, Any]) -> dic
         raise RoutineAuthoringError(
             422,
             "invalid_request",
-            "Agents cannot toggle enabled; the user turns routines on or off in Nabla Routines.",
+            "Agents cannot set enabled. In Chat, use turnOff with a reason to turn a routine off. Only the user can turn it on.",
         )
     unknown = sorted(set(patch) - _UPDATE_FIELDS)
     if unknown:
@@ -358,6 +386,7 @@ def build_update_proposal(current: dict[str, Any], patch: dict[str, Any]) -> dic
     if not patch:
         raise RoutineAuthoringError(400, "invalid_request", "Give at least one field to update")
 
+    _check_agent_text(patch)
     doc = authoring.editable(current)
     if "name" in patch and patch["name"] is not None:
         doc["name"] = patch["name"]
@@ -381,7 +410,7 @@ def build_update_proposal(current: dict[str, Any], patch: dict[str, Any]) -> dic
         if not isinstance(agent_id, str) or not agent_id.strip():
             raise RoutineAuthoringError(400, "invalid_request", "agentId must be a non-empty registered agent id")
         doc["owner"] = {"agent_id": agent_id.strip()}
-    chat = _chat_block(patch, doc.pop("chat", None))
+    chat = _chat_block(patch, doc.pop("chat", None), for_review=for_review)
     if chat is not None or "team_id" not in (doc.get("owner") or {}):   # 팀 실행기의 칸이다
         for key in ("mode", "events", "guards"):
             doc.pop(key, None)
@@ -488,18 +517,25 @@ def update_routine_with_state(
     patch: dict[str, Any],
     *,
     by: str,
+    turn_off: str | None = None,
     now: Optional[datetime] = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """Nabla 가 관리하는 Routine 하나를 잠금 안에서 원자적으로 부분 수정한다 → (저장된 정의, 상태 스냅샷, 경고 목록)."""
     if not isinstance(routine_id, str) or not store.ID.fullmatch(routine_id):
         raise RoutineAuthoringError(400, "invalid_request", "routineId must be a valid routine id")
 
-    def change(current: dict[str, Any], at: datetime) -> tuple[dict[str, Any], tuple[list[str], bool]]:
+    def change(current: dict[str, Any], at: datetime) -> tuple[dict[str, Any] | None, tuple[list[str], bool]]:
+        on = current.get("enabled") is True
+        if turn_off is not None:
+            if patch:
+                raise RoutineAuthoringError(422, "invalid_request", TURN_OFF_SEPARATELY)
+            return None, ([], on)
         doc, warnings = _updated(current, patch, at)
-        return doc, (warnings, current.get("enabled") is True)
+        return doc, (warnings, on)
 
     try:
-        saved, state, (warnings, was_on) = authoring.update_with(routine_id, change, by=by, now=now, by_agent=True)
+        saved, state, (warnings, was_on) = authoring.update_with(
+            routine_id, change, by=by, now=now, by_agent=True, turn_off=turn_off)
     except RoutineAuthoringError:
         raise
     except authoring.RoutineNotFoundError as exc:
@@ -508,6 +544,10 @@ def update_routine_with_state(
         raise RoutineAuthoringError(409, "conflict", str(exc)) from None
     except OSError:
         raise RoutineAuthoringError(503, "unavailable", "Nabla could not update this routine right now") from None
+    if turn_off is not None:
+        if not was_on:
+            warnings.append("This routine was already off. The reason was not saved.")
+        return saved, state, warnings
     return saved, state, [*warnings, TURNED_OFF] if was_on and saved["enabled"] is False else warnings
 
 

@@ -641,6 +641,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "event";
+      routineRows?: Extract<TimelineEntry, { kind: "event" }>["routineRows"];
       id: string;
       createdAt: string;
       projectedItem: OrchestrationV2ProjectedTurnItem;
@@ -2222,6 +2223,7 @@ export function deriveMessagesTimelineRows(input: {
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
         projectedItem: timelineEntry.projectedItem,
+        ...(timelineEntry.routineRows && { routineRows: timelineEntry.routineRows }),
       });
       continue;
     }
@@ -2809,6 +2811,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.projectedItem === (b as typeof a).projectedItem &&
         a.resourceSummary === (b as typeof a).resourceSummary &&
+        Equal.equals(a.routineRows, (b as typeof a).routineRows) &&
         Equal.equals(a.subagents, (b as typeof a).subagents)
       );
 

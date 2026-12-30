@@ -344,6 +344,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return yield* dispatch(input.threadId, (common) => ({
               ...common,
               type: "queued-run.edit",
+              editedByAgent: true,
               runId,
               text,
             }));

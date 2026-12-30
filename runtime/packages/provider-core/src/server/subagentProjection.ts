@@ -19,6 +19,7 @@ import type {
   TurnItemId,
 } from "@nabla-engine/contracts";
 import { backgroundWorkHoldsCompletion } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import { runRanAfter } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -194,6 +195,7 @@ export function subagentResultForRun(
   run: OrchestrationV2Run,
 ): {
   readonly text: string;
+  readonly safetyStop?: { readonly message: string; readonly code: string };
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
 } {
@@ -229,15 +231,18 @@ export function subagentResultForRun(
           .filter((item) => item.runId === run.id && item.type === "error")
           .toSorted((left, right) => right.ordinal - left.ordinal)[0]
       : undefined;
+  const error = failure?.type === "error" ? failure.failure : undefined;
+  const stop = providerSafetyStop(error?.code, error);
+  const reason = stop?.message ?? error?.message;
   const reportBeforeFailure =
     failure !== undefined && turnItem !== null && turnItem.ordinal < failure.ordinal
       ? (message?.text ?? turnItem.text)
       : undefined;
   const text =
-    (failure?.type === "error"
+    (reason !== undefined
       ? reportBeforeFailure === undefined
-        ? failure.failure.message
-        : `${failure.failure.message}\n\nLast assistant message before the run failed:\n\n${reportBeforeFailure}`
+        ? reason
+        : `${reason}\n\nLast assistant message before the run failed:\n\n${reportBeforeFailure}`
       : undefined) ??
     message?.text ??
     turnItem?.text ??
@@ -253,6 +258,7 @@ export function subagentResultForRun(
       executedModel === undefined
         ? text
         : withExecutedModelNote(text, run.modelSelection.model, executedModel),
+    ...(stop === undefined ? {} : { safetyStop: { code: stop.code, message: stop.message } }),
     messageId: failure === undefined ? (message?.id ?? turnItem?.messageId ?? null) : null,
     turnItemId: failure?.id ?? turnItem?.id ?? null,
   };

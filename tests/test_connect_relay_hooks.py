@@ -195,15 +195,17 @@ def test_a_flood_of_headers_is_not_read_to_the_end():
 
 # ── 늦거나 끊길 때 ────────────────────────────────────────────────────────────────────────
 async def test_a_slow_computer_is_not_waited_for_and_nothing_stays_behind(tmp_path, monkeypatch):
-    monkeypatch.setattr(wire, "RELAY_TIMEOUT", 0.5)
+    usual = wire.RELAY_TIMEOUT
+    monkeypatch.setattr(wire, "RELAY_TIMEOUT", 3)                                 # 바쁜 PC 에서도 여덟이 모두 닿을 만큼
     async with world(tmp_path, monkeypatch, Handler()) as w:
         w.handler.hold.clear()
         held = [asyncio.create_task(w.send()) for _ in range(wire.HOST_CONCURRENCY)]
         await _wait_until(lambda: w.handler.running == wire.HOST_CONCURRENCY)
-        late = asyncio.create_task(w.send(b"late"))                               # 여덟이 비켜 주지 않는다
-        assert {outcome(answer) for answer in await asyncio.gather(*held)} == {(504, "timeout")}
-        answer = await late
+        monkeypatch.setattr(wire, "RELAY_TIMEOUT", 0.2)                           # 앞선 여덟의 시간은 이미 정해졌다
+        answer = await w.send(b"late")                                            # 여덟이 비켜 주지 않는다
         assert outcome(answer) == (429, "busy") and answer.headers["retry-after"] == "60"
+        assert {outcome(answer) for answer in await asyncio.gather(*held)} == {(504, "timeout")}
+        monkeypatch.setattr(wire, "RELAY_TIMEOUT", usual)
         w.handler.hold.set()
         await _wait_until(lambda: w.left() == (0, 0, 0))
         assert w.handler.finished == wire.HOST_CONCURRENCY                        # 넘긴 것은 끝까지 받는다
@@ -211,13 +213,13 @@ async def test_a_slow_computer_is_not_waited_for_and_nothing_stays_behind(tmp_pa
 
 
 async def test_a_handler_gets_so_long_and_its_error_stays_out_of_the_log(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(wire, "HOST_TIMEOUT", 0.2)
     async with world(tmp_path, monkeypatch, Handler()) as w:
         with caplog.at_level(logging.DEBUG):
             for say in (ValueError("private words"), "private word", ["private"]):
                 w.handler.say = say
                 assert outcome(await w.send(b"private body", headers=[("Authorization", "private header")], query="private=query")) == (500, "failed")
             w.handler.hold.clear()
+            monkeypatch.setattr(wire, "HOST_TIMEOUT", 0.2)
             assert outcome(await w.send(b"private body")) == (500, "failed")
         told = "\n".join(caplog.handler.format(record) for record in caplog.records if not record.name.startswith("http"))      # 보내는 쪽의 기록은 뺀다
         assert re.findall(r"a webhook failed \((\w+)\)", told) == ["ValueError", "ValueError", "TypeError", "TimeoutError"]

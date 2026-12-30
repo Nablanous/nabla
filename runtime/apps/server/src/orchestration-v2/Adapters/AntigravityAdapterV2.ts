@@ -22,6 +22,7 @@ import {
   isNablaHarnessStartError,
   NablaHarnessStartError,
 } from "@nabla-engine/provider-core/server/failure";
+import { folderNotTrusted, folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@nabla-engine/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
@@ -187,8 +188,18 @@ export function makeAntigravityAcpAdapterFlavor(
     const refusal = antigravityOverlayRefusal(overlay);
     return refusal === undefined ? overlay : yield* refuse(refusal);
   });
+  const refused = (reason: string) =>
+    new EffectAcpErrors.AcpTransportError({
+      detail: reason,
+      cause: new NablaHarnessStartError({ reason, retryable: false }),
+    });
   const makeRuntime = Effect.fn("AntigravityAdapterV2.makeRuntime")(
     function* (input: AcpAdapterV2RuntimeInput) {
+      const { folderTrust } = input.runtimePolicy;
+      // Nabla: the CLI has no switch that leaves a project's hooks and servers out (interface 4.15).
+      if (folderStart(folderTrust, "antigravity") === "without") {
+        return yield* refused(folderNotTrusted(folderTrust, "antigravity"));
+      }
       const overlay = yield* agentOverlay(input);
       const overlayServers = antigravityOverlayMcpServers(overlay);
       const scope = yield* Scope.fork(yield* Effect.scope);
@@ -224,14 +235,7 @@ export function makeAntigravityAcpAdapterFlavor(
             : acpPolicyAsks(input.runtimePolicy)
               ? cannotAsk
               : undefined;
-        return refusal === undefined
-          ? Effect.succeed(started)
-          : Effect.fail(
-              new EffectAcpErrors.AcpTransportError({
-                detail: refusal,
-                cause: new NablaHarnessStartError({ reason: refusal, retryable: false }),
-              }),
-            );
+        return refusal === undefined ? Effect.succeed(started) : Effect.fail(refused(refusal));
       };
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
@@ -309,6 +313,7 @@ export function makeAntigravityAcpAdapterFlavor(
 
   return {
     driver: ANTIGRAVITY_PROVIDER,
+    folderAgent: "antigravity",
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilitiesV2,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),

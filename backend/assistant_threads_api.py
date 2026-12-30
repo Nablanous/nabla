@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
@@ -17,17 +17,19 @@ from backend import api_refusals, assistant_threads, bot_callers, chat_operate, 
 from backend.pa_confirmation import ConfirmationRequired
 
 router = APIRouter()
-_LISTS = ("thread_list", "thread_agents", "project_status")
+_LISTS = ("thread_list", "thread_agents", "project_status", "project_todos")
 
 
-async def _serve(conn_id: str, op: str, args: dict[str, Any], *, request_id: Any = None, computer: Any = None) -> dict[str, Any]:
+async def _serve(conn_id: str, op: str, args: dict[str, Any], *, request_id: Any = None, computer: Any = None,
+                 recheck: Optional[Callable] = None) -> dict[str, Any]:
     try:
-        return await _answer(conn_id, op, args, request_id=request_id, computer=computer)
+        return await _answer(conn_id, op, args, request_id=request_id, computer=computer, recheck=recheck)
     except tasks.TaskError as exc:
         raise api_refusals.http(exc) from None
 
 
-async def _answer(conn_id: str, op: str, args: dict[str, Any], *, request_id: Any = None, computer: Any = None) -> dict[str, Any]:
+async def _answer(conn_id: str, op: str, args: dict[str, Any], *, request_id: Any = None, computer: Any = None,
+                  recheck: Optional[Callable] = None) -> dict[str, Any]:
     args, bot = _bot(args)
     body = args.get("body")
     if isinstance(body, dict) and "computer" in body:
@@ -36,7 +38,7 @@ async def _answer(conn_id: str, op: str, args: dict[str, Any], *, request_id: An
         there = await _there(await asyncio.to_thread(assistant_threads.connection, conn_id, here=False), op, args, request_id, bot, computer)
         if there is not None:
             return there
-        return await asyncio.to_thread(assistant_threads.call, lambda: assistant_threads.serve(_here(conn_id, bot), op, args))
+        return await asyncio.to_thread(assistant_threads.call, lambda: assistant_threads.serve(_here(conn_id, bot), op, args, recheck=recheck))
     except ConfirmationRequired as exc:
         return exc.response
 
@@ -64,14 +66,16 @@ async def _there(conn: dict[str, Any], op: str, args: dict[str, Any], request_id
     if route is None:
         return None
     writes = {"request_id": request_id if isinstance(request_id, str) else uuid.uuid4().hex} if op in pc_home.OPS_THREAD_WRITE else {}
-    answer = (await route.call(op, args, item=args.get("thread_id") or args.get("project_id"), bot=bot, **writes))["data"]
+    # 할 일은 맡지 않은 프로젝트에도 있다. 같은 id 를 다른 컴퓨터에서 찾거나 거기에 적지 않는다.
+    item = None if op in pc_home.OPS_PROJECT_TODOS else args.get("thread_id") or args.get("project_id")
+    answer = (await route.call(op, args, item=item, bot=bot, **writes))["data"]
     if isinstance(answer, dict):
         route.remember(answer.get("thread_id"), *(row.get("thread_id") for row in answer.get("threads") or ()))
     return route.told(answer, listing=op in _LISTS)
 
 
 async def open_threads(conn_id: str, auth: Optional[dict[str, Any]], computer: Any = None) -> dict[str, Any] | str:
-    """대화 목록 곁에 셀 열린 스레드 전부(`open_work.with_threads`) - 셀 수 없으면 그 까닭이다."""
+    """대화 목록 곁에 셀 열린 스레드 전부(`open_work.with_threads`) - 셀 수 없으면 그 까닭이다. 그사이 주인이 그 컴퓨터를 닫았으면 거절로 올려, 먼저 읽은 대화도 나가지 않게 한다."""
     from backend.agent_directory import oauth_allows
 
     if not oauth_allows(auth, "nabla:threads:read", "thread_list"):
@@ -80,6 +84,8 @@ async def open_threads(conn_id: str, auth: Optional[dict[str, Any]], computer: A
         async with asyncio.timeout(pc_home_computers.SEEK_SECONDS):
             return await _answer(conn_id, "thread_list", {"status": None, "limit": str(chat_operate.LIST_MAX)}, computer=computer)
     except tasks.TaskError as exc:
+        if pc_home_computers.closed(exc):
+            raise
         return exc.detail
     except TimeoutError:
         return "the computer did not answer in time"
@@ -114,7 +120,10 @@ async def thread_list(conn_id: str, request: Request, status: Optional[str] = No
                                                 computer=computer), scope, most)
     if scope == "app":
         return threads
-    chats = await chat_operate_api.own_chats(conn_id, getattr(request.state, "nabla_auth", None), computer)
+    try:
+        chats = await chat_operate_api.own_chats(conn_id, getattr(request.state, "nabla_auth", None), computer)
+    except tasks.TaskError as exc:
+        raise api_refusals.http(exc) from None
     return open_work.with_chats(threads, chats, set((status or "").split(",")) - {""})
 
 
@@ -140,6 +149,7 @@ async def thread_get(conn_id: str, thread_id: str, request: Request, after: Opti
         conn = await asyncio.to_thread(assistant_threads.connection, conn_id, here=False)
         there = await _there(conn, "thread_get", {"thread_id": thread_id, "after": start_at, "wait": wait})
         if there is not None:
+            await still_there()                         # 그 컴퓨터가 답하는 사이에 이 앱의 연결을 거두었으면 답을 넘기지 않는다
             return there
         return await assistant_threads.get_waiting(lambda: _here(conn_id), thread_id, after=start_at, wait=wait, still_there=still_there)
     except tasks.TaskError as exc:

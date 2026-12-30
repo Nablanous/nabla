@@ -19,6 +19,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@nabla-engine/contracts";
+import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import * as Context from "effect/Context";
 import { LEGACY_ENGINE_TOOL_PREFIX } from "@nabla-engine/shared/engineMcpToolPresentation";
 import { nablaCapabilityActions } from "@nabla-engine/shared/nablaCapabilityActions";
@@ -61,6 +62,7 @@ import { ProcessRunner } from "../processRunner.ts";
 import * as NablaConfig from "../nabla/NablaConfig.ts";
 import * as NablaControlPlane from "../nabla/NablaControlPlane.ts";
 import * as NablaOrgDirectory from "../nabla/NablaOrgDirectory.ts";
+import * as NablaReports from "../nabla/reports/NablaReports.ts";
 import * as NablaToolFiles from "../nabla/NablaToolFiles.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as NablaRemoteAccess from "../nabla/NablaRemoteAccess.ts";
@@ -79,6 +81,7 @@ import { ActionToolkit } from "./toolkits/actions/tools.ts";
 import * as ActionHandlers from "./toolkits/actions/handlers.ts";
 import { ActionStore } from "./toolkits/actions/store.ts";
 import * as NablaHandlers from "./toolkits/nabla/handlers.ts";
+import { projectStartLayer } from "./toolkits/nabla/orgProjectStart.testkit.ts";
 import { NablaToolkit } from "./toolkits/nabla/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1980,6 +1983,17 @@ it.effect(
             published: false,
           });
         };
+        let reporting = false;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const caller = scopes.get("taskToken")!.thread;
+        yield* sessions.set({
+          ...caller,
+          environmentId,
+          endpoint: "http://localhost/mcp",
+          authorizationHeader: "",
+          browserToolsAvailable: false,
+        });
+        yield* sessions.enableCardResults(caller);
         const orgDirectoryLayer = NablaOrgDirectory.layerStatic([orgThreadId]);
         const orgDirectory = yield* Layer.build(orgDirectoryLayer).pipe(
           Effect.map((context) => Context.get(context, NablaOrgDirectory.NablaOrgDirectory)),
@@ -1992,7 +2006,19 @@ it.effect(
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(projectStartLayer),
           Layer.provide(Layer.succeed(NablaOrgDirectory.NablaOrgDirectory, orgDirectory)),
+          Layer.provide(Layer.succeed(McpProviderSessions.McpProviderSessions, sessions)),
+          Layer.provide(
+            Layer.mock(NablaReports.NablaReports)({
+              enabled: () => reporting,
+              submit: (_, { title }) =>
+                Effect.succeed({
+                  report: { id: "rep_1", status: "waiting" as const, title },
+                  next: "Review in Chat.",
+                }),
+            }),
+          ),
           Layer.provide(Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({})),
           Layer.provide(Layer.mock(NablaToolFiles.NablaToolFiles)({})),
           Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
@@ -2110,10 +2136,20 @@ it.effect(
           "nabla_org_claims",
           "nabla_org_claim",
           "nabla_org_claim_release",
+          "nabla_org_projects",
+          "nabla_org_project_save",
+          "nabla_org_project_delete",
+          "nabla_org_project_move",
+          "nabla_org_project_start",
+          "nabla_org_todos",
+          "nabla_org_todo_add",
+          "nabla_org_todo_update",
         ];
 
         const orgListed = (yield* listedTools("orgToken")).tools;
         expect(orgListed).toEqual(expect.arrayContaining(ORG_NAMES));
+        expect(orgListed).not.toContain("nabla_report_problem");
+        reporting = true;
         const builder = [
           "nabla_build_ask",
           "nabla_build_agent",
@@ -2127,6 +2163,7 @@ it.effect(
           for (const provider of ["antigravity", "codex", "nabla-code_reviewer"]) {
             const listed = yield* listedTools(provider, deferred);
             expect(listed.tools).toEqual(expect.arrayContaining(builder));
+            expect(listed.tools).toContain("nabla_report_problem");
             // Nabla itself refuses the Studio tools a read-only session may not run.
             if (!deferred) expect(listed.tools).toContain("nabla_tools_call");
             expect(listed.tools).not.toContain("nabla_memory_write");
@@ -2177,6 +2214,7 @@ it.effect(
           "nabla_change_agents",
           "nabla_build_ask",
           "nabla_inbox_submit",
+          "nabla_report_problem",
           "nabla_team_run",
           "nabla_tasks_list",
           "nabla_runs_list",
@@ -2200,6 +2238,33 @@ it.effect(
           expect(yield* outsideRpc("tools/call", call)).toHaveProperty("error");
         }
         expect(requestedTeams).toEqual(["review", "review"]);
+        expect(
+          yield* sessions.takeCardResult(orgThreadId, "nabla_team_run", {
+            task: "Review.",
+            squadId: "review",
+          }),
+        ).toMatchObject({ requestId: "request-review" });
+        const invalid = { teamId: "review", task: "Review.", workspace: "relative" };
+        expect(
+          yield* taskRpc("tools/call", { name: "nabla_team_run", arguments: invalid }),
+        ).toMatchObject({ result: { isError: true } });
+        expect(
+          yield* sessions.takeCardResult(orgThreadId, "nabla_team_run", invalid),
+        ).toBeUndefined();
+        const problem = {
+          kind: "bug",
+          area: "chat",
+          severity: "slows",
+          title: "Frozen tab",
+          happened: "No response.",
+        };
+        const reported = yield* taskRpc("tools/call", {
+          name: "nabla_report_problem",
+          arguments: problem,
+        });
+        const answer = yield* sessions.takeCardResult(orgThreadId, "nabla_report_problem", problem);
+        expect(answer).toMatchObject({ report: { id: "rep_1", status: "waiting" } });
+        expect(reported).toMatchObject({ result: { structuredContent: answer } });
         const deferred = yield* listedTools("taskToken", true);
         const personal = yield* listedTools("personalToken", true);
         const draft = { name: "Review", description: "Review parts", target_agent_id: "reviewer" };
@@ -2302,7 +2367,7 @@ it.effect(
           expect.arrayContaining(ORG_NAMES),
         );
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, McpProviderSessions.layer))),
 );
 
 it.effect(

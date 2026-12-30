@@ -378,14 +378,17 @@ def delete_routine(ident):
                 raise ValueError('Wait for the active run to finish before deleting this Routine')
             # 에이전트는 남는다(D178) — 바인딩이 사라져도 기반 판정의 근거가 남게 지우기 전에 장부에 적는다(D172 §5.5)
             _remember_binding(bound)
+            at = now()
+            if row and row.get('setup_request_id'):
+                store.preserve_setup_request(ident, row['setup_request_id'], at.isoformat())
             # 정의부터 지운다. 남은 바인딩·상태는 같은 DELETE로 재시도할 수 있다.
             atomic_io.unlink(store.path('definition', ident), missing_ok=True)
-            at = now()
             if store.archive_deleted_events(ident, at.isoformat(), at.strftime('%Y%m%dT%H%M%S%fZ') + '-' + uuid.uuid4().hex[:8],
                                           new_lifetime=bool(row)):
                 audit.record('automation_deleted', 'Routine deleted', detail={'automation_id': ident})
             # 다시 보낼 이벤트 보관함도 걷는다 - 같은 id 로 다시 만든 Routine 이 지운 것의 이벤트로 깨지 않게
             for file in (store.path('binding', ident), store.path('state', ident, 'state.json'),
+                         store.path('state', ident, 'last-enabled.json'),
                          store.path('state', ident, 'proposals.json'), store.path('state', ident, 'inbox.json')):
                 atomic_io.unlink(file, missing_ok=True)
             webhook.forget(ident)

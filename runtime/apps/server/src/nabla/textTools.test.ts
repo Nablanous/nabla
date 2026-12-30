@@ -2,6 +2,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  GuestMessageId,
+  MessageId,
+  nablaRoutineTaskId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
   RunId,
@@ -15,7 +20,8 @@ import { describe } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as BrowserUse from "./browser/BrowserUse.ts";
@@ -48,17 +54,46 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
+const active = liveThreadShell(threadId);
+const activeRun: OrchestrationV2Run = {
+  id: active.activeRunId!,
+  threadId,
+  ordinal: 3,
+  providerInstanceId: active.providerInstanceId,
+  modelSelection: active.modelSelection,
+  providerThreadId: null,
+  userMessageId: MessageId.make("message"),
+  rootNodeId: null,
+  activeAttemptId: null,
+  status: "running",
+  requestedAt: active.createdAt,
+  startedAt: active.createdAt,
+  completedAt: null,
+  checkpointId: null,
+  contextHandoffId: null,
+};
+
 interface Call {
   readonly input?: Record<string, unknown>;
   readonly capabilities?: ReadonlyArray<McpInvocationContext.McpCapability>;
   readonly shell?: () => OrchestrationV2ThreadShell;
+  readonly messages?: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+  readonly unreadable?: RunId;
 }
 
 /** Calls the one tool a toolkit registers, as an agent in a thread does. */
 const callTool = <E, R>(
   name: string,
   toolkit: Layer.Layer<never, E, R>,
-  { capabilities = [], input = {}, shell = () => liveThreadShell(threadId) }: Call,
+  {
+    capabilities = [],
+    input = {},
+    shell = () => liveThreadShell(threadId),
+    messages = [],
+    runs = [activeRun],
+    unreadable,
+  }: Call,
 ) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -80,6 +115,21 @@ const callTool = <E, R>(
           Layer.mergeAll(
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: () => Effect.sync(shell),
+              getThreadRecords: (_, __, filter) => {
+                if (unreadable && filter?.runIds?.includes(unreadable)) {
+                  return Effect.fail(new OrchestratorProjectionError({ threadId }));
+                }
+                return Effect.succeed({
+                  ...idleThreadProjection(shell()),
+                  runs: runs.filter((run) => filter?.runIds?.includes(run.id)),
+                  messages: messages.filter(
+                    (message) =>
+                      message.runId !== null &&
+                      filter?.messageRunIds?.includes(message.runId) &&
+                      filter.messageRoles?.includes(message.role),
+                  ),
+                });
+              },
             }),
             Layer.mock(ProjectService.ProjectService)({}),
             ServerConfig.layerTest(process.cwd(), { prefix: "nabla-text-tools-" }),
@@ -217,6 +267,128 @@ describe("computer_use", () => {
       const off = yield* Effect.flip(callWith(never, { capabilities: ["preview"] }));
       assert.strictEqual(off.message, "Tool 'computer_use' not found");
     }),
+  );
+
+  const message: OrchestrationV2ConversationMessage = {
+    id: activeRun.userMessageId,
+    threadId,
+    runId: activeRun.id,
+    nodeId: null,
+    role: "user",
+    createdBy: "user",
+    creationSource: "web",
+    text: "Open Paint",
+    attachments: [],
+    streaming: false,
+    createdAt: active.createdAt,
+    updatedAt: active.createdAt,
+  };
+  const check = (options: Call, expected: boolean) =>
+    callWith(
+      ({ fullAccess }) => Effect.succeed({ text: String(fullAccess), picture: undefined }),
+      options,
+    ).pipe(
+      Effect.map((result) =>
+        assert.deepStrictEqual(result.content, [{ type: "text", text: String(expected) }]),
+      ),
+    );
+
+  it.effect("skips app approval only for a person's active Full access turn", () =>
+    Effect.gen(function* () {
+      yield* check({ messages: [message] }, true);
+      yield* check({ messages: [{ ...message, creationSource: "mobile" }] }, true);
+      const guest = {
+        guestMessageId: GuestMessageId.make("guest"),
+        name: "Sam",
+        text: "Open Paint",
+      };
+      yield* check(
+        { messages: [{ ...message, context: { version: 1, records: [], guest } }] },
+        false,
+      );
+      // Nabla's server hands over the words of someone else in an organization as "user" too.
+      yield* check({ messages: [{ ...message, creationSource: "server" }] }, false);
+      yield* check(
+        {
+          messages: [
+            message,
+            { ...message, id: MessageId.make("other"), creationSource: "server" },
+          ],
+        },
+        false,
+      );
+      for (const runtimeMode of ["approval-required", "auto-accept-edits", "auto"] as const) {
+        yield* check(
+          { shell: () => liveThreadShell(threadId, { runtimeMode }), messages: [message] },
+          false,
+        );
+      }
+      const routine = {
+        ...message,
+        creationSource: "server" as const,
+        scheduledTaskId: nablaRoutineTaskId("nightly"),
+      };
+      yield* check({ messages: [routine, { ...message, runId: RunId.make("other") }] }, false);
+      yield* check({ messages: [{ ...message, createdBy: "agent" }] }, false);
+      yield* check({ messages: [] }, false);
+    }),
+  );
+
+  it.effect(
+    "checks every turn behind Resume and asks on missing, unreadable or cyclic history",
+    () =>
+      Effect.gen(function* () {
+        const original: OrchestrationV2Run = {
+          ...activeRun,
+          id: RunId.make("original"),
+          userMessageId: MessageId.make("first"),
+          ordinal: 1,
+          status: "interrupted",
+        };
+        const middle = {
+          ...original,
+          id: RunId.make("middle"),
+          userMessageId: MessageId.make("second"),
+          ordinal: 2,
+          manualContinuationOfRunId: original.id,
+        };
+        const current = { ...activeRun, manualContinuationOfRunId: middle.id };
+        const runs = [original, middle, current];
+        const messages = runs.map((run) => ({
+          ...message,
+          id: run.userMessageId,
+          runId: run.id,
+          text: run === original ? message.text : "",
+        }));
+        const checkResume = (options: Call, expected: boolean) =>
+          check({ runs, messages, ...options }, expected);
+        yield* checkResume({}, true);
+        const scheduled = { ...messages[0]!, scheduledTaskId: nablaRoutineTaskId("nightly") };
+        yield* checkResume({ messages: [scheduled, ...messages.slice(1)] }, false);
+        yield* checkResume(
+          { messages: [...messages, { ...scheduled, id: MessageId.make("steer") }] },
+          false,
+        );
+        yield* checkResume(
+          {
+            messages: [messages[0]!, { ...messages[1]!, createdBy: "agent" }, messages[2]!],
+          },
+          false,
+        );
+        yield* checkResume({ messages: messages.slice(1) }, false);
+        yield* checkResume(
+          {
+            messages: [{ ...messages[0]!, id: MessageId.make("only-steer") }, ...messages.slice(1)],
+          },
+          false,
+        );
+        yield* checkResume({ runs: [middle, current] }, false);
+        yield* checkResume({ unreadable: original.id }, false);
+        yield* checkResume(
+          { runs: [{ ...original, manualContinuationOfRunId: middle.id }, middle, current] },
+          false,
+        );
+      }),
   );
 
   it.effect("only looks for a thread in Plan mode, and ends with the turn that asked", () =>

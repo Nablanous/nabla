@@ -353,6 +353,7 @@ it("shows teams under their own heading, apart from the agents, also in a search
   await page.getByRole("button", { name: "Agents" }).click();
   // A team tells its size, not the one model its lead runs on.
   const team = page.getByRole("option", { name: /^Team: Launch crew/ });
+  await expect.element(team.getByText("Writer answers")).toBeVisible();
   await expect.element(team).toMatchTextContent("3 agents");
   await expect.element(team).not.toMatchTextContent("Sonnet 5.5");
   // What the list reads as, top to bottom.

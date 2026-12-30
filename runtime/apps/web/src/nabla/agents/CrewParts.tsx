@@ -9,7 +9,7 @@ import { AgentElapsed } from "../../components/chat/AgentElapsed";
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
 import { toastManager } from "../../components/ui/toast";
 import { useQuietThreadShell } from "../../state/entities";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
@@ -43,6 +43,8 @@ export function CrewFace(props: {
 }) {
   const { agent, identity, size } = props;
   const homeId = agent.remote?.environmentId ?? props.environmentId;
+  const primaryId = usePrimaryEnvironmentId();
+  const away = primaryId !== null && homeId !== primaryId;
   const providers = serverEnvironment.providersValueAtom(homeId);
   const known = useAtomValue(
     providers,
@@ -58,7 +60,7 @@ export function CrewFace(props: {
   return (
     <span aria-hidden data-nabla-crew-face="" style={{ width: size, height: size }}>
       {identity !== null ? (
-        <AgentFace agent={identity} size={size} harness={size >= 28} />
+        <AgentFace agent={{ ...identity, away }} size={size} harness={size >= 28} />
       ) : driver === null ? (
         <BotIcon className={`${logo} text-muted-foreground`} />
       ) : (

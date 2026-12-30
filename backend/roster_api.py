@@ -712,7 +712,7 @@ def screen_status(doc: dict[str, Any], *, wait: float = 0.0) -> dict[str, Any]:
     return _cached_status(doc, ref, missing)
 
 
-async def screen_status_async(doc: dict[str, Any], *, wait: float = 0.0, opened: bool = False) -> dict[str, Any]:
+async def screen_status_async(doc: dict[str, Any], *, wait: float = 0.0, opened: bool = False, check_local_model: bool = True) -> dict[str, Any]:
     """라우트가 부르는 판 - 첫 답을 기다리는 동안 스레드를 쥐지 않는다(뒤 계산이 끝나면 이벤트 루프의 future 가 풀린다)."""
     missing, ref = await _screen_reads.run(lambda: _status_due(doc, opened=opened))
     if missing and ref is not None:
@@ -720,7 +720,16 @@ async def screen_status_async(doc: dict[str, Any], *, wait: float = 0.0, opened:
             await asyncio.wait_for(ref.waiter(), timeout=max(0.0, min(float(wait or 0.0), _STATUS_WAIT_MAX)))
         except asyncio.TimeoutError:
             pass
-    return await _screen_read(doc, lambda: _cached_status(doc, ref, missing))
+
+    def read() -> dict[str, Any]:
+        # 다른 컴퓨터도 로그인 확인은 깨우되, 이 PC 의 모델 목록은 여기서 직접 열었을 때만 묻는다.
+        # 판별과 카드 계산이 같은 표시용 모델 행을 읽게 한다.
+        with read_scope.scope():
+            if not check_local_model and agent_status_mod.on_this_computer(doc, _probe_entry(doc)):
+                return {}
+            return _cached_status(doc, ref, missing)
+
+    return await _screen_read(doc, read)
 
 
 @router.put("/registry/roster/{agent_id}/yolo")

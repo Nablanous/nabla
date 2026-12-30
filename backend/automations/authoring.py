@@ -1,14 +1,14 @@
 """Routine 의 검증과 쓰기 — runner `agent`(D538) 및 runner `team`(D704) 정의를 쓰는 길은 이 모듈 하나다.
 
 Hermes 가져오기(`hermes_import.service`)가 쓴 정의에는 `runner` 칸이 없다. 옛 파일은 다시 쓰지 않으므로 칸이 없으면
-`hermes_import` 로 읽는다. 제안 문서는 정의에서 고칠 수 있는 칸만 담는다(`FIELDS`). 켜기는 사람만 Routines 에서 한다 —
-새로 만들면 늘 꺼진 채로 저장하고, 고치기와 되돌리기는 지금의 켜짐을 그대로 둔다. 출처(`origin`)는 서버가 적는다.
+`hermes_import` 로 읽는다. 제안 문서는 정의에서 고칠 수 있는 칸만 담는다(`FIELDS`). 켜기는 사람이 승인한다.
+직접 만들면 꺼진 채로 저장한다. 사람이 설정 요청을 승인하면 켜기까지 한 번에 쓴다(D894). 출처(`origin`)는 서버가 적는다.
 
 지은 이는 부르는 쪽이 넘긴다 — 문구에 쓰는 표시 이름(`author`, Del 이면 `Del`)과 이력 줄의 id(`by`, Del 이면 `del`). 이 모듈은 어시스턴트의
 이름을 모른다. 주지 않으면 문구는 그 이름을 뺀 문장이고 이력 줄에는 `by` 가 없다.
 
 켜고 끄기(`turn`)도 여기 있다 — 사람의 문(`require_human`)만 부르고, 가져온 Routine 도 이 길로 켠다. 에이전트가 Routine 의 하는 일을 바꾸면
-그 켬은 풀린다(`outgrows_consent`, D823) — 사람이 켤 때 본 것의 허락이었다. 웹도 없는 읽기 전용 보고서만 켜 둔 채다.
+그 켬은 풀린다(`outgrows_consent`, D823) — 사람이 켤 때 본 것의 허락이었다. 웹도 없는 읽기 전용 보고서만 켜 둔 채다. 시간 제한을 늘리면 그 보고서도 풀린다.
 그래서 화면은 누를 때 본 것의 지문(`consent_mark`)을 함께 보낸다 — 보고 있던 사이에 에이전트가 바꾼 것은 켜거나 돌리지 않는다(`still_seen`).
 
 쓰기는 모두 `store.definitions_lock()` 안에서 한다(가져오기 · 켜기/끄기 · 삭제와 같은 잠금). 정의 파일 쓰기가 커밋이다 — 그 앞에
@@ -44,7 +44,7 @@ _NOT_DEL = {'project_id', 'chat', 'mode', 'events', 'guards'}
 # 사람이 켤 때 본 것 — 에이전트가 이 칸이나 웹 · 팀의 모드를 바꾸면 꺼진다(`outgrows_consent`)
 _AGREED = ('owner', 'task', 'chat', 'project_id')
 # 모델이 저장본을 옮겨 적으며 함께 따라오는 칸 — 서버가 정하는 값이라 말없이 버린다
-_SERVER_SET = ('schema', 'limits_schema', 'kind', 'runner')
+_SERVER_SET = ('schema', 'limits_schema', 'kind', 'runner', 'setup_request_id', 'turned_off')
 NOTIFY = ('changed', 'every_run', 'never')
 # 어시스턴트가 짓는 Routine 이 받는 상한 — 스케줄러가 에이전트 실행에 거는 셋이다(하루 몫 · 노드 시간 한도 · run 의 호출 상한). `steps_per_run` 은 Hermes 의 반복
 # 상한(`--max-turns`)이라 에이전트 실행에는 거는 장치가 없다 — 받아 두고 무시하지 않는다
@@ -545,20 +545,85 @@ def _record(ident, now, change, *, strict=False):
         log.warning('The Routine was saved, but its history could not be updated')
 
 
-def _replace(ident, definition, current, now, change, *, strict_history=False):
-    previous = None
+def _remember_enabled(ident, current):
+    """끄기 직전에만 남긴다. 꺼진 동안의 편집은 이 사본을 덮지 않는다."""
+    path = store.path('state', ident, 'last-enabled.json')
+    try:
+        atomic_io.write_json(path, current)
+    except OSError:
+        # 끄는 일은 계속하되 더 오래된 사본도 쓸 수 없게 한다.
+        atomic_io.unlink(path, missing_ok=True)
+        log.warning('Could not keep the last enabled settings for routine %s', ident)
+
+
+def last_enabled(current):
+    """켜기 검토용이다. 지금 켜져 있으면 저장본 자체가 가장 최근의 정의다."""
+    if current.get('enabled') is True:
+        return current
+    ident = current['id']
+    try:
+        row = store.read(store.path('state', ident, 'last-enabled.json'))
+        if (isinstance(row, dict) and row.get('id') == ident and row.get('enabled') is True
+                and is_managed_routine(row) and row.get('schema') == schema_of(row)
+                and isinstance(row.get('trigger'), dict) and isinstance(row.get('task'), dict)
+                and isinstance(row.get('name'), str) and isinstance(row.get('limits'), dict) and _time_limit(row)
+                and ('chat' not in row or chat_runs.runnable(row['chat']))):
+            return {**row, 'enabled': False}
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        pass
+    return None
+
+
+def _carry_turn_off(current, definition):
+    """승인 전에 보여 주는 정의와 저장할 정의에 같은 끔 표시를 남긴다."""
+    if definition['enabled']:
+        definition.pop('turned_off', None)
+    elif current and not current.get('enabled'):
+        # 꺼진 동안에는 되돌리기나 승인도 마지막으로 끈 사람을 바꾸지 않는다.
+        definition.pop('turned_off', None)
+        if 'turned_off' in current:
+            off = current['turned_off']
+            if isinstance(off, dict) and off.get('reason') and any(
+                current.get(key) != definition.get(key) for key in FIELDS if key not in ('name', 'description')
+            ):
+                off = {**off, 'changed': True}
+            definition['turned_off'] = off
+
+
+def _replace(ident, definition, current, now, change, *, strict_history=False, restart=False):
+    if current is None:
+        # 삭제 뒤 정리가 끊겼어도 같은 id 의 옛 정의를 물려받지 않는다.
+        atomic_io.unlink(store.path('state', ident, 'last-enabled.json'), missing_ok=True)
+    elif current.get('enabled') is True and not definition['enabled']:
+        _remember_enabled(ident, current)
+    _carry_turn_off(current, definition)
     state = None
-    if definition['trigger'] != current.get('trigger'):
-        previous = store.state(ident)
-        state = {**previous, 'next_run': schedule.next_at(definition['trigger'], now)}
+    if current is None or restart or definition['trigger'] != current.get('trigger'):
+        next_run = schedule.next_at(definition['trigger'], now)
+        if restart:
+            check_start(definition['trigger'], next_run)
+        path = store.path('state', ident, 'state.json')
+        previous = atomic_io.read_bytes(path) if path.exists() else None
+        if current is None:
+            state = {'state': {}, 'next_run': next_run, 'successes': 0, 'completion': None}
+        else:
+            state = {**store.state(ident), 'next_run': next_run}
+            if restart:
+                state.pop('trouble', None)
         store.write_state(ident, state)
     try:
         atomic_io.write_json(store.path('definition', ident), definition)
     except BaseException:
-        if previous is not None:
-            store.write_state(ident, previous)      # 커밋 전의 실패 — 다음 시각을 옛 일정의 것으로 되돌린다
+        # 정의가 커밋이다. 앞서 적은 다음 때는 파일의 유무까지 되돌린다.
+        if state is not None:
+            if previous is None:
+                atomic_io.unlink(path, missing_ok=True)
+            else:
+                atomic_io.write_bytes(path, previous)
         raise
     _record(ident, now, change, strict=strict_history)
+    if current is not None and webhook_mark(definition) != webhook_mark(current):      # 새로 만든 것에는 기다리던 요청이 없다
+        _drop_changed(ident, definition)
     if state is None:
         try:
             state = store.state(ident)
@@ -576,10 +641,45 @@ def _agreed(row):
     return [*(row.get(key) for key in _AGREED), row.get('network') is True, team_routines.mode_of(row)]
 
 
+def webhook_mark(row):
+    """받은 요청으로 할 일과 받는 조건의 지문. 회차의 시간 제한은 들어가지 않는다."""
+    terms = webhook.terms(row.get('trigger'))
+    if terms is None:
+        return None
+    said = [*_agreed(row), terms]
+    return hashlib.sha256(json.dumps(said, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def _drop_changed(ident, definition):
+    """다른 설정으로 받아 두고 기다리던 webhook 요청을 버린다."""
+    try:
+        webhook.drop_waiting(ident, 'changed', keep_mark=webhook_mark(definition))
+    except Exception:
+        # 정의는 이미 저장했다. 남은 요청은 시작할 때 지문을 다시 대조한다.
+        log.warning('The Routine was saved, but its waiting webhook requests could not be cleared')
+
+
+def _time_limit(row):
+    """한 회차에 실제로 걸리는 시간 제한 — 스케줄러가 읽는 것과 같다. 읽을 수 없는 한도는 돌지 못하므로 0 이다."""
+    try:
+        return store.limits(row.get('limits'))['runtime_seconds']
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
 def consent_mark(row):
-    """켜기와 지금 실행이 허락하는 것의 지문 — 에이전트가 바꾸면 켬이 풀리는 칸과 같다. 이름, 일정, 알림, 한도는 들지 않는다."""
-    said = [*_agreed(row), webhook.terms(row.get('trigger'))]
+    """켜기와 지금 실행이 허락하는 것의 지문 — 에이전트가 바꾸면 켬이 풀리는 칸과 시간 제한이다. 이름, 일정, 알림, 하루 몫은 들지 않는다."""
+    said = [*_agreed(row), webhook.terms(row.get('trigger')), _time_limit(row)]
     return hashlib.sha256(json.dumps(said, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+
+
+def agent_view(row, *, status_state=None):
+    row = {**row, 'consent': consent_mark(row)}
+    try:
+        return store.view(row['id'], row=row, status_state=status_state)
+    except (OSError, ValueError, TypeError, AttributeError):
+        log.warning('Could not read run state for routine %s', row['id'])
+        return {**row, 'status': {'unavailable': True}}
 
 
 def still_seen(row, seen):
@@ -589,11 +689,20 @@ def still_seen(row, seen):
 
 
 def outgrows_consent(before, after):
-    """에이전트의 이 고침이 사람이 켤 때 본 것을 넘는가 — 바깥에서 부르는 문(webhook)이 생기거나 달라졌거나, 보고서를 넘는(또는 넘게 된) Routine 의 하는 일이
-    달라졌다. 일정으로 도는, 웹도 없는 읽기 전용 보고서는 무엇을 바꿔도 읽은 것을 내보내거나 무엇을 고칠 길이 없어 넘지 않는다(D538)."""
-    if webhook.terms(before.get('trigger')) != webhook.terms(after.get('trigger')):
+    """에이전트의 이 고침이 사람이 켤 때 본 것을 넘는가 — 바깥에서 부르는 문(webhook)이 생기거나 달라졌거나, 시간 제한이 길어졌거나, 보고서를 넘는(또는 넘게 된)
+    Routine 의 하는 일이 달라졌다. 일정으로 도는, 웹도 없는 읽기 전용 보고서는 하는 일을 바꿔도 읽은 것을 내보내거나 무엇을 고칠 길이 없어 넘지 않는다(D538)."""
+    if webhook.terms(before.get('trigger')) != webhook.terms(after.get('trigger')) or _time_limit(after) > _time_limit(before):
         return True
     return (_reaches_out(before) or _reaches_out(after)) and _agreed(before) != _agreed(after)
+
+
+def _mark_off(saved, by, reason, now):
+    """정의에는 까닭이 없어도 null 을 두고, 이력은 D823 의 기존 꼴을 지킨다."""
+    saved['turned_off'] = {'by': by, 'reason': reason, 'at': now.isoformat()}
+    change = {'enabled': False, **({'by': by} if by else {})}
+    if reason is not None:
+        change['reason'] = reason
+    return change
 
 
 def _commit_update(ident, doc, current, *, by, now, strict_history=False, by_agent=False):
@@ -603,12 +712,21 @@ def _commit_update(ident, doc, current, *, by, now, strict_history=False, by_age
     on = current.get('enabled') is True
     withdrawn = on and by_agent and outgrows_consent(current, doc)
     saved = _definition(doc, enabled=on and not withdrawn, origin=current.get('origin'), hook=before.get('hook'))
+    if 'setup_request_id' in current:
+        saved['setup_request_id'] = current['setup_request_id']
+    off = _mark_off(saved, by, None, now) if withdrawn else None
     state = _replace(ident, saved, current, now, _change('updated', by), strict_history=strict_history)
-    if withdrawn:
-        _record(ident, now, {'enabled': False, **({'by': by} if by else {})})
+    if off:
+        _record(ident, now, off)
     if webhook.is_hook(before) and not webhook.is_hook(saved['trigger']):
         webhook.forget(ident)
     return saved, state
+
+
+def _archive_previous(ident, now):
+    # 지운 Routine 의 이력을 새 정의에 붙이지 않는다(가져오기와 같은 규칙)
+    if store.path('state', ident, 'events.json').exists():
+        store.archive_deleted_events(ident, now.isoformat(), now.strftime('%Y%m%dT%H%M%S%fZ') + '-' + uuid.uuid4().hex[:8])
 
 
 def create(doc, *, origin, by=None, now=None):
@@ -618,22 +736,17 @@ def create(doc, *, origin, by=None, now=None):
     with store.definitions_lock():
         if store.path('definition', ident).exists():
             raise ValueError('A routine with this ID already exists. Choose a new routine ID or plan an update.')
-        # 지운 Routine 의 이력을 새 정의에 붙이지 않는다(가져오기와 같은 규칙)
-        if store.path('state', ident, 'events.json').exists():
-            store.archive_deleted_events(ident, now.isoformat(), now.strftime('%Y%m%dT%H%M%S%fZ') + '-' + uuid.uuid4().hex[:8])
-        store.write_state(ident, {'state': {}, 'next_run': schedule.next_at(doc['trigger'], now), 'successes': 0,
-                                  'completion': None})
+        _archive_previous(ident, now)
         definition = _definition(doc, enabled=False, origin=origin)
-        atomic_io.write_json(store.path('definition', ident), definition)
-        _record(ident, now, _change('created', by))
+        _replace(ident, definition, None, now, _change('created', by))
     return definition
 
 
-def update_with(ident, transform, *, by=None, author=None, now=None, by_agent=False):
+def update_with(ident, transform, *, by=None, author=None, now=None, by_agent=False, turn_off=None):
     """`store.definitions_lock()` 안에서 최신 저장본을 읽어 `transform(current, now)` 결과를 원자적으로 커밋한다. `by_agent` 는 에이전트가 고친 것이다 - 사람이
     켤 때 본 것을 넘으면 꺼진 채 저장한다(`outgrows_consent`).
 
-    `transform(current, effective_now)` 는 검증을 통과한 `(doc, meta)` 를 돌려준다.
+    `transform(current, effective_now)` 는 검증을 통과한 `(doc, meta)` 를 돌려준다. 끄기만 할 때는 `doc` 이 None 이다.
     읽기 · 부분 병합 · 검증 · `next_run` 갱신 · 정의 쓰기를 한 잠금으로 직렬화해
     동시 수정 시 한쪽 변경이 사라지거나 `next_run` 이 저장 일정과 어긋나는 일을 막는다.
     → `(saved, state, meta)`.
@@ -642,6 +755,15 @@ def update_with(ident, transform, *, by=None, author=None, now=None, by_agent=Fa
         current = _current(ident, author)
         effective_now = now or clock()
         doc, meta = transform(current, effective_now)
+        if turn_off is not None:
+            if not by_agent or doc is not None:
+                raise ValueError('Turn off the routine separately from edits.')
+            # 끄기만 하면 실행 중에도 일정과 상태 파일을 건드리지 않는다.
+            if not current.get('enabled'):
+                return current, store.state(ident), meta
+            saved = {**current, 'enabled': False}
+            off = _mark_off(saved, by, turn_off, effective_now)
+            return saved, _replace(ident, saved, current, effective_now, off), meta
         if not isinstance(doc, dict) or doc.get('id') != ident:
             raise ValueError('The routine ID cannot be changed')
         with _idle(ident):
@@ -666,14 +788,19 @@ def update(doc, *, by=None, author=None, now=None, expected=None):
     return saved
 
 
+def check_start(trigger, next_run):
+    """사람이 켜는 두 길의 공통 검사다(D823, D894)."""
+    if next_run is None and trigger.get('once_at'):
+        raise ValueError('The one-time run is in the past. Choose a new time before turning it on.')
+
+
 def _start_from(ident, trigger, now):
     """다음 때를 지금부터 다시 잰다. 꺼 둔 동안 지나간 때는 놓친 회차가 아니다 - 그대로 두면 며칠 뒤에 켜자마자 돈다. 간격은 켠 때부터 센다. 앞서 알린 탈(`news`)도 잊는다."""
     try:
         next_run = schedule.next_at(trigger, now)
     except (AttributeError, KeyError, TypeError, ValueError):
         return                                      # 이 판이 모르는 일정이다 - 스케줄러가 까닭을 적는다
-    if next_run is None and trigger.get('once_at'):
-        raise ValueError('The one-time run is in the past. Choose a new time before turning it on.')
+    check_start(trigger, next_run)
     try:
         with filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=1):
             kept = {key: value for key, value in store.state(ident).items() if key != 'trouble'}
@@ -693,6 +820,9 @@ def turn(ident, on, *, now=None, seen=None):
             if on:
                 still_seen(row, seen)
                 _start_from(ident, row.get('trigger'), now)
+            elif is_managed_routine(row):
+                _remember_enabled(ident, row)
+            row.pop('turned_off', None)
             row['enabled'] = on
             atomic_io.write_json(store.path('definition', ident), row)
             _record(ident, now, {'enabled': on})

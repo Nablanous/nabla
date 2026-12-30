@@ -1,7 +1,7 @@
 """프로젝트를 맡은 비서(D813)의 라우트.
 
 - **주인의 길**(`/api/project-managers` · `/api/projects/{id}/manager*`). 누가 맡았는지 보고, 거두고, 할 말을 남긴다. 맡기는 라우트는 없다 - 사람은 제 비서에게 말로 맡긴다(`project_manage`).
-- **비서의 길**(`/api/connections/{conn_id}/managed-projects*`). 도구 `project_manage` · `project_status` · `project_report` 가 부른다. 코딩 스레드와 같은 문
+- **비서의 길**(`/api/connections/{conn_id}/managed-projects*`). 도구 `project_manage` · `project_status` · `project_report`와 조직의 할 일 도구 둘이 부른다. 코딩 스레드와 같은 문
   (`assistant_threads_api._serve`)이라 연결의 철회와 능력을 다시 재고, 짝지은 PC 가 있으면 그 PC 의 비서로 답한다.
 """
 from __future__ import annotations
@@ -119,3 +119,17 @@ async def report_managed_project(conn_id: str, project_id: str, body: Any = Body
     """`project_report` - 주인에게 보고한다. 같은 request_id 의 같은 보고는 한 번이다."""
     request_id: Optional[Any] = body.get("request_id") if isinstance(body, dict) else None
     return await _serve(conn_id, "project_report", {"project_id": project_id, "body": body}, request_id=request_id)
+
+
+@router.get("/connections/{conn_id}/managed-projects/{project_id}/todos")
+async def project_todos(conn_id: str, project_id: str, request: Request, subproject_id: Optional[str] = None,
+                        state: str = "open", computer: Optional[str] = None):
+    return await _serve(conn_id, "project_todos", {"project_id": project_id, "subproject_id": subproject_id, "state": state},
+                        computer=computer, recheck=getattr(request.state, "nabla_recheck", None))
+
+
+@router.post("/connections/{conn_id}/managed-projects/{project_id}/todos")
+async def project_todo_add(conn_id: str, project_id: str, request: Request, body: Any = Body(None)):
+    return await _serve(conn_id, "project_todo_add", {"project_id": project_id, "body": body},
+                        request_id=body.get("request_id") if isinstance(body, dict) else None,
+                        recheck=getattr(request.state, "nabla_recheck", None))

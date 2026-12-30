@@ -70,8 +70,8 @@ CAPABILITIES: dict[str, bool] = {
     # 자리, D753)의 에이전트를 보고, 그 사람 아래에 새 자리 · 개인 에이전트를 등록하고, 메일함으로 일을 맡긴다(스스로 돌지 않는다 - D551). 새 신원을 만드는 문이라
     # **기본 꺼짐**이고 구역이 있는 personal 연결에서 사람이 브라우저 세션(또는 이 호스트의 CLI)으로 켠다(`tasks.SESSION_ONLY_CAPABILITIES`). 등록한 에이전트는 이 능력을 받지 않는다
     "agents": False,
-    # 코딩 스레드(D761) — `backend/mcp/thread_tools.py` 가 도구 열(thread_agents · thread_list · thread_get · thread_start · thread_send · thread_archive · thread_stop 과,
-    # 프로젝트를 맡는(D813) project_manage · project_status · project_report)을 붙인다. 주인이 Chat 에서 쓰는 코딩 에이전트의 스레드를 보고, 열고, 메시지를 보내는 문이라 **기본 꺼짐**이고 local · personal 연결에서 사람이 브라우저 세션으로 켠다
+    # 코딩 스레드(D761) — `backend/mcp/thread_tools.py` 가 도구 열둘(thread_agents · thread_list · thread_get · thread_start · thread_send · thread_archive · thread_stop 과,
+    # 프로젝트를 맡는(D813) project_manage · project_status · project_report, 혼자 쓰는 조직의 project_todos · project_todo_add(D895))를 붙인다. 주인이 Chat 에서 쓰는 코딩 에이전트의 스레드를 보고, 열고, 메시지를 보내는 문이라 **기본 꺼짐**이고 local · personal 연결에서 사람이 브라우저 세션으로 켠다
     # (`tasks.SESSION_ONLY_CAPABILITIES`). 켜면 그 연결에 허락한 폴더의 스레드를 읽는다 — 새 스레드와 남의 스레드에 보내는 첫 메시지는 비서가 먼저 사람에게 묻는다(`backend/assistant_threads.py`, D763)
     "threads": False,
 }

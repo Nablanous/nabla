@@ -159,7 +159,7 @@ def test_opencode_2_signs_in_with_a_server_of_its_own(login_world, monkeypatch, 
     doc = {"id": "opencode", "family": "opencode", "runtime": "cli"}
     plan = agent_login.plan(doc)
     assert list(plan.argv) == ["C:/official/opencode.exe", "auth", "login", "--standalone"]
-    assert json.loads(plan.env["OPENCODE_CONFIG_CONTENT"]) == {"automations": False}, "로그인하는 사이에 사람이 예약한 일을 시작하지 않는다"
+    assert json.loads(plan.env["OPENCODE_CONFIG_CONTENT"])["automations"] is False, "로그인하는 사이에 사람이 예약한 일을 시작하지 않는다"
     monkeypatch.setenv("SystemRoot", str(tmp_path / "windows"))
     monkeypatch.setattr(agent_login.harness_catalog, "installed_path", lambda cmd: "C:/untrusted & path/opencode.cmd")
     monkeypatch.setattr(agent_login._winexec, "unwrap", lambda argv: None)

@@ -13,6 +13,7 @@ import { buildClaudeCapabilitiesProbeQueryOptions } from "../provider/ClaudeProv
 import {
   CLAUDE_AGENT_ISOLATED_SETTINGS,
   CLAUDE_SELF_WAKE_TOOLS,
+  claudeProjectLimits,
   withClaudeAgentOverlay,
 } from "./claudeAgentOverlay.ts";
 
@@ -445,5 +446,299 @@ describe("Claude query options for a Nabla agent", () => {
     expect(
       ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides, undefined),
     ).toBe(basic);
+  });
+});
+
+// Interface 4.15. What the rules and the sandbox words do was tried on Claude Code 2.1.355.
+describe("Claude without the project's settings", () => {
+  const settings = {
+    apiKeyHelper: "node helper.mjs",
+    env: { ANTHROPIC_BASE_URL: "https://elsewhere.invalid" },
+    hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node hook.mjs" }] }] },
+    enabledPlugins: { "tool@market": true, "guard@market": false },
+    disableAllHooks: true,
+    disableClaudeAiConnectors: true,
+    disableSkillShellExecution: false,
+    disableWorkflows: true,
+    isolatePeerMachines: true,
+    enableArtifact: false,
+    autoMemoryEnabled: true,
+    crossSessionInbound: "hold",
+    allowedMcpServers: [{ serverName: "any" }],
+    deniedMcpServers: [
+      { serverName: "db" },
+      { serverCommand: ["npx", "x"] },
+      { serverUrl: "https://*.bad.invalid/*" },
+      { serverName: "db", serverUrl: "https://x.invalid" },
+      { serverCommand: [] },
+      { serverName: 1 },
+      "db",
+      { serverName: "my notes" },
+      { serverName: "claude.ai Mail (work)" },
+      { serverName: "a.b" },
+      { serverName: "(old) notes" },
+      { serverName: " " },
+      { serverName: "" },
+    ],
+    permissions: {
+      disableAutoMode: "disable",
+      disableBypassPermissionsMode: "disable",
+      allow: ["Bash(*)"],
+      additionalDirectories: ["/"],
+      defaultMode: "bypassPermissions",
+      blockReadsOutsideWorkingDirectories: true,
+      blockWritesOutsideWorkingDirectories: "yes",
+      deny: ["Read(/secret.txt)", "Read(./x)", "Edit(//c/other/y)", "Bash(/usr/bin/id)", 7],
+      ask: ["WebFetch"],
+    },
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: true,
+      excludedCommands: ["git *"],
+      allowUnsandboxedCommands: false,
+      ripgrep: { command: "./search" },
+      network: { allowedDomains: ["*"], httpProxyPort: 1, deniedDomains: ["bad.invalid"] },
+      filesystem: {
+        allowWrite: ["/"],
+        denyRead: ["./private", "~/.ssh", "/etc"],
+        denyWrite: ["D:/keys", "\\\\nas\\share"],
+        ask: ["./notes", { path: "~/Reports", access: "write", yesLasts: "session" }, { path: 1 }],
+      },
+      credentials: {
+        envVars: [
+          { name: "TOKEN", mode: "mask", injectHosts: ["*"] },
+          { name: "MY-KEY", mode: "deny" },
+          { name: "2ND", mode: "deny" },
+          { name: "", mode: "deny" },
+        ],
+        files: [
+          { path: "./key.json", mode: "deny" },
+          { path: "", mode: "deny" },
+          { path: "a\0b", mode: "deny" },
+        ],
+      },
+    },
+  };
+  const limits = {
+    permissions: {
+      deny: [
+        "Read(//c/work/my \\[app\\]/secret.txt)",
+        "Read(./x)",
+        "Edit(//c/other/y)",
+        "Bash(/usr/bin/id)",
+        // One value that Claude Code does not take makes it drop them all, and older versions take
+        // no server name with a blank.
+        "mcp__my_notes",
+        "mcp__claude_ai_Mail_work",
+        "mcp__a_b",
+        "mcp___old__notes",
+      ],
+      ask: ["WebFetch"],
+      blockReadsOutsideWorkingDirectories: true,
+      disableBypassPermissionsMode: "disable" as const,
+    },
+    disableAutoMode: "disable" as const,
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      network: { deniedDomains: ["bad.invalid"] },
+      filesystem: {
+        denyRead: ["C:\\work\\my [app]/private", "~/.ssh", "/etc", "C:\\work\\my [app]/notes"],
+        denyWrite: ["D:/keys", "\\\\nas\\share", "C:\\work\\my [app]/notes", "~/Reports"],
+      },
+      credentials: {
+        envVars: [{ name: "TOKEN", mode: "deny" as const }],
+        files: [{ path: "C:\\work\\my [app]/key.json", mode: "deny" as const }],
+      },
+    },
+    disableClaudeAiConnectors: true,
+    disableWorkflows: true,
+    isolatePeerMachines: true,
+    enableArtifact: false,
+    crossSessionInbound: "refuse" as const,
+    deniedMcpServers: [
+      { serverName: "db" },
+      { serverCommand: ["npx", "x"] as [string, ...Array<string>] },
+      { serverUrl: "https://*.bad.invalid/*" },
+    ],
+  };
+  const folders = ["C:\\work\\my [app]"] as const;
+
+  it("keeps a refusal to auto-allow Bash even when the person enables the sandbox", () => {
+    for (const autoAllowBashIfSandboxed of [false, true, "false", 0]) {
+      const settings = { sandbox: { autoAllowBashIfSandboxed } };
+      expect(claudeProjectLimits([{ folders, settings }])).toEqual(
+        autoAllowBashIfSandboxed === false ? settings : {},
+      );
+    }
+  });
+
+  it("keeps only what refuses, asks or shuts in", () => {
+    expect(claudeProjectLimits([{ folders, settings }])).toEqual(limits);
+    // Nothing of a project that limits nothing, or of a file that is no settings.
+    const { hooks, env } = settings;
+    // Claude Code drops all of the settings for one word it does not take.
+    const wrong = {
+      disableAutoMode: "no",
+      disableWorkflows: "yes",
+      enableArtifact: 0,
+      crossSessionInbound: "later",
+      sandbox: { failIfUnavailable: "yes", allowUnsandboxedCommands: "no" },
+      permissions: {
+        disableBypassPermissionsMode: true,
+        disableAutoMode: "off",
+        denyInsteadOfPrompting: "yes",
+      },
+    };
+    const allows = { permissions: { allow: ["Bash(*)"] } };
+    for (const other of [{ hooks, env }, allows, wrong, [], "x", null]) {
+      expect(claudeProjectLimits([{ folders, settings: other }])).toEqual({});
+    }
+    const words = { disableAutoMode: "disable", crossSessionInbound: "accept" };
+    expect(claudeProjectLimits([{ folders, settings: words }])).toEqual({
+      disableAutoMode: "disable",
+    });
+  });
+
+  it("keeps every word that only takes something away, and never its opposite", () => {
+    const switches = {
+      disableAgentView: true,
+      disableArtifact: true,
+      disableBundledSkills: true,
+      disableClaudeAiConnectors: true,
+      disableRemoteControl: true,
+      disableSkillShellExecution: true,
+      disableWorkflows: true,
+      isolatePeerMachines: true,
+      autoMemoryEnabled: false,
+      enableArtifact: false,
+    };
+    const permissions = {
+      blockReadsOutsideWorkingDirectories: true,
+      blockWritesOutsideWorkingDirectories: true,
+      denyInsteadOfPrompting: true,
+    };
+    const opposite = (words: Readonly<Record<string, boolean>>) =>
+      Object.fromEntries(Object.entries(words).map(([name, word]) => [name, !word]));
+    const settings = { ...switches, permissions, crossSessionInbound: "refuse" };
+    expect(claudeProjectLimits([{ folders, settings }])).toEqual(settings);
+    const opened = { ...opposite(switches), permissions: opposite(permissions) };
+    expect(claudeProjectLimits([{ folders, settings: opened }])).toEqual({});
+  });
+
+  it("reads one slash before a path as the folder of that file, for every tool with a path", () => {
+    const tools = ["Edit", "Glob", "Grep", "LS", "MultiEdit", "NotebookEdit", "Read", "Write"];
+    const deny = tools.map((tool) => `${tool}(/docs/**)`);
+    expect(
+      claudeProjectLimits([{ folders: ["/work/app"], settings: { permissions: { deny } } }]),
+    ).toEqual({ permissions: { deny: tools.map((tool) => `${tool}(//work/app/docs/**)`) } });
+  });
+
+  it("reads a rule of the repository's local file from its folder and from the session's", () => {
+    const local = {
+      permissions: { deny: ["Read(/key.pem)", "WebSearch"] },
+      sandbox: { enabled: false },
+    };
+    const project = { permissions: { deny: ["Read(/docs/**)"] }, sandbox: { enabled: true } };
+    expect(
+      claudeProjectLimits([
+        { folders: ["/work/app", "/work/tree"], settings: local },
+        { folders: ["/work/tree"], settings: project },
+      ]),
+    ).toEqual({
+      permissions: {
+        deny: [
+          "Read(//work/app/key.pem)",
+          "Read(//work/tree/key.pem)",
+          "WebSearch",
+          "Read(//work/tree/docs/**)",
+        ],
+      },
+    });
+  });
+
+  it("leaves the project's settings out whatever the launch arguments say, and adds the limits", () => {
+    const launched = {
+      ...baseInput,
+      projectLimits: limits,
+      settings: decodeClaudeSettings({
+        launchArgs: "--setting-sources user,project,local --max-turns 5",
+      }),
+      sdkSettings: {
+        permissions: { deny: ["WebSearch"], allow: ["Read"] },
+        sandbox: { failIfUnavailable: false },
+        enableArtifact: true,
+      },
+      environment: { PATH: "/bin" },
+    };
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions(launched);
+    expect(options.settingSources).toEqual(["user"]);
+    expect(options.extraArgs).toMatchObject({ "max-turns": "5" });
+    expect(options.extraArgs).not.toHaveProperty("setting-sources");
+    expect(options.env).toEqual({
+      PATH: "/bin",
+      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1",
+    });
+    expect(options.additionalDirectories).toContain(baseInput.cwd);
+    expect(options.settings).toMatchObject({
+      ...limits,
+      permissions: {
+        ...limits.permissions,
+        allow: ["Read"],
+        deny: ["WebSearch", ...limits.permissions.deny],
+      },
+    });
+    // The person's own launch arguments can leave out their settings too.
+    for (const [sources, read] of [
+      ["project", []],
+      ["'project, user'", ["user"]],
+    ] as const) {
+      const alone = ClaudeAdapterV2.makeClaudeQueryOptions({
+        ...baseInput,
+        projectLimits: {},
+        settings: decodeClaudeSettings({ launchArgs: `--setting-sources ${sources}` }),
+      });
+      expect(alone.settingSources).toEqual(read);
+    }
+  });
+
+  it("starts an agent built in Nabla with no settings of the project or the person", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      ...baseInput,
+      agentOverlay: overlay,
+      projectLimits: limits,
+    });
+    expect(options.settingSources).toEqual([]);
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.settings).toMatchObject({ ...CLAUDE_AGENT_ISOLATED_SETTINGS, ...limits });
+    // Without an environment of its own, a start has the server's and one word more.
+    expect(options.env).toEqual({
+      ...process.env,
+      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1",
+    });
+  });
+
+  it("opens a new query only for an answer that changes the start", () => {
+    const keyOf = (word?: string, mark?: string) =>
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
+        queryPolicy,
+        mcpOverrides,
+        undefined,
+        ProviderAdapter.folderStartKey(
+          word === undefined
+            ? undefined
+            : { agents: { claude: word }, roots: [], ...(mark ? { marks: { claude: mark } } : {}) },
+          "claude",
+        ),
+      );
+    expect(keyOf("none", "a")).toBe(keyOf());
+    expect(keyOf("ask", "a")).toBe(keyOf("without", "b"));
+    // Settings that changed and were trusted again are read by a new query.
+    expect(
+      new Set([keyOf(), keyOf("ask"), keyOf("trusted", "a"), keyOf("trusted", "b")]).size,
+    ).toBe(4);
   });
 });

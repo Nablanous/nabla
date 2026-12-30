@@ -692,6 +692,17 @@ def test_a_stop_holds_a_queued_message_and_the_task_reads_stopped(client, world)
     assert read(client, child["id"])["status"] == "stopped"
 
 
+def test_a_message_the_queue_holds_does_not_keep_a_failed_task_running(client, world):
+    """한도나 실패에서 멎은 대화는 줄 선 말을 붙잡는다. 그 말은 사람이 이어 가야 도니 Task 는 앞에서 끝난 차례로 끝난다."""
+    task, thread_id = started_engine(client, world)
+    waiting = world.fake.inject(thread_id, "And add a test.", created_by="user", source="web", queued=True)
+    assert read(client, task["id"])["status"] == "running"
+    world.fake.finish(thread_id, "Half way.", status="failed", problem="Usage limit reached")
+    after = read(client, task["id"])
+    assert (waiting["status"], after["status"]) == ("queued", "failed")
+    assert (after["result"]["error"], after["result"]["summary"]) == ("Usage limit reached", "Half way.")
+
+
 def test_a_follow_up_is_the_next_message_in_the_same_thread(client, world):
     task, thread_id = started_engine(client, world)
     world.fake.finish(thread_id, "Fixed.")

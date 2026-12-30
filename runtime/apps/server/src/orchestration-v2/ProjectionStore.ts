@@ -518,6 +518,7 @@ type ThreadStatusProjection = {
   readonly runs: Array<{
     readonly runId: string;
     readonly status: OrchestrationV2Run["status"];
+    readonly held: boolean;
     readonly userMessageId: string;
     readonly completedAt: string | null;
   }>;
@@ -8795,7 +8796,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         FROM orchestration_v2_projection_threads t
         LEFT JOIN orchestration_v2_projection_runs latest ON latest.run_id = (
           SELECT r.run_id FROM orchestration_v2_projection_runs r
-          WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
+          WHERE r.thread_id = t.thread_id
+            AND NOT (r.status = 'queued' AND json_extract(r.payload_json, '$.queueHeld') IS 1)
+          ORDER BY r.ordinal DESC LIMIT 1
         )
         LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
           SELECT r.run_id FROM orchestration_v2_projection_runs r
@@ -8880,10 +8883,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           thread_id: string;
           run_id: string;
           status: OrchestrationV2Run["status"];
+          held: number;
           completed_at: string | null;
           user_message_id: string;
         }>`
         SELECT r.thread_id, r.run_id, r.status, r.completed_at,
+          r.status = 'queued' AND json_extract(r.payload_json, '$.queueHeld') IS 1 AS held,
           json_extract(r.payload_json, '$.userMessageId') AS user_message_id
         FROM json_each(${encodeIdList(ids)}) AS target
         CROSS JOIN orchestration_v2_projection_runs r
@@ -8898,6 +8903,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             runId: run.run_id,
             userMessageId: run.user_message_id,
             status: run.status,
+            held: run.held === 1,
             completedAt: run.completed_at,
           });
         }

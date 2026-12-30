@@ -6,7 +6,7 @@ last letter. Every question is `(English, Korean)`."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
 from backend import text_clean
@@ -178,6 +178,18 @@ def manage(project: str, goal: Any, check: Words, report: Words, *, works: bool,
                 "거기서는 매번 묻지 않고 에이전트와 팀에게 일을 맡깁니다. 읽고 계획만 세웁니다.")
     taken = (f" {instead_of} manages it now, and I take over.", f" 지금 담당은 {instead_of}, 이제 제가 이어받습니다.") if instead_of else ("", "")
     return f"{lead[0]} {rest[0]}{taken[0]}", f"{lead[1]} {rest[1]}{taken[1]}"
+
+
+def project_todo(project: str, title: str, assigned: Optional[str], done_when: Sequence[str] = (), links: Sequence[str] = ()) -> Words:
+    """The agent that picks the to-do up reads all of it, so the person sees all of it, uncut (D895). A line has 200 characters at most."""
+    def quoted(*values: str) -> str:
+        return ", ".join(f'"{text_clean.in_quotes(value, 512)}"' for value in values)
+
+    team_en, team_ko = (f" for team {quoted(assigned)}", f" 담당 팀은 {quoted(assigned)}입니다.") if assigned else ("", "")
+    done_en, done_ko = (f" Done when: {quoted(*done_when)}.", f" 완료 기준: {quoted(*done_when)}.") if done_when else ("", "")
+    links_en, links_ko = (f" Links: {quoted(*links)}.", f" 링크: {quoted(*links)}.") if links else ("", "")
+    return (f"May I add {quoted(title)} to project {quoted(project)}{team_en}?{done_en}{links_en} A team routine may start work on it.",
+            f"{quoted(project)} 프로젝트에 다음 할 일을 추가해도 될까요? {quoted(title)}{team_ko}{done_ko}{links_ko} 팀 루틴이 이 일을 시작할 수 있습니다.")
 
 
 def workflow(name: str) -> Words:

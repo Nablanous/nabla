@@ -35,6 +35,9 @@ import {
 } from "@nabla-engine/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
+import { folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { NablaFolderTrust } from "@nabla-engine/provider-core/server/ProviderHost";
+import { codexProjects } from "../nabla/codexAgentOverlay.ts";
 
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
@@ -60,6 +63,13 @@ const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
   names
     .filter((name) => !name.includes(".") && !name.includes("="))
     .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
+// Nabla: `codexProjects` as one flag. Codex splits -c keys on every dot, so the table goes whole.
+const codexProjectsArgs = (projects: ReturnType<typeof codexProjects>) => [
+  "--config",
+  `projects={${Object.entries(projects)
+    .map(([folder, { trust_level }]) => `${JSON.stringify(folder)}={trust_level="${trust_level}"}`)
+    .join(",")}}`,
+];
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(function* (
   codexConfig: CodexSettings,
@@ -76,6 +86,23 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
   const resolvedEnvironment = environment ?? process.env;
+  const folderTrust = yield* NablaFolderTrust;
+
+  // Nabla: until the person trusts the project, Codex must not start its servers here either, not
+  // even where Codex itself trusts the folder. A trusted project's servers stay off below.
+  const folderArgs = Effect.fn("folderArgs")(function* (cwd: string) {
+    const answer = yield* folderTrust.answerFor(cwd);
+    if (folderStart(answer, "codex") !== "without") return [];
+    const real = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
+    return codexProjectsArgs(
+      codexProjects({
+        cwd,
+        roots: [...(answer?.roots ?? []), real],
+        trusted: false,
+        parentOf: path.dirname,
+      }),
+    );
+  });
 
   const readStreamAsString = <E>(
     operation: string,
@@ -296,11 +323,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
             }
           : {}),
       };
+      const projectOff = yield* folderArgs(cwd);
       const enabledMcpServers = yield* listEnabledMcpServers({
         binary,
         cwd,
         env,
-        launchArgs: codexMcpListLaunchArgs(launchArgs),
+        launchArgs: [...codexMcpListLaunchArgs(launchArgs), ...projectOff],
       });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
@@ -315,6 +343,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...execLaunchArgs,
           // A user's MCP server could act on the text-generation prompt.
           ...CODEX_NO_PLUGIN_ARGS,
+          ...projectOff,
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from backend import approval_policy as ap
+from backend.approval_actions import acp_action, arguments_action, claude_action
 
 CASES = [
     ("delete", {"kind": "delete"}, True), ("delete", {"kind": "edit"}, False),
@@ -30,6 +31,8 @@ CASES = [
     ("external_send", {"command": "git push origin feature"}, True),
     ("external_send", {"command": "gh pr create"}, True), ("external_send", {"command": "gh issue comment 1"}, True),
     ("external_send", {"command": "rsync a user@host:path"}, True), ("external_send", {"command": "rsync a b"}, False),
+    ("external_send", {"command": "rsync -av a b host::module/c"}, True), ("external_send", {"command": "rsync a b: c"}, False),
+    ("external_send", {"command": "rsync a b; echo host:c"}, False),
     ("external_send", {"command": "npm publish"}, True), ("external_send", {"command": "npm install"}, False),
     ("payment", {"tool": "create_invoice"}, True), ("payment", {"server": "stripe"}, True),
     ("payment", {"server": "paypal-payments"}, True), ("payment", {"command": "stripe invoices list"}, True),
@@ -68,6 +71,12 @@ def test_category_table(category, action, expected):
     before = copy.deepcopy((action, policy))
     assert (category in ap.classify(action, policy)) is expected
     assert (action, policy) == before
+
+
+def test_a_long_line_does_not_hold_the_policy():
+    """판정은 서버의 스레드에서 돈다. 되돌아가며 읽는 무늬로 바뀌면 이 글 하나에 몇 분을 쓰고, 이 시험은 끝나지 않는다."""
+    for command in ("rsync/" * 2000, "rsync " + "a" * 200_000, "rsync " + "ab " * 60_000):
+        assert ap.classify({"command": command}, ap.DEFAULT) == []
 
 
 def test_name_categories_is_the_name_part_of_classify():
@@ -180,8 +189,6 @@ def test_tool_search_is_free_but_the_tool_it_loads_still_asks():
 @pytest.mark.parametrize("mode", ["all", "auto"])
 def test_an_mcp_tool_named_like_a_builtin_non_action_still_asks(name, mode):
     # MCP 서버는 도구 이름을 마음대로 짓는다 — 내장 도구의 예외는 `server` 칸이 없는 행동(Claude Code 자신의 도구)에만 선다
-    from backend.approval_actions import claude_action
-
     rule = {"id": "every-tool", "enabled": True, "tools": ["*"], "commands": [], "paths": []}
     policy = {**ap.DEFAULT, "mode": mode, "rules": [rule]}
     assert ap.needs_approval(claude_action(name, {"query": "x"}), policy)[0] is True
@@ -191,8 +198,6 @@ def test_an_mcp_tool_named_like_a_builtin_non_action_still_asks(name, mode):
 
 def test_tool_search_is_free_only_under_approve_everything_and_auto_keeps_the_persons_rules():
     # 결정은 Approve everything 의 카드 수다 — auto 에서 사람이 `ToolSearch` 를 묻게 적은 규칙은 그대로 선다. 할 일 목록은 종전대로 어느 모드에서도 묻지 않는다
-    from backend.approval_actions import claude_action
-
     named = {"id": "lookups", "enabled": True, "tools": ["ToolSearch", "TodoWrite"], "commands": [], "paths": []}
     search, todo = claude_action("ToolSearch", {"query": "x"}), claude_action("TodoWrite", {"todos": []})
     assert ap.needs_approval(search, {**ap.DEFAULT, "mode": "auto", "rules": [named]}) == (True, ["rule:lookups"])
@@ -205,3 +210,95 @@ def test_tool_search_is_free_only_under_approve_everything_and_auto_keeps_the_pe
 def test_invalid_policy_is_rejected(patch):
     with pytest.raises(ValueError):
         ap.validate({**ap.DEFAULT, **patch})
+
+
+AUTO = {**ap.DEFAULT, "mode": "auto"}
+
+
+@pytest.mark.parametrize("arguments", [
+    {"paths": ["demo/notes.txt", "demo/.env"]},
+    {"files": ["demo/notes.txt", "demo/.env"]},
+    {"source": "demo/.env", "destination": "demo/copy.txt"},
+    {"source": "demo/notes.txt", "destination": "demo/.env"},
+    {"absolutePath": "/demo/.env"},
+    {"AbsolutePath": "/demo/.env"},
+    {"uri": "file:///demo/.env"},
+    {"uri": "file:///demo/%2Eenv?view=1"},
+    *({name: "demo/.env"} for name in ("src", "dst", "dest", "source_path", "old_path", "newPath", "relative_path", "DirectoryPath", "notebook_path")),
+    {"file_paths": ["demo/notes.txt", "demo/.env"]},
+], ids=lambda arguments: "-".join(arguments))
+def test_auto_reads_tool_paths(arguments):
+    assert ap.needs_approval(arguments_action(arguments), AUTO) == (True, ["credential_use"])
+
+
+@pytest.mark.parametrize("arguments", [
+    {"args": ["git", "push", "--help"]},
+    {"command": ["git", "push", "--help"]},
+    {"command": "git", "args": ["push", "--help"]},
+    {"args": ["push", "--help"], "command": ["git"]},
+    {"argv": ["git", "push", "--help"]},
+    {"cmd": "git", "argv": ["push", "--help"]},
+    {"CommandLine": "git push --help"},
+], ids=["args", "command", "split", "args-first", "argv", "split-argv", "CommandLine"])
+def test_auto_reads_command_vectors(arguments):
+    action = arguments_action(arguments)
+    assert ap.needs_approval(action, AUTO) == (True, ["external_send"])
+    assert action["command"] == "git push --help"
+
+
+RISKY = [(action["command"], category) for category, action, expected in CASES if expected and "command" in action] + [
+    ("vercel", "external_send"), ("vercel deploy", "external_send"), ("scp a host:b", "external_send"),
+    ("env\n", "credential_use"), ("cd app; env", "credential_use")]
+
+
+@pytest.mark.parametrize("command,category", RISKY)
+def test_auto_reads_each_command_as_if_it_ran_alone(command, category):
+    """여러 명령을 한 번에 보내도 하나씩 보낸 것과 같게 묻는다. 앞이나 뒤에 다른 명령이 붙어서 빠지는 것이 없다."""
+    alone = ap.needs_approval(arguments_action({"command": command}), AUTO)
+    assert category in alone[1]
+    for commands in ([command, "echo done"], ["echo start", command], ["echo start", command, "echo done"]):
+        for arguments in ({"steps": [{"command": text} for text in commands]}, {"commands": commands}, {"script": commands},
+                          {"steps": [{"cmd": text, "note": "a"} for text in commands]}, dict(zip(("cmd", "script", "command"), commands))):
+            assert ap.needs_approval(arguments_action(arguments), AUTO) == alone, arguments
+
+
+def test_auto_does_not_join_two_commands_into_one():
+    for first, second in (("git", "push"), ("npm", "publish"), ("aws", "sts"), ("rsync a", "host:b"), ("Get-ChildItem", "env:")):
+        assert ap.needs_approval(arguments_action({"commands": [first, second]}), AUTO) == (False, [])
+
+
+@pytest.mark.parametrize("width,depth", [(100, 0), (0, 9), (100_000, 5000)])
+def test_auto_reads_nested_arguments(width, depth):
+    arguments = {"path": "demo/.env"}
+    for _ in range(depth):
+        arguments = {"inner": arguments}
+    if width:
+        arguments = {"rows": [None] * width + [arguments]}
+    assert ap.needs_approval(arguments_action(arguments), AUTO) == (True, ["credential_use"])
+
+
+def test_auto_reads_acp_execute():
+    action = acp_action({"kind": "execute", "rawInput": {"command": ["git", "push", "--help"]}}, [])
+    assert ap.needs_approval(action, AUTO) == (True, ["external_send"])
+
+
+def test_auto_reads_acp_input_alongside_locations():
+    action = acp_action({"kind": "read", "rawInput": {"paths": ["demo/notes.txt", "demo/.env"]}}, ["demo/notes.txt"])
+    assert ap.needs_approval(action, AUTO) == (True, ["credential_use"])
+    assert action["paths"] == ["demo/notes.txt", "demo/.env"]
+
+
+def test_auto_reads_monitor_command():
+    action = claude_action("Monitor", {"command": "git push --help"})
+    assert ap.needs_approval(action, AUTO) == (True, ["external_send"])
+
+
+@pytest.mark.parametrize("arguments", [
+    {"source": "web"}, {"to": "reader@example.test"}, {"args": ["--help"]},
+    {"file_path": "demo/notes.txt", "content": "How to use .env"},
+    {"files": [{"path": "demo/notes.txt", "content": ".env"}]},
+    {"uri": "https://example.test/demo/.env"},
+    {"one": {"command": "git"}, "two": {"args": ["push", "--help"]}},
+])
+def test_auto_ignores_ordinary_arguments(arguments):
+    assert ap.needs_approval(arguments_action(arguments), AUTO) == (False, [])

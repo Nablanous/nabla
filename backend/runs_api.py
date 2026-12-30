@@ -18,6 +18,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Optional, TYPE_CHECKING, Union
 
@@ -412,6 +413,68 @@ def _human_refusal(runner: TeamRunner, node: str, ask_id: Optional[str]) -> str:
     return f"Node '{node}' is not waiting for input"
 
 
+async def active_runs(manager: RunManager, *, recover_orphans: bool = True) -> list[dict[str, Any]]:
+    """이 PC 의 /runs/active 와 다른 컴퓨터의 Agent Hub 가 같은 실행과 하트비트를 읽는다."""
+    runs = []
+    pending = manager.approvals.pending()
+    for rid, h in list(manager.handles.items()):
+        if h.done.is_set():
+            continue
+        r = h.runner
+        struct = (r.structure if r is not None else None) or {}
+        meta = struct.get("meta") or {}
+        by_node = {n["id"]: n["agent_ref"]
+                   for n in ((struct.get("graph") or {}).get("nodes") or [])
+                   if isinstance(n, dict) and n.get("agent_ref") and n.get("id")}
+        # node_start ↔ node_end 짝 맞추기는 핸들의 증분 접기가 한다(새 이벤트만, 감사 S-16)
+        active, done_count, says = h.activity.advance(h.events)
+        # 스폰 · 스웜의 인스턴스(`<템플릿>#…`)는 그래프에 없다 — 그 템플릿의 에이전트가 일하는 것이다
+        agent_of = {n: by_node.get(n) or by_node.get(str(n).split("#", 1)[0])
+                    for n in [*by_node, *(a["node"] for a in active), *(s["node"] for s in says)]}
+        graph_nodes = {n["id"]: n for n in ((struct.get("graph") or {}).get("nodes") or [])
+                       if isinstance(n, dict) and isinstance(n.get("id"), str)}
+        # 노드 상태(D108) — 러너의 `node_states` 가 정본. `node_state` 이벤트를 접은 것과 같다. 스웜은 조각마다 상태가 하나라 수천이 되고 이 답은 열린 화면마다
+        # 3초에 한 번 읽는다 — 그때는 그래프의 노드와 사람을 기다리는 것만 싣는다. 조각마다의 상태는 지도(`/runs/{id}/swarm`)가 말한다(D851)
+        states = getattr(r, "node_states", None) or {}
+        waiting = [n for n, st in states.items() if st.get("state") == "waiting"]
+        if len(states) > STATES_SHOWN:
+            states = {n: states[n] for n in dict.fromkeys([*graph_nodes, *waiting]) if n in states}
+        node_states = json.loads(json.dumps(states))
+        # 사람을 기다리는 질문(TB4, D617) — Inbox 의 `Agents waiting for you` 가 이 칸으로 질문 · 인계를 보이고 기존 승인 라우트로 답한다
+        asks = run_asks.open_asks(node_states, h.events, question=getattr(r, "human_question", None), nodes=graph_nodes)
+        origin = getattr(r, "origin", None)
+        chat_sid = getattr(r, "chat_session_id", None)
+        runs.append({
+            "run_id": rid,
+            "structure_id": meta.get("id"),
+            "structure_name": meta.get("name"),
+            "mode": getattr(r, "mode", None),
+            "query": (getattr(r, "query", "") or "")[:120],
+            "calls": getattr(r, "call_count", 0),
+            "elapsed": round(time.monotonic() - h.started_at, 1),
+            "active_nodes": [{**a, "agent_id": agent_of.get(a["node"])} for a in active[:STATES_SHOWN]],
+            "active_count": len(active),
+            "busy_agents": sorted({a for a in (agent_of.get(x["node"]) for x in active) if a}),
+            "agents": sorted(set(by_node.values())),
+            "done_nodes": done_count,
+            "total_nodes": len(((struct.get("graph") or {}).get("nodes")) or []),
+            "says": [{"node": s["node"], "model": s["model"], "agent_id": agent_of.get(s["node"]),
+                      "text": s["text"], "status": s["status"]} for s in says],
+            "nodes": node_states,
+            "waiting": waiting,
+            # permission_required·permission_resolved와 같은 대기열 정본을 읽는다.
+            "permissions": [a["id"] for a in pending if a.get("run_id") == rid],
+            "asks": asks,
+            # 지금 도는 스웜(D765)의 진척 — 조각이 몇 개 가운데 몇 개 끝났는가
+            "swarms": [e.summary() for e in engines_of(h).values()],
+            # 그 run 을 맡긴 기록 — 위임 Task(`origin.task_id`) · Chat 대화. Inbox 카드의 `Open in Tasks` 가 그 일의 상세로 간다
+            "task_id": origin.get("task_id") if isinstance(origin, dict) and isinstance(origin.get("task_id"), str) else None,
+            "chat_session_id": chat_sid if isinstance(chat_sid, str) else None,
+        })
+    scan = _disk_live_runs if recover_orphans else partial(_disk_live_runs, recover_orphans=False)
+    runs.extend(await run_in_threadpool(scan, {r["run_id"] for r in runs}))
+    return runs
+
 def make_router(manager: RunManager) -> APIRouter:
     """run 라우트 · 대화 보관함 읽기. `manager` 는 앱 하나의 실행 관리자다(`app.state.manager`)."""
     router = APIRouter()
@@ -784,64 +847,7 @@ def make_router(manager: RunManager) -> APIRouter:
         메모리 핸들이 유일한 출처다. `{run_id}` 라우트보다 먼저 등록(고정 경로 우선).
         `busy_agents` 가 캔버스 working 표시의 정본이다 — 노드의 `agent_ref` 로 셈한다.
         """
-        runs = []
-        pending = manager.approvals.pending()
-        for rid, h in list(manager.handles.items()):
-            if h.done.is_set():
-                continue
-            r = h.runner
-            struct = (r.structure if r is not None else None) or {}
-            meta = struct.get("meta") or {}
-            by_node = {n["id"]: n["agent_ref"]
-                       for n in ((struct.get("graph") or {}).get("nodes") or [])
-                       if isinstance(n, dict) and n.get("agent_ref") and n.get("id")}
-            # node_start ↔ node_end 짝 맞추기는 핸들의 증분 접기가 한다(새 이벤트만, 감사 S-16)
-            active, done_count, says = h.activity.advance(h.events)
-            # 스폰 · 스웜의 인스턴스(`<템플릿>#…`)는 그래프에 없다 — 그 템플릿의 에이전트가 일하는 것이다
-            agent_of = {n: by_node.get(n) or by_node.get(str(n).split("#", 1)[0])
-                        for n in [*by_node, *(a["node"] for a in active), *(s["node"] for s in says)]}
-            graph_nodes = {n["id"]: n for n in ((struct.get("graph") or {}).get("nodes") or [])
-                           if isinstance(n, dict) and isinstance(n.get("id"), str)}
-            # 노드 상태(D108) — 러너의 `node_states` 가 정본. `node_state` 이벤트를 접은 것과 같다. 스웜은 조각마다 상태가 하나라 수천이 되고 이 답은 열린 화면마다
-            # 3초에 한 번 읽는다 — 그때는 그래프의 노드와 사람을 기다리는 것만 싣는다. 조각마다의 상태는 지도(`/runs/{id}/swarm`)가 말한다(D851)
-            states = getattr(r, "node_states", None) or {}
-            waiting = [n for n, st in states.items() if st.get("state") == "waiting"]
-            if len(states) > STATES_SHOWN:
-                states = {n: states[n] for n in dict.fromkeys([*graph_nodes, *waiting]) if n in states}
-            node_states = json.loads(json.dumps(states))
-            # 사람을 기다리는 질문(TB4, D617) — Inbox 의 `Agents waiting for you` 가 이 칸으로 질문 · 인계를 보이고 기존 승인 라우트로 답한다
-            asks = run_asks.open_asks(node_states, h.events, question=getattr(r, "human_question", None), nodes=graph_nodes)
-            origin = getattr(r, "origin", None)
-            chat_sid = getattr(r, "chat_session_id", None)
-            runs.append({
-                "run_id": rid,
-                "structure_id": meta.get("id"),
-                "structure_name": meta.get("name"),
-                "mode": getattr(r, "mode", None),
-                "query": (getattr(r, "query", "") or "")[:120],
-                "calls": getattr(r, "call_count", 0),
-                "elapsed": round(time.monotonic() - h.started_at, 1),
-                "active_nodes": [{**a, "agent_id": agent_of.get(a["node"])} for a in active[:STATES_SHOWN]],
-                "active_count": len(active),
-                "busy_agents": sorted({a for a in (agent_of.get(x["node"]) for x in active) if a}),
-                "agents": sorted(set(by_node.values())),
-                "done_nodes": done_count,
-                "total_nodes": len(((struct.get("graph") or {}).get("nodes")) or []),
-                "says": [{"node": s["node"], "model": s["model"], "agent_id": agent_of.get(s["node"]),
-                          "text": s["text"], "status": s["status"]} for s in says],
-                "nodes": node_states,
-                "waiting": waiting,
-                # permission_required·permission_resolved와 같은 대기열 정본을 읽는다.
-                "permissions": [a["id"] for a in pending if a.get("run_id") == rid],
-                "asks": asks,
-                # 지금 도는 스웜(D765)의 진척 — 조각이 몇 개 가운데 몇 개 끝났는가
-                "swarms": [e.summary() for e in engines_of(h).values()],
-                # 그 run 을 맡긴 기록 — 위임 Task(`origin.task_id`) · Chat 대화. Inbox 카드의 `Open in Tasks` 가 그 일의 상세로 간다
-                "task_id": origin.get("task_id") if isinstance(origin, dict) and isinstance(origin.get("task_id"), str) else None,
-                "chat_session_id": chat_sid if isinstance(chat_sid, str) else None,
-            })
-        runs.extend(await run_in_threadpool(_disk_live_runs, {r["run_id"] for r in runs}))
-        return {"runs": runs}
+        return {"runs": await active_runs(manager)}
 
     def _run_dir_of(run_id: str) -> Optional[Path]:
         return run_dir_of(manager.handles, run_id)

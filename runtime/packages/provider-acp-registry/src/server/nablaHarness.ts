@@ -4,6 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 import {
   ThreadId,
   type AcpRegistryOperationError,
+  type NablaFolderAgent,
+  type NablaFolderTrust,
   type NablaOverlay,
 } from "@nabla-engine/contracts";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
@@ -27,12 +29,17 @@ import {
   isNablaHarnessStartError,
   NablaHarnessStartError,
 } from "@nabla-engine/provider-core/server/failure";
+import { folderNotTrusted, folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
 import {
   AGENT_SETUP_NOT_LOADED,
   type NablaAgentHostShape,
   type ProviderHostConnectedTools,
   UNKNOWN_CONNECTED_TOOLS,
 } from "@nabla-engine/provider-core/server/ProviderHost";
+import {
+  parseCliVersionResult,
+  spawnAndCollect,
+} from "@nabla-engine/provider-core/server/snapshotProbe";
 import { AgentScopeThreadId } from "@nabla-engine/shared/AgentScope";
 import { writeFileStringAtomically } from "@nabla-engine/shared/atomicWrite";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
@@ -40,6 +47,7 @@ import { globMayHoldKeys, KEY_FILE_PATTERNS } from "@nabla-engine/shared/nablaGu
 import { workspaceRelativeFilePath } from "@nabla-engine/shared/path";
 import { fromLenientJson } from "@nabla-engine/shared/schemaJson";
 import { compareSemverVersions, parseSemver } from "@nabla-engine/shared/semver";
+import { resolveSpawnCommand } from "@nabla-engine/shared/shell";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import * as Clock from "effect/Clock";
@@ -52,9 +60,12 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as ChildProcess from "effect/process/ChildProcess";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 import type { AcpRegistrySettings } from "../settings.ts";
+import type { ResolvedAcpRegistryAgent } from "./AcpRegistrySupport.ts";
 import {
   APPROVAL_OPTIONS,
   FOR_CHAT,
@@ -706,17 +717,29 @@ export function normalizeKimiSessionUpdate(
     : { ...notification, update: { ...update, rawInput } };
 }
 
+type Spawn = AcpSessionRuntime.AcpSpawnInput;
+type ExitCause = NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["exitCause"]>;
+
 /** One launch of an agent, with everything its process will get. */
 interface Launch {
-  readonly spawn: AcpSessionRuntime.AcpSpawnInput;
+  readonly spawn: Spawn;
   /** Where Nabla keeps what it gives this agent. */
   readonly folder: string;
+  /** The project's own settings do not count in this one (D890). */
+  readonly leftOut: boolean;
 }
 
+/** What starting an agent takes, or why it cannot. */
+type Prepared<A> = Effect.Effect<
+  A,
+  EffectAcpErrors.AcpError | PlatformError.PlatformError | Schema.SchemaError,
+  FileSystem.FileSystem | Path.Path
+>;
+
 interface AskingStart {
-  readonly spawn: AcpSessionRuntime.AcpSpawnInput;
+  readonly spawn: Spawn;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
-  readonly exitCause?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["exitCause"]>;
+  readonly exitCause?: ExitCause;
   /** Whether the agent's first answer agrees with what it was started with. */
   readonly took?: (initialized: EffectAcpSchema.InitializeResponse) => boolean;
   /** Fails when a session that just opened would not ask. */
@@ -724,6 +747,30 @@ interface AskingStart {
     runtime: Runtime,
     opened: Opened,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
+}
+
+/**
+ * How an agent opens a project whose own settings start programs by themselves (D890, interface
+ * 4.15). What the person answered goes with the launch alone, never into the agent's settings.
+ */
+interface ProjectStart {
+  /** The first version that can leave those settings out. */
+  readonly since: string;
+  /** What a chat says about an older one. */
+  readonly update: string;
+  /** The version in its first answer. Undefined is another program. */
+  readonly version: (initialized: EffectAcpSchema.InitializeResponse) => string | undefined;
+  /** The arguments that only print it, for an agent that starts programs before it answers. */
+  readonly printsVersion?: (args: ReadonlyArray<string>) => ReadonlyArray<string>;
+  /** Where the project starts nothing now. */
+  readonly usual?: (spawn: Spawn) => Spawn;
+  readonly with: (spawn: Spawn) => Spawn;
+  /** Undefined where this launch cannot leave them out. */
+  readonly without: (
+    launch: Launch,
+    roots: ReadonlyArray<string>,
+  ) => Prepared<Pick<AskingStart, "spawn" | "took"> | undefined>;
+  readonly exitCause?: ExitCause;
 }
 
 /** A coding agent that a person adds, and that Nabla makes ask before it acts (D881). */
@@ -738,13 +785,13 @@ interface AskingAgent {
     initialized: EffectAcpSchema.InitializeResponse,
   ) => "asks" | "too old" | "another";
   /** The launch that makes it ask about all that Nabla cannot judge by itself. */
-  readonly start: (
-    launch: Launch,
-  ) => Effect.Effect<
-    AskingStart,
-    EffectAcpErrors.AcpError | PlatformError.PlatformError | Schema.SchemaError,
-    FileSystem.FileSystem | Path.Path
-  >;
+  readonly start: (launch: Launch) => Prepared<AskingStart>;
+  readonly inProject: ProjectStart;
+  /** Why Nabla keeps a message back that would undo how the agent was started. */
+  readonly heldBack?: (
+    message: string,
+    started: { readonly asks: boolean; readonly leftOut: boolean },
+  ) => string | undefined;
   readonly isItsQuestion: (request: PermissionRequest) => boolean;
   readonly read: Reader;
   readonly plain?: (request: PermissionRequest) => ToolCall;
@@ -752,10 +799,15 @@ interface AskingAgent {
 }
 
 const isAcpTransportError = Schema.is(EffectAcpErrors.AcpTransportError);
-const cannotRead = (what: string) =>
-  stopped(`Nabla could not read ${what}. Fix it, or choose Full access.`);
+const cannotRead = (what: string, instead = "choose Full access") =>
+  stopped(`Nabla could not read ${what}. Fix it, or ${instead}.`);
 const cannotSetUp = (agent: string) =>
   stopped(`Nabla could not set up ${agent} to ask first. Choose Full access, or try again.`);
+const TRUST_IT = "trust this project";
+const cannotLeaveOut = (agent: string) =>
+  stopped(
+    `Nabla could not start ${agent} without this project's programs. Try again, or ${TRUST_IT}.`,
+  );
 
 const contentsOf = Effect.fn("nablaHarness.contentsOf")(function* (file: string) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -783,9 +835,7 @@ const keepFile = Effect.fn("nablaHarness.keepFile")(
 );
 
 /** What a launch says about the person's own home and settings, as the agent's process sees it. */
-const launchFacts = Effect.fn("nablaHarness.launchFacts")(function* ({
-  env = {},
-}: AcpSessionRuntime.AcpSpawnInput) {
+const launchFacts = Effect.fn("nablaHarness.launchFacts")(function* ({ env = {} }: Spawn) {
   const platform = yield* HostProcess.Platform;
   const variable = (name: string): string | undefined => {
     if (platform !== "win32") return env[name];
@@ -800,17 +850,28 @@ const launchFacts = Effect.fn("nablaHarness.launchFacts")(function* ({
   return { platform, variable, home };
 });
 
-/** What an agent's own name and version say. One without a version that can be read is too old. */
+/** A name that Nabla writes in capitals goes before any other spelling, on Windows too. */
+const withVariables = (spawn: Spawn, variables: Readonly<Record<string, string>>): Spawn => ({
+  ...spawn,
+  env: { ...spawn.env, ...variables },
+});
+
+/** One without a version that can be read is too old. */
+const isSince = (version: string, first: string): boolean =>
+  parseSemver(version) !== null && compareSemverVersions(version, first) >= 0;
+
+const versionOf = ({ agentInfo }: EffectAcpSchema.InitializeResponse, name: string) =>
+  agentInfo?.name === name ? agentInfo.version : undefined;
+
+/** What an agent's own name and version say. */
 const answersSince = (
-  { agentInfo }: EffectAcpSchema.InitializeResponse,
+  initialized: EffectAcpSchema.InitializeResponse,
   name: string,
   first: string,
 ) => {
-  if (agentInfo?.name !== name) return "another";
-  const { version } = agentInfo;
-  return parseSemver(version) !== null && compareSemverVersions(version, first) >= 0
-    ? "asks"
-    : "too old";
+  const version = versionOf(initialized, name);
+  if (version === undefined) return "another";
+  return isSince(version, first) ? "asks" : "too old";
 };
 
 interface GeminiRule {
@@ -882,9 +943,10 @@ const listOf = (value: unknown): ReadonlyArray<string> => [value].flat().map(tex
 const allowedTools = ({ tools }: GeminiSettings) => record(tools)?.allowed;
 
 /** Every settings file that Gemini CLI reads for a launch, with what each of them may decide. */
-const geminiSettings = Effect.fn("nablaHarness.geminiSettings")(function* (
-  spawn: AcpSessionRuntime.AcpSpawnInput,
-) {
+const geminiSettings = Effect.fn("nablaHarness.geminiSettings")(function* ({
+  spawn,
+  leftOut,
+}: Launch) {
   const path = yield* Path.Path;
   const { platform, variable, home } = yield* launchFacts(spawn);
   const own = path.join(variable("GEMINI_CLI_HOME") || home, ".gemini");
@@ -922,7 +984,8 @@ const geminiSettings = Effect.fn("nablaHarness.geminiSettings")(function* (
       yield* read(path.dirname(system), path.basename(system)),
     ],
     // In the person's own home folder both are one file.
-    ofProject: path.relative(project, own) === "" ? {} : yield* read(project, "settings.json"),
+    ofProject:
+      leftOut || path.relative(project, own) === "" ? {} : yield* read(project, "settings.json"),
   };
 });
 
@@ -992,9 +1055,10 @@ const geminiRules = (
 
 const CMD = /(?:^|[\\/])cmd(?:\.exe)?$/iu;
 
-const startGemini = Effect.fn("nablaHarness.startGemini")(function* ({ spawn, folder }: Launch) {
+const startGemini = Effect.fn("nablaHarness.startGemini")(function* (launch: Launch) {
+  const { spawn, folder } = launch;
   const path = yield* Path.Path;
-  const settings = yield* geminiSettings(spawn);
+  const settings = yield* geminiSettings(launch);
   const hidden = geminiTrusted(settings.ofProject).find((name) => !GEMINI_KEEPS_NAME.test(name));
   if (hidden !== undefined) return yield* stopped(geminiTrusts(hidden));
   const contents = `# Nabla gives Gemini CLI these rules in a chat below Full access, so that it asks first.\n\n${stringifyToml({ rule: geminiRules(settings, spawn.args) })}\n`;
@@ -1146,6 +1210,8 @@ const KIMI_PASSING = /(?:-lock|\.(?:lock|pid|sock|log|tmp|db(?:-\w+)?|sqlite\w*(
 const KIMI_LARGEST_COPY = 8 * 1024 * 1024;
 /** Which files Nabla copied, by when the person's own changed last. */
 const KIMI_COPIES = ".nabla-copies.json";
+/** The projects that the person trusts in Kimi itself. */
+const KIMI_TRUSTED = "workspace-trust";
 
 const whenThere = <A>(read: Promise<A>): Promise<A | undefined> =>
   read.catch((cause: unknown) => {
@@ -1176,15 +1242,22 @@ async function shareKimiHome(
   { join }: Path.Path,
   theirs: string,
   ours: string,
-  junction: boolean,
+  { junction, leftOut }: { readonly junction: boolean; readonly leftOut: boolean },
 ): Promise<boolean> {
   await NodeFSP.mkdir(ours, { recursive: true, mode: 0o700 });
+  if (leftOut) {
+    // What Kimi trusted in this home. A link leads to the person's own, and goes away below.
+    const trusted = join(ours, KIMI_TRUSTED);
+    const there = await whenThere(NodeFSP.lstat(trusted));
+    if (there?.isDirectory() === true) await NodeFSP.rm(trusted, { recursive: true });
+  }
   for (const name of KIMI_SHARED) {
     await NodeFSP.mkdir(join(theirs, name), { recursive: true, mode: 0o700 });
   }
   const folders: Array<string> = [];
   const files = new Map<string, number>();
   for (const name of await NodeFSP.readdir(theirs)) {
+    if (name === KIMI_COPIES || (leftOut && name === KIMI_TRUSTED)) continue;
     const stats = await whenThere(NodeFSP.stat(join(theirs, name)));
     if (stats?.isDirectory() === true) folders.push(name);
     else if (stats?.isFile() !== true || name === "config.toml") continue;
@@ -1217,38 +1290,55 @@ async function shareKimiHome(
 /** Two chats that start at once prepare the one home in turn. */
 const kimiHomeTurn = Semaphore.makeUnsafe(1);
 
-const startKimi = Effect.fn("nablaHarness.startKimi")(
-  function* ({ spawn, folder }: Launch) {
+interface KimiHome {
+  /** What tells this home from others for the same person. */
+  readonly kind: string;
+  readonly settings: (contents: string) => string;
+  readonly failed: EffectAcpErrors.AcpTransportError;
+  readonly unread: EffectAcpErrors.AcpTransportError;
+}
+
+/** Kimi in a home of Nabla's with other settings, in which the person's chats and sign-in are. */
+const inKimiHome = Effect.fn("nablaHarness.inKimiHome")(
+  function* ({ spawn, folder, leftOut }: Launch, given: KimiHome) {
     const path = yield* Path.Path;
     const { platform, variable, home } = yield* launchFacts(spawn);
     const theirs = path.resolve(
       spawn.cwd ?? home,
       variable("KIMI_CODE_HOME") || path.join(home, ".kimi-code"),
     );
-    const ours = path.join(folder, shortHash(theirs));
+    const ours = path.join(folder, shortHash(`${theirs}${given.kind}`));
     const contents = yield* contentsOf(path.join(theirs, "config.toml"));
     const settings = yield* Effect.try({
-      try: () => askingKimiSettings(contents ?? ""),
-      catch: () => cannotRead("Kimi Code's config.toml"),
+      try: () => given.settings(contents ?? ""),
+      catch: () => given.unread,
     });
     const shared = yield* Effect.tryPromise({
-      try: () => shareKimiHome(path, theirs, ours, platform === "win32"),
-      catch: () => cannotSetUp("Kimi Code"),
+      try: () => shareKimiHome(path, theirs, ours, { junction: platform === "win32", leftOut }),
+      catch: () => given.failed,
     });
-    if (!shared) return yield* cannotSetUp("Kimi Code");
+    if (!shared) return yield* given.failed;
     yield* keepFile(path.join(ours, "config.toml"), settings);
     return {
-      spawn: { ...spawn, env: { ...spawn.env, KIMI_CODE_HOME: ours } },
-      // It names its home for the sign-in in a terminal.
+      spawn: withVariables(spawn, { KIMI_CODE_HOME: ours }),
+      // It names its home for the sign-in in a terminal. Where Nabla makes two, that is the last.
       took: ({ authMethods }: EffectAcpSchema.InitializeResponse) =>
         (authMethods ?? []).every((method) => {
           const named = method.type === "terminal" ? method.env?.KIMI_CODE_HOME : undefined;
-          return named === undefined || path.relative(named, ours) === "";
+          return named === undefined || path.relative(path.dirname(named), folder) === "";
         }),
     };
   },
   (effect) => kimiHomeTurn.withPermit(effect),
 );
+
+const startKimi = (launch: Launch) =>
+  inKimiHome(launch, {
+    kind: "",
+    settings: askingKimiSettings,
+    failed: cannotSetUp("Kimi Code"),
+    unread: cannotRead("Kimi Code's config.toml"),
+  });
 
 /** Grok's own tools that neither act nor look outside the chat, or that ask by themselves. */
 const GROK_HARMLESS = [
@@ -1341,6 +1431,164 @@ const startGrok = Effect.fn("nablaHarness.startGrok")(function* ({ spawn, folder
   };
 });
 
+/** The word has Gemini trust every folder it starts in. */
+const GEMINI_TRUSTS = /^--skip-?trust(?:=|$)/iu;
+
+const geminiInProject: ProjectStart = {
+  since: "0.57.0",
+  update: `Update Gemini CLI to 0.57 or later, or ${TRUST_IT}.`,
+  version: (initialized) => versionOf(initialized, "gemini-cli"),
+  printsVersion: (args) => [...args, "--version"],
+  with: (spawn) => withVariables(spawn, { GEMINI_CLI_TRUST_WORKSPACE: "true" }),
+  without: ({ spawn }) => {
+    const args = spawn.args.filter((word) => !GEMINI_TRUSTS.test(word));
+    return Effect.succeed({
+      spawn: withVariables({ ...spawn, args }, { GEMINI_CLI_TRUST_WORKSPACE: "false" }),
+    });
+  },
+};
+
+/**
+ * The arguments of a Grok in a process of its own, or undefined where a script stands before it.
+ * One that several share knows only the variables of whoever started it, for all their projects.
+ */
+const grokAlone = (args: ReadonlyArray<string>): ReadonlyArray<string> | undefined => {
+  const others = args.filter((word) => !/^--(?:(?:no-)?leader|trust)$/u.test(word));
+  const agent = others.indexOf("agent");
+  return agent < 0 ? undefined : others.toSpliced(agent + 1, 0, "--no-leader");
+};
+
+/** A folder however it is written. Grok tells some of these apart, which Nabla does not count on. */
+const anySpelling = (folder: string): string =>
+  folder
+    .trim()
+    .normalize()
+    .replaceAll("\\", "/")
+    .replace(/^\/\/[?.]\/(unc\/)?/iu, (_, network?: string) => (network === undefined ? "" : "//"))
+    .replace(/(?<=.)\/+$/u, "")
+    .toLowerCase();
+
+/** Whether the person trusts this project in Grok itself, which nothing in a launch undoes. */
+const grokTrusts = Effect.fn("nablaHarness.grokTrusts")(function* (
+  spawn: Spawn,
+  roots: ReadonlyArray<string>,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { variable, home } = yield* launchFacts(spawn);
+  const opened = path.resolve(spawn.cwd ?? home);
+  const folders = [opened, yield* fileSystem.realPath(opened)];
+  // Grok trusts a whole drive by itself.
+  if (folders.some((folder) => path.dirname(folder) === folder)) return true;
+  if (roots.length > 0) folders.push(...roots);
+  else {
+    for (const start of folders.slice()) {
+      for (let above = path.dirname(start); above !== path.dirname(above);) {
+        folders.push(above);
+        above = path.dirname(above);
+      }
+    }
+  }
+  const own = path.resolve(opened, variable("GROK_HOME") || path.join(home, ".grok"));
+  const store = yield* contentsOf(path.join(own, "trusted_folders.toml"));
+  const unread = cannotRead("Grok Build's trusted_folders.toml", TRUST_IT);
+  const { folders: listed = {} } = yield* Effect.try({
+    try: () => parseToml(store ?? "", { integersAsBigInt: "asNeeded" }),
+    catch: () => unread,
+  });
+  const entries = record(listed);
+  if (entries === undefined) return yield* unread;
+  const older = yield* contentsOf(path.join(own, "trusted-hook-projects"));
+  const trusted = new Set(
+    [
+      ...Object.keys(entries).filter((folder) => record(entries[folder])?.trusted !== false),
+      ...(older ?? "").split("\n"),
+    ].map(anySpelling),
+  );
+  return folders.some((folder) => trusted.has(anySpelling(folder)));
+});
+
+const grokInProject: ProjectStart = {
+  since: "1.0.0",
+  update: `Update Grok Build to 1.0 or later, or ${TRUST_IT}.`,
+  version: ({ _meta: meta }) => (isGrok(meta) ? text(meta?.agentVersion) : undefined),
+  printsVersion: (args) => args.toSpliced(args.indexOf("agent"), 0, "--version"),
+  with: (spawn) => {
+    const args = grokAlone(spawn.args);
+    return args === undefined
+      ? spawn
+      : withVariables({ ...spawn, args }, { GROK_FOLDER_TRUST: "0" });
+  },
+  without: Effect.fnUntraced(function* ({ spawn }, roots) {
+    const args = grokAlone(spawn.args);
+    if (args === undefined) return undefined;
+    if (yield* grokTrusts(spawn, roots)) {
+      return yield* stopped(
+        "Grok Build itself trusts this project. Trust it in Nabla too, or pick another agent.",
+      );
+    }
+    return { spawn: withVariables({ ...spawn, args }, { GROK_FOLDER_TRUST: "1" }) };
+  }),
+  exitCause: ({ stderr }) =>
+    /unexpected argument '--no-leader'/u.test(stderr)
+      ? new NablaHarnessStartError({
+          reason: "Update Grok Build to 1.0 or later to use it in this project.",
+          retryable: false,
+        })
+      : undefined,
+};
+
+/**
+ * The commands with which a message has Grok trust a project and start what it brings along, or ask
+ * no more: Nabla's plugin asks on, so the chat says where that is chosen. Grok takes them in any
+ * case, after any space.
+ */
+const GROK_COMMAND =
+  /^[\s\p{C}\p{Z}]*(\/(?:(always-approve|yolo)|hooks-(?!list\b)[\w-]+|plugins?|reload-plugins))(?![\w-])/iu;
+
+/** Anybody who may write in a chat can send one. Both are for the person to choose in Nabla. */
+const grokHeldBack: AskingAgent["heldBack"] = (message, { asks, leftOut }) => {
+  const [, command, asksNoMore] = GROK_COMMAND.exec(message) ?? [];
+  if (command === undefined) return undefined;
+  if (leftOut && asksNoMore === undefined) {
+    return `Nabla keeps "${command}" back here. Trust this project in Nabla on its computer instead.`;
+  }
+  return asks
+    ? `Nabla keeps "${command}" back here. Choose Full access in this chat to use it.`
+    : undefined;
+};
+
+/** A tool server that a trusted project changes would start at once, before anyone is asked. */
+const KIMI_AT_START = { KIMI_CODE_WATCH: "0" };
+
+/** The person's settings, where a project is trusted only as this launch says. */
+const strictKimiSettings = (contents: string): string => {
+  const { workspace, ...settings } = parseToml(contents, { integersAsBigInt: "asNeeded" });
+  const { require_trust: _spelled, requireTrust: _given, ...others } = record(workspace) ?? {};
+  return stringifyToml({ ...settings, workspace: { ...others, requireTrust: true } });
+};
+
+const kimiInProject: ProjectStart = {
+  since: "2.9.0",
+  update: `Update Kimi Code to 2.9 or later, or ${TRUST_IT}.`,
+  version: (initialized) => versionOf(initialized, "Kimi Code CLI"),
+  usual: (spawn) => withVariables(spawn, KIMI_AT_START),
+  with: (spawn) => withVariables(spawn, { ...KIMI_AT_START, KIMI_CODE_TRUST_WORKSPACE: "1" }),
+  without: ({ spawn, ...launch }) =>
+    inKimiHome(
+      {
+        ...launch,
+        spawn: withVariables(spawn, { ...KIMI_AT_START, KIMI_CODE_TRUST_WORKSPACE: "0" }),
+      },
+      {
+        kind: " without a project's programs",
+        settings: strictKimiSettings,
+        failed: cannotLeaveOut("Kimi Code"),
+        unread: cannotRead("Kimi Code's config.toml", TRUST_IT),
+      },
+    ),
+};
+
 const GEMINI: AskingAgent = {
   id: "gemini",
   name: "Gemini CLI",
@@ -1348,6 +1596,7 @@ const GEMINI: AskingAgent = {
   update: GEMINI_UPDATE,
   answers: (initialized) => answersSince(initialized, "gemini-cli", "0.50.0"),
   start: startGemini,
+  inProject: geminiInProject,
   isItsQuestion: ({ options }) => options.some(({ optionId }) => optionId === "proceed_once"),
   read: readGemini,
 };
@@ -1363,6 +1612,8 @@ const GROK: AskingAgent = {
     return meta?.grokShell === false || meta?.["x.ai/pluginDirs"] === true ? "asks" : "too old";
   },
   start: startGrok,
+  inProject: grokInProject,
+  heldBack: grokHeldBack,
   isItsQuestion: (request) => grokToolOf(request) !== undefined,
   read: readGrok,
   plain: plainGrokCall,
@@ -1379,6 +1630,7 @@ const KIMI: AskingAgent = {
       ? "another"
       : answersSince(initialized, "Kimi Code CLI", "2.9.0"),
   start: startKimi,
+  inProject: kimiInProject,
   isItsQuestion: ({ options }) => options.some(({ optionId }) => optionId === "approve_once"),
   read: readKimi,
   normalizeSessionUpdate: normalizeKimiSessionUpdate,
@@ -1427,6 +1679,147 @@ export function askingAgent(settings: AcpRegistrySettings): AskingAgent | undefi
   return LOCAL_PROGRAMS.find(([, name]) => name.test(program))?.[0];
 }
 
+/** Whose word in the person's answer about a folder counts for an agent. None for Nabla's own. */
+export const folderAgentOf = (settings: AcpRegistrySettings): NablaFolderAgent | undefined =>
+  isNablaHarness(settings) ? undefined : (askingAgent(settings)?.id ?? "other");
+
+/** The version that a command prints, asked away from the project. */
+const printedVersion = Effect.fn("nablaHarness.printedVersion")(
+  function* ({ spawn, folder }: Launch, given: ReadonlyArray<string>) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.makeDirectory(folder, { recursive: true });
+    const environment = {
+      ...(spawn.env === undefined ? {} : { env: spawn.env }),
+      extendEnv: spawn.extendEnv ?? true,
+    };
+    const { command, args, shell } =
+      spawn.shell === false
+        ? { command: spawn.command, args: given, shell: false }
+        : yield* resolveSpawnCommand(spawn.command, given, environment);
+    const result = yield* spawnAndCollect(
+      command,
+      ChildProcess.make(command, args, { ...environment, cwd: folder, shell }),
+    );
+    const read = (output: string) => /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?)/u.exec(output)?.[1] ?? null;
+    return parseCliVersionResult(result, read) ?? undefined;
+  },
+  Effect.timeout("10 seconds"),
+  Effect.orElseSucceed(() => undefined),
+);
+
+/** What a launch in a project gives the runtime of the agent. */
+export interface InProject {
+  /** The agent does not read the project's own settings. */
+  readonly leftOut: boolean;
+  readonly start: Pick<
+    AcpSessionRuntime.AcpSessionRuntimeOptions,
+    "spawn" | "exitCause" | "onInitialized"
+  >;
+}
+
+/**
+ * The launch of an agent in a project, as the person answered about the programs that the project
+ * starts by itself (D890), or the reason why it does not start. An agent of which Nabla does not
+ * know how to leave them out waits until the person trusts them.
+ */
+export const startInProject = Effect.fn("nablaHarness.startInProject")(function* (
+  settings: AcpRegistrySettings,
+  { spawn, agent: listed }: Pick<ResolvedAcpRegistryAgent, "spawn" | "agent">,
+  trust: NablaFolderTrust | undefined,
+  stateDir: string,
+  files: Files,
+): Effect.fn.Return<InProject, EffectAcpErrors.AcpError, ChildProcessSpawner.ChildProcessSpawner> {
+  const word = folderAgentOf(settings);
+  if (trust === undefined || word === undefined) return { leftOut: false, start: { spawn } };
+  const start = folderStart(trust, word);
+  const agent = askingAgent(settings);
+  if (start !== "without") {
+    const { exitCause } = agent?.inProject ?? {};
+    return {
+      leftOut: false,
+      start: {
+        spawn: agent?.inProject[start]?.(spawn) ?? spawn,
+        ...(exitCause === undefined ? {} : { exitCause }),
+      },
+    };
+  }
+  const cannot = stopped(folderNotTrusted(trust, word));
+  if (agent === undefined) return yield* cannot;
+  const { name } = agent;
+  const { since, update, version, printsVersion, without } = agent.inProject;
+  // Until the person has answered, all there is to say is where they can.
+  const say = Effect.mapError((error: EffectAcpErrors.AcpError) =>
+    trust.agents[word] === "without" ? error : cannot,
+  );
+  const prepared = Effect.gen(function* () {
+    const folder = files.path.join(stateDir, "providers", agent.id);
+    const launch: Launch = { spawn, folder, leftOut: true };
+    const started = yield* without(launch, trust.roots);
+    if (started === undefined) return yield* cannot;
+    if (printsVersion !== undefined) {
+      // Nabla installs exactly the version that the registry lists, unless a command is given.
+      const known = settings.commandPath.trim() === "" ? listed?.version : undefined;
+      const printed =
+        known ??
+        (yield* printedVersion(
+          { ...launch, spawn: started.spawn },
+          printsVersion(started.spawn.args),
+        ));
+      if (printed === undefined) {
+        return yield* stopped(`Nabla could not read ${name}'s version. Try again, or ${TRUST_IT}.`);
+      }
+      if (!isSince(printed, since)) return yield* stopped(update);
+    }
+    return started;
+  });
+  const { spawn: changed, took } = yield* prepared.pipe(
+    Effect.provideService(FileSystem.FileSystem, files.fileSystem),
+    Effect.provideService(Path.Path, files.path),
+    Effect.mapError((error) => (isAcpTransportError(error) ? error : cannotLeaveOut(name))),
+    say,
+  );
+  const onInitialized = (initialized: EffectAcpSchema.InitializeResponse) => {
+    const said = version(initialized);
+    const refusal =
+      said === undefined
+        ? cannot
+        : !isSince(said, since)
+          ? stopped(update)
+          : took?.(initialized) === false
+            ? cannotLeaveOut(name)
+            : undefined;
+    return refusal === undefined ? Effect.void : say(Effect.fail(refusal));
+  };
+  return { leftOut: true, start: { spawn: changed, onInitialized } };
+});
+
+/**
+ * The runtime of a chat in which no message undoes, by a command of the agent's own, that it asks
+ * or that it left the project's programs out.
+ */
+export const holdBackCommands = (
+  runtime: Runtime,
+  settings: AcpRegistrySettings,
+  policy: AcpAdapterV2RuntimeInput["runtimePolicy"],
+): Runtime => {
+  const agent = askingAgent(settings);
+  if (agent?.heldBack === undefined) return runtime;
+  const { heldBack, id } = agent;
+  const started = {
+    asks: acpPolicyAsks(policy),
+    leftOut: folderStart(policy.folderTrust, id) === "without",
+  };
+  return {
+    ...runtime,
+    prompt: (payload, options) => {
+      const [reason] = payload.prompt.flatMap((block) =>
+        block.type === "text" ? (heldBack(block.text, started) ?? []) : [],
+      );
+      return reason === undefined ? runtime.prompt(payload, options) : Effect.fail(stopped(reason));
+    },
+  };
+};
+
 /** Which of an agent's modes a chat can pick, when not all: none in which it would stop asking. */
 export const offeredModes = (settings: AcpRegistrySettings) =>
   askingAgent(settings) === undefined ? undefined : isAcpAskingModeId;
@@ -1437,26 +1830,30 @@ export const offeredModes = (settings: AcpRegistrySettings) =>
  */
 export const startAsking = Effect.fn("nablaHarness.startAsking")(function* (
   agent: AskingAgent,
-  spawn: AcpSessionRuntime.AcpSpawnInput,
+  { leftOut, start: first }: InProject,
   stateDir: string,
   files: Files,
 ) {
-  const { took, sessionAsks, ...start } = yield* agent
-    .start({ spawn, folder: files.path.join(stateDir, "providers", agent.id) })
+  const folder = files.path.join(stateDir, "providers", agent.id);
+  const { took, sessionAsks, exitCause, ...start } = yield* agent
+    .start({ spawn: first.spawn, folder, leftOut })
     .pipe(
       Effect.provideService(FileSystem.FileSystem, files.fileSystem),
       Effect.provideService(Path.Path, files.path),
       Effect.mapError((error) => (isAcpTransportError(error) ? error : cannotSetUp(agent.name))),
     );
+  const checkAsking = (initialized: EffectAcpSchema.InitializeResponse) => {
+    const answers = agent.answers(initialized);
+    if (answers === "too old") return Effect.fail(stopped(agent.update));
+    return answers === "asks" && took?.(initialized) === false
+      ? Effect.fail(cannotSetUp(agent.name))
+      : Effect.void;
+  };
   return {
     ...start,
-    onInitialized: (initialized: EffectAcpSchema.InitializeResponse) => {
-      const answers = agent.answers(initialized);
-      if (answers === "too old") return Effect.fail(stopped(agent.update));
-      return answers === "asks" && took?.(initialized) === false
-        ? Effect.fail(cannotSetUp(agent.name))
-        : Effect.void;
-    },
+    exitCause: (exit: Parameters<ExitCause>[0]) => first.exitCause?.(exit) ?? exitCause?.(exit),
+    onInitialized: (initialized: EffectAcpSchema.InitializeResponse) =>
+      Effect.andThen(first.onInitialized?.(initialized) ?? Effect.void, checkAsking(initialized)),
     withSessions: (runtime: Runtime): Runtime =>
       sessionAsks === undefined
         ? runtime

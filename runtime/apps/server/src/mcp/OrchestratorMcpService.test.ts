@@ -9,7 +9,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpListScheduledTasksInput,
   type Project,
   OrchestratorMcpTarget,
@@ -80,6 +80,7 @@ import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore
 import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const encodeCapabilities = Schema.encodeEffect(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -305,6 +306,7 @@ describe("OrchestratorMcpService", () => {
         turnItems: [],
       } as unknown as OrchestrationV2ThreadProjection;
       let childRuns = childProjection.runs;
+      let childItems = childProjection.turnItems;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
@@ -313,7 +315,7 @@ describe("OrchestratorMcpService", () => {
             Effect.succeed(
               threadId === parentThreadId
                 ? parentProjection
-                : { ...childProjection, runs: childRuns },
+                : { ...childProjection, runs: childRuns, turnItems: childItems },
             ),
           delegatedTaskResultPending: () =>
             readFails
@@ -430,6 +432,21 @@ describe("OrchestratorMcpService", () => {
         assert.equal(nextPlan.status, "running");
         assert.isNull(nextPlan.latestTerminalRunId);
         assert.isNull(nextPlan.latestTerminalStatus);
+
+        // A refusal has no assistant result, even before the parent stores its completion.
+        childRuns = [{ ...childProjection.runs[0]!, status: "failed" }];
+        const message = "OpenAI stopped this reply for safety. Another agent can continue.";
+        childItems = [
+          {
+            type: "error",
+            runId: cutRunId,
+            failure: { class: "provider_error", message, code: "cyberPolicy", retryable: false },
+          },
+        ] as unknown as typeof childItems;
+        const stopped = yield* service.taskStatus(scope, taskId);
+        assert.equal(stopped.status, "failed");
+        assert.equal(stopped.summary, message);
+        assert.equal(stopped.code, "cyberPolicy");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
@@ -2175,13 +2192,23 @@ describe("OrchestratorMcpService provider resolution", () => {
             capabilities: {
               optionDescriptors: [
                 {
-                  id: "effort",
+                  id: "reasoningEffort",
                   label: "Reasoning",
                   description: "How hard the model thinks.",
                   type: "select",
                   options: [
                     { id: "low", label: "Low", description: "Fast." },
                     { id: "high", label: "High", isDefault: true },
+                    {
+                      id: "ultra",
+                      label: "Ultra",
+                      description: "Maximum reasoning with automatic task delegation",
+                    },
+                    {
+                      id: "persistent",
+                      label: "Persistent",
+                      description: "Keep working on long-running tasks",
+                    },
                   ],
                   promptInjectedValues: ["high"],
                 },
@@ -2332,15 +2359,25 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
-    it.effect("describes models by id, distinct label, and option values", () =>
+    it.effect("describes models by id, distinct label, and option values, in Nabla's words", () =>
       Effect.gen(function* () {
-        const codex = (yield* capabilitiesWith()).providers[0];
+        const result = yield* encodeCapabilities(yield* capabilitiesWith());
+        const codex = result.providers[0];
         assert.deepEqual(codex?.models.slice(0, 4), [
           {
             id: "gpt-6",
             label: "Sol",
             options: [
-              { id: "effort", values: ["low", "high"], default: "high" },
+              {
+                id: "reasoningEffort",
+                values: ["low", "high", "ultra", "persistent"],
+                default: "high",
+                descriptions: {
+                  ultra:
+                    "Maximum reasoning that also hands work to its own subagents, which can multiply usage",
+                  persistent: "Keeps working through long-running tasks on its own",
+                },
+              },
               { id: "fastMode", values: [false, true] },
               { id: "agent", values: ["build"], default: "build" },
             ],

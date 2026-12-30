@@ -384,6 +384,12 @@ export const makeFakeComputer = () => {
 
   const doByHand = (window: FakeWindow | undefined, { hand, args }: HandCall): HandResult => {
     if (window === undefined || !windows.includes(window)) return no("window_target_not_found");
+    if (hand === "owner") {
+      const owner = window.owner;
+      return owner === undefined
+        ? no("nothing")
+        : { ok: true, owner: { id: owner.id, pid: owner.pid } };
+    }
     if (hand === "show") {
       const isHidden = window.minimized || window.covered === true;
       window.minimized = false;

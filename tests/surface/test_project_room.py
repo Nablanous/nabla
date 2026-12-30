@@ -18,7 +18,7 @@ from backend import chat_engine, engine_threads, project_room, project_sessions,
 from backend.main import create_app
 from conftest import TEST_API_TOKEN
 
-from _chat_engine_world import saved_team
+from _chat_engine_world import custom, saved_team
 from _engine_fake import engine_world
 from _git_template import copy_repo
 
@@ -91,10 +91,24 @@ def test_one_read_holds_every_open_session_without_paths_or_archived_ones(client
 
 def test_the_room_names_the_team_and_gives_its_id(client, world, project):
     _, fake = world
-    team = fake.web_thread(folder(project), "Look for new models", agent_id=saved_team("repo_care", "Repository care"))
+    custom("reader", name="Review Lead")
+    team = fake.web_thread(folder(project), "Look for new models", agent_id=saved_team("repo_care", "Repository care", lead="reader"))
     claude = fake.web_thread(folder(project), "Fix the login redirect")
     doc = client.get(f"/api/projects/{project['project_id']}/room", headers=TOKEN).json()
+    assert next(row for row in doc["sessions"] if row["threadId"] == team)["lead"] == {"id": "reader", "name": "Review Lead"}
     assert {row["threadId"]: (row["agentName"], row["teamId"]) for row in doc["sessions"]} == {team: ("Repository care", "repo_care"), claude: ("Claude", None)}
+
+
+def test_unknown_or_broken_leads_do_not_replace_a_team(world, monkeypatch):
+    from backend import chat_engine_leads
+
+    def team(key, nodes):
+        return {"meta": {"id": key}, "graph": {"nodes": nodes, "edges": []}}
+
+    node = {"id": "one", "kind": "agent", "agent_ref": "missing"}
+    teams = [team("empty", []), team("unknown", [node]), team("broken", [node, node])]
+    monkeypatch.setattr(chat_engine_leads, "_saved_teams", lambda: teams)
+    assert chat_engine_leads.team_leads({"empty", "unknown", "broken", "deleted"}) == {}
 
 
 def test_without_chat_set_up_the_room_says_off_and_asks_nothing(client, world, project, monkeypatch):
@@ -129,6 +143,45 @@ def test_the_last_reply_follows_and_is_read_once_per_run(world, project, monkeyp
         await settled(project)
         await settled(project)
         assert peeks == [thread]
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize("warm", [True, False])
+def test_running_turn_keeps_the_last_reply_until_the_next_answer(world, project, monkeypatch, warm):
+    _, fake = world
+    thread = finished(fake, project, "First.")
+    peeks = []
+    real = engine_threads.peek
+    monkeypatch.setattr(engine_threads, "peek", lambda tid, *, runs: (peeks.append(runs), real(tid, runs=runs))[1])
+
+    async def scene():
+        if warm:
+            await settled(project)
+        await asyncio.to_thread(project_sessions.message, project, thread, text="Next", request_key="m2")
+        for _ in range(3):
+            row = (await settled(project))["sessions"][0]
+            assert row["status"] in engine_threads.RUNNING
+            assert row["reply"] and row["reply"]["text"] == "First."
+        assert peeks == ([1] if warm else [2])
+        fake.finish(thread, "Second.")
+        assert (await project_room.read(project))["sessions"][0]["reply"]["text"] == "First."
+        assert (await settled(project))["sessions"][0]["reply"]["text"] == "Second."
+        assert peeks == ([1, 1] if warm else [2, 1])
+
+    asyncio.run(scene())
+
+
+def test_first_turn_without_a_reply_is_read_only_once(world, project, monkeypatch):
+    _, fake = world
+    fake.web_thread(folder(project), running=True)
+    peeks = []
+    monkeypatch.setattr(engine_threads, "peek", lambda tid, *, runs: (peeks.append(runs), {"runs": []})[1])
+
+    async def scene():
+        for _ in range(3):
+            assert (await settled(project))["sessions"][0]["reply"] is None
+        assert peeks == [2]
 
     asyncio.run(scene())
 

@@ -58,8 +58,8 @@ test('the identifiers come from the environment and are added to the tracked lis
 // 앱 층 목록의 실제 항목 - 파일을 자기 자신과 견주지 않고 글자로 붙든다. Del 의 `agents` 는 선택 항목이고 백엔드(Del 모듈 포함)는 필수 항목이다
 const APP_LAYER = ['backend', 'migrations', 'alembic.ini', 'pyproject.toml', 'registry/model-catalog.json']
 const OPTIONAL_APP_LAYER = ['agents']
-// 우리 서버에서만 도는 셈 - 바이트코드로도 싣지 않는다(D774)
-const LEFT_OUT = ['backend/selection_build']
+// 우리 서버에서만 도는 것 - 바이트코드로도 싣지 않는다(D774, D897)
+const LEFT_OUT = ['backend/connect_relay/insights_admin.py', 'backend/selection_build']
 
 test('the app layer names its real entries and agents is the only optional one', () => {
   assert.deepEqual(HYGIENE.app_layer, APP_LAYER)
@@ -84,7 +84,7 @@ function archivedTree({ without = [] } = {}) {
     else files[`${rel}/sample.txt`] = 'synthetic'
   }
   if (!without.includes('backend')) files['backend/.gitkeep'] = ''
-  for (const rel of LEFT_OUT) if (!without.includes(rel) && !without.includes('backend')) files[`${rel}/build.py`] = 'synthetic'
+  for (const rel of LEFT_OUT) if (!without.includes(rel) && !without.includes('backend')) files[path.extname(rel) ? rel : `${rel}/build.py`] = 'synthetic'
   return tree(files)
 }
 

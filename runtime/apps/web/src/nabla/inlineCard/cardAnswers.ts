@@ -105,7 +105,10 @@ export function cardAnswers({
   const { action, status } = card;
   // 빌더 항목은 부모의 저장 동작을 공유한다. 앱을 연결하는 플러그인만 동작으로 구분한다.
   const verb = action === "connect_app" ? "connect" : KIND_VERB[card.kind];
-  const label = copy.label(NABLA_CAPABILITY_ACTIONS[action].label);
+  const label =
+    action === "save_structure" && (card.kind === "team_create" || card.kind === "workflow_create")
+      ? copy.createStructure[card.kind]
+      : copy.label(NABLA_CAPABILITY_ACTIONS[action].label);
   const button = (
     text: string,
     onClick: (() => void) | undefined,

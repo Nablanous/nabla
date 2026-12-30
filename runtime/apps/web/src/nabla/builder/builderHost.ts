@@ -17,7 +17,7 @@ import type {
 } from "@nabla-engine/contracts";
 
 import type { NablaApp, NablaAppConnections, NablaAppTarget } from "../connectApps/appConnections";
-import type { NablaHostSource } from "../native/host";
+import type { AgentPicture, NablaHostSource } from "../native/host";
 
 /**
  * What the chat's builder cards read from Nabla and save through it (interface 6, "Builder cards").
@@ -109,6 +109,8 @@ export interface AgentChangePlan extends NablaChangeAgentsInput {
 type FieldValue = string | readonly string[];
 
 export interface AgentChangeRow {
+  readonly picture?: AgentPicture;
+  readonly harnessId?: string | null;
   readonly id: string;
   readonly name?: string;
   readonly action: "edit" | "remove";

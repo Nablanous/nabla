@@ -149,6 +149,22 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         reason="사람이 자기 이름으로 하는 말이다(D780). 에이전트끼리 · 에이전트에게 보내는 말은 조직 메시지(D677)와 채널(WP12)의 길이다.",
     ),
     ActionParityRow(
+        action_id="org_project_todos",
+        action="조직 프로젝트의 할 일 적기와 시작",
+        ui="Workspace › Tasks",
+        rest_routes=(
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/todos"),
+            RestRoute("PATCH", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen"),
+            RestRoute("DELETE", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
+        ),
+        human_only=True,
+        reason="사람이 조직에서 제 이름으로 쓰며 대화는 주인만 연다(D893). 에이전트의 도구는 #1682 조각 4에서, 화면은 조각 5에서 잇는다.",
+    ),
+    ActionParityRow(
         action_id="worktree_create",
         action="worktree 만들기",
         ui="New session · worktree menu",
@@ -763,9 +779,12 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         action_id="agent_routine_authoring",
         action="에이전트 루틴 만들기 · 고치기",
         ui="Routines › New routine · Edit",
-        rest_routes=(RestRoute("POST", "/api/automations/routines"), RestRoute("PUT", "/api/automations/routines/{ident}")),
+        rest_routes=(RestRoute("POST", "/api/automations/routines"), RestRoute("PUT", "/api/automations/routines/{ident}"),
+                     RestRoute("GET", "/api/setup-requests"), RestRoute("GET", "/api/setup-requests/{id}"),
+                     RestRoute("POST", "/api/setup-requests/{id}/approve"), RestRoute("POST", "/api/setup-requests/{id}/decline")),
         human_only=True,
-        reason="사람이 직접 작성한 루틴은 브라우저 세션에서 저장한다. 에이전트는 제 도구(`create_routine` · `nabla_routine_create`)나 Del 의 승인된 계획으로 꺼진 채 저장하고, 켜기는 사람만 한다.",
+        reason="사람이 직접 작성한 루틴은 브라우저 세션에서 저장한다. 에이전트의 즉시 저장과 Del 의 승인된 계획은 꺼진 채로 만든다. "
+               "Chat 도구는 고칠 수 있는 루틴을 까닭과 함께 즉시 끄거나, 켜기나 새 Auto 를 요청할 수 있다(D894). 이 PC 의 사람 세션만 검토하고 결정하므로 MCP · CLI 에 승인과 거절을 열지 않는다.",
     ),
     ActionParityRow(
         action_id="routine_webhook",
@@ -872,6 +891,15 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                "파일을 읽을 수 있는 에이전트가 스스로 엔진을 다시 열지 못하게 MCP 도구가 없다. `nabla engine setup` 이 같은 준비의 CLI 짝이다(감독에게 다시 시도를 청하는 것은 "
                "데스크톱 앱의 라우트만 한다).",
         cli_commands=(("engine", "setup"),),
+    ),
+    ActionParityRow(
+        action_id="folder_trust",
+        action="프로젝트가 스스로 시작하는 설정 보기 · 답하기",
+        ui="Chat › This project starts programs by itself › Trust and use · Use without them",
+        rest_routes=(RestRoute("POST", "/api/engine/folder-trust"), RestRoute("PUT", "/api/engine/folder-trust")),
+        human_only=True,
+        reason="프로젝트의 훅 · MCP 서버 · 플러그인을 시작해도 되는지는 이 PC 의 사람만 답한다(D890) - 승인 정책과 상관없이 이 PC 의 브라우저 세션이다. 그 프로젝트에서 도는 "
+               "에이전트가 스스로 믿음을 주지 못하게 MCP 도구와 CLI 가 없다.",
     ),
     # Chat 에 쓸 엔진(D672) - Agent Hub 가 엔진마다의 `Use in Chat` 을 쥔다. 엔진이 읽는 길은 연결 범위 라우트(`ROUTES_OUTSIDE_TABLE`)다
     ActionParityRow(
@@ -1048,6 +1076,21 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                "바꾸는 일이다. 로그인 창의 문(`terminal.api.login_denied`)과 브라우저 세션(`require_session`)만 받고 MCP 도구 · CLI 짝은 두지 않는다 - 에이전트가 "
                "기계 토큰으로 제 계정이나 남의 계정을 로그아웃시키지 못하게.",
     ),
+    ActionParityRow(
+        action_id="org_subprojects",
+        action="조직의 아래 프로젝트 관리와 대화 옮기기",
+        ui="Workspace › Projects",
+        rest_routes=(
+            RestRoute("GET", "/api/organizations/{org_id}/projects"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects"),
+            RestRoute("PATCH", "/api/organizations/{org_id}/projects/{project_id}"),
+            RestRoute("DELETE", "/api/organizations/{org_id}/projects/{project_id}"),
+            RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/restore"),
+            RestRoute("PUT", "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"),
+        ),
+        human_only=True,
+        reason="사람의 이름으로 쓰는 길이다(D898). 엔진은 별도 연결과 대화로만 부르고 등록 해제는 주인만 한다. 화면과 엔진 도구는 #1747 에서 잇는다.",
+    ),
 )
 
 #: 화면 동작 표(`docs/contracts/actions.md`) 밖의 MCP 도구 → 까닭. 표의 줄이 그 도구를 갖지 않으면 여기에 서야 한다(새 도구가 대장을 거치지 않고 붙지 못하게 —
@@ -1077,7 +1120,7 @@ TOOLS_OUTSIDE_TABLE: dict[str, str] = {
                     "웹 칸(D554) - 사람은 Chat 의 웹 칸을 직접 쓴다(연결은 자기가 연 칸만)"),
     **dict.fromkeys(("list_routines", "get_routine", "create_routine", "update_routine"),
                     "Routine 읽기 · 만들기 · 고치기 - 새 Routine 은 꺼진 채 저장되어 Routines 탭에 뜨고, 하는 일을 고치면 꺼진다(D823, 웹도 없는 읽기 전용 보고서는 빼고). "
-                    "켜기 · 삭제는 사람이 한다"),
+                    "까닭을 적고 바로 끄는 turnOff 는 Chat 의 도구에만 있다: 그 까닭은 대화의 카드에 서는데 바깥 연결에는 카드가 없다. 켜기 · 삭제는 사람이 한다"),
     **dict.fromkeys(("get_handoff_pack", "submit_handoff", "respond_handoff"),
                     "구조화된 에이전트 인계 꾸러미(`handoffs` 능력) - 같은 구역(tenant) 안의 클라우드 개인 에이전트 · 지속 에이전트가 pull 방식으로 인계 내용을 주고받는다. "
                     "받는 쪽의 받아들이기 · 거절과 보낸 쪽의 거두기(`respond_handoff`)는 같은 주인의 신뢰 정책(D741) 안에서만 열린다"),
@@ -1090,6 +1133,8 @@ TOOLS_OUTSIDE_TABLE: dict[str, str] = {
     **dict.fromkeys(("thread_agents", "thread_list", "thread_get", "thread_start", "thread_send", "thread_archive", "thread_stop"),
                     "코딩 스레드(D761, `threads` 능력) - 사람의 쪽은 Chat 탭의 스레드와 Inbox 의 허락 카드(브라우저 세션만)다. 명령줄의 연결은 "
                     "`nabla mcp call <도구>` 로 같은 도구를 부른다"),
+    **dict.fromkeys(("project_todos", "project_todo_add"),
+                    "개인 비서가 혼자 쓰는 조직의 보드를 읽고 할 일을 더한다(D895). 사람은 조직 보드에서, 연결은 `nabla mcp call <도구>`로 쓴다"),
     **dict.fromkeys(("project_manage", "project_status", "project_report"),
                     "프로젝트를 맡고 보고 보고한다(D813, `threads` 능력) - 사람의 쪽은 Workspace 의 방(`project_manager` 줄)과 Inbox 다. 명령줄의 연결은 "
                     "`nabla mcp call <도구>` 로 같은 도구를 부른다"),
@@ -1131,6 +1176,13 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
         ("POST", "tools/search"), ("GET", "tools/{id}"), ("POST", "tools"), ("POST", "tools/call"), ("POST", "inbox"))),
                     "채팅 엔진(D648 · D649)의 제어 평면 - 엔진(포크)이 그 연결의 열쇠로 부르는 특화 에이전트 목록 · 오버레이 · 비용 문 · 기억 · 스킬 · Inbox 이고 "
                     "Nabla 의 MCP 도구가 아니다(엔진 자기 `nabla_*` 도구와 턴 입구가 부른다). 사람의 쪽은 `/api/engine/*` 이고 `engine_*` 줄이다"),
+    **dict.fromkeys((RestRoute("GET", "/api/connections/{conn_id}/engine/service/reports"),
+                     RestRoute("GET", "/api/connections/{conn_id}/engine/service/reports/{report_id}"),
+                     RestRoute("PATCH", "/api/connections/{conn_id}/engine/service/reports/{report_id}")),
+                    "이 PC 의 엔진 열쇠는 관리자 계정에서 원문을 뺀 신고만 읽고 검토한다(D897)."),
+    **dict.fromkeys((RestRoute("GET", "/api/connections/{conn_id}/engine/share"),
+                     RestRoute("POST", "/api/connections/{conn_id}/engine/share/reports")),
+                    "채팅 엔진이 연결 열쇠로 신고 설정 한 칸을 읽고 초안만 남긴다(D897). 보내기는 이 PC 의 사람만 한다."),
     RestRoute("POST", "/api/connections/{conn_id}/engine/usage"):
         "채팅 엔진의 턴 사용량 보고(포크 계약 4.3b, D671) - 엔진(포크)의 보고기가 끝난 provider 턴마다 그 연결의 열쇠로 부르는 관측이고 Nabla 의 MCP 도구가 아니다. "
         "사람의 쪽은 읽기뿐이다(Usage 화면의 `GET /api/usage/summary`)",
@@ -1143,6 +1195,9 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
     RestRoute("POST", "/api/connections/{conn_id}/engine/next-plan"):
         "한도에 닿은 차례를 이을 다음 구독(D849) - 한 차례가 요금제의 한도에 걸려 끝날 때마다 엔진이 그 연결의 열쇠로 스스로 묻고 에이전트의 도구가 아니다. "
         "사람의 쪽은 Settings › Spend 의 스위치와, Chat 의 모델 선택기다",
+    RestRoute("POST", "/api/connections/{conn_id}/engine/folder-trust"):
+        "프로젝트가 스스로 시작하는 것에 대한 사람의 답(D890) - 엔진이 차례를 시작하거나 폴더를 살피기 전에 그 연결의 열쇠로 스스로 읽고 에이전트의 도구가 아니다. "
+        "사람의 쪽은 `folder_trust` 줄이다",
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/network/{tail}") for method, tail in (
         ("GET", "team"), ("POST", "messages"), ("GET", "messages"), ("GET", "inbox"), ("POST", "inbox"))),
                     "내부 일반 코딩 스레드 Nabla Network 메시징 제어면(계약 4.11) - 엔진의 `nabla_network_*` 도구가 그 연결의 열쇠로 부르며, "
@@ -1176,13 +1231,17 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
                     "조직 프로젝트 작업 클레임 엔진 제어면(계약 4.9, D678 - 멀티플레이 M3) - 엔진의 조직 클레임 도구(`nabla_org_claims` · `nabla_org_claim` · "
                     "`nabla_org_claim_release`)가 그 연결의 열쇠로 부르는 길이고 Nabla 의 MCP 도구가 아니다. 사람의 쪽은 `/api/organizations/{org_id}/projects/{project_id}/claims*` 이다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/{tail}") for method, tail in (
+        ("GET", "org/todos"), ("POST", "org/todos"), ("PATCH", "org/todos/{todo_id}"))),
+                    "조직 프로젝트의 할 일(D893)은 대화의 주소와 엔진 연결 열쇠가 있어야 한다. 엔진의 조직 도구와 사람의 Tasks 보드에서만 쓴다."),
+    **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/{tail}") for method, tail in (
         ("GET", "memory-core"), ("POST", "evals/search"), ("GET", "evals/{eval_id}"), ("GET", "routines"),
         ("GET", "routines/proposals"), ("GET", "routines/{routine_id}"), ("POST", "routines"), ("PUT", "routines/{routine_id}"),
         ("GET", "tasks"), ("GET", "spend"), ("GET", "runs"), ("GET", "apps"), ("POST", "agents/kit"))),
                     "채팅 엔진의 Nabla 플랫폼 제어면 확장 - 엔진 자기 도구(`nabla_memory_core` · `nabla_evals_*` · `nabla_routines_list` · "
                     "`nabla_routine_read` · `nabla_routine_create` · `nabla_routine_update` · `nabla_routine_proposals` · `nabla_tasks_list` · "
                     "`nabla_spend_status` · `nabla_runs_list` · `nabla_apps_list` · `nabla_agent_kit`)가 그 연결의 열쇠로 부르는 길이고 Nabla 의 MCP 도구가 아니다. "
-                    "새 Routine 은 꺼진 채 저장되고 하는 일을 고치면 꺼지며(D823, 웹도 없는 읽기 전용 보고서는 빼고), 켜기 · 승인은 각 탭(Memory · Studio · Routines · Tasks · Settings · Agent Hub)의 사람 문이다"),
+                    "Chat 의 에이전트는 고칠 수 있는 Routine 을 turnOff 로 즉시 끈다. 켜기(turnOn)나 새 Auto 는 설정 요청만 낸다(D894). Chat 의 카드에서 검토할 일이어서 별도 CLI 도구는 없다. "
+                    "바로 저장할 때는 D823 을 따르며 켜기 · 승인 · 거절은 사람만 한다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/{tail}") for method, tail in (
         ("GET", "routines"), ("GET", "routines/{routine_id}"), ("POST", "routines"), ("PUT", "routines/{routine_id}"))),
                     "외부 MCP 연결의 Routine 읽기 · 만들기 · 고치기(`routines` 능력) - 새 Routine 은 꺼진 채 저장되어 Routines 탭에 뜨고, "
@@ -1200,10 +1259,17 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
         ("POST", "threads/{thread_id}/messages"), ("POST", "threads/{thread_id}/archive"), ("POST", "threads/{thread_id}/stop"))),
                     "코딩 스레드(D761, `threads` 능력) - `thread_*` 도구가 그 연결의 열쇠 · OAuth 토큰으로 부르는 연결 범위 라우트다. 허락한 폴더의 스레드만 보며 새 스레드와 "
                     "남의 스레드에 보내는 첫 메시지는 비서가 제 대화에서 사람에게 먼저 묻는다(D763). 사람의 쪽은 Chat 탭이다"),
+    **dict.fromkeys(tuple(RestRoute(method, "/api/connections/{conn_id}/managed-projects/{project_id}/todos") for method in ("GET", "POST")),
+                    "개인 비서의 project_todos와 project_todo_add가 쓰는 연결 범위 라우트다(D895). 사람은 조직 보드에서 쓴다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/managed-projects{tail}") for method, tail in (
         ("GET", ""), ("POST", ""), ("GET", "/{project_id}"), ("POST", "/{project_id}/reports"))),
                     "맡은 프로젝트(D813, `threads` 능력) - `project_manage` · `project_status` · `project_report` 가 그 연결의 열쇠 · OAuth 토큰으로 부르는 연결 범위 라우트다. 그 연결이 "
                     "쓸 수 있는 폴더의 프로젝트만 답하고, 처음 맡을 때는 비서가 제 대화에서 사람에게 묻는다. 사람의 쪽은 Workspace 의 방과 Inbox 다"),
+    **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/org/projects{tail}") for method, tail in (
+        ("GET", ""), ("POST", ""), ("PATCH", "/{project_id}"), ("DELETE", "/{project_id}"),
+        ("POST", "/{project_id}/restore"), ("GET", "/{project_id}/place"), ("PUT", "/{project_id}/threads/{thread_id}"))),
+                    "조직의 아래 프로젝트(D898) - 엔진의 조직 도구(`nabla_org_projects` · `nabla_org_project_save` · `nabla_org_project_delete` · `nabla_org_project_move` · `nabla_org_project_start`)가 "
+                    "채팅 엔진의 연결 열쇠와 조직 대화로만 부른다. 비서의 MCP 나 CLI 로는 부를 수 없다."),
 }
 
 #: 남은 동등 부채의 예산(래칫, D587) - `planned_*` 참조의 수와 `cli_reason` 을 쓴 줄의 수. 넘으면 새 기능이 짝 없이 들어온 것이고, 적어지면(누가 짝을 채웠다)
@@ -1214,6 +1280,44 @@ CLI_REASON_BUDGET = 15
 #: 표 밖의 HOST 동작 동등 기록(D587) — 승인형 Skill+Eval 제안 경로와 결정론적 스킬 픽스처 평가 실행 경로의 REST · CLI · Del · 사람 전용 경계를 명시한다.
 #: 일반 Chat MCP 의 단독 스킬 저장과 승인형 복합 제안은 별개다.
 HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
+    ActionParityRow(
+        action_id="service_reports",
+        action="관리자의 신고 검토와 사용 현황 읽기",
+        ui="Admin",
+        rest_routes=(RestRoute("GET", "/api/service/overview"), RestRoute("GET", "/api/service/people"),
+                     RestRoute("GET", "/api/service/people/{person_id}"), RestRoute("GET", "/api/service/reports"),
+                     RestRoute("GET", "/api/service/reports/{report_id}"), RestRoute("PATCH", "/api/service/reports/{report_id}")),
+        cli_commands=(("report", "next"), ("report", "review"), ("report", "plan"), ("report", "fixed")),
+        reason="릴레이가 관리자를 매번 확인한다. 사용 현황, 사람의 목록, 원문은 세션만 읽고 CLI 는 거른 신고만 다룬다. MCP 에는 열지 않는다(D897).",
+    ),
+    ActionParityRow(
+        action_id="service_delete",
+        action="관리자가 신고와 사용 현황 지우기",
+        ui="Admin",
+        rest_routes=(RestRoute("DELETE", "/api/service/people/{person_id}"),),
+        human_only=True,
+        reason="관리자 본인의 로컬 세션에서만 지운다(D897).",
+    ),
+    ActionParityRow(
+        action_id="problem_reports",
+        action="문제 신고 만들기와 읽기",
+        ui="Settings › Privacy · Chat",
+        rest_routes=(RestRoute("GET", "/api/share"), RestRoute("POST", "/api/share/reports"),
+                     RestRoute("GET", "/api/share/reports"), RestRoute("GET", "/api/share/reports/{report_id}")),
+        cli_commands=(("report", "list"), ("report", "show"), ("report", "new")),
+        reason="이 PC 의 주인이 읽고 만든다. 엔진은 전용 연결의 두 길만 쓴다(D897).",
+    ),
+    ActionParityRow(
+        action_id="problem_report_consent",
+        action="문제 신고 설정 · 고치기 · 보내기 · 버리기 · 모두 지우기",
+        ui="Settings › Privacy · Chat",
+        rest_routes=(RestRoute("PUT", "/api/share"), RestRoute("DELETE", "/api/share"),
+                     RestRoute("PATCH", "/api/share/reports/{report_id}"),
+                     RestRoute("POST", "/api/share/reports/{report_id}/send"),
+                     RestRoute("POST", "/api/share/reports/{report_id}/dismiss")),
+        human_only=True,
+        reason="신고를 내보내거나 없애는 결정은 이 PC 의 브라우저 세션만 한다. CLI 와 MCP 는 승인할 수 없다(D897).",
+    ),
     ActionParityRow(
         action_id="other_computer_agent_hub",
         action="본인의 다른 컴퓨터에 등록된 에이전트와 팀 보기",

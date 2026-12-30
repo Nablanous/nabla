@@ -76,7 +76,7 @@ export function useAgentLooks(environmentId: EnvironmentId) {
   };
 }
 
-function Team(props: {
+export function Team(props: {
   readonly environmentId: EnvironmentId;
   readonly lead: string;
   readonly members: ReadonlyArray<{ readonly agent: string; readonly role?: string | undefined }>;

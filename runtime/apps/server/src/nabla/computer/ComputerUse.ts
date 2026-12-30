@@ -46,6 +46,7 @@ import {
   isSharedFrame,
   programFileId,
   programFileOf,
+  programPath,
   refusalFor,
   showsNabla,
   spokenNamesOf,
@@ -54,7 +55,9 @@ import {
 import { ComputerUseError } from "./ComputerUseError.ts";
 import {
   type ComputerWindows,
+  isPicker,
   makeComputerWindows,
+  UNKNOWN_PICKER,
   type WindowPicture,
   type WindowView,
 } from "./ComputerWindows.ts";
@@ -74,6 +77,7 @@ export interface ComputerUseInput {
 
 export interface ComputerUseCaller extends CallingTurn {
   readonly threadId: ThreadId;
+  readonly fullAccess: boolean;
 }
 
 export interface ComputerUseReply {
@@ -110,15 +114,18 @@ export interface ComputerUseOptions {
   readonly startProgram: (app: DriverApp) => Effect.Effect<void, ComputerUseError>;
 }
 
-type Access = Pick<ServerSettings, "enableAgentComputerAccess" | "computerUseApps">;
+type Access = Pick<
+  ServerSettings,
+  "enableAgentComputerAccess" | "computerUseApps" | "computerUseRevokedAppIds"
+>;
 
 interface ThreadControl {
   readonly lock: Semaphore.Semaphore;
   readonly windows: ComputerWindows<DriverStartError>;
   /** Apps the person allowed for this thread, each by the one they were asked about. */
   readonly allowed: Map<string, string>;
-  /** Apps the person said no to, and until when that stands without asking again. */
-  readonly denied: Map<string, number>;
+  /** A row number can point into another app used on an earlier call. */
+  appForCall: string | undefined;
   /** The advice its agent was given, each piece once and where it helps first. */
   readonly advised: Set<string>;
   /** A menu that a step of its agent left open: in whose turn, and how long it may stay. */
@@ -176,6 +183,9 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
   const serviceScope = yield* Scope.Scope;
 
   const threads = new Map<ThreadId, ThreadControl>();
+  // A no stops this chat and suspends the Full access shortcut in other chats.
+  let denials: Array<{ readonly threadId: ThreadId; readonly id: string; readonly until: number }> =
+    [];
   /** The agent that is at work in an app. Two never share a window. */
   const holders = new Map<string, { readonly caller: ComputerUseCaller; until: number }>();
   const requests = yield* SubscriptionRef.make<ReadonlyArray<ComputerUseRequest>>([]);
@@ -220,8 +230,13 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     return found.length > 0 ? found : findInstalledApps(yield* installedApps, query);
   });
 
-  // Settings are read from disk with their secrets, so the two that matter here are kept.
-  let access: Access = { enableAgentComputerAccess: false, computerUseApps: [] };
+  // Settings are read from disk with their secrets, so cache the access policy here.
+  let accessRevision = 0;
+  let access: Access = {
+    enableAgentComputerAccess: false,
+    computerUseApps: [],
+    computerUseRevokedAppIds: [],
+  };
   /** Apps that were always allowed until the person took them off that list. */
   const takenBack = new Set<string>();
   /** Takes an app from the threads that asked for it too, as they have it by themselves. */
@@ -239,6 +254,14 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     const wasOn = access.enableAgentComputerAccess;
     const before = access.computerUseApps;
     access = next;
+    accessRevision += 1;
+    for (const id of next.computerUseRevokedAppIds) takenBack.add(id);
+    for (const { id } of next.computerUseApps) {
+      takenBack.delete(id);
+      if (denials.length > 0 && !before.some((app) => app.id === id)) {
+        denials = denials.filter((entry) => entry.id !== id);
+      }
+    }
     for (const { id } of before) {
       if (!next.computerUseApps.some((app) => app.id === id)) takeBack(id);
     }
@@ -296,12 +319,15 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
   ) => {
     if (!access.enableAgentComputerAccess) return OFF;
     const refusal = refusalFor(process, title);
-    if (refusal !== undefined || takenBack.size === 0) return refusal;
+    if (refusal !== undefined) return refusal;
     const app = windowAppId({ app_name: process, title }, programFile, installed);
-    return idsOf(app, programFile).some((id) => takenBack.has(id)) &&
-      !isAllowed(thread, app, programFile)
-      ? `The person took ${app.name} back. Pass it as \`app\` to ask them again.`
-      : undefined;
+    if (isAllowed(thread, app, programFile)) return undefined;
+    if (idsOf(app, programFile).some((id) => takenBack.has(id))) {
+      return `The person took ${app.name} back. Pass it as \`app\` to ask them again.`;
+    }
+    return thread.appForCall === app.id
+      ? undefined
+      : "Pass the app name to ask for access before using its rows.";
   };
 
   const threadOf = (threadId: ThreadId): ThreadControl => {
@@ -310,7 +336,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     const thread: ThreadControl = {
       lock: Semaphore.makeUnsafe(1),
       allowed: new Map(),
-      denied: new Map(),
+      appForCall: undefined,
       advised: new Set(),
       leftMenu: undefined,
       windows: makeComputerWindows({
@@ -318,9 +344,10 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
         hand,
         session: `chat-${threads.size + 1}-${++requestCount}`,
         changesPages: isBrowser,
+        accessRevision: () => accessRevision,
         isNabla: ({ app_name, title }) => showsNabla(app_name, title),
         appName: (window) => windowAppId(window, undefined, installed).name,
-        refusal: (window) => refusalIn(thread, window),
+        refusal: (window) => (threads.get(threadId) === thread ? refusalIn(thread, window) : OFF),
       }),
     };
     threads.set(threadId, thread);
@@ -351,18 +378,23 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     );
   });
 
-  /** Goes on only with an app the person allowed, for this thread or for good. */
+  /** Full access lasts for this call only. A refusal or revocation still stands. */
   const permit = Effect.fn("ComputerUse.permit")(function* (
     thread: ThreadControl,
-    threadId: ThreadId,
+    { threadId, fullAccess }: ComputerUseCaller,
     app: ComputerUseApp,
     programFile?: string,
+    // A request by path needs its own grant, but a refusal by program name still applies.
+    program: ComputerUseApp = app,
   ) {
-    if (isAllowed(thread, app, programFile)) return;
     const denied = `The person did not allow ${app.name}. Work without it, or ask them why.`;
-    if ((thread.denied.get(app.id) ?? 0) > (yield* Clock.currentTimeMillis)) {
-      return yield* fail(denied);
-    }
+    const ids = idsOf(program, programFile);
+    const now = yield* Clock.currentTimeMillis;
+    if (denials.length > 0) denials = denials.filter(({ until }) => until > now);
+    const recent = denials.filter(({ id }) => ids.includes(id));
+    if (recent.some((entry) => entry.threadId === threadId)) return yield* fail(denied);
+    if (isAllowed(thread, app, programFile)) return;
+    if (fullAccess && recent.length === 0 && !ids.some((id) => takenBack.has(id))) return;
     const answer = yield* ask(threadId, app);
     if (!access.enableAgentComputerAccess) return yield* fail(OFF);
     if (answer === undefined) {
@@ -371,7 +403,8 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       );
     }
     if (answer === "deny") {
-      thread.denied.set(app.id, (yield* Clock.currentTimeMillis) + DENIAL_STANDS_MS);
+      const until = (yield* Clock.currentTimeMillis) + DENIAL_STANDS_MS;
+      denials.push({ threadId, id: app.id, until });
       return yield* fail(denied);
     }
     thread.allowed.set(app.id, app.id);
@@ -419,7 +452,8 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     const windows = yield* thread.windows.list;
     const names = new Map<string, { readonly name: string; readonly titles: Array<string> }>();
     for (const window of frontFirst(windows)) {
-      if (refusalFor(window.app_name, window.title) !== undefined) continue;
+      if (isPicker(window.app_name) || refusalFor(window.app_name, window.title) !== undefined)
+        continue;
       const programFile = thread.windows.programFile(window);
       const app = windowAppId(window, programFile, installed);
       const entry = names.get(app.id) ?? { name: app.name, titles: [] };
@@ -485,7 +519,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
   /** The window an agent means, opened when its app is not. */
   const windowFor = Effect.fn("ComputerUse.windowFor")(function* (
     thread: ThreadControl,
-    { threadId, readOnly }: ComputerUseCaller,
+    caller: ComputerUseCaller,
     query: string,
   ) {
     const file = programFileOf(query);
@@ -512,7 +546,8 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       );
     }
 
-    const identity = file === undefined ? installedAppId(app) : programFileId(file);
+    const installedId = installedAppId(app);
+    const identity = file === undefined ? installedId : programFileId(file);
     const program = installedProgram(app).toLowerCase();
     const running = frontFirst(
       usable.filter((window) =>
@@ -523,8 +558,9 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     )[0];
     if (running !== undefined && file === undefined) return running;
 
-    if (readOnly) return yield* fail(`${identity.name} is not open. ${LOOKS_ONLY}`);
-    yield* permit(thread, threadId, identity);
+    if (caller.readOnly) return yield* fail(`${identity.name} is not open. ${LOOKS_ONLY}`);
+    const launchFile = file ?? programFileOf(programPath(app.launch_path ?? "") ?? "");
+    yield* permit(thread, caller, identity, launchFile, installedId);
     const launched = yield* thread.windows.launch({
       name: identity.name,
       // With another program of that name open, only a new window is the right one.
@@ -534,7 +570,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
         options.startProgram(app),
     });
     // The driver knows the window it opened, whatever the window calls itself.
-    if (launched.own) {
+    if (launched.own && isAllowed(thread, identity)) {
       thread.allowed.set((yield* appOf(launched.window, undefined)).id, identity.id);
     }
     return launched.window;
@@ -571,7 +607,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
   const otherWindows = (thread: ThreadControl, shown: ReadonlyArray<WindowView>) => {
     const titles = thread.windows
       .known()
-      .filter(({ pid }) => pid === shown.at(-1)?.pid)
+      .filter(({ pid, app_name }) => pid === shown.at(-1)?.pid && !isPicker(app_name))
       .filter(({ window_id }) => !shown.some(({ id }) => id === window_id))
       .map((window) => window.title);
     return titles.length === 0 ? [] : [`Its other windows: ${quoted(titles.slice(0, 8))}`];
@@ -605,19 +641,28 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     let start = windows.current();
     if (input.app !== undefined) {
       start = yield* windows.open(yield* windowFor(thread, caller, input.app));
-    } else if (start !== undefined && isBrowser(start.process)) {
+    } else if (start !== undefined && (isBrowser(start.process) || isPicker(start.process))) {
       // The person may have turned it to another page since.
       yield* windows.renew(start);
     }
     if (start === undefined) {
       return yield* fail("Pass `app` first: the name of a window or of an installed app.");
     }
-    const app = yield* appOf({ app_name: start.process, title: start.title }, start.programFile);
-    const refusal = refusalFor(start.process, start.title);
+    const owner = windows.appView(start);
+    if (owner === undefined) return yield* fail(UNKNOWN_PICKER);
+    const { process, programFile, title } = owner;
+    const app = yield* appOf({ app_name: process, title }, programFile);
+    const refusal = refusalFor(process, title) ?? refusalFor(start.process, start.title);
     if (refusal !== undefined) return yield* fail(refusal);
     yield* awaitFree(caller.threadId, app);
-    yield* permit(thread, caller.threadId, app, start.programFile);
+    yield* permit(thread, caller, app, programFile);
+    thread.appForCall = app.id;
     yield* hold(caller, app);
+    // The person may have left the approval card open while the dialog changed hands.
+    if (isPicker(start.process)) {
+      yield* windows.renew(start);
+      if (windows.appView(start) !== owner) return yield* fail(UNKNOWN_PICKER);
+    }
     yield* Effect.forkIn(windows.hurry(start), serviceScope, { startImmediately: true });
 
     if (actions.length === 0) {
@@ -626,11 +671,15 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
         asked: true,
         settled: true,
       });
-      const refusedNow = refusalFor(start.process, start.title);
+      const refusedNow = windows.refusalOf(start);
       if (refusedNow !== undefined) return yield* fail(refusedNow);
       const picture = image ?? (yield* pictureOf(thread, start));
       const dialogs = yield* windows.dialogsOver(start);
       const shown = [...dialogs, start];
+      for (const view of shown) {
+        const refusal = windows.refusalOf(view);
+        if (refusal !== undefined) return yield* fail(refusal);
+      }
       windows.use(shown[0]);
       for (const view of shown) view.told = view.rows;
       // A point in the picture of the window behind is none in the dialog.
@@ -702,6 +751,8 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     if (wantsPicture && picture === undefined) lines.push(NO_PICTURE);
     view.told = view.rows;
     const behind = yield* windows.changedBehind(view);
+    const refusedNow = windows.refusalOf(view);
+    if (refusedNow !== undefined) return yield* fail(refusedNow);
     const there = behind?.told && describeUpdate(changesSince(behind.told, behind.rows));
     if (behind !== undefined && there) {
       lines.push(`What changed behind it, in ${behind.title}:`, there);
@@ -746,6 +797,11 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       const working = work(thread, caller, input).pipe(
         Effect.tap(() => watchMenu(thread, caller, input)),
         Effect.onInterrupt(() => thread.windows.closeMenus),
+        Effect.ensuring(
+          Effect.sync(() => {
+            thread.appForCall = undefined;
+          }),
+        ),
         Effect.ensuring(Effect.andThen(thread.windows.putBack, pause(caller.threadId))),
       );
       return yield* thread.lock.withPermit(working).pipe(

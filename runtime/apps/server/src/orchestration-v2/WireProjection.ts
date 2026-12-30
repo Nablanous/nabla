@@ -35,6 +35,7 @@ import {
 } from "@nabla-engine/shared/toolOutput";
 import { containsSensitiveDiagnosticText } from "../nabla/diagnosticLog.ts";
 import { nablaFileChangeStat } from "../nabla/nablaFileChangeStat.ts";
+import { providerSafetyStop, SAFETY_STOP_MESSAGES } from "@nabla-engine/shared/nablaProviderSafety";
 import { LOCAL_MODEL_REASONS } from "../provider/Drivers/LocalModelFailure.ts";
 
 // A checkpoint over vendored or generated trees can list 15k+ files; the card needs a prefix.
@@ -224,6 +225,9 @@ function isWireRequestTooLarge(code: string | null | undefined, message: string)
 }
 
 const APPROVED_WIRE_FAILURE_MESSAGES: ReadonlySet<string> = new Set([
+  ...Object.values(SAFETY_STOP_MESSAGES),
+  "The agent stopped because its reply reached the output token limit.",
+  "The agent stopped because it reached its request limit for this turn.",
   ...Object.values(LOCAL_MODEL_REASONS),
   "Request is too large. Start a new thread.",
   "Provider is busy. Retrying...",
@@ -480,6 +484,11 @@ export function sanitizeWireErrorMessage(message: string | null): string | null 
 export function sanitizeWireProviderFailure(
   failure: OrchestrationV2ProviderFailure,
 ): OrchestrationV2ProviderFailure {
+  // Older records kept the native code but only a generic message.
+  const stop = providerSafetyStop(failure.code, failure);
+  if (stop !== undefined) {
+    return failure.message === stop.message && failure.retryable === false ? failure : stop;
+  }
   const effectiveStatus = wireEffectiveHttpStatus(failure.code, failure.message);
   if (isWireRequestTooLarge(failure.code, failure.message)) {
     return {

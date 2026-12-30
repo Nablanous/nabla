@@ -807,6 +807,23 @@ def test_sanitize_tunneled_headers_and_offline_pairing_codec():
         assert exc_info.value.code == "invalid_direct_endpoint", bad_ep
 
 
+def test_manual_connect_is_a_signed_client_only_choice():
+    private, _ = cp.generate_dpop_keypair()
+    _, public = cp.generate_x25519_keypair()
+    args = dict(host_device_id="host", client_enc_pub=cp.x25519_public_key_to_b64(public))
+    proof = cp.sign_client_mint_proof(private, manual_connect=True, **args)
+    assert cp.verify_client_mint_proof(proof, expected_host_device_id="host").manual_connect
+    legacy = cp.sign_client_mint_proof(private, **args)
+    assert not cp.verify_client_mint_proof(legacy, expected_host_device_id="host").manual_connect
+    claims = jwt.decode(proof, private.public_key(), algorithms=["ES256"], audience="host")
+    for change in ({"manual_connect": 1}, {"manual_connect": "true"}, {"approved_only": True},
+                   {"requested_role": "peer"}, {"pairing_proof": "x" * 43}):
+        invalid = jwt.encode({**claims, **change}, private, algorithm="ES256", headers=jwt.get_unverified_header(proof))
+        with pytest.raises(cp.ClientMintProofError) as exc:
+            cp.verify_client_mint_proof(invalid, expected_host_device_id="host")
+        assert exc.value.code == "invalid_claims"
+
+
 def test_client_mint_proof_host_mint_response_and_direct_probe_proof():
     host_priv, host_pub = cp.generate_ed25519_keypair()
     host_pub_b64 = cp.ed25519_public_key_to_b64(host_pub)

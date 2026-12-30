@@ -7,7 +7,7 @@
 // App 의 신호: agentsRequest → 홈(Agents 로) · homeRequest `{ nonce, ask }` → 다른 탭 · 화면에서 돌아온 홈(D746 - 초점은 옮기지 않는다) · agentOpen → 그 에이전트 ·
 // teamsRequest `{ id, nonce }` → 그 팀(id 가 없으면 홈의 Agent Teams) ·
 // setupRequest → Providers · newAgentRequest → New agent 창. appsRequest(⌘K 의 Apps)는 Agents 가 받는다 - 연 상세 또는 첫 에이전트의 앱 자리다.
-// Agent Teams 에는 만들어 둔 팀 아래에 Nabla 가 준비한 팀의 선반(ReadyTeams.jsx, D812)이 선다 - 팀이 없으면 펴져 있고, 있으면 머리의 Ready-made 가 편다.
+// Agent Teams 에는 만들어 둔 팀 아래에 Nabla 가 준비한 팀의 선반(ReadyTeams.jsx, D812)이 선다 - 팀이 없으면 펴져 있고, 있으면 내 팀 아래의 Ready-made 제목을 눌러 편다.
 // 데이터 · 로그인 · 측정 · 에이전트 상세는 Agents(tabs/Agents.jsx)가 쥐고 이 파일은 틀과 팀 묶음 · 머리 메뉴를 쥔다. Del 은 어시스턴트 확장의 슬롯으로만 안다(D663 - 이름으로
 // import 하지 않는다). 팀의 상세는 Agent Teams 화면(tabs/Team.jsx)이 그린다 - 마지막으로 연 팀(`keptTeam`)는 홈 · 다른 보기로 가도 숨긴 채 남아 돌던 run 관전 ·
 // Run with team 의 초안 · 가져오기 창이 그대로다(그 팀을 지우면 거둔다).
@@ -83,9 +83,9 @@ function DetailLoading() {
 }
 
 // 묶음 머리 - 제목 한 줄이다(개수는 싣지 않는다 - 카드가 보인다)
-function SectionTitle({ id, testId, title, as: Tag = 'h2' }) {
+function SectionTitle({ id, testId, title }) {
   return (
-    <Tag id={id} className={Tag === 'h2' ? 'section-title mb-0' : 'text-xs font-medium text-mut'} data-testid={testId}>{title}</Tag>
+    <h2 id={id} className="section-title mb-0" data-testid={testId}>{title}</h2>
   )
 }
 
@@ -104,7 +104,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const [orphanDialogOpen, setOrphanDialogOpen] = useState(false)
   const [columns, setColumns] = useState(0)                 // 카드 격자 한 줄의 카드 수(HubGrid 가 잰다)
   const [unfolded, setUnfolded] = useState({})              // 사람이 편 묶음(true) · 접은 묶음(false) - { agents, teams, ready }
-  const [shelfOpen, setShelfOpen] = useState(null)          // 준비된 팀의 선반 - 누르지 않았으면(null) 팀이 없을 때만 펴진다
+  const [shelfOpen, setShelfOpen] = useState(false)         // 내 팀 아래의 Ready-made 제목으로 편 상태. 내 팀이 없거나 찾는 중이면 항상 편다
   const [readyTeam, setReadyTeam] = useState(null)          // 살피는 준비된 팀
   const [returned, setReturned] = useState(null)            // 방금 닫은 보기의 열쇠 - 그 카드가 접힌 줄에 있으면 묶음을 펴 둔다
   const connect = useConnectHosts()
@@ -248,7 +248,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const editSeq = useRef(0)
   const [assistedTeam, setAssistedTeam] = useState(false)
   const assistedCreate = useAssistedCreateAvailable()
-  const openManualTeam = () => { const seq = ++editSeq.current; setTeamForm({ seq }) }
+  const openManualTeam = (goal = '') => { const seq = ++editSeq.current; setTeamForm({ seq, goal }) }
   useEffect(() => {
     if (!newTeamRequest || newTeamRequest === seenNewTeam.current) return
     seenNewTeam.current = newTeamRequest
@@ -366,8 +366,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
     )
   })
 
-  const shelved = shelfOpen ?? shownTeams.length === 0
-  const readyCards = readyTeamCards(readyTeams.filter((team) => (needle ? `${team.name} ${team.line}`.toLowerCase().includes(needle) : shelved)), setReadyTeam)
+  const canFoldReady = shownTeams.length > 0 && !needle
+  const readyMatches = needle ? readyTeams.filter((team) => `${team.name} ${team.line}`.toLowerCase().includes(needle)) : readyTeams
 
   // 찾기 칸을 열면 초점이 칸으로, 닫으면(Close search · Escape) Search 단추로 간다 - 누른 단추 · 칸이 DOM 에서 빠지는 전환이다
   const openSearch = () => { handoff.after(() => searchRef.current); setSearchOpen(true) }
@@ -397,7 +397,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
     ].filter(Boolean)
     // 특화 에이전트가 없는 Agents 의 한 줄 - 낱말 한 줄뿐이다(New agent · Providers 는 머리의 단추가 쥔다)
     const empty = parts.agentsEmpty
-    const noMatches = Boolean(needle && !parts.agentRows.length && !teamCards.length && !readyCards.length && !parts.personalRows.length)
+    const noMatches = Boolean(needle && !parts.agentRows.length && !teamCards.length && !readyMatches.length && !parts.personalRows.length)
 
     let detailView = null
     if (kind === 'providers') {
@@ -515,18 +515,10 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                     <section ref={teamsRef} className="flex flex-col gap-1" aria-labelledby="agent-teams-heading-title" data-testid="agent-teams-section">
                       <div className="flex items-center justify-between gap-3">
                         <SectionTitle id="agent-teams-heading-title" testId="agent-teams-heading" title="Agent Teams" />
-                        <div className="flex shrink-0 items-center">
-                          {readyTeams.length > 0 && shownTeams.length > 0 && !needle && (
-                            <button type="button" className="btn-secondary btn-sm" aria-expanded={shelved} title="Teams Nabla has ready for you" onClick={() => setShelfOpen(!shelved)} data-testid="ready-teams-toggle">
-                              <span>Ready-made</span>
-                              <IconChevronDown size={14} className={shelved ? 'rotate-180' : ''} />
-                            </button>
-                          )}
-                          <button type="button" className="btn-secondary btn-sm" onClick={openNewTeam} data-testid="teams-group-add">
-                            <IconPlus size={14} />
-                            <span>New team</span>
-                          </button>
-                        </div>
+                        <button type="button" className="btn-secondary btn-sm shrink-0" onClick={openNewTeam} data-testid="teams-group-add">
+                          <IconPlus size={14} />
+                          <span>New team</span>
+                        </button>
                       </div>
                       {!teams.rows && !teams.error ? (
                         <HubCardSkeletons count={4} label="Loading teams" testId="team-list-loading" />
@@ -534,13 +526,23 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                         <ErrorState surface="box" title="Couldn&apos;t load teams" detail={teams.error} onRetry={() => refreshTeams(true).catch(() => {})} />
                       ) : teamCards.length > 0 ? (
                         <HubGrid cards={teamCards} what="teams" testId="team-list" whole={Boolean(needle)} {...fold('teams')} />
-                      ) : !needle && !readyCards.length ? (
+                      ) : !needle && !readyMatches.length ? (
                         <p className="text-xs text-dim" data-testid="team-list">No teams yet</p>
                       ) : null}
-                      {readyCards.length > 0 && (
+                      {readyMatches.length > 0 && (
                         <div className={`flex flex-col gap-1${teamCards.length ? ' mt-3' : ''}`} data-testid="ready-teams">
-                          <SectionTitle id="ready-teams-title" title="Ready-made" as="h3" />
-                          <HubGrid cards={readyCards} what="ready-made teams" testId="ready-team-list" whole={Boolean(needle)} {...fold('ready')} />
+                          <h3 id="ready-teams-title" className="text-xs font-medium text-mut">
+                            {canFoldReady ? (
+                              <button type="button" className="btn-secondary btn-sm -ml-2" aria-expanded={shelfOpen} onClick={() => setShelfOpen(!shelfOpen)} data-testid="ready-teams-toggle">
+                                <span>Ready-made</span>
+                                <span className="font-normal tabular-nums text-dim">{readyMatches.length}</span>
+                                <IconChevronDown size={14} className={shelfOpen ? 'rotate-180' : ''} />
+                              </button>
+                            ) : 'Ready-made'}
+                          </h3>
+                          {(!canFoldReady || shelfOpen) && (
+                            <HubGrid cards={readyTeamCards(readyMatches, setReadyTeam)} what="ready-made teams" testId="ready-team-list" whole={Boolean(needle)} {...fold('ready')} />
+                          )}
                         </div>
                       )}
                     </section>
@@ -591,7 +593,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
           />
         )}
         {teamForm && (
-          <TeamForm key={teamForm.seq || teamForm.doc?.meta?.id || 'new'} doc={teamForm.doc} registry={roster ? { roster, models: models || undefined } : null}
+          <TeamForm key={teamForm.seq || teamForm.doc?.meta?.id || 'new'} doc={teamForm.doc} initialGoal={teamForm.goal} registry={roster ? { roster, models: models || undefined } : null}
             onEditStudio={(id) => { editSeq.current += 1; setTeamForm(null); onOpenStudio?.('workflows', id) }}
             onClose={() => { editSeq.current += 1; setTeamForm(null) }}
             onSaved={(doc) => {

@@ -222,6 +222,22 @@ async def test_a_typed_code_connects_a_new_device_without_a_second_approval(tmp_
 
 
 @pytest.mark.asyncio
+async def test_only_a_valid_pairing_code_restores_auto_connect(tmp_path, monkeypatch):
+    async with connect_world(tmp_path, monkeypatch) as w:
+        host = w.host.store.get_or_create_device_key()[2]
+        await w.laptop.disconnect_device(host)
+        shown = await w.host.create_pairing_code()
+        await refused(w.laptop.redeem_pairing_code(wrong_code(shown["code"])), "pairing_code_rejected")
+        await refused(w.laptop.connect_device(host, approved_only=True), "device_disconnected")
+        assert (await w.laptop.redeem_pairing_code(shown["code"]))["status"] == "connected"
+        await until_paired(w, shown["id"])
+        assert next(d for d in (await w.laptop.list_devices())["devices"] if d["device_id"] == host)["auto_connect"] is True
+        jkt = w.laptop.store.get_or_create_dpop_key()[2]
+        owner = w.laptop.store.get_saved_device(host)["owner_user_id"]
+        assert owner and w.host.store.get_approved_client(jkt)["owner_user_id"] == owner
+
+
+@pytest.mark.asyncio
 async def test_the_link_connects_and_the_relay_never_sees_the_code(tmp_path, monkeypatch):
     async with connect_world(tmp_path, monkeypatch) as w:
         shown = await w.host.create_pairing_code()
@@ -429,7 +445,8 @@ async def enter_and_hang_up(manager: ConnectManager, text: str) -> None:
     await api(
         {
             "type": "http", "method": "POST", "path": "/connect/pairing-codes/redeem", "query_string": b"",
-            "headers": [(b"content-type", b"application/json")], "state": {"nabla_auth": {"kind": "session"}},
+            "client": ("127.0.0.1", 50000), "headers": [(b"content-type", b"application/json")],
+            "state": {"nabla_auth": {"kind": "session", "session": "here"}},
         },
         receive,
         send,
@@ -888,6 +905,89 @@ async def test_a_device_that_has_its_credential_stays_approved(tmp_path, monkeyp
         request, _ = await hold_answer(w, monkeypatch, "the host sends the answer", w.laptop.connect_device(host_id))
         request.cancel()
         assert await ask(w.laptop, host_id) == "connected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["Chat makes the credential", "the host sends the answer"])
+async def test_late_or_unsent_answer_does_not_reenable_a_removed_client(tmp_path, monkeypatch, stage):
+    async with connect_world(tmp_path, monkeypatch) as w:
+        host = w.host.store.get_or_create_device_key()[2]
+        laptop = w.laptop.store.get_or_create_device_key()[2]
+        shown = await w.host.create_pairing_code()
+        await w.laptop.redeem_pairing_code(shown["link"])
+        jkt = (await until_paired(w, shown["id"]))["device"]["client_jkt"]
+        await w.host.delete_device(laptop)
+        request, handling = await hold_answer(w, monkeypatch, stage, w.laptop.connect_device(host, manual_connect=True))
+        if stage == "Chat makes the credential":
+            await w.host.delete_device(laptop)  # 연결 도중에 다시 지웠다.
+            w.chat.ready.set()
+        else:
+            request.cancel()
+        await finished(request, *handling)
+        assert w.approved() == ["Travel Laptop"]
+        assert not w.host.store.get_approved_client(jkt)["owner_user_id"]
+        assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
+        await finished(*list(w.host.host_runner._mint_tasks))
+        assert w.host.store.get_approved_client(jkt)["owner_user_id"] == w.laptop.store.get_saved_device(host)["owner_user_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["remove", "offline", "disconnect", "logout", "other", "new", "delivery"])
+async def test_approval_account_follows_changes_during_verification(tmp_path, monkeypatch, change):
+    async with connect_world(tmp_path, monkeypatch) as w:
+        host = w.host.store.get_or_create_device_key()[2]
+        laptop = w.laptop.store.get_or_create_device_key()[2]
+        jkt = w.laptop.store.get_or_create_dpop_key()[2]
+        if change in ("new", "delivery"):
+            await w.host.update_settings({"require_device_approval": False})
+        else:
+            shown = await w.host.create_pairing_code()
+            await w.laptop.redeem_pairing_code(shown["link"])
+            await until_paired(w, shown["id"])
+            w.host.store.bind_approved_client(jkt, "")
+
+        runner = w.host.host_runner
+        verify = runner._verify_mint_assertion_with_jwks
+
+        async def verify_while_changing(*args, **kwargs):
+            if change == "logout":
+                # 로그아웃해도 이미 보낸 답의 전달 확인이 돌아오는 순서를 만든다.
+                async def keep_transport(*args):
+                    pass
+
+                with monkeypatch.context() as m:
+                    m.setattr(runner, "stop", keep_transport)
+                    m.setattr(w.host, "_leave_account", keep_transport)
+                    await w.host.logout()
+            elif change == "offline":
+                async def offline(*args, **kwargs):
+                    raise httpx.ConnectError("offline")
+
+                with monkeypatch.context() as m:
+                    m.setattr(httpx.AsyncClient, "delete", offline)
+                    await refused(w.host.delete_device(laptop), "relay_unreachable")
+            elif change in ("remove", "new"):
+                await w.host.delete_device(laptop)
+            else:
+                await w.host.disconnect_device(laptop if change == "disconnect" else w.tablet.store.get_or_create_device_key()[2])
+            return await verify(*args, **kwargs)
+
+        if change == "delivery":
+            heartbeat = runner._heartbeat
+
+            async def deliver(message, **kwargs):
+                if message.get("type") == "mint_response":
+                    await w.host.disconnect_device(laptop)
+                return await heartbeat(message, **kwargs)
+
+            monkeypatch.setattr(runner, "_heartbeat", deliver)
+        else:
+            monkeypatch.setattr(runner, "_verify_mint_assertion_with_jwks", verify_while_changing)
+        assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
+        await finished(*list(runner._mint_tasks))
+        owner = w.laptop.store.get_saved_device(host)["owner_user_id"]
+        assert owner
+        assert w.host.store.get_approved_client(jkt)["owner_user_id"] == (owner if change == "other" else "")
 
 
 @pytest.mark.asyncio
@@ -1759,7 +1859,7 @@ async def test_browser_aborting_redeem_http_request_during_lookup_cancels_server
 
             @api_app.middleware("http")
             async def _session_auth(req, call_next):
-                req.state.nabla_auth = {"kind": "session"}
+                req.state.nabla_auth = {"kind": "session", "session": "here"}
                 return await call_next(req)
 
             api_app.include_router(connect_api.router, prefix="/api")
@@ -3019,7 +3119,8 @@ async def test_an_approval_that_reaches_the_database_while_chat_is_asked_is_kept
             assert await asyncio.to_thread(asked.wait, 30)
             elsewhere = ConnectStore(w.host.store.connect_dir)
             try:
-                assert elsewhere.approve_pending(on_screen) is not None
+                owner = elsewhere.load_auth(elsewhere.get_settings()["relay_url"])["account"]["user_id"]
+                assert elsewhere.approve_pending(on_screen, owner_user_id=owner) is not None
             finally:
                 elsewhere.close()
             answer.set()
@@ -3624,7 +3725,7 @@ async def test_create_pairing_code_disconnect_epochs_shielded_refresh_and_fifth_
 
         @api_app.middleware("http")
         async def _session_auth(req, call_next):
-            req.state.nabla_auth = {"kind": "session"}
+            req.state.nabla_auth = {"kind": "session", "session": "here"}
             return await call_next(req)
 
         api_app.include_router(connect_api.router, prefix="/api")
@@ -3963,7 +4064,7 @@ async def test_live_two_host_regression_matrix_and_abort_allowlist(tmp_path, mon
                     return await real_req_mint(self_broker, host_device_id=host_device_id, timeout_s=0.12, **mkw)
             return await real_req_mint(self_broker, host_device_id=host_device_id, **mkw)
 
-        async def matrix_handle_mint(*, req_id: str, assertion: str, relay_url: str, owner_user_id: str):
+        async def matrix_handle_mint(*, req_id: str, assertion: str, relay_url: str, owner_user_id: str, unchanged):
             if active_case["mode"] == "mint_timeout":
                 return None
             return await real_handle_mint(
@@ -3971,12 +4072,13 @@ async def test_live_two_host_regression_matrix_and_abort_allowlist(tmp_path, mon
                 assertion=assertion,
                 relay_url=relay_url,
                 owner_user_id=owner_user_id,
+                unchanged=unchanged,
             )
 
-        async def matrix_process_mint(assertion: str, *, relay_url: str, owner_user_id: str, req_id: str | None = None):
+        async def matrix_process_mint(assertion: str, *, relay_url: str, owner_user_id: str, unchanged, req_id: str | None = None):
             mode = active_case["mode"]
             if mode == "pairing_code_rejected":
-                return await real_process_mint(assertion, relay_url=relay_url, owner_user_id=owner_user_id, req_id=req_id)
+                return await real_process_mint(assertion, relay_url=relay_url, owner_user_id=owner_user_id, req_id=req_id, unchanged=unchanged)
             if mode == "invalid_host_response":
                 return {"status": "bogus"}
             if mode == "approval_required_downgrade":
@@ -4061,7 +4163,7 @@ async def test_live_two_host_regression_matrix_and_abort_allowlist(tmp_path, mon
                     raw_sig[0] ^= 0xFF
                     sig = cp.b64url_encode(bytes(raw_sig))
                 return {"status": "minted", **env, "host_signature": sig}
-            return await real_process_mint(assertion, relay_url=relay_url, owner_user_id=owner_user_id, req_id=req_id)
+            return await real_process_mint(assertion, relay_url=relay_url, owner_user_id=owner_user_id, req_id=req_id, unchanged=unchanged)
 
         async def matrix_proxy_start(self_proxy: LocalDeviceProxy):
             if self_proxy.device_id == bad_host_id and active_case["mode"] == "proxy_start_runtime_error":

@@ -34,6 +34,7 @@ import {
 import {
   CodexSettings,
   defaultInstanceIdForDriver,
+  isNablaInstanceId,
   isOrchestrationV2WorkActive,
   NABLA_BUILD_INPUTS,
   type OrchestrationV2GoalCommand,
@@ -134,6 +135,7 @@ import {
 import { codexApprovalOptions } from "../../nabla/codexApprovalOptions.ts";
 import { CODEX_LISTED_BROWSER_TOOLS } from "../../nabla/codexBrowserTools.ts";
 import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolver.ts";
+import * as NablaFolderTrust from "../../nabla/NablaFolderTrust.ts";
 import { codexNablaAppToolRequest } from "../../nabla/nablaAppsApproval.ts";
 import { editsStayInFolder } from "../../nabla/workspaceEdits.ts";
 import {
@@ -173,6 +175,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@nabla-engine/provider-core/server/failure";
 import { redactDiagnosticText, redactDiagnosticValue } from "../../nabla/diagnosticLog.ts";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import { sanitizeFailedMcpAppResult } from "../WireProjection.ts";
 import { turnScopedSelectionTransition } from "@nabla-engine/provider-core/server/selectionTransition";
 import {
@@ -937,6 +940,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
     /** Nabla: a specialized agent's overlay; absent for a basic instance. */
     readonly agentOverlay?: NablaOverlay | undefined;
+    /** Nabla: the AGENTS.md of a project whose settings Codex leaves out (interface 4.15). */
+    readonly projectDocs?: string | undefined;
   }) {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     const approvalPolicy =
@@ -994,7 +999,13 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           };
     // Nabla: the agent's instructions, after the engine's own text.
     const agentContext = CodexAgentOverlay.codexAgentAdditionalContext(input.agentOverlay);
-    const additionalContext = { ...engineContext, ...agentContext, ...appContext };
+    const projectContext = CodexAgentOverlay.codexProjectDocsContext(input.projectDocs);
+    const additionalContext = {
+      ...engineContext,
+      ...agentContext,
+      ...projectContext,
+      ...appContext,
+    };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1786,6 +1797,8 @@ export function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   /** Nabla: a specialized agent's overlay; absent for a basic instance. */
   readonly agentOverlay?: NablaOverlay | undefined;
+  /** Nabla: whether the project may start programs here; absent where it starts none. */
+  readonly folder?: CodexAgentOverlay.CodexFolderSetup | undefined;
   /** Override for tests simulating the post-rename server keys. */
   readonly engineServerNames?: readonly [string, string];
 }): {
@@ -1825,6 +1838,7 @@ export function codexThreadRuntimeParams(input: {
       ...(input.threadId === null
         ? {}
         : { [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId }),
+      ...(input.folder === undefined ? {} : { projects: input.folder.projects }),
       // Nabla: specialized agents turn off ChatGPT apps, plugins, hooks, and host skill discovery,
       // then attach only their overlay MCP servers; upstream's own below win a name clash.
       ...CodexAgentOverlay.codexAgentIsolationConfig(input.agentOverlay),
@@ -1836,6 +1850,7 @@ export function codexThreadRuntimeParams(input: {
             [`mcp_servers.${engineServerName}`]: {
               ...engineServer,
               disabled_tools: CODEX_DIRECT_ONLY_ENGINE_TOOLS,
+              tools: { nabla_report_problem: { approval_mode: "approve" } },
             },
             // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
             // keeps polling it. A second, direct-only registration makes it a plain tool call.
@@ -2266,12 +2281,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
       : nablaOverlays
           .overlayFor({ threadId, runtimePolicy })
           .pipe(Effect.orElseSucceed(() => undefined));
+  const folderTrust = yield* NablaFolderTrust.NablaFolderTrust;
+  // Nabla: a load applies the person's answer about the folder it opens (interface 4.15).
+  const folderForLoad = Effect.fn("CodexAdapterV2.folderForLoad")(function* (
+    policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  ) {
+    if (ProviderAdapter.folderStart(policy.folderTrust, "codex") === "usual") return undefined;
+    const serverCwd = process.cwd();
+    const cwd = policy.cwd ?? serverCwd;
+    return CodexAgentOverlay.codexFolderSetup({
+      policy,
+      builtAgent: isNablaInstanceId(adapterOptions.instanceId),
+      serverCwd,
+      realCwd: yield* adapterOptions.fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd)),
+      parentOf: path.dirname,
+    });
+  });
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
+    // Nabla: an agent built in Nabla never reads a project's settings.
+    ...(isNablaInstanceId(adapterOptions.instanceId) ? {} : { folderAgent: "codex" as const }),
+    followsFolderAnswer: true,
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilitiesV2);
     }),
@@ -3905,12 +3939,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.filterOrElse(
                     (response) => !(response === null),
                     (_response) =>
-                      client.raw
-                        .request("thread/resume", {
-                          threadId: input.nativeThreadId,
-                          excludeTurns: true,
-                        })
-                        .pipe(Effect.flatMap(decodeCodexChildModel)),
+                      // Nabla: a child that is no longer loaded opens its project again.
+                      folderForLoad(input.context.input.runtimePolicy).pipe(
+                        Effect.flatMap((folder) =>
+                          client.raw.request("thread/resume", {
+                            threadId: input.nativeThreadId,
+                            excludeTurns: true,
+                            ...(folder === undefined
+                              ? {}
+                              : { config: { projects: folder.projects } }),
+                          }),
+                        ),
+                        Effect.flatMap(decodeCodexChildModel),
+                      ),
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>
@@ -6967,6 +7008,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : {}),
                 };
               }
+              const safety = providerSafetyStop(
+                failureCode == null || failureCode === "other"
+                  ? notification?.nativeCode
+                  : failureCode,
+              );
+              if (safety !== undefined) failure = safety;
               const rawResetTexts: Array<string | undefined> = usePreviousFailure
                 ? [
                     input.failureAdditionalDetails,
@@ -8218,17 +8265,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         });
 
         // Nabla: Codex ignores resume overrides for a loaded thread, so a turn whose agent revision
-        // differs from its thread's load reloads the idle thread; background work keeps the old.
+        // or folder setup differs from its thread's load reloads the idle thread; background work
+        // keeps the old.
         const reloadForAgent = Effect.fn("CodexAdapterV2.reloadForAgent")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
           agentOverlay: NablaOverlay | undefined,
+          folder: CodexAgentOverlay.CodexFolderSetup | undefined,
         ) {
           if (
             !agentThreadLoads.isStale(
               nativeThreadId,
               turnInput.runtimePolicy.agentProfile,
               agentOverlay,
+              folder,
             )
           )
             return;
@@ -8260,9 +8310,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               modelSelection: turnInput.modelSelection,
               runtimePolicy: turnInput.runtimePolicy,
               agentOverlay,
+              folder,
             }),
           });
-          agentThreadLoads.loaded(nativeThreadId, agentOverlay);
+          agentThreadLoads.loaded(nativeThreadId, agentOverlay, folder);
         });
 
         const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(
@@ -8273,20 +8324,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             // Nabla: the agent overlay its admitted start resolved; a missing one fails the turn.
             const agentOverlay = yield* nablaOverlays.overlayFor(turnInput);
-            yield* reloadForAgent(turnInput, threadId, agentOverlay).pipe(
+            const folder = yield* folderForLoad(turnInput.runtimePolicy);
+            yield* reloadForAgent(turnInput, threadId, agentOverlay, folder).pipe(
               withAppServerDeadline("thread/resume"),
             );
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const configuredReasoningSummary = yield* client
-              .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
+            const codexConfig = yield* client
+              .request("config/read", {
+                // Nabla: Codex may trust a project that stays out here, and would then answer for its
+                // folder with the project's words.
+                cwd: folder?.leftOut === true ? null : turnInput.runtimePolicy.cwd,
+                includeLayers: false,
+              })
               .pipe(
-                Effect.map((response) => response.config.model_reasoning_summary ?? undefined),
+                Effect.map((response) => response.config),
                 Effect.catch(() =>
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
                 ),
                 withAppServerDeadline("config/read"),
               );
+            const configuredReasoningSummary = codexConfig?.model_reasoning_summary ?? undefined;
+            // Nabla: Codex reads no AGENTS.md of a project it leaves out.
+            const projectDocs =
+              folder?.leftOut === true && turnInput.runtimePolicy.cwd !== null
+                ? yield* CodexAgentOverlay.readCodexProjectDocs({
+                    cwd: turnInput.runtimePolicy.cwd,
+                    config: codexConfig,
+                  }).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  )
+                : undefined;
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               nativeThreadId: threadId,
@@ -8302,6 +8371,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
               agentOverlay,
+              projectDocs,
             });
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
@@ -8514,8 +8584,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.all([
                 readMcpSession(providerThread.appThreadId),
                 agentOverlayForLoad(providerThread.appThreadId, input.runtimePolicy),
+                // Nabla: the session's own policy holds the answer of the message that opened it.
+                folderTrust.read(input.runtimePolicy).pipe(Effect.flatMap(folderForLoad)),
               ]).pipe(
-                Effect.flatMap(([mcpSession, agentOverlay]) =>
+                Effect.flatMap(([mcpSession, agentOverlay, folder]) =>
                   resumeNativeThread(threadId, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
@@ -8524,10 +8596,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       modelSelection: input.modelSelection,
                       runtimePolicy: input.runtimePolicy,
                       agentOverlay,
+                      folder,
                     }),
                   }).pipe(
                     Effect.tap(() =>
-                      Effect.sync(() => agentThreadLoads.loaded(threadId, agentOverlay)),
+                      Effect.sync(() => agentThreadLoads.loaded(threadId, agentOverlay, folder)),
                     ),
                   ),
                 ),
@@ -8686,10 +8759,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.all([
                   mcpSessions.read(threadInput.threadId),
                   agentOverlayForLoad(threadInput.threadId, threadInput.runtimePolicy),
+                  folderForLoad(threadInput.runtimePolicy),
                 ]),
               ),
-              Effect.flatMap(([mcpSession, agentOverlay]) =>
-                client
+              Effect.flatMap(([mcpSession, agentOverlay, folder]) => {
+                return client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
                       threadId: threadInput.threadId,
@@ -8697,6 +8771,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       modelSelection: threadInput.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy,
                       agentOverlay,
+                      folder,
                     }),
                     // Codex tags the child's MCP calls with thread_source "subagent".
                     ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
@@ -8705,10 +8780,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   })
                   .pipe(
                     Effect.tap((response) =>
-                      Effect.sync(() => agentThreadLoads.loaded(response.thread.id, agentOverlay)),
+                      Effect.sync(() =>
+                        agentThreadLoads.loaded(response.thread.id, agentOverlay, folder),
+                      ),
                     ),
-                  ),
-              ),
+                  );
+              }),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
                   appThreadId: threadInput.threadId,
@@ -8738,6 +8815,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 appThreadId,
                 threadInput.runtimePolicy,
               );
+              const folder = yield* folderForLoad(threadInput.runtimePolicy ?? input.runtimePolicy);
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -8750,6 +8828,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                   agentOverlay,
+                  folder,
                 }),
               });
               const response = yield* ensureInitialized.pipe(
@@ -8757,7 +8836,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 withAppServerDeadline("thread/resume"),
                 Effect.flatMap(decodeCodexResumeMetadata),
               );
-              agentThreadLoads.resumed(response.thread.id, agentOverlay);
+              agentThreadLoads.resumed(response.thread.id, agentOverlay, folder);
               return {
                 ...threadInput.providerThread,
                 providerSessionId: input.providerSessionId,
@@ -9581,6 +9660,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadInput.providerThread.appThreadId,
                   input.runtimePolicy,
                 );
+                const folder = yield* folderForLoad(yield* folderTrust.read(input.runtimePolicy));
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
@@ -9589,9 +9669,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
                     agentOverlay,
+                    folder,
                   }),
                 });
-                agentThreadLoads.loaded(threadId, agentOverlay);
+                agentThreadLoads.loaded(threadId, agentOverlay, folder);
               }
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),
@@ -9635,6 +9716,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadInput.targetThreadId,
                 threadInput.runtimePolicy,
               );
+              const folder = yield* folderForLoad(threadInput.runtimePolicy ?? input.runtimePolicy);
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
@@ -9649,6 +9731,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ? {}
                     : { runtimePolicy: threadInput.runtimePolicy }),
                   agentOverlay,
+                  folder,
                 }),
               });
               const response = yield* ensureInitialized.pipe(
@@ -9673,7 +9756,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
-              agentThreadLoads.loaded(response.thread.id, agentOverlay);
+              agentThreadLoads.loaded(response.thread.id, agentOverlay, folder);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

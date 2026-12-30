@@ -24,6 +24,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 import pytest
 import websockets.asyncio.server
@@ -592,6 +593,24 @@ def test_websocket_disallowed_origin_rejected_before_accept(client, ws_upstream)
             pass
     assert exc.value.code == 1008
     assert ws_upstream.connections == []
+
+
+def test_engine_asset_url_names_pass_the_proxy():
+    table = Path(__file__).resolve().parents[1] / "runtime/apps/server/src/nabla/assetUrlNameCases.ndjson"
+    cases = [json.loads(line) for line in table.read_text(encoding="utf-8").splitlines()]
+    assert len(cases) >= 14
+    for case in cases:
+        name, segment = case["name"], case["segment"]
+        path = f"api/assets/payload.signature/{unquote(segment)}"
+        raw = f"/api/runtime/api/assets/payload.signature/{segment}".encode("ascii")
+        assert runtime_proxy.sanitize_proxy_path(path, raw_scope_path=raw) == "/" + path
+
+        original = quote(name, safe="!~'()*")
+        if original != segment:
+            raw_original = f"/api/runtime/api/assets/payload.signature/{original}".encode("ascii")
+            with pytest.raises(runtime_proxy.RuntimeProxyError) as exc:
+                runtime_proxy.sanitize_proxy_path(f"api/assets/payload.signature/{name}", raw_scope_path=raw_original)
+            assert exc.value.status == 400, name
 
 
 def test_path_traversal_backslash_double_slash_and_control_chars_rejected(client, http_upstream):

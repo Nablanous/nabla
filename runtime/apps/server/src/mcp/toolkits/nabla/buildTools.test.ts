@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { vi } from "vite-plus/test";
 
 import * as NablaAgentDirectory from "../../../nabla/NablaAgentDirectory.ts";
 import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
@@ -27,6 +28,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import { NO_READER_MESSAGE } from "./buildTools.ts";
 import * as NablaHandlers from "./handlers.ts";
+import { projectStartLayer } from "./orgProjectStart.testkit.ts";
 import { NablaToolkit } from "./tools.ts";
 
 const threadId = ThreadId.make("thread:build");
@@ -174,6 +176,7 @@ const savedEvals = new Map<string, Pick<NablaEvalDetail, "kind" | "version">>([
 const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      projectStartLayer,
       NablaAgentDirectory.layer,
       NablaOrgDirectory.layerStatic([]),
       liveThreadsLayer,
@@ -614,6 +617,14 @@ it.layer(layer)("builder tools", (it) => {
     ["nabla_build_tools", makeTools],
     [
       "nabla_change_agents",
+      { changes: [], teams: Array.from({ length: 8 }, (_, i) => ({ ...team, id: `team_${i}` })) },
+    ],
+    [
+      "nabla_change_agents",
+      { changes: [{ id: "code_reviewer", action: "edit", name: "Reviewer" }], teams: [team] },
+    ],
+    [
+      "nabla_change_agents",
       {
         changes: [
           { id: "writer", action: "edit", name: "Author" },
@@ -792,6 +803,32 @@ it.layer(layer)("builder tools", (it) => {
       "only for edits",
       "nabla_change_agents",
       { changes: [{ id: "a", action: "remove", name: "A" }] },
+    ],
+    ["Send at least one", "nabla_change_agents", { changes: [] }],
+    [
+      "Two teams share the id `part_team`",
+      "nabla_change_agents",
+      { changes: [], teams: [team, { ...team, id: "Part-Team" }] },
+    ],
+    [
+      "Team `part_team` includes `code_reviewer`, which this card removes. Choose another agent.",
+      "nabla_change_agents",
+      { changes: [{ id: "code_reviewer", action: "remove" }], teams: [team] },
+    ],
+    [
+      "Team `review`: Nabla has no agent `unknown`",
+      "nabla_change_agents",
+      { changes: [], teams: [team, { ...reviewedBy("unknown"), id: "review" }] },
+    ],
+    [
+      "Team `part_team`: `lead` must be one of `members`",
+      "nabla_change_agents",
+      { changes: [], teams: [{ ...team, lead: "cad_designer" }] },
+    ],
+    [
+      "Team `part_team`: `claude` and `code_reviewer` have the same task",
+      "nabla_change_agents",
+      { changes: [], teams: [{ ...team, members: [{ ...draws, task: reviews.task }, reviews] }] },
     ],
     ["only for edits", "nabla_change_agents", { changes: [{ id: "a", action: "edit" }] }],
     ["exists", "nabla_build_agent", { agents: [{ ...agent, id: "code_reviewer" }] }],
@@ -1148,6 +1185,23 @@ it.layer(layer)("builder tools", (it) => {
       expect(yield* call(tool, params)).toMatchObject({
         next: expect.stringMatching(/End your turn now.*comes back to this chat.*never poll/u),
       });
+    }),
+  );
+
+  it.effect("reads the agent list once for all teams and only when proposing teams", () =>
+    Effect.gen(function* () {
+      const controlPlane = yield* NablaControlPlane.NablaControlPlane;
+      using list = vi.spyOn(controlPlane, "listAgents");
+      const changes = [{ id: "old", action: "remove" }];
+      expect(yield* call("nabla_change_agents", { changes })).toMatchObject({
+        next: expect.not.stringContaining("✓"),
+      });
+      expect(list).not.toHaveBeenCalled();
+      const teams = [team, { ...team, id: "second" }];
+      expect(yield* call("nabla_change_agents", { changes, teams })).toMatchObject({
+        next: expect.stringContaining("✓"),
+      });
+      expect(list).toHaveBeenCalledTimes(1);
     }),
   );
 

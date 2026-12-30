@@ -91,7 +91,7 @@ def _call(monkeypatch, tmp_path, node: dict) -> dict:
 
 
 def _settings(args: list[str]) -> dict:
-    return json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}
+    return json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8")) if "--settings" in args else {}
 
 
 @pytest.mark.parametrize("mode", ["isolated", "inherit"])

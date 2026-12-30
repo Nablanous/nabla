@@ -30,11 +30,11 @@ const PARTS = [
 ]
 
 /** `initial` - 고칠 편(없으면 새 스킬) · `focus` - 열자마자 고칠 칸 · `taken` - 이미 쓰인 이름 · `onCommit(글)` - 번들 초안의 구성원을 고칠 때(저장하지 않는다) */
-export default function SkillEditor({ initial = null, focus = null, taken = [], onSaved, onCancel, onCommit = null, onBack = null }) {
+export default function SkillEditor({ initial = null, initialTask = '', focus = null, taken = [], onSaved, onCancel, onCommit = null, onBack = null }) {
   const editorRef = useRef(null)
   const isNew = !initial
   const [view, setView] = useState(() => (!initial || (initial.form_ok && focus !== 'markdown') ? 'form' : 'markdown'))
-  const [fields, applyFields] = useState(() => ({ ...EMPTY_FIELDS, tools: 'None', ...(initial?.fields || {}) }))
+  const [fields, applyFields] = useState(() => ({ ...EMPTY_FIELDS, tools: 'None', task: initialTask, ...(initial?.fields || {}) }))
   const [nameTouched, applyNameTouched] = useState(() => Boolean(initial?.fields?.name))
   const [content, applyContent] = useState(() => initial?.content || '')
   const [check, setCheck] = useState(null)
@@ -44,7 +44,7 @@ export default function SkillEditor({ initial = null, focus = null, taken = [], 
   // 도구 줄이 빈 편은 초안이다 - 그 칸이 접힌 채 가려지지 않게 Advanced 를 펴서 연다
   const [openAdvanced] = useState(() => Boolean(initial?.form_ok) && !String(initial.fields?.tools || '').trim())
   // 사람이 칸을 고쳤다 - 떠남 보호(D492)가 "잃을 것이 있다" 고 읽는 근거다. 폼 ↔ Markdown 바꾸기는 서버가 글을 다시 지어도 고친 것이 아니다.
-  const [touched, applyTouched] = useState(false)
+  const [touched, applyTouched] = useState(Boolean(initialTask))
   // 저장의 문(lib/saveGate.js) - 저장이 도는 동안(요청 + 저장 뒤의 목록 다시 읽기 · 상세로 돌아가기)은 칸이 잠기고, 그사이의 Save 는 같은 저장을 기다린다.
   // 옛 판은 요청이 도는 동안에도 칸을 받았다: 그 글은 보낸 본문에 없는데 저장이 끝나면 편집기가 닫히며 사라졌고, 고친 표지(touched)까지 꺼져 떠남 보호도 묻지 않았다.
   // 사람이 칸을 바꾸는 길(폼 · Markdown · 이름)은 전부 아래 네 setter 를 지나므로 잠금은 여기 한 곳에서 건다 - 칸마다 따로 걸면 하나가 빠진다. 보기 바꾸기는

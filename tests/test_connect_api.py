@@ -33,7 +33,7 @@ def _make_app_and_client(tmp_path, monkeypatch, *, manager: ConnectManager | Non
     app = create_app()
     if manager is not None:
         app.state.connect_manager = manager
-    client = TestClient(app, base_url="http://127.0.0.1:47218")
+    client = TestClient(app, base_url="http://127.0.0.1:47218", client=("127.0.0.1", 50000))
     return app, client
 
 
@@ -132,12 +132,12 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
 
     # 3. Direct pairing create fails cleanly when only cleartext LAN HTTP exists, succeeds with HTTPS Direct!
     direct_eps[:] = ["http://192.168.10.20:43773"]
-    dp_clear = client.post("/api/connect/direct-pairing/create", headers=AUTH_HEADERS)
+    dp_clear = client.post("/api/connect/direct-pairing/create", headers=_browser_session(client))
     assert dp_clear.status_code == 400
     assert dp_clear.json()["error"]["code"] == "no_authenticated_direct_endpoint"
 
     direct_eps[:] = ["https://api-box.tailnet.ts.net:8443"]
-    dp = client.post("/api/connect/direct-pairing/create", headers=AUTH_HEADERS)
+    dp = client.post("/api/connect/direct-pairing/create", headers=_browser_session(client))
     assert dp.status_code == 200, dp.text
     dp_body = dp.json()
     assert dp_body["pairing_code"].startswith("nabla-pair://v1/")
@@ -147,7 +147,7 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
     # Invalid direct pairing redeem -> 400
     bad_redeem = client.post(
         "/api/connect/direct-pairing/redeem",
-        headers=AUTH_HEADERS,
+        headers=_browser_session(client),
         json={"pairing_code": "nabla-pair://v1/not-valid"},
     )
     assert bad_redeem.status_code == 400
@@ -161,7 +161,10 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
     jwk_b = cp.dpop_public_jwk(pub_b)
     jkt_b = cp.compute_dpop_jkt(jwk_b)
 
+    relay_url = mgr.store.get_settings()["relay_url"]
+    mgr.store.save_auth(relay_url, {"access_token": "synthetic", "account": {"user_id": "owner"}})
     pending_row = mgr.store.create_or_get_pending_approval(
+        owner_user_id="owner",
         client_jkt=jkt_a,
         client_device_id="dev_client1",
         client_label="Laptop A",
@@ -170,6 +173,7 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
         requested_role="client",
     )
     pending_deny = mgr.store.create_or_get_pending_approval(
+        owner_user_id="owner",
         client_jkt=jkt_b,
         client_device_id="dev_client2",
         client_label="Laptop B",
@@ -182,14 +186,14 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
     assert ap_list.status_code == 200
     assert len(ap_list.json()["approvals"]) == 2
 
-    ap_ok = client.post(f"/api/connect/approvals/{pending_row['approval_id']}/approve", headers=AUTH_HEADERS)
+    ap_ok = client.post(f"/api/connect/approvals/{pending_row['approval_id']}/approve", headers=_browser_session(client))
     assert ap_ok.status_code == 200 and ap_ok.json()["ok"] is True
 
     dn_ok = client.post(f"/api/connect/approvals/{pending_deny['approval_id']}/deny", headers=AUTH_HEADERS)
     assert dn_ok.status_code == 200 and dn_ok.json()["ok"] is True
 
     # Missing approval -> 404
-    assert client.post("/api/connect/approvals/apr_nonexistent/approve", headers=AUTH_HEADERS).status_code == 404
+    assert client.post("/api/connect/approvals/apr_nonexistent/approve", headers=_browser_session(client)).status_code == 404
 
     cli_list = client.get("/api/connect/clients", headers=AUTH_HEADERS)
     assert cli_list.status_code == 200
@@ -203,6 +207,7 @@ def test_connect_status_settings_approvals_clients_and_peer_links_api(tmp_path, 
     assert client.get("/api/connect/clients", headers=AUTH_HEADERS).json()["clients"] == []
     assert client.delete("/api/connect/clients/nonexistent-jkt", headers=AUTH_HEADERS).status_code == 404
 
+    mgr.store.clear_auth(relay_url)
     # 5. Devices list, disconnect, delete, and PeerLinks list/delete
     assert client.get("/api/connect/devices", headers=AUTH_HEADERS).json() == {"devices": []}
     disc = client.post("/api/connect/devices/dev_unknown/disconnect", headers=AUTH_HEADERS)
@@ -340,8 +345,80 @@ def test_connect_api_pkce_auth_start_and_poll_flow(tmp_path, monkeypatch):
     mgr.close()
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_full_wait_list_protects_manual_attempts(tmp_path, monkeypatch, mixed):
+    mgr = ConnectManager(connect_dir=tmp_path / "config" / "connect")
+    now, asked = 1000.0, []
+
+    async def pending(device_id, **kwargs):
+        asked.append(device_id)
+        return 202, {"approval_id": device_id}
+
+    monkeypatch.setattr(connect_client, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    monkeypatch.setattr(mgr, "connect_device", pending)
+    try:
+        for i in range(32):
+            await mgr.connect_or_wait(str(i), manual_connect=not (mixed and i in (5, 8)), session_key="here")
+            now += 1
+        before = dict(mgr._approval_waits)
+        if mixed:
+            assert (await mgr.connect_or_wait("legacy"))[0] == 202
+            assert set(mgr._approval_waits) == (before.keys() - {("5", "client")}) | {("legacy", "client")}
+        else:
+            with pytest.raises(ConnectError) as refused:
+                await mgr.connect_or_wait("legacy")
+            assert (refused.value.status, refused.value.code) == (409, "refresh_needed")
+            assert len(asked) == 32 and mgr._approval_waits == before
+        assert (await mgr.connect_or_wait("new", manual_connect=True, session_key="here"))[0] == 202
+        assert len(mgr._approval_waits) == 32
+        assert ("8" if mixed else "0", "client") not in mgr._approval_waits
+        assert (("0", "client") in mgr._approval_waits) == mixed
+    finally:
+        mgr.close()
+
+
+async def test_new_approval_wait_prunes_expired_and_oldest_attempts(tmp_path, monkeypatch):
+    mgr = ConnectManager(connect_dir=tmp_path / "config" / "connect")
+    now = 1000.0
+
+    async def pending(device_id, **kwargs):
+        expires = now + (1 if device_id == "short" else 600)
+        return 202, {"status": "approval_required", "approval_id": device_id, "expires_at": expires}
+
+    monkeypatch.setattr(connect_client, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
+    monkeypatch.setattr(mgr, "connect_device", pending)
+    try:
+        await mgr.connect_or_wait("expired")
+        now += cp.PENDING_APPROVAL_TTL_S
+        _, first = await mgr.connect_or_wait("first", manual_connect=True, session_key="here")
+        assert list(mgr._approval_waits) == [("first", "client")]
+        limit = connect_client._MAX_APPROVAL_WAITS
+        assert limit == 32
+        for i in range(limit - 2):
+            now += 1
+            await mgr.connect_or_wait(str(i), requested_role="peer" if i % 2 else "client", manual_connect=i != 0)
+        await mgr.connect_or_wait("short", manual_connect=True, session_key="here")
+        assert len(mgr._approval_waits) == limit
+        now += 1
+        await mgr.connect_or_wait("next", manual_connect=True)
+        assert len(mgr._approval_waits) == limit and ("short", "client") not in mgr._approval_waits
+        assert ("0", "client") in mgr._approval_waits
+        assert ("first", "client") in mgr._approval_waits
+        await mgr.connect_or_wait("after-expiry", manual_connect=True)
+        assert ("0", "client") not in mgr._approval_waits
+        assert ("first", "client") in mgr._approval_waits
+        await mgr.connect_or_wait("last", manual_connect=True)
+        assert len(mgr._approval_waits) == limit and ("last", "client") in mgr._approval_waits
+        with pytest.raises(ConnectError) as ended:
+            await mgr.connect_or_wait("first", wait_id=first["wait_id"], session_key="here")
+        assert (ended.value.status, ended.value.code) == (409, "approval_wait_ended")
+    finally:
+        mgr.close()
+
+
 @pytest.mark.parametrize("ask", [("devices/pc/connect", {}), ("peer-links", {"device_id": "pc"})])
-def test_a_person_may_take_their_time_to_approve_on_the_other_computer(tmp_path, monkeypatch, ask):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_a_person_may_take_their_time_to_approve_on_the_other_computer(tmp_path, monkeypatch, ask, legacy):
     """The screen asks every three seconds and stops at the first error. The relay takes ten questions a minute about one computer."""
     mgr = ConnectManager(connect_dir=tmp_path / "config" / "connect")
     _, client = _make_app_and_client(tmp_path, monkeypatch, manager=mgr)
@@ -350,7 +427,7 @@ def test_a_person_may_take_their_time_to_approve_on_the_other_computer(tmp_path,
                     ConnectError(504, "mint_timeout", "x"), ConnectError(502, "mint_failed", "x"), ConnectError(503, "devices_list_failed", "x")])
     answer = None
 
-    async def connect_device(device_id, *, requested_role):
+    async def connect_device(device_id, *, requested_role, manual_connect, _wait):
         asked.append(now)
         if len(asked) % 3 == 0 and (gone := next(trouble, None)):
             raise gone
@@ -358,15 +435,25 @@ def test_a_person_may_take_their_time_to_approve_on_the_other_computer(tmp_path,
             raise answer
         return 202, {"status": "approval_required", "approval_id": "a", "verification_code": "ABC-123", "expires_at": 1300}
 
-    monkeypatch.setattr(connect_client, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(connect_client, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
     monkeypatch.setattr(mgr, "connect_device", connect_device)
 
+    headers = _browser_session(client)
+    wait_id = None
+
     def screen():
-        return client.post(f"/api/connect/{ask[0]}", headers=AUTH_HEADERS, json=ask[1])
+        body = {} if legacy else ({"wait_id": wait_id} if wait_id else {"manual_connect": True})
+        return client.post(f"/api/connect/{ask[0]}", headers=headers, json={**ask[1], **body})
 
     for _ in range(95):  # almost five minutes
         waiting = screen()
         assert (waiting.status_code, waiting.json()["verification_code"]) == (202, "ABC-123")
+        if legacy:
+            assert "wait_id" not in waiting.json()
+        else:
+            if wait_id is None:
+                wait_id = waiting.json()["wait_id"]
+            assert wait_id and waiting.json()["wait_id"] == wait_id
         now += 3
     assert next(trouble, None) is None
     assert max(sum(start <= at < start + 60 for at in asked) for start in asked) <= cp.MINT_RATE_LIMIT_PER_MIN
@@ -376,6 +463,9 @@ def test_a_person_may_take_their_time_to_approve_on_the_other_computer(tmp_path,
     answer = ConnectError(403, "approval_denied", "no")
     now += 12
     assert screen().status_code == 403
+    if not legacy:
+        assert screen().status_code == 409
+        wait_id = None
     assert screen().status_code == 403 and asked[-1] == asked[-2]  # it is over: the next question is a new one
     mgr.close()
 
@@ -411,7 +501,7 @@ def test_the_text_of_a_relay_error_never_comes_back_from_this_api(tmp_path, monk
     _, client = _make_app_and_client(tmp_path, monkeypatch, manager=mgr)
 
     def ask(method: str, path: str, body: dict[str, Any] | None) -> httpx.Response:
-        return client.request(method, f"/api/connect/{path.format(host=host)}", headers=AUTH_HEADERS, json=body)
+        return client.request(method, f"/api/connect/{path.format(host=host)}", headers=_browser_session(client), json=body)
 
     assert ask("POST", "auth/shared-secret", {"shared_secret": "right"}).status_code == 200
     assert ask("POST", "auth/start", {}).status_code == 200
@@ -559,13 +649,13 @@ def test_connect_pairing_link_endpoint_and_human_gate(tmp_path, monkeypatch):
     _, client = _make_app_and_client(tmp_path, monkeypatch, manager=mgr)
     try:
         # 409 when direct_mode is off
-        r_off = client.post("/api/connect/pairing-link", headers=AUTH_HEADERS, json={})
+        r_off = client.post("/api/connect/pairing-link", headers=_browser_session(client), json={})
         assert r_off.status_code == 409
         assert r_off.json()["error"]["code"] == "direct_mode_disabled"
 
         # Enable direct_mode='private' and request a pairing link (ONLY consumer-verified HTTPS included)
         mgr.store.update_settings({"direct_mode": "private", "device_name": "Workstation"})
-        r_ok = client.post("/api/connect/pairing-link", headers=AUTH_HEADERS, json={"ttl_seconds": 300})
+        r_ok = client.post("/api/connect/pairing-link", headers=_browser_session(client), json={"ttl_seconds": 300})
         assert r_ok.status_code == 200
         assert r_ok.headers.get("cache-control") == "no-store"
         body = r_ok.json()
@@ -576,7 +666,7 @@ def test_connect_pairing_link_endpoint_and_human_gate(tmp_path, monkeypatch):
         assert body["endpoints"][0]["pairing_url"] == "https://workstation.tailnet.ts.net/pair#token=one-time-pair-cred"
 
         # TTL above Engine's 300s cap is rejected cleanly with 400
-        r_ttl_over = client.post("/api/connect/pairing-link", headers=AUTH_HEADERS, json={"ttl_seconds": 301})
+        r_ttl_over = client.post("/api/connect/pairing-link", headers=_browser_session(client), json={"ttl_seconds": 301})
         assert r_ttl_over.status_code == 400
         assert r_ttl_over.json()["error"]["code"] == "invalid_ttl"
 
@@ -620,7 +710,7 @@ def test_connect_api_direct_pairing_diagnostics_in_status_and_error_body(tmp_pat
         assert td["lan_endpoints"] == []
         assert td["direct_pairing_diagnostic"]["code"] == "mode2_browser_proxy"
 
-        r_link = client.post("/api/connect/pairing-link", headers=AUTH_HEADERS, json={})
+        r_link = client.post("/api/connect/pairing-link", headers=_browser_session(client), json={})
         assert r_link.status_code == 400
         assert r_link.headers.get("cache-control") == "no-store"
         body = r_link.json()

@@ -26,7 +26,12 @@ it.effect(
                           default_reasoning_level: "low",
                           supported_reasoning_levels: [
                             { effort: "low", description: "Fast" },
+                            { effort: "medium" },
                             { effort: "high", description: "Deep" },
+                            {
+                              effort: "ultra",
+                              description: "Maximum reasoning with automatic task delegation",
+                            },
                           ],
                         },
                         {
@@ -85,7 +90,13 @@ it.effect(
           type: "select",
           options: [
             { id: "low", label: "Low", isDefault: true },
+            { id: "medium", label: "Medium" },
             { id: "high", label: "High" },
+            {
+              id: "ultra",
+              label: "Ultra",
+              description: "Maximum reasoning with automatic task delegation",
+            },
           ],
           currentValue: "low",
         },

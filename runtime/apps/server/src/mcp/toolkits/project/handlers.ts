@@ -89,7 +89,7 @@ const assertProjectWorktree = Effect.fn("mcp.assertProjectWorktree")(function* (
 });
 
 /** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
+export const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   namespace: string,
   key: string,
   relayed = false,
@@ -105,7 +105,7 @@ const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
 });
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+const launch = {
   engine_thread_launch: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -350,6 +350,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // The launched thread carries the caller's link, if it has one.
     "stamped",
   ),
+} satisfies McpToolAccess.Handlers<Pick<typeof ProjectToolkit.tools, "engine_thread_launch">>;
+
+export const launchThread = launch.engine_thread_launch;
+
+export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+  ...launch,
   engine_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const projects = yield* access;

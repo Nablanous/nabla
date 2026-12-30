@@ -21,6 +21,7 @@ import {
   ProviderUserInputAnswers,
   RuntimeMode,
 } from "./providerPolicy.ts";
+import { ThreadPullRequestKey } from "./threadPullRequest.ts";
 
 // Interface 6a: the Nabla thread API. Nabla calls it on the engine with the embed secret, so it
 // runs its conversations as engine threads without a person's browser session.
@@ -301,12 +302,55 @@ export const nablaNetworkMessageWords = (text: string, from: string): string | n
     : null;
 };
 
+// Nabla's backend writes this frame (`render_frame` in `people_org_messages.py`), so its words are
+// Nabla's own. The mark carries a hash that stands nowhere in the message, so its writer cannot end it.
+const ORG_MESSAGE_TEXT =
+  /^## Nabla 조직 메시지 - [^\n]*\n(?:[^\n]*\n){1,8}?\[1\/1\] id=\S+ from=(\S+) agent=(.+?) project=[^\n]* hop=\d+(?: reply_to=\S+)?\n(<<<NABLA-UNTRUSTED:([0-9a-f]{16})>>>\n)([\s\S]+)(\n<<<\/NABLA-UNTRUSTED:\4>>>)$/u;
+
+/** A message between the sessions of an organization, as the thread that got it holds it. */
+export interface NablaOrgMessageFrame {
+  /** The session that sent it, `thread:<id>` or `shared:<id>`; null when a person wrote it. */
+  readonly from: string | null;
+  /** The agent of that session, by the name Nabla gives it; null when a person wrote it. */
+  readonly agent: string | null;
+  /** Where the words themselves stand in the text, in UTF-16 units. */
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Reads an organization message (interface 4.9): it arrives as the owner's own, `(user, server)`,
+ * and only its text says who wrote it. Null for every other message.
+ */
+export const nablaOrgMessageFrame = (message: {
+  readonly text: string;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
+}): NablaOrgMessageFrame | null => {
+  if (message.createdBy !== "user" || message.creationSource !== "server") return null;
+  const found = ORG_MESSAGE_TEXT.exec(message.text);
+  if (found === null) return null;
+  const [, from, agent, , , words, closes] = found;
+  const end = message.text.length - closes!.length;
+  const person = from === "person";
+  return {
+    from: person ? null : from!,
+    agent: person ? null : agent!,
+    start: end - words!.length,
+    end,
+  };
+};
+
 /** What a stored message's writer wrote: an agent's message without the frame around its words. */
 export const nablaMessageWords = (message: {
   readonly text: string;
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly creationSource?: OrchestrationV2CreationSource | undefined;
   readonly senderThreadId?: string | null | undefined;
   readonly linkedSender?: { readonly threadId: string } | null | undefined;
 }): string => {
+  const frame = nablaOrgMessageFrame(message);
+  if (frame !== null) return message.text.slice(frame.start, frame.end);
   const from = message.senderThreadId
     ? `thread:${message.senderThreadId}`
     : message.linkedSender?.threadId;
@@ -505,6 +549,8 @@ export const NablaThreadRunStatus = Schema.Struct({
   runId: TrimmedNonEmptyString,
   userMessageId: TrimmedNonEmptyString,
   status: OrchestrationV2RunStatus,
+  /** A `queued` run that does not start by itself: a Stop, a failure or a limit holds the queue. */
+  held: Schema.Boolean,
   completedAt: Schema.NullOr(IsoDateTime),
 });
 export type NablaThreadRunStatus = typeof NablaThreadRunStatus.Type;
@@ -606,6 +652,9 @@ export const NablaThreadShellRow = Schema.Struct({
   /** A request waits for a person (the status batch's `pendingRequestCount > 0`). */
   pendingRequest: Schema.Boolean,
   archived: Schema.Boolean,
+  mergedPullRequests: Schema.Array(
+    Schema.Struct({ ...ThreadPullRequestKey.fields, mergedAt: IsoDateTime }),
+  ),
   createdBy: OrchestrationV2Actor,
   creationSource: OrchestrationV2CreationSource,
   createdAt: IsoDateTime,

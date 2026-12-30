@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from backend import _winexec, hostpath
+from backend import _winexec, folder_trust, hostpath
 from backend.executor.adapters import progress
 from backend.executor.adapters.base import (
     DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args)
@@ -275,6 +275,9 @@ class AntigravityCLIAdapter(Adapter):
     ) -> AdapterResult:
         if node_spec.get("memory") == "session" and resume_token == _LAST_SESSION:
             return AdapterResult(text="", duration=0.0, ok=False, error=AMBIGUOUS_RESUME_ERROR)
+        # 작업 폴더의 `.agents` 에 적힌 훅과 서버를 뺄 스위치가 없고, 격리한 홈도 그것을 막지 못한다(D890). 믿지 않은 프로젝트에서는 시작하지 않는다
+        if await asyncio.to_thread(folder_trust.left_out, workspace_dir, "antigravity"):
+            return AdapterResult(text="", duration=0.0, ok=False, error=folder_trust.NO_WAY)
         inherit = harness_mode_of(node_spec) == INHERIT
         # .env API 키 미상속(감사 수정) + 자기 업데이트 끄기(S19 — 업데이터가 새 콘솔 창을 띄운다). 업데이트 끄기는 격리가 아니라
         # `NO_WINDOW` 와 같은 프로세스 위생이라 상속 모드(D111)에도 싣는다

@@ -97,6 +97,7 @@ def test_a_person_sees_what_came(client):
     client.put(URL + '/enabled', json={'enabled': True})
     assert [send(client, url, payload) for payload in ({'title': 'Login fails'}, {'other': 1})] == ['accepted', 'filtered']
     rows = client.get(URL + '/webhook').json()['requests']
+    assert 'mark' not in rows[1]
     assert [(row['outcome'], row['kept']) for row in rows] == [('filtered', True), ('waiting', True), ('off', False)]
     assert client.get(f"{URL}/webhook/requests/{rows[1]['id']}").json() == {'method': 'POST', 'query': '', 'headers': {}, 'body': '{"title": "Login fails"}'}
     for missing in (rows[2]['id'], '0' * 12, 'x'):

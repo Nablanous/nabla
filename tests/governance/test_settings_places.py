@@ -15,6 +15,7 @@ from collections import Counter
 import pytest
 
 from _paths import REPO_ROOT
+from _reviewed import assert_reviewed
 
 SECTIONS = REPO_ROOT / "frontend" / "src" / "components" / "settings" / "sections.js"
 # `Settings ›` 뒤의 첫 이름 - 절 제목은 대문자로 시작하는 낱말들이다(`Diffs & reviews` · `Projects & Git`)
@@ -26,9 +27,36 @@ DOCS = ("docs/guide/*.md", "README.md", ".env.example")
 KEPT: Counter[tuple[str, str]] = Counter()
 
 
+REVIEWED_TITLES = [
+    "API keys",
+    "About",
+    "Account",
+    "Agent access",
+    "Appearance",
+    "Approvals",
+    "Browser",
+    "Chat",
+    "Computer use",
+    "Computers",
+    "Connect Apps",
+    "Diffs & reviews",
+    "Maintenance",
+    "Memory",
+    "New threads",
+    "Notifications",
+    "Power",
+    "Privacy",
+    "Projects & Git",
+    "Scheduled prompts",
+    "Shortcuts",
+    "Spend",
+    "Voice",
+]
+
+
 def _titles() -> set[str]:
     titles = set(re.findall(r"title: '([^']+)'", SECTIONS.read_text(encoding="utf-8")))
-    assert len(titles) == 22, f"sections.js 의 절 제목을 {len(titles)}개만 읽었다"
+    assert_reviewed(titles, REVIEWED_TITLES, "REVIEWED_TITLES in test_settings_places.py")
     return titles
 
 

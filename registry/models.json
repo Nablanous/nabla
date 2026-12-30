@@ -66,7 +66,7 @@
     "provider": "moonshot",
     "interface": "cli",
     "command": "kimi",
-    "cli_model": "kimi-code/kimi-for-coding",
+    "cli_model": "kimi-code/k3.2-flash",
     "default_submodel": "kimi-code/k3",
     "default_effort": "high",
     "auth_file": "~/.kimi-code/credentials/kimi-code.json",
@@ -78,7 +78,7 @@
     ],
     "supports_session": false,
     "agentic": true,
-    "notes": "Kimi Code CLI(신형 standalone `kimi`, Moonshot) 구독. 어댑터=kimi_cli. 헤드리스 `kimi -p --output-format stream-json`(print 모드=auto permission 기본 자동승인), 격리 KIMI_CODE_HOME(크레덴셜만). 서브모델 4종 = ~/.kimi-code/config.toml [models.*] 전량(2026-07-31 실측·2026-08-03 재확인 동일): K2.7 Coding(kimi-for-coding)·Highspeed·K3(1M ctx)·K3-256k(262144 ctx). 참고: config.toml 의 default_model 은 kimi-code/k3 지만 Nabla cli_model=kimi-for-coding 은 별개 선택이라 그대로 둔다. 토큰=세션 wire.jsonl usage.record 합산(실측). effort=**K3 계열만 low|high|max**(config support_efforts 실측, default_effort=high) — KIMI_MODEL_THINKING_EFFORT env 로 전달, K2.7 은 thinking on/off 뿐이라 entry efforts=[]. supports_session=false(resume 미배선). 모드: auto=cwd 실작업(진짜 auto). plan=soft — 신형 CLI 가 -p +--plan 조합을 기동 거부해 네이티브 flag 를 못 쓰고, 게다가 -p 는 전 도구 자동승인을 강제하므로 **파일 쓰기 물리적 차단이 0**이다(모델 자율 준수에만 의존). hard plan 필요시 grok/claude/codex. 구 kimi-cli v1.49(python, KIMI_SHARE_DIR)는 thinking on/off 만 지원·StatusUpdate wire 포맷이라 퇴역 — 사용량 원장은 구형 경로·포맷도 계속 스캔 ⟦2026-09-28 갱신⟧ ~/.kimi-code/config.toml [models.*] 재실측(CLI 2.1.1): kimi-for-coding 의 표시명이 'K2.8 Preview'(1M ctx)로 바뀌었고 support_efforts=[low, high, max](default_effort=max)가 붙었다 — 그래서 entry efforts 를 채우고 highspeed(K2.7, effort 없음)만 빈 배열로 못박았다. `-p` 와 `--plan`·`--auto` 조합은 2.1.1 에서도 기동이 거부된다(`error: Cannot combine --prompt with --plan.` — 없는 모델 별칭으로 과금 없이 확인). ⟦2026-10-19 재확인⟧ kimi 2.2.0 의 ~/.kimi-code/config.toml [models.*] 네 개와 default_model(kimi-code/k3)을 다시 읽었다 — 표시명 · 컨텍스트(1M / 262144) · support_efforts · default_effort 가 위 기록과 같아 목록 변화 없음.",
+    "notes": "Kimi Code 구독(Moonshot). 헤드리스 `kimi -p --output-format stream-json` 실행. 세부 모델을 비운 격리 단계는 K3.2 Flash(kimi-code/k3.2-flash), 상속 에이전트는 K3 high 를 쓴다. K3.2 Flash 는 low, high(기본), max 를 받고 생각하기를 끌 수 없다. 노드의 강도는 KIMI_MODEL_THINKING_EFFORT 로 보낸다. print 모드는 도구를 자동 승인하므로 plan 은 읽기 도구만 남긴다(D130). 사용량은 세션 wire.jsonl 의 usage.record 를 합산한다.",
     "efforts": [
       "low",
       "high",
@@ -97,7 +97,7 @@
     "interface": "cli",
     "adapter": "acp",
     "command": "kimi",
-    "cli_model": "kimi-code/kimi-for-coding",
+    "cli_model": "kimi-code/k3.2-flash",
     "auth_file": "~/.kimi-code/credentials/kimi-code.json",
     "tier": "frontier",
     "strengths": [
@@ -129,7 +129,7 @@
         "plan": "enforced"
       }
     },
-    "notes": "Kimi Code CLI 를 ACP 서버로 띄운다(`kimi acp`, D135) — 같은 구독·같은 모델이고 붙는 길만 다르다. argv 엔트리(`kimi`)와 달리 노드의 MCP 서버가 닿고, 쓰기·명령·MCP 도구 앞에서 승인을 물어 노드의 권한 단으로 답한다(edits 가 부탁이 아니라 강제다). 세션은 id 로 다시 연다. ⟦2026-09-28 실측, 2.1.1⟧ 모드는 늘 `default`(수동 승인)로 두고 Nabla 가 답한다 — `plan` 모드는 거절당하면 plan 종료 승인을 상한 시간까지 되묻는다(200초). 토큰은 ACP 로 오지 않는다(기록에 미상). 네이티브 팬아웃(swarm)을 끄거나 상한을 거는 자리가 없다 — 그것이 필요하면 `kimi` 를 쓴다. MCP 서버를 실은 세션에서 프로세스가 한 번 죽었다(종료 코드 0xC0000409, 열 번 중 한 번) — 다시 부르면 된다. ⚠️ 격리: ACP 모드는 `--skills-dir` 를 읽지 않는다. 격리 모드에서는 HOME 을 빈 폴더로 바꿔 개인 스킬을 막는다(`isolate_home`) — **작업 폴더의 프로젝트 스킬은 못 막는다**. 남의 레포를 작업 폴더로 주는 검증 노드는 `kimi` 를 쓴다. ⟦2026-10-19 재확인⟧ kimi 2.2.0 의 ~/.kimi-code/config.toml [models.*] 네 개와 default_model(kimi-code/k3)을 다시 읽었다 — 표시명 · 컨텍스트(1M / 262144) · support_efforts · default_effort 가 위 기록과 같아 목록 변화 없음."
+    "notes": "Kimi Code CLI 를 ACP 서버로 띄운다(`kimi acp`, D135) — 같은 구독·같은 모델이고 붙는 길만 다르다. argv 엔트리(`kimi`)와 달리 노드의 MCP 서버가 닿고, 쓰기·명령·MCP 도구 앞에서 승인을 물어 노드의 권한 단으로 답한다(edits 가 부탁이 아니라 강제다). 세션은 id 로 다시 연다. ⟦2026-09-28 실측, 2.1.1⟧ 모드는 늘 `default`(수동 승인)로 두고 Nabla 가 답한다 — `plan` 모드는 거절당하면 plan 종료 승인을 상한 시간까지 되묻는다(200초). 토큰은 ACP 로 오지 않는다(기록에 미상). 네이티브 팬아웃(swarm)을 끄거나 상한을 거는 자리가 없다 — 그것이 필요하면 `kimi` 를 쓴다. MCP 서버를 실은 세션에서 프로세스가 한 번 죽었다(종료 코드 0xC0000409, 열 번 중 한 번) — 다시 부르면 된다. ⚠️ 격리: ACP 모드는 `--skills-dir` 를 읽지 않는다. 격리 모드에서는 HOME 을 빈 폴더로 바꿔 개인 스킬을 막는다(`isolate_home`) — **작업 폴더의 프로젝트 스킬은 못 막는다**. 남의 레포를 작업 폴더로 주는 검증 노드는 `kimi` 를 쓴다. 세부 모델을 비운 격리 단계는 K3.2 Flash(kimi-code/k3.2-flash)를 고른다. 상속 모드에서는 별도 선택이 없으면 모델과 강도를 보내지 않는다."
   },
   {
     "id": "grok-cli",

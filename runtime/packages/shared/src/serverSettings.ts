@@ -509,8 +509,16 @@ export function applyServerSettingsPatch(
     };
   }
   const next = deepMerge(current, patchForMerge);
+  // Persist withdrawals in the same write as the allow list, even before ComputerUse starts.
+  const revoked = new Set(current.computerUseRevokedAppIds);
+  if (patch.computerUseApps !== undefined) {
+    for (const { id } of current.computerUseApps) revoked.add(id);
+    for (const { id } of patch.computerUseApps) revoked.delete(id);
+  }
   const nextWithReplacementsBase = {
     ...next,
+    computerUseRevokedAppIds:
+      patch.computerUseApps === undefined ? current.computerUseRevokedAppIds : [...revoked],
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

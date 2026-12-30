@@ -11,6 +11,7 @@ import {
   type ScheduledTaskId,
   type ServerProviderSkill,
   ThreadId,
+  nablaOrgMessageFrame,
   nablaRoutineOf,
 } from "@nabla-engine/contracts";
 import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
@@ -28,6 +29,7 @@ import {
 } from "../../session-logic";
 import {
   type ChatFileAttachment,
+  type ChatMessage,
   isFileAttachment,
   isImageAttachment,
   isVideoAttachment,
@@ -97,8 +99,7 @@ import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
-import { NablaOrgMessageRow } from "../../nabla/NablaOrgMessageRow";
-import { useNablaOrgMessage } from "../../nabla/nablaOrgMessages";
+import { NablaOrgMessageRow, useReceivedOrgMessage } from "../../nabla/NablaOrgMessageRow";
 import { NablaRoutineLink, scheduledMessageLabel } from "../../nabla/NablaRoutineLink";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
@@ -273,10 +274,8 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
-  const orgMessage = useNablaOrgMessage(row.message.id, ctx.threadRef?.threadId);
-  if (orgMessage !== null && orgMessage.bodyEnd <= row.message.text.length) {
-    return <NablaOrgMessageRow row={row} orgMessage={orgMessage} />;
-  }
+  const orgMessage = useReceivedOrgMessage(row);
+  if (orgMessage !== null) return <NablaOrgMessageRow row={row} mail={orgMessage} />;
   return ctx.workflowOpening?.messageId === row.message.id ? (
     <WorkflowOpeningBlock
       opening={ctx.workflowOpening}
@@ -451,6 +450,10 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
   );
 }
 
+/** Who sent an organization message, where Nabla's own row for it does not stand (a guest's page). */
+const orgSenderLabel = (message: ChatMessage) =>
+  nablaOrgMessageFrame(message)?.agent ?? "A member of the organization";
+
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const { onImageExpand, onFileOpen } = ctx;
@@ -487,12 +490,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
   const userMessage = resolveUserMessagePresentation(row.message);
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
-  const folded = userMessage.attribution === "agent";
+  const folded = userMessage.attribution === "agent" || userMessage.attribution === "organization";
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
   const senderLabel =
-    senderShell?.title.trim() || row.message.linkedSender?.title.trim() || "Agent";
+    senderShell?.title.trim() ||
+    row.message.linkedSender?.title.trim() ||
+    (userMessage.attribution === "organization" ? orgSenderLabel(row.message) : "Agent");
   // Only an environment this client is connected to can open the sender's thread there.
   const linkedSenderEnvironment = useEnvironment(row.message.linkedSender?.environmentId ?? null);
   const canOpenSender =

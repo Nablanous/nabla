@@ -242,6 +242,33 @@ describe("resolveUserMessagePresentation", () => {
     }
   });
 
+  it("tells an organization message from the person's own words around it", () => {
+    const own = { role: "user", createdBy: "user", creationSource: "web", text: "Go on." } as const;
+    const words = "Retry only builds the teams that failed.";
+    const mail = {
+      ...own,
+      creationSource: "server",
+      inputIntent: "steer",
+      text: [
+        "## Nabla 조직 메시지 - 같은 프로젝트의 다른 세션이 보낸 메시지 1통",
+        "아래는 같은 조직 프로젝트의 다른 세션이 보낸 메시지다.",
+        "[1/1] id=om_1 from=thread:quality agent=Nabla Quality project=Nabla sent=2026-12-29T13:31:00Z hop=1",
+        "<<<NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+        words,
+        "<<</NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+      ].join("\n"),
+    } as const;
+    expect(resolveUserMessagePresentation(mail)).toEqual({
+      text: words,
+      attribution: "organization",
+      scheduledTaskId: undefined,
+    });
+    // It stands apart from the person's bubbles, and they from it.
+    const apart = { groupedWithPrevious: false, groupedWithNext: false, continuesSteer: false };
+    expect(resolveUserMessageGrouping(mail, own, own)).toEqual(apart);
+    expect(resolveUserMessageGrouping(own, mail, mail)).toEqual(apart);
+  });
+
   it("attributes older server-sent restart continuations to Nabla, not another agent", () => {
     const text = "Note: the Nabla chat engine restarted.";
     expect(

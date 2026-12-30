@@ -43,8 +43,10 @@ import { awayBuilder } from './awayBuilder.js'
 import { awayRoutines } from './awayRoutines.js'
 import { chatBuilder } from './chatBuilder.js'
 import { chatStoodHere, rememberChatStood } from './chatMemory.js'
-import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeOrgMessages,
+import { folderTrust } from './folderTrust.js'
+import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeFolderTrust, provideRuntimeReports, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeOrgMessages,
   setRuntimeComputers, setRuntimeOrgs, setRuntimePlaceHandler, setRuntimeProjectSources, setRuntimeProjects, setRuntimeTitlebar } from './runtimeHost.js'
+import { reportCards } from './reportCards.js'
 import { routineCards } from './routineCards.js'
 import { teamRuns } from './teamRuns.js'
 
@@ -52,6 +54,8 @@ provideRuntimeViews(RUNTIME_VIEWS)
 provideRuntimeBuilder(chatBuilder, awayBuilder)
 provideRuntimeTeamRuns(teamRuns)
 provideRuntimeRoutines(routineCards, awayRoutines)
+provideRuntimeReports({ follow: (id, threadId) => reportCards.follow(id, threadId || '') })
+provideRuntimeFolderTrust(folderTrust)
 
 // 런타임이 청할 때만 뜨는 창이라 그때 읽는다
 const AddProjectDialog = lazyComponent(() => import('../workspace/AddProjectDialog.jsx'))
@@ -126,6 +130,10 @@ export default function RuntimeChat({ quick = false }) {
   useEffect(() => () => openProvider.current()?.done(), [])
   // 이 PC 주인의 창인가 - 기억하는 목록은 주인의 것이라 그 밖의 세션에는 먼저 그리지 않는다
   const { status: access } = useAccessStatus()
+  useLayoutEffect(() => {
+    reportCards.setAccess(access)
+    return () => reportCards.setAccess(null)
+  }, [access])
   const owner = isSignedIn(access) && !isAccountSession(access)
   const [EarlyView, setEarlyView] = useState(null)
 

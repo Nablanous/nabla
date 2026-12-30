@@ -437,6 +437,8 @@ function makeLocalCommandHarness(input: {
     /** The session keeps its chats in this process, as a local model's does. */
     readonly chatInMemory?: {
       readonly items: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
+      /** The person rewound a turn that had these. */
+      readonly rewound?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
       /** How many of them a handoff has no room for. */
       readonly omittedItems: number;
     };
@@ -480,6 +482,7 @@ function makeLocalCommandHarness(input: {
   const newInstanceId = ProviderInstanceId.make("codex-personal");
   const checkpointScopeId = CheckpointScopeId.make("scope-native-account-command");
   const messageId = MessageId.make("message-native-account-command");
+  const rewoundRunId = RunId.make("rewound-run");
   const run: OrchestrationV2ThreadProjection["runs"][number] = {
     ...(input.manualContinuation ? { manualContinuationOfRunId: RunId.make("stopped-run") } : {}),
     id: runId,
@@ -553,6 +556,9 @@ function makeLocalCommandHarness(input: {
             },
           ]
         : []),
+      ...(input.workspaceMove?.chatInMemory?.rewound === undefined
+        ? []
+        : [{ ...run, id: rewoundRunId, ordinal: 1, status: "rolled_back" as const }]),
       run,
     ],
     attempts: [
@@ -1364,9 +1370,10 @@ function makeLocalCommandHarness(input: {
           getRun,
           getTurnStartHistory: () =>
             input.sideChat !== undefined || input.workspaceMove !== undefined
-              ? Effect.succeed(
-                  (chatInMemory?.items ?? []).map((type) => ({ type, runId: null }) as never),
-                )
+              ? Effect.succeed([
+                  ...(chatInMemory?.items ?? []).map((type) => ({ type, runId: null })),
+                  ...(chatInMemory?.rewound ?? []).map((type) => ({ type, runId: rewoundRunId })),
+                ] as never)
               : Effect.fail(
                   new ProjectionStore.ProjectionStoreReadError({
                     threadId,
@@ -3194,6 +3201,29 @@ effectIt.effect("gives a chat that lived in this process back what was said in i
         `${omittedItems} left behind`,
       ).toHaveLength(omittedItems === 0 ? 0 : 1);
     }
+  }),
+);
+
+effectIt.effect("leaves what was rewound out of a session that starts again", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      worktreePath: "/tmp/project-chi",
+      workspaceMove: {
+        previousCwd: "/tmp/no-project-scratch",
+        supportsMultipleProviderThreadsPerSession: false,
+        chatInMemory: {
+          items: ["user_message"],
+          rewound: ["user_message", "assistant_message"],
+          omittedItems: 0,
+        },
+      },
+    });
+
+    yield* harness.start;
+
+    const prepared = harness.prepareProviderHandoff.mock.calls.map(([handoff]) => handoff);
+    expect(prepared.map(({ items }) => items.map(({ runId }) => runId))).toEqual([[null]]);
   }),
 );
 

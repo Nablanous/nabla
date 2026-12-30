@@ -121,6 +121,7 @@ class Answer:
     state: str = COMPLETE                    # complete · in_progress · error
     error: Optional[str] = None              # state == error 일 때 벤더의 문면
     raw: Optional[str] = None                # 명령 kind 가 방금 받은 export 글 — 그 턴의 조각도 이 글에서 읽는다(명령을 또 부르지 않는다)
+    model: Optional[str] = None              # 답으로 고른 줄에 적힌 모델
 
     @property
     def complete(self) -> bool:
@@ -304,15 +305,21 @@ def _marked(text: str, nonce: Optional[str]) -> bool:
 # `nonce` 를 주면(PtySession, V2-E-5) 그 턴 표지가 든 프롬프트부터가 이 턴이다 — 표지가 없는 세션(사용자의 동시 대화)은
 # "none" 이고, 표지 뒤에 다음 프롬프트가 오면 거기서 끊는다. `nonce` 가 없으면(프로브의 `measure`) 종전 규칙 그대로다.
 def _read_claude_jsonl(path: Path, *, since: float, nonce: Optional[str] = None) -> tuple[str, str]:
-    """(state, text). 이 턴의 user 줄이 있으면 시작된 것, `end_turn` assistant 가 있으면 끝난 것, `isApiErrorMessage` 는 오류."""
+    state, text, _ = _claude_answer(path, since=since, nonce=nonce)
+    return state, text
+
+
+def _claude_answer(path: Path, *, since: float, nonce: Optional[str]) -> tuple[str, str, Optional[str]]:
+    """이 턴의 user 줄이 있으면 시작된 것, `end_turn` assistant 가 있으면 끝난 것, `isApiErrorMessage` 는 오류."""
     state, text = "none", ""
+    model = None
     started = nonce is None
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             d = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or d.get("isSidechain"):
             continue
         ts = _iso_epoch(d.get("timestamp"))
         if ts is not None and ts < since - 1.0:
@@ -353,7 +360,7 @@ def _read_claude_jsonl(path: Path, *, since: float, nonce: Optional[str] = None)
         if d.get("isApiErrorMessage") or (message.get("model") == "<synthetic>" and d.get("error")):
             content = message.get("content")
             msg = " ".join(str(c.get("text") or "") for c in (content or []) if isinstance(c, dict)).strip()
-            return ERROR, str(d.get("error") or msg or "api error") + (f": {msg}" if msg and d.get("error") else "")
+            return ERROR, str(d.get("error") or msg or "api error") + (f": {msg}" if msg and d.get("error") else ""), None
         # 턴의 끝은 `stop_reason == end_turn` 이다 — 도구를 부르기 전의 서술(`tool_use`)은 답이 아니다(실팀 3회차: 구현자가
         # "먼저 읽고 …하겠습니다" 를 답으로 넘겨 노드가 12초 만에 끝났다).
         if message.get("stop_reason") not in ("end_turn", "stop_sequence"):
@@ -364,7 +371,8 @@ def _read_claude_jsonl(path: Path, *, since: float, nonce: Optional[str] = None)
                  if isinstance(c, dict) and c.get("type") == "text" and c.get("text")]
         if texts:
             state, text = COMPLETE, texts[-1]   # 여러 조각이면 마지막 — headless 의 result 와 같은 뜻
-    return state, text
+            model = message.get("model")
+    return state, text, model if state == COMPLETE and isinstance(model, str) else None
 
 
 def _codex_user_text(t: Any, payload: dict) -> Optional[str]:
@@ -790,8 +798,10 @@ def read(spec: Optional[dict[str, Any]], *, env: dict[str, str], home: Path, cwd
             state, text = "none", ""
             where: Optional[str] = None
             raw: Optional[str] = None
+            model = None
             if kind == "claude-jsonl":
-                (state, text), where = _read_claude_jsonl(cand, since=since, nonce=nonce), str(cand)
+                state, text, model = _claude_answer(cand, since=since, nonce=nonce)
+                where = str(cand)
             elif kind == "codex-rollout":
                 (state, text), where = _read_codex_rollout(cand, since=since, cwd=cwd, nonce=nonce), str(cand)
             elif kind == "kimi-wire":
@@ -808,7 +818,7 @@ def read(spec: Optional[dict[str, Any]], *, env: dict[str, str], home: Path, cwd
                 session or (Path(where).stem if where else None))
             text = (text or "").strip()
             if state == COMPLETE and text:
-                return Answer(text=text, kind=kind, session=sess, path=where, raw=raw)
+                return Answer(text=text, kind=kind, session=sess, path=where, raw=raw, model=model)
             if state == ERROR:
                 return Answer(text="", kind=kind, session=sess, path=where, state=ERROR, error=text or "error", raw=raw)
             if state == IN_PROGRESS:

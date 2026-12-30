@@ -338,20 +338,31 @@ async def connect_delete_device(device_id: str, request: Request):
         return _fail(exc)
 
 
+def _connection_attempt(request: Request, data: dict[str, Any]) -> tuple[bool, str | None, str | None]:
+    # 보냈는데 읽을 수 없는 번호를 새 시도로 받지 않는다.
+    wait_id = data.get("wait_id")
+    if "wait_id" in data and not isinstance(wait_id, str):
+        wait_id = ""
+    return data.get("manual_connect") is True, wait_id, request.state.nabla_auth.get("session")
+
+
 @router.post("/connect/devices/{device_id}/connect")
 async def connect_device(device_id: str, request: Request, body: Any = Body(None)):
+    # 표시 없는 옛 창의 요청도 연결을 시작한다. 그래서 어느 요청이든 이 컴퓨터 앞의 화면에서만 받는다.
+    require_session(request, THIS_COMPUTER_ONLY)
     require_human(request)
     try:
         _owner(request)
+        _require_in_front(request)
         data = _json_obj(body)
         requested_role = str(data.get("requested_role") or "client")
-        if requested_role == "resume":
-            require_session(request, THIS_COMPUTER_ONLY)
-            _require_in_front(request)
+        manual, wait_id, session_key = _connection_attempt(request, data)
         manager = await _manager(request)
         status_code, payload = await _await_or_cancel_on_disconnect(
             request,
-            manager.connect_or_wait(device_id, requested_role=requested_role),
+            manager.connect_or_wait(
+                device_id, requested_role=requested_role, manual_connect=manual, wait_id=wait_id, session_key=session_key,
+            ),
         )
         return JSONResponse(status_code=status_code, content=payload, headers={"Cache-Control": "no-store"})
     except ConnectError as exc:
@@ -385,6 +396,7 @@ async def connect_list_approvals(request: Request):
 
 @router.post("/connect/approvals/{approval_id}/approve")
 async def connect_approve_request(approval_id: str, request: Request):
+    require_session(request)
     require_human(request)
     try:
         _owner(request)
@@ -430,6 +442,7 @@ async def connect_revoke_client(client_jkt: str, request: Request):
 
 @router.post("/connect/pairing-codes")
 async def connect_create_pairing_code(request: Request):
+    require_session(request)
     require_human(request)
     try:
         _owner(request)
@@ -444,9 +457,11 @@ async def connect_create_pairing_code(request: Request):
 
 @router.post("/connect/pairing-codes/redeem")
 async def connect_redeem_pairing_code(request: Request, body: Any = Body(None)):
+    require_session(request, THIS_COMPUTER_ONLY)
     require_human(request)
     try:
         _owner(request)
+        _require_in_front(request)
         code = _json_obj(body).get("code")
         if not isinstance(code, str) or len(code) > 512:
             raise ConnectError(400, "invalid_pairing_code", "code must be a string of up to 512 characters")
@@ -483,6 +498,7 @@ async def connect_cancel_pairing_code(code_id: str, request: Request):
 
 @router.post("/connect/pairing-link")
 async def connect_create_pairing_link(request: Request, body: Any = Body(None)):
+    require_session(request)
     require_human(request)
     try:
         _owner(request)
@@ -511,6 +527,7 @@ async def connect_create_pairing_link(request: Request, body: Any = Body(None)):
 
 @router.post("/connect/direct-pairing/create")
 async def connect_create_direct_pairing(request: Request):
+    require_session(request)
     require_human(request)
     try:
         _owner(request)
@@ -524,9 +541,11 @@ async def connect_create_direct_pairing(request: Request):
 
 @router.post("/connect/direct-pairing/redeem")
 async def connect_redeem_direct_pairing(request: Request, body: Any = Body(None)):
+    require_session(request, THIS_COMPUTER_ONLY)
     require_human(request)
     try:
         _owner(request)
+        _require_in_front(request)
         data = _json_obj(body)
         pairing_code = data.get("pairing_code")
         if not isinstance(pairing_code, str) or not pairing_code.strip():
@@ -557,17 +576,22 @@ async def connect_list_peer_links(request: Request):
 
 @router.post("/connect/peer-links")
 async def connect_enable_peer_link(request: Request, body: Any = Body(None)):
+    require_session(request, THIS_COMPUTER_ONLY)
     require_human(request)
     try:
         _owner(request)
+        _require_in_front(request)
         data = _json_obj(body)
+        manual, wait_id, session_key = _connection_attempt(request, data)
         device_id = data.get("device_id")
         if not isinstance(device_id, str) or not device_id.strip():
             raise ConnectError(400, "invalid_device_id", "device_id is required")
         manager = await _manager(request)
         status_code, payload = await _await_or_cancel_on_disconnect(
             request,
-            manager.enable_peer_link(device_id.strip()),
+            manager.enable_peer_link(
+                device_id.strip(), manual_connect=manual, wait_id=wait_id, session_key=session_key,
+            ),
         )
         return JSONResponse(status_code=status_code, content=payload, headers={"Cache-Control": "no-store"})
     except ConnectError as exc:

@@ -30,7 +30,7 @@
       },
       "nabla_engine_orchestration_02": {
         "kind": "application",
-        "value": "## Nabla orchestration\n\nOrdinary coding tasks need no Nabla orchestration tools (subagents, threads, teams, or browser/device tools); still check Nabla memory and skills when prior decisions, preferences, conventions, or saved procedures may apply.\n\n- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude `Agent`, `run_in_background:false`; Codex `spawn_agent`, then wait). Use `delegate_task` for another provider's model, user-asked settings, a separate checkout (`isolation:\"worktree\"`), or `delegate_task` by name. A native type on another provider's model counts too. Background agent: `delegate_task`, never a background `Agent`. Workflow only when asked.\n- Call `orchestrator_capabilities` once per thread, before the first `delegate_task`. Again only after an error or a user-named provider change. Settings go in `target.options`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in `task`.\n- Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections), never a `engine_thread_send`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, `task_cancel` the extras. Start no replacement.\n- Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with `task_cancel`, never `engine_thread_interrupt` on a `childThreadId`.\n- As a subagent or child, do the work yourself. Start no subagents unless your task says to."
+        "value": "## Nabla orchestration\n\nOrdinary coding tasks need no Nabla orchestration tools (subagents, threads, teams, or browser/device tools); still check Nabla memory and skills when prior decisions, preferences, conventions, or saved procedures may apply.\n\n- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude `Agent`, `run_in_background:false`; Codex `spawn_agent`, then wait). Use `delegate_task` for another provider's model, user-asked settings, a separate checkout (`isolation:\"worktree\"`), or `delegate_task` by name. A native type on another provider's model counts too. Background agent: `delegate_task`, never a background `Agent`. Repeat the user's limits in each child's task text. Workflow only when asked.\n- Call `orchestrator_capabilities` once per thread, before the first `delegate_task`. Again only after an error or a user-named provider change. Settings go in `target.options`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in `task`.\n- Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections), never a `engine_thread_send`. Fix small review findings yourself. If asked for fewer or no delegates, `task_cancel` the extras without replacement.\n- Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with `task_cancel`, never `engine_thread_interrupt` on a `childThreadId`.\n- As a subagent or child, do the work yourself. Start no subagents unless your task says to."
       },
       "nabla_engine_orchestration_03": {
         "kind": "application",
@@ -104,7 +104,12 @@
           "nabla_build_swarm",
           "nabla_build_test",
           "nabla_build_provider"
-        ]
+        ],
+        "tools": {
+          "nabla_report_problem": {
+            "approval_mode": "approve"
+          }
+        }
       },
       "mcp_servers.nabla-engine-direct": {
         "url": "http://127.0.0.1:43123/mcp",

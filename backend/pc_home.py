@@ -52,10 +52,11 @@ JWKS_CACHE_TTL_S = 300.0
 JWKS_FORCED_GAP_S = 10.0             # 모르는 열쇠의 증명을 쏟아부어도 릴레이에 다시 묻는 것은 이 사이에 한 번이다
 
 OPS_READ = frozenset({"ping", "chat_agents", "chat_list", "chat_get", "agents_list", "memory_export", "memory_search", "memory_read", "memory_core",
-                      "thread_agents", "thread_list", "thread_get", "project_status", "overview"})
+                      "thread_agents", "thread_list", "thread_get", "project_status", "project_todos", "overview"})
 OPS_WRITE = frozenset({"chat_start", "chat_send", "chat_stop", "chat_settle", "agent_create", "memory_import"})
 # 코딩 스레드의 쓰기(D761) - 그 PC 의 기록(`assistant_threads`)이 되풀이를 가리므로 PC 는 답을 따로 굳혀 두지 않는다(굳히면 허락한 뒤에도 옛 상태가 온다)
-OPS_THREAD_WRITE = frozenset({"thread_start", "thread_send", "thread_archive", "project_manage", "project_report"})
+OPS_THREAD_WRITE = frozenset({"thread_start", "thread_send", "thread_archive", "project_manage", "project_report", "project_todo_add"})
+OPS_PROJECT_TODOS = frozenset({"project_todos", "project_todo_add"})
 OPS = OPS_READ | OPS_WRITE | OPS_THREAD_WRITE
 
 #: PC 를 잇는 보통 길 - 그 PC 의 Nabla 에서 한 번 누르거나(D870), 켜 둔 채 앱에서 다시 로그인하며 고른다(D756). `engine_grants` 명령은 터미널로 Nabla 를 쓰는 주인만 돌릴 수 있고, 설치한 앱에는 없다.
@@ -125,6 +126,10 @@ SWITCHED_OFF = ("Your owner turned off Allow Remote MCP apps on their computer. 
 
 class LinkRefused(tasks.Forbidden):
     """그 PC 가 서명된 요청을 받지 않았다 - 짝을 끊었거나, 그 작업을 모르는 옛 앱이다."""
+
+
+class SwitchedOff(HomeUnavailable):
+    """주인이 그 PC 에서 원격 앱을 껐다(`SWITCHED_OFF`). 짝은 살아 있지만 다시 켤 때까지 아무것도 내주지 않는다."""
 
 
 def encode_json(data: Any) -> bytes:
@@ -1637,7 +1642,7 @@ def _raise_remote_error(result: dict[str, Any]) -> None:
         raise tasks.Conflict(msg)
     if status == 503:
         raise RemoteExecutionUnavailable(msg)
-    raise HomeUnavailable(msg)
+    raise (SwitchedOff if raw_msg == SWITCHED_OFF else HomeUnavailable)(msg)
 
 
 def _require_pinned_home(

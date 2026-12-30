@@ -15,6 +15,7 @@ from backend import atomic_io, connect_hooks, filelock, hermes_connect
 from backend._winexec import UnsafeShimError
 from backend.api_auth import require_human, require_session
 from backend.automations import authoring, proposals, store, team_routines, webhook
+from backend.automations.authoring import agent_view
 from backend.chat_engine import EngineError
 from backend.executor.adapters.cli_common import clean_env, run_sync
 from backend.hermes_import import discovery, service
@@ -140,15 +141,6 @@ def agent_routines(project_id: str | None = None):
     return {'routines': [agent_view(row) for row in store.list_definitions()
                          if authoring.is_managed_routine(row)
                          and (project_id is None or row.get('project_id') == project_id)]}
-
-
-def agent_view(row, *, status_state=None):
-    row = {**row, 'consent': authoring.consent_mark(row)}
-    try:
-        return store.view(row['id'], row=row, status_state=status_state)
-    except (OSError, ValueError, TypeError, AttributeError):
-        log.warning('Could not read run state for routine %s', row['id'])
-        return {**row, 'status': {'unavailable': True}}
 
 
 @router.get('/hermes-import/status')

@@ -1,6 +1,6 @@
 import type { ModelSelection, ProviderInstanceId, RuntimeMode } from "@nabla-engine/contracts";
 import { createModelSelection } from "@nabla-engine/shared/model";
-import { type ComponentProps, memo, useId, useRef, useState } from "react";
+import { type ComponentProps, memo, type ReactNode, useId, useRef, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -32,6 +32,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   /** Draw the icon in the label color, not muted (the mode differs from the user's default). */
   emphasized?: boolean;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  /** Nabla: more rows of the menu, below the permissions. */
+  children?: ReactNode;
 }) {
   const size = props.size ?? "sm";
   const accessDisplay = props.accessDisplay ?? "label";
@@ -90,6 +92,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           runtimeModeOptions={props.runtimeModeOptions}
           onRuntimeModeChange={props.onRuntimeModeChange}
         />
+        {props.children}
       </MenuPopup>
     </Menu>
   );

@@ -22,6 +22,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
   { id: 'account', group: 'general', title: 'Account' },
   { id: 'appearance', group: 'general', title: 'Appearance' },
   { id: 'notifications', group: 'general', title: 'Notifications', engine: 'notifications' },
+  { id: 'privacy', group: 'general', title: 'Privacy' },
   { id: 'chat', group: 'chat', title: 'Chat', engine: 'chat', engineOnly: true },
   { id: 'voice', group: 'chat', title: 'Voice', engine: 'voice', engineOnly: true },
   { id: 'new-threads', group: 'chat', title: 'New threads', engine: 'threads', engineOnly: true },
@@ -71,9 +72,9 @@ export function settingsTarget(raw) {
  * Agent access 는 MCP 꾸러미가 없는 판(공개판, lib/features.js)에도 선다 - 연결 열쇠 · 에이전트 신원은 Chat 엔진을 둔 공개판 주인이 연결을 보고 거둘 유일한
  * 자리다. MCP 몫(개인 에이전트 깨우기 · 원격 MCP)만 그 절 안에서 숨는다(SettingsPane, D670 - 세 번째 독립 검토 3).
  */
-export function visibleSections({ member = false, engine = false, mcp = true } = {}) {
+export function visibleSections({ member = false, engine = false, mcp = true, account = false } = {}) {
   if (member) return SETTINGS_SECTIONS.filter((s) => MEMBER_SECTION_IDS.includes(s.id))
-  return SETTINGS_SECTIONS.filter((s) => (!s.engineOnly || engine) && (!s.mcpOnly || mcp))
+  return SETTINGS_SECTIONS.filter((s) => (!account || s.id !== 'privacy') && (!s.engineOnly || engine) && (!s.mcpOnly || mcp))
 }
 
 /**
@@ -88,7 +89,7 @@ export function engineShown({ member = false, account = false, phase = 'idle', c
 
 /**
  * 서는 절을 묶음으로 - `[{ id, label, sections }]`, 빈 묶음은 뺀다. 엔진이 없는 판(공개판 · 엔진을 아직 갖추지 않은 설치)에는 Chat 묶음에 Shortcuts 하나만 남는다 -
- * 그때는 `Chat` 이름표를 세우지 않고 Shortcuts 를 이름표 없는 첫 묶음의 Notifications 뒤에 둔다(플랫폼 N7 - 줄 하나를 위한 묶음 이름은 읽는 사람에게 Chat 이 있다고 말한다).
+ * 그때는 `Chat` 이름표를 세우지 않고 Shortcuts 를 이름표 없는 첫 묶음의 Privacy 뒤에 둔다(플랫폼 N7 - 줄 하나를 위한 묶음 이름은 읽는 사람에게 Chat 이 있다고 말한다).
  */
 export function groupedSections(sections) {
   const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: sections.filter((s) => s.group === g.id) }))

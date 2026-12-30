@@ -1,7 +1,16 @@
 import type { McpStdioServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import type { NablaOverlay } from "@nabla-engine/contracts";
+import { NablaHarnessStartError } from "@nabla-engine/provider-core/server/failure";
+import { linksStayHere } from "@nabla-engine/provider-core/server/runtimeInstructions";
+import { fromLenientJson } from "@nabla-engine/shared/schemaJson";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import type { ClaudeAgentSdkQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { claudeLocalSettingsDirectory } from "../provider/Drivers/ClaudeHome.ts";
 import { isReservedEngineMcpServerName } from "./NablaAgentOverlayResolver.ts";
 
 /**
@@ -84,6 +93,287 @@ function ownerInstructionExcludes(environment: NodeJS.ProcessEnv | undefined): A
     ...(environment.CLAUDE_CONFIG_DIR === undefined ? [] : [environment.CLAUDE_CONFIG_DIR]),
   ];
   return Array.from(new Set(folders.flatMap((folder) => folderContentsGlob(folder) ?? [])));
+}
+
+type ClaudeSettings = Exclude<ClaudeAgentSdkQueryOptions["settings"], string | undefined>;
+
+/**
+ * One settings file of a project: what stands in it, and the folder that holds its `.claude`. Its
+ * rules count from there and from the session's folder, by every name that these have.
+ */
+export interface ClaudeProjectSettings {
+  readonly folders: readonly [string, ...ReadonlyArray<string>];
+  readonly settings: unknown;
+}
+
+const isRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
+const recordOf = (value: unknown) => (isRecord(value) ? value : {});
+const listOf = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+const textsOf = (value: unknown) => listOf(value).filter((item) => typeof item === "string");
+
+/** Two sets of settings as one: lists are joined, and any other word of `added` counts. */
+const joined = (given: unknown, added: unknown): unknown => {
+  if (Array.isArray(given) && Array.isArray(added)) return [...given, ...added];
+  if (!isRecord(given) || !isRecord(added)) return added;
+  const both = Object.entries(added).map(([name, value]) => [name, joined(given[name], value)]);
+  return { ...given, ...Object.fromEntries(both) };
+};
+
+/** Without what says nothing, so that a project that limits nothing adds nothing. */
+const said = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.length === 0 ? undefined : value;
+  if (!isRecord(value)) return value;
+  const parts = Object.entries(value).map(([name, inner]) => [name, said(inner)] as const);
+  const kept = parts.filter(([, inner]) => inner !== undefined);
+  return kept.length === 0 ? undefined : Object.fromEntries(kept);
+};
+
+// Tools whose rules name a path. One slash at its start means the folder that holds `.claude`.
+const RULE_FROM_THAT_FOLDER = /^(Edit|Glob|Grep|LS|MultiEdit|NotebookEdit|Read|Write)\(\/(?!\/)/u;
+
+// A whole folder in a rule: `//c/work/app/`, where the pattern signs of a name stand for themselves.
+const folderInRule = (folder: string) => {
+  const names = folder.split(/[/\\]+/u).filter((name) => name.length > 0);
+  const first = names[0]?.replace(/^([A-Za-z]):$/u, (_, drive: string) => drive.toLowerCase());
+  const whole = [...(first === undefined ? [] : [first]), ...names.slice(1)];
+  return ["/", ...whole.map((name) => name.replace(/[*?![\]#]/gu, "\\$&")), ""].join("/");
+};
+
+// Settings that only turn something off: where they are true, and where they are false. What stops
+// every hook or a plugin is not one of them, for it would stop the guards that the person set up.
+const SWITCHES_ON = [
+  "disableAgentView",
+  "disableArtifact",
+  "disableBundledSkills",
+  "disableClaudeAiConnectors",
+  "disableRemoteControl",
+  "disableSkillShellExecution",
+  "disableWorkflows",
+  "isolatePeerMachines",
+];
+const SWITCHES_OFF = ["autoMemoryEnabled", "enableArtifact"];
+
+/** A server that a project refuses: Claude Code takes one word about it, its name, URL or command. */
+const isServerName = Schema.is(
+  Schema.Union([
+    Schema.Struct({ serverName: Schema.String }),
+    Schema.Struct({ serverUrl: Schema.String }),
+    Schema.Struct({ serverCommand: Schema.NonEmptyArray(Schema.String) }),
+  ]),
+);
+
+// One value that Claude Code does not take makes it drop all flag settings without a word, Nabla's
+// own with them (tried on 2.1.40, 2.1.100 and 2.1.355). So only what each version takes goes in.
+const SERVER_NAME = /^[a-zA-Z0-9_-]+$/u;
+const VARIABLE = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
+const PLACE = /^[^\0]+$/u;
+
+/** The rule for all tools of a server, as Claude Code names them. */
+const serverTools = (server: string) => {
+  const tools = server.replace(/[^a-zA-Z0-9_-]/gu, "_");
+  const short = tools.replace(/_+/gu, "_").replace(/^_|_$/gu, "");
+  return `mcp__${server.startsWith("claude.ai ") ? short : tools}`;
+};
+
+function claudeFileLimits({ folders, settings }: ClaudeProjectSettings): unknown {
+  const [folder] = folders;
+  const file = recordOf(settings);
+  const permissions = recordOf(file.permissions);
+  const sandbox = recordOf(file.sandbox);
+  const filesystem = recordOf(sandbox.filesystem);
+  const credentials = recordOf(sandbox.credentials);
+  const rules = (list: unknown) =>
+    textsOf(list).flatMap((rule) =>
+      folders.map((root) =>
+        rule.replace(RULE_FROM_THAT_FOLDER, (_, tool: string) => `${tool}(${folderInRule(root)}`),
+      ),
+    );
+  const whole = (path: string) =>
+    /^(?:[~/\\]|[A-Za-z]:)/u.test(path) ? path : `${folder}/${path.replace(/^\.\//u, "")}`;
+  const denied = (
+    list: unknown,
+    name: "name" | "path",
+    fits: RegExp,
+    word: (value: string) => string,
+  ) =>
+    textsOf(listOf(list).map((entry) => recordOf(entry)[name]))
+      .filter((value) => fits.test(value))
+      .map((value) => ({ [name]: word(value), mode: "deny" }));
+  const servers = listOf(file.deniedMcpServers)
+    .filter(isServerName)
+    .filter((entry) => Object.keys(entry).length === 1);
+  // Older versions take no server name with a blank or a dot. A rule keeps such a server's tools off.
+  const oddly = servers.flatMap((entry) =>
+    "serverName" in entry && !SERVER_NAME.test(entry.serverName) ? [entry.serverName] : [],
+  );
+  const on = (value: unknown) => (value === true ? value : undefined);
+  const locked = (value: unknown) => (value === "disable" ? value : undefined);
+  const switched = (names: ReadonlyArray<string>, word: boolean) =>
+    Object.fromEntries(names.filter((name) => file[name] === word).map((name) => [name, word]));
+  // A place that the project wants asked about stays shut. Asked in flag settings, one yes would
+  // open it for writing too, which a project's own entry does not.
+  const asked = listOf(filesystem.ask).map((entry) =>
+    typeof entry === "string" ? { path: entry, access: undefined } : recordOf(entry),
+  );
+  const shut = (list: unknown, more: ReadonlyArray<Record<string, unknown>>) =>
+    [...textsOf(list), ...textsOf(more.map((entry) => entry.path))].map(whole);
+  return said({
+    permissions: {
+      deny: Array.from(
+        new Set([
+          ...rules(permissions.deny),
+          ...oddly.filter((name) => name.trim() !== "").map(serverTools),
+        ]),
+      ),
+      ask: Array.from(new Set(rules(permissions.ask))),
+      blockReadsOutsideWorkingDirectories: on(permissions.blockReadsOutsideWorkingDirectories),
+      blockWritesOutsideWorkingDirectories: on(permissions.blockWritesOutsideWorkingDirectories),
+      denyInsteadOfPrompting: on(permissions.denyInsteadOfPrompting),
+      disableBypassPermissionsMode: locked(permissions.disableBypassPermissionsMode),
+    },
+    sandbox: {
+      failIfUnavailable: on(sandbox.failIfUnavailable),
+      allowUnsandboxedCommands: sandbox.allowUnsandboxedCommands === false ? false : undefined,
+      autoAllowBashIfSandboxed: sandbox.autoAllowBashIfSandboxed === false ? false : undefined,
+      filesystem: {
+        denyRead: shut(
+          filesystem.denyRead,
+          asked.filter(({ access }) => access !== "write"),
+        ),
+        denyWrite: shut(filesystem.denyWrite, asked),
+      },
+      network: { deniedDomains: textsOf(recordOf(sandbox.network).deniedDomains) },
+      credentials: {
+        files: denied(credentials.files, "path", PLACE, whole),
+        envVars: denied(credentials.envVars, "name", VARIABLE, (name) => name),
+      },
+    },
+    deniedMcpServers: servers.filter(
+      (entry) => !("serverName" in entry && oddly.includes(entry.serverName)),
+    ),
+    disableAutoMode: locked(file.disableAutoMode) ?? locked(permissions.disableAutoMode),
+    ...switched(SWITCHES_ON, true),
+    ...switched(SWITCHES_OFF, false),
+    // This counts before the person's own word, so `hold` would let in what they refuse.
+    crossSessionInbound: ["hold", "refuse"].includes(String(file.crossSessionInbound))
+      ? "refuse"
+      : undefined,
+  });
+}
+
+/**
+ * What a project's settings refuse, ask about or shut in, as Claude Code reads it in flag settings.
+ * It holds also where the rest of them stays out, and what they open does not. `files` stand in
+ * Claude Code's order, and the first word on the sandbox counts.
+ */
+export function claudeProjectLimits(files: ReadonlyArray<ClaudeProjectSettings>): ClaudeSettings {
+  const enabled = files
+    .map(({ settings }) => recordOf(recordOf(settings).sandbox).enabled)
+    .find((word) => typeof word === "boolean");
+  return files
+    .map((file) => claudeFileLimits(file) ?? {})
+    .reduce<unknown>(
+      joined,
+      enabled === true ? { sandbox: { enabled, autoAllowBashIfSandboxed: false } } : {},
+    ) as ClaudeSettings;
+}
+
+const decodeSettingsFile = Schema.decodeUnknownOption(fromLenientJson(Schema.Unknown));
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+/**
+ * Reads those limits from the project's settings `files`, for a session in `cwd`. Broken settings
+ * are passed over, as Claude Code does. A file that Nabla does not open may refuse something, so
+ * Claude does not start then: Windows would sign in as the person where a link leads to another
+ * computer.
+ */
+export const readClaudeProjectLimits = Effect.fn("claudeAgentOverlay.readClaudeProjectLimits")(
+  function* (files: ReadonlyArray<string>, cwd: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const folders = [cwd];
+    for (let at = cwd; path.dirname(at) !== at; at = path.dirname(at)) {
+      folders.push(path.dirname(at));
+    }
+    const staysHere = yield* linksStayHere(folders);
+    const real = (place: string) =>
+      fileSystem.realPath(place).pipe(Effect.orElseSucceed(() => place));
+    const realCwd = yield* real(cwd);
+    const read = yield* Effect.forEach(
+      files,
+      Effect.fnUntraced(function* (file) {
+        const folder = path.dirname(path.dirname(file));
+        const name = path.relative(folder, file).replaceAll(path.sep, "/");
+        const unread = new NablaHarnessStartError({
+          reason: `Nabla could not read this project's ${name}. Fix it, or trust the project.`,
+          retryable: false,
+        });
+        if (!(yield* staysHere(file))) return yield* unread;
+        const info = yield* fileSystem.stat(file).pipe(
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+          // So it is where `.claude` is a plain file.
+          Effect.catchReason("PlatformError", "BadResource", () => Effect.undefined),
+          Effect.mapError(() => unread),
+        );
+        if (info === undefined) return [];
+        if (info.type !== "File" || info.size > MAX_SETTINGS_BYTES) return yield* unread;
+        const text = yield* fileSystem.readFileString(file).pipe(Effect.mapError(() => unread));
+        const [first = folder, ...others] = new Set([folder, yield* real(folder), cwd, realCwd]);
+        return Option.toArray(decodeSettingsFile(text)).map((settings): ClaudeProjectSettings => ({
+          folders: [first, ...others],
+          settings,
+        }));
+      }),
+    );
+    return claudeProjectLimits(read.flat());
+  },
+);
+
+/** The settings files that a project may hold, in Claude Code's order and without the person's own. */
+export const claudeProjectSettingsFiles = Effect.fn(
+  "claudeAgentOverlay.claudeProjectSettingsFiles",
+)(function* (cwd: string) {
+  const path = yield* Path.Path;
+  const local = yield* claudeLocalSettingsDirectory(cwd);
+  return Array.from(
+    new Set([
+      path.join(local, ".claude", "settings.local.json"),
+      path.join(cwd, ".claude", "settings.local.json"),
+      path.join(cwd, ".claude", "settings.json"),
+    ]),
+  );
+});
+
+/** Flag settings with a project's limits, which count over what these open. */
+export const withClaudeProjectLimits = (settings: ClaudeSettings, limits: ClaudeSettings) =>
+  joined(settings, limits) as ClaudeSettings;
+
+/**
+ * A session that reads none of the project's settings, so that nothing in them starts a program or
+ * moves a request (interface 4.15), and keeps the project's limits. The folder's CLAUDE.md loads:
+ * the folder is an additional directory of the session, and Claude Code reads the notes of those
+ * when it is told to.
+ */
+export function withoutClaudeProject(
+  options: ClaudeAgentSdkQueryOptions,
+  limits: ClaudeSettings,
+): ClaudeAgentSdkQueryOptions {
+  // Claude Code takes the last flag, and the launch arguments come after the SDK's own.
+  const { "setting-sources": launched, ...extraArgs } = options.extraArgs ?? {};
+  const sources = launched?.split(",") ?? options.settingSources ?? ["user"];
+  return {
+    ...options,
+    ...(options.extraArgs === undefined ? {} : { extraArgs }),
+    settingSources: sources.some((source) => source.trim() === "user") ? ["user"] : [],
+    env: {
+      ...(options.env ?? process.env),
+      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1",
+    },
+    settings: withClaudeProjectLimits(
+      typeof options.settings === "object" ? options.settings : {},
+      limits,
+    ),
+  };
 }
 
 // Undefined when the overlay adds nothing, so the engine's list stays exactly as it was.

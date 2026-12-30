@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
+import * as NablaFolderTrust from "../nabla/NablaFolderTrust.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import {
   withCheckpointRestoreReservation,
@@ -136,6 +137,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStoreV2;
     const sessions = yield* ProviderSessionManagerV2;
     const runtimePolicy = yield* RuntimePolicyV2;
+    const folderTrust = yield* NablaFolderTrust.NablaFolderTrust;
     const fileSystem = yield* FileSystem.FileSystem;
     const projects = yield* ProjectStore.ProjectStoreV2;
     const path = yield* Path.Path;
@@ -305,10 +307,9 @@ export const layer: Layer.Layer<
       if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
 
       const modelSelection = context.thread.modelSelection;
-      const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
-        thread: context.thread,
-        modelSelection,
-      });
+      const resolvedRuntimePolicy = yield* runtimePolicy
+        .resolve({ thread: context.thread, modelSelection })
+        .pipe(Effect.flatMap((policy) => folderTrust.read(policy, input.threadId)));
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
@@ -341,6 +342,7 @@ export const layer: Layer.Layer<
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              runtimePolicy: resolvedRuntimePolicy,
             });
       if (input.restoreFiles !== false) yield* checkpoints.restore({ scope, checkpoint });
       if (staleCheckpoints.length > 0) {

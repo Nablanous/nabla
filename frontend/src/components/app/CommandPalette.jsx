@@ -20,7 +20,7 @@ export const RECENT_KEY = 'nabla.palette.recent'
 
 // props: onClose · onRun(item) · tabs([{id,label,desc,icon}]) · activeTab · roster · actions([{id,label,hint,keywords,shortcut,icon,run}]) ·
 // withTeams(거짓이면 팀을 읽지도 내지도 않는다 - 이 PC 의 멤버는 팀을 열 화면이 없다)
-export default function CommandPalette({ onClose, onRun, tabs = [], activeTab = null, roster = [], actions = [], withTeams = true }) {
+export default function CommandPalette({ onClose, onRun, tabs = [], extraTab = null, activeTab = null, roster = [], actions = [], withTeams = true }) {
   const [structures, setStructures] = useState(null) // null=로딩, []=빈
   const [err, setErr] = useState(null)
   const [q, setQ] = useState('')
@@ -41,7 +41,8 @@ export default function CommandPalette({ onClose, onRun, tabs = [], activeTab = 
   const teams = useMemo(() => (structures || [])
     .filter((s) => !isInternalGroup(s.meta.group))
     .map((s) => ({ id: s.meta.id, name: displayName(s.meta.name), description: s.meta.description, verified: s.meta.status === 'verified' })), [structures])
-  const items = useMemo(() => buildItems({ tabs, activeTab, roster, actions, teams }), [tabs, activeTab, roster, actions, teams])
+  const items = useMemo(() => buildItems({ tabs: extraTab ? [...tabs, extraTab] : tabs, activeTab, roster, actions, teams }),
+    [tabs, extraTab, activeTab, roster, actions, teams])
   const { rows, flat } = useMemo(() => arrange(items, q, recent), [items, q, recent])
   useEffect(() => { setCursor(0) }, [q])
   useEffect(() => { cursorRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [cursor, rows])

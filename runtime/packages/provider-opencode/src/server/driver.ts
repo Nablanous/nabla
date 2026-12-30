@@ -35,6 +35,7 @@ import type { ProviderTextGeneration } from "@nabla-engine/provider-core/server/
 import { ProviderDriverError } from "@nabla-engine/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
+import { folderToRead } from "./nablaFolders.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
   checkOpenCodeProviderStatus,
@@ -178,6 +179,8 @@ function selectOpenCodeRuntimeAdapter(input: {
   return {
     instanceId: input.v1.instanceId,
     driver: DRIVER_KIND,
+    // Nabla: 1.x opens anew on a new answer; the one session of 2.x follows it by itself.
+    folderAgent: "opencode",
     getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
       const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
       const adapter = yield* pick(Effect.succeed(probed));
@@ -280,6 +283,7 @@ export const OpenCodeDriver: ProviderDriver<
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
+    const folderTrust = yield* ProviderHost.NablaFolderTrust;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -386,6 +390,7 @@ export const OpenCodeDriver: ProviderDriver<
       serverPassword: effectiveConfig.serverPassword,
       directory: host.paths.cwd,
       environment: processEnv,
+      ...(folderTrust === ProviderHost.NO_FOLDER_TRUST ? {} : { folderTrust }),
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(
@@ -405,6 +410,13 @@ export const OpenCodeDriver: ProviderDriver<
     // An external server may not have the host's cwd; without a location it uses its own default.
     const machineDirectory = (connection: OpenCode2Server.OpenCode2Connection) =>
       connection.external ? undefined : host.paths.cwd;
+    /** Nabla: has the server read a folder's settings again if they changed (interface 4.15). */
+    const enter = (
+      connection: OpenCode2Server.OpenCode2Connection,
+      directory: string | undefined,
+    ) => connection.enter?.({ directory }).pipe(Effect.ignore({ log: true })) ?? Effect.void;
+    const listedFolder = (connection: OpenCode2Server.OpenCode2Connection, cwd: string) =>
+      folderToRead(folderTrust, cwd, machineDirectory(connection));
     const followMachineCatalog = (connection: OpenCode2Server.OpenCode2Connection) =>
       catalogWatch.follow(
         connection.url,
@@ -417,17 +429,30 @@ export const OpenCodeDriver: ProviderDriver<
     );
     const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
       openCode2Server.withConnection((connection) =>
-        followMachineCatalog(connection).pipe(
+        enter(connection, machineDirectory(connection)).pipe(
+          Effect.andThen(followMachineCatalog(connection)),
           Effect.andThen(loadOpenCode2Catalog(connection.client, machineDirectory(connection))),
         ),
       ),
       processEnv,
     );
     const listOpenCode2Workspace = (cwd: string) =>
-      openCode2Server.withConnection(({ client, events }) =>
+      openCode2Server.withConnection((connection) =>
         Effect.gen(function* () {
+          const { client, events } = connection;
+          const read = (query: { readonly location?: { readonly directory: string } }) =>
+            Effect.all(
+              {
+                skills: client.skill.list(query).pipe(Effect.map((list) => list.data)),
+                commands: client.command.list(query).pipe(Effect.map((list) => list.data)),
+              },
+              { concurrency: "unbounded" },
+            );
+          const folder = yield* listedFolder(connection, cwd);
+          if (folder === undefined) return yield* read({});
+          yield* enter(connection, folder);
           // OpenCode names a location by its resolved path (no trailing slash or `..`).
-          const directory = pathService.resolve(cwd);
+          const directory = pathService.resolve(folder);
           const location = { directory };
           const scanned = yield* Deferred.make<void>();
           const pending = new Set(["command.updated", "skill.updated"]);
@@ -447,13 +472,7 @@ export const OpenCodeDriver: ProviderDriver<
             );
           }
           return yield* loadOpenCode2Workspace(
-            Effect.all(
-              {
-                skills: client.skill.list({ location }).pipe(Effect.map((list) => list.data)),
-                commands: client.command.list({ location }).pipe(Effect.map((list) => list.data)),
-              },
-              { concurrency: "unbounded" },
-            ),
+            read({ location }),
             Deferred.await(scanned),
             // Without events no scan can be awaited, so trust the first read as before.
             stream._tag === "None"
@@ -760,9 +779,17 @@ export const OpenCodeDriver: ProviderDriver<
                       snapshot.getSnapshot,
                       // A project's opencode.jsonc can define its own providers.
                       openCode2Server
-                        .withConnection(({ client, events, url }) => {
-                          const read = loadOpenCode2DirectoryCatalog(client, cwd);
-                          return readSettledOpenCode2Catalog(read, processEnv).pipe(
+                        .withConnection((connection) => {
+                          const { client, events, url } = connection;
+                          // Asked at every read: the watch below reads again long after this scan.
+                          const read = listedFolder(connection, cwd).pipe(
+                            Effect.flatMap((folder) =>
+                              loadOpenCode2DirectoryCatalog(client, folder),
+                            ),
+                          );
+                          return listedFolder(connection, cwd).pipe(
+                            Effect.flatMap((folder) => enter(connection, folder)),
+                            Effect.andThen(readSettledOpenCode2Catalog(read, processEnv)),
                             Effect.tap((settled) =>
                               catalogWatch.follow(url, events, read, {
                                 cwd,
@@ -812,7 +839,8 @@ export const OpenCodeDriver: ProviderDriver<
                   ),
                   v1: Effect.all([
                     snapshot.getSnapshot,
-                    loadWorkspaceForCwd(cwd).pipe(
+                    folderToRead(folderTrust, cwd, host.paths.cwd).pipe(
+                      Effect.flatMap(loadWorkspaceForCwd),
                       // Leaves room for connection setup before the command fallback below.
                       Effect.timeout(
                         2 * resolveProviderProbeTimeoutMs("opencode", 10_000, processEnv),

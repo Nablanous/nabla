@@ -26,13 +26,13 @@ import time
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
-from backend import api_errors, atomic_io, env as nabla_env, inproc_ids, safepath
+from backend import api_errors, atomic_io, env as nabla_env, folder_trust, inproc_ids, safepath
 from backend.adapter_trace import InvocationTrace
 from backend.executor.adapters import progress
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, human_cli_error, network_of, research_of)
+    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, human_cli_error, network_of, research_of, tell_status)
 from backend.executor.adapters.cli_common import (
     CLIStreamAbort, clean_env, memory_url, positive_int as _int, run_cli, strip_audit_fields)
 from backend.executor.adapters.progress_redaction import ProgressRedactor
@@ -64,6 +64,170 @@ _RESEARCH_TOOLS = ("Read", "Glob", "Grep")
 # 네트워크(D402)에 걸리는 claude 의 내장 도구. `-p` 에는 물을 사람이 없어 plan·edits 에서는 이름을 허락해야 돌고(`--allowedTools`),
 # 막을 때는 `--disallowedTools` 로 목록에서 뺀다. 2026-10-19 실측: dontAsk·plan 둘 다 `--allowedTools WebSearch,WebFetch` 로 WebFetch 가 돌았다.
 _WEB_TOOLS = ("WebSearch", "WebFetch")
+
+
+#: 도는 동안 바뀐 설정을 막는 훅(D890). Claude Code 는 설정 파일이 바뀌면 곧바로 다시 읽고, 그사이 프로젝트에 생긴 훅을 묻지 않고 돌린다(2.1.355 실측). 종료 코드 2 가
+#: "들이지 않는다" 이고, 바뀐 것은 다음 걸음부터 센다. 어느 파일이든 막는다 - 사람의 설정이 바뀌는 것만 들여도, 막아 둔 프로젝트의 것이 함께 들어온다(실측)
+_HOLD = {"hooks": {"ConfigChange": [{"hooks": [{"type": "command", "command": "exit 2"}]}]}}
+
+#: 켜면(앞의 것) 또는 끄면(뒤의 것) 무언가를 끄기만 하는 칸. 훅을 모두 끄는 `disableAllHooks` 와 플러그인을 끄는 `enabledPlugins` 는 넣지 않는다 - 사람이 스스로 걸어 둔 훅까지 끈다
+_SWITCHES = (("disableAgentView", "disableArtifact", "disableBundledSkills", "disableClaudeAiConnectors", "disableRemoteControl", "disableSkillShellExecution",
+              "disableWorkflows", "isolatePeerMachines"), ("autoMemoryEnabled", "enableArtifact"))
+
+#: Claude Code 는 받지 않는 값이 하나만 있어도 `--settings` 전부를, Nabla 의 훅까지 말없이 버린다(2.1.40, 2.1.100, 2.1.355 실측). 그래서 어느 판이나 받는 꼴만 옮긴다
+_SERVER_NAME, _VARIABLE, _PATH = re.compile(r"[a-zA-Z0-9_-]+"), re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*"), re.compile(r"[^\0]+")
+
+#: 이 도구들의 규칙은 경로를 적는다. 맨 앞의 빗금 하나는 `.claude` 를 든 폴더라는 뜻이다
+_RULE_FROM_THERE = re.compile(r"^(Edit|Glob|Grep|LS|MultiEdit|NotebookEdit|Read|Write)\(/(?!/)")
+
+
+def _rule_folder(folder: str) -> str:
+    """규칙에 적는 폴더 전체(`//c/work/app/`). 이름에 든 무늬 글자는 글자 그대로다."""
+    names = [name for name in re.split(r"[/\\]+", folder) if name]
+    if names and re.fullmatch(r"[A-Za-z]:", names[0]):
+        names[0] = names[0][0].lower()
+    return "/".join(["/", *(re.sub(r"([*?!\[\]#])", r"\\\1", name) for name in names), ""])
+
+
+def _table(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _names_a_server(row: Any) -> bool:
+    """막을 MCP 서버를 가리키는 한 줄인가 - 이름, 주소, 명령 가운데 하나만 적는다."""
+    [(name, value)] = row.items() if isinstance(row, dict) and len(row) == 1 else [("", None)]
+    return isinstance(value, str) if name in ("serverName", "serverUrl") else (
+        name == "serverCommand" and isinstance(value, list) and bool(value) and all(isinstance(word, str) for word in value))
+
+
+def _server_tools(name: str) -> str:
+    """그 서버의 도구를 모두 가리키는 규칙. Claude Code 가 도구의 이름을 짓는 법과 같다."""
+    tools = re.sub(r"[^a-zA-Z0-9_-]", "_", name)
+    return "mcp__" + (re.sub("_+", "_", tools).strip("_") if name.startswith("claude.ai ") else tools)
+
+
+def _file_limits(said: dict[str, Any], base: Path, roots: Iterable[str]) -> dict[str, Any]:
+    """설정 파일 하나(`base/.claude/…`)가 막거나 묻게 하는 것만."""
+    def rows(value: Any) -> list[Any]:
+        return value if isinstance(value, list) else []
+
+    def texts(value: Any) -> list[str]:
+        return [item for item in rows(value) if isinstance(item, str)]
+
+    def on(held: dict[str, Any], *names: str) -> dict[str, bool]:
+        return {name: True for name in names if held.get(name) is True}
+
+    def whole(path: str) -> str:
+        return path if re.match(r"[~/\\]|[A-Za-z]:", path) else f"{base}/{path.removeprefix('./')}"
+
+    def denied(value: Any, name: str, fits: re.Pattern[str], word: Callable[[str], str]) -> list[dict[str, str]]:
+        return [{name: word(text), "mode": "deny"} for text in texts([_table(row).get(name) for row in rows(value)]) if fits.fullmatch(text)]
+
+    def locked(held: dict[str, Any], name: str) -> dict[str, str]:
+        return {name: "disable"} if held.get(name) == "disable" else {}
+
+    asked, box = _table(said.get("permissions")), _table(said.get("sandbox"))
+    files, keys = _table(box.get("filesystem")), _table(box.get("credentials"))
+    rules = {name: list(dict.fromkeys(_RULE_FROM_THERE.sub(lambda found: f"{found[1]}({_rule_folder(root)}", rule) for rule in texts(asked.get(name)) for root in roots))
+             for name in ("deny", "ask")}
+    # 앞선 판이 받지 않는 이름(빈칸, 점)의 서버는 그 도구를 막는 규칙으로 옮긴다
+    servers = [row for row in rows(said.get("deniedMcpServers")) if _names_a_server(row)]
+    named = [row for row in servers if _SERVER_NAME.fullmatch(row.get("serverName", "-"))]
+    rules["deny"] += dict.fromkeys(_server_tools(row["serverName"]) for row in servers if row not in named and row["serverName"].strip())
+    # 먼저 물으라는 자리는 막는다. `--settings` 의 물음은 프로젝트의 것과 달라, 한 번 허락하면 거기에 쓰는 일까지 연다
+    first = [row if isinstance(row, dict) else {"path": row} for row in rows(files.get("ask"))]
+    shut = {"denyRead": [*rows(files.get("denyRead")), *(row.get("path") for row in first if row.get("access") != "write")],
+            "denyWrite": [*rows(files.get("denyWrite")), *(row.get("path") for row in first)]}
+    turns_on, turns_off = _SWITCHES
+    return _spoken({
+        "permissions": {**rules, **on(asked, "blockReadsOutsideWorkingDirectories", "blockWritesOutsideWorkingDirectories", "denyInsteadOfPrompting"),
+                        **locked(asked, "disableBypassPermissionsMode")},
+        "sandbox": {**on(box, "failIfUnavailable"),
+                    **{name: False for name in ("allowUnsandboxedCommands", "autoAllowBashIfSandboxed") if box.get(name) is False},
+                    "filesystem": {name: [whole(path) for path in texts(places)] for name, places in shut.items()},
+                    "network": {"deniedDomains": texts(_table(box.get("network")).get("deniedDomains"))},
+                    "credentials": {"files": denied(keys.get("files"), "path", _PATH, whole), "envVars": denied(keys.get("envVars"), "name", _VARIABLE, str)}},
+        "deniedMcpServers": named,
+        **locked(asked, "disableAutoMode"), **locked(said, "disableAutoMode"), **on(said, *turns_on), **{name: False for name in turns_off if said.get(name) is False},
+        # 다른 세션이 보내는 말: 여기 적은 말이 사람의 설정보다 앞서므로, 붙들어 두라는 것(`hold`)도 거절로 옮겨야 사람이 거절해 둔 것을 풀지 않는다
+        **({"crossSessionInbound": "refuse"} if said.get("crossSessionInbound") in ("hold", "refuse") else {}),
+    }) or {}
+
+
+def _spoken(value: Any) -> Any:
+    """빈 표와 빈 목록을 뺀 것. 남는 것이 없으면 None."""
+    if isinstance(value, dict):
+        return {name: kept for name, inner in value.items() if (kept := _spoken(inner)) is not None} or None
+    return (value or None) if isinstance(value, list) else value
+
+
+def _joined(given: Any, added: Any) -> Any:
+    if isinstance(given, list) and isinstance(added, list):
+        return [*given, *added]
+    if isinstance(given, dict) and isinstance(added, dict):
+        return {**given, **{name: _joined(given.get(name), value) for name, value in added.items()}}
+    return added
+
+
+def project_limits(folder: str | Path) -> dict[str, Any]:
+    """프로젝트의 설정을 빼고 띄울 때 `--settings` 로 옮기는 것 - 막고, 묻게 하고, 가두는 칸만이다(D890). 여는 칸까지 옮기면 남의 프로젝트가 권한을 연다.
+
+    Chat 의 `claudeProjectLimits`(`claudeAgentOverlay.ts`)와 같은 규칙이다. 파일은 Claude Code 가 이기게 하는 차례이고, 샌드박스를 켜고 끄는 말은 맨 앞의 것만 센다."""
+    place = folder_trust.where(folder)
+    local = [place.local] if place.local is not None and os.name != "nt" else []
+    places = [*((base, ".claude/settings.local.json") for base in dict.fromkeys((*local, place.cwd))), (place.cwd, ".claude/settings.json")]
+    files = [(base, _table(folder_trust.settings(base, name))) for base, name in places]
+    switches = (_table(said.get("sandbox")).get("enabled") for _, said in files)
+    boxed = next((word for word in switches if isinstance(word, bool)), False)
+    limits: dict[str, Any] = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": False}} if boxed else {}
+    for base, said in files:
+        # 저장소의 꼭대기에 있는 파일의 규칙은 거기서도, 작업 폴더에서도 센다
+        limits = _joined(limits, _file_limits(said, base, dict.fromkeys((str(base), str(place.cwd), os.path.normpath(folder)))))
+    return limits
+
+
+def _limits_for(command: str, folder: str | Path) -> dict[str, Any]:
+    """이 실행 파일에 옮길 `project_limits`. 2.1.100 보다 앞의 판은 틀린 규칙 하나 때문에도 `--settings` 를 모두 버려(2.1.40 실측), 옮길 것이 있으면 시작하지 않는다."""
+    limits = project_limits(folder)
+    if limits:
+        folder_trust.needs(command, "Claude Code", "2.1.100")
+    return limits
+
+
+def _keep(settings: dict[str, Any], folder: Optional[Path] = None, stem: str = "") -> str:
+    """이 호출의 설정을 파일로 두고 그 자리를 준다. 이름이 내용의 지문이라 나란히 도는 호출이 서로의 설정을 바꾸지 않고, 같은 설정이면 같은 파일이라 쌓이지 않는다(D853)."""
+    text = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+    path = (folder or cli_home_root() / "run-settings") / f"{stem}{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}.json"
+    atomic_io.keep_text(path, text, mode=0o600)
+    return str(path)
+
+
+def _with_settings(words: list[str], added: dict[str, Any]) -> Optional[list[str]]:
+    """`--settings` 에 이것을 더한 말. 그 깃발은 한 번만 듣는다: 터미널의 훅처럼 글로 실려 있으면 거기에 합치고, 줄이 스스로 파일을 가리키면 None 이다(그 파일이 무엇을 여는지 모른다)."""
+    if not any(word.partition("=")[0] == "--settings" for word in words):
+        return ["--settings", _keep(added), *words]
+    at = words.index("--settings") + 1 if "--settings" in words else len(words)
+    try:
+        given = json.loads(words[at]) if at < len(words) else None
+    except ValueError:
+        given = None
+    return [*words[:at], json.dumps(_joined(given, added)), *words[at + 1:]] if isinstance(given, dict) else None
+
+
+def without_project(argv: list[str], env: dict[str, str], folder: str | Path) -> tuple[list[str], dict[str, str]]:
+    """프로젝트의 설정 없이 띄우는 (명령, 환경) - 이 어댑터를 지나지 않는 Claude Code(터미널 걸음, Studio 와 사람이 더한 줄)의 것이다(D890)."""
+    words, limits = argv[1:], _limits_for(argv[0], folder)
+    said = _with_settings(words, limits) if limits else words
+    if said is None or any(word.partition("=")[0] == "--setting-sources" for word in words):
+        raise folder_trust.FolderTrustError(folder_trust.NO_WAY)
+    return ([argv[0], "--add-dir", str(folder), "--setting-sources", "user", *said],
+            {**env, "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"})
+
+
+def holding(argv: list[str]) -> list[str]:
+    """도는 동안 바뀐 설정을 막아 두고 띄우는 명령(`_HOLD`). 스스로 설정 파일을 가리키는 줄은 그대로 둔다."""
+    said = _with_settings(argv[1:], _HOLD)
+    return argv if said is None else [argv[0], *said]
 
 
 def _has_platform_tools(node_spec: dict[str, Any]) -> bool:
@@ -249,6 +413,54 @@ def _note_unreached(line: str, name: str, env: dict[str, str]) -> None:
         return
     if isinstance(first, dict) and any(isinstance(s, dict) and s.get("name") == name and s.get("status") == "failed" for s in first.get("mcp_servers") or ()):
         _UNREACHED[env.get("CLAUDE_CONFIG_DIR", "")] = time.monotonic() + _UNREACHED_S
+
+
+def _tool_free_result(res) -> AdapterResult:
+    """도구가 없었음을 CLI가 밝힌 답 하나만 돌려준다. 실패 원문과 스트림은 버린다."""
+    def failed(reason):
+        return AdapterResult("", res.duration, ok=False, error=reason)
+
+    def unique(pairs):
+        obj = dict(pairs)
+        return obj if len(obj) == len(pairs) else None
+
+    if res.timed_out:
+        return failed("timeout")
+    init = tried = False
+    result = None
+    for line in res.stdout.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            return failed("stream")
+        if not isinstance(event, dict):
+            return failed("stream")
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            if event.get("tools") not in ([], ["StructuredOutput"]) or event.get("mcp_servers"):
+                return failed("tools")
+            init = True
+        elif event.get("type") == "assistant":
+            message = event.get("message")
+            blocks = message.get("content") if isinstance(message, dict) else None
+            tried |= any(isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") != "StructuredOutput"
+                         for block in (blocks if isinstance(blocks, list) else ()))
+        elif event.get("type") == "result":
+            if result is not None:
+                return failed("stream")
+            result = event
+    if result and result.get("subtype") == "error_max_structured_output_retries" and init:
+        return AdapterResult("", res.duration)
+    if res.returncode or result is None or result.get("is_error") or str(result.get("subtype")).startswith("error"):
+        return failed("call")
+    if not init:
+        return failed("tools")
+    text = (json.dumps(result["structured_output"]) if "structured_output" in result else result.get("result"))
+    # 일반 계량과 달리 모델이 하나여도 이름이 필요하다.
+    models = result.get("modelUsage")
+    return AdapterResult(text if isinstance(text, str) else "", res.duration,
+                         native={"models": models if isinstance(models, dict) else {}, "tried_tools": tried})
 
 
 def _last_result_obj(stdout: str) -> Optional[dict[str, Any]]:
@@ -652,9 +864,25 @@ class ClaudeCLIAdapter(Adapter):
         on_progress: Optional[Callable[[dict], None]] = None,
     ) -> AdapterResult:
         endpoint = endpoint_of(self.model_entry)
+        no_tools = node_spec.get("_no_tools") is True
+        if no_tools:
+            # 러너 전용 일회 호출이다. 선언, 세션, 훅, 네트워크 허용 등 다른 노드의 설정을 받지 않는다.
+            if (permission != "plan" or endpoint is not None or harness_mode_of(node_spec) == INHERIT
+                    or context_md or resume_token or on_progress or native_schema(node_spec) is None):
+                return AdapterResult("", 0, ok=False, error="tools")
+            node_spec = {key: node_spec.get(key) for key in ("model", "effort", "output_schema", "output_contract")}
+            node_spec["dynamic_workflow"] = "off"
         # 끝점 행은 `inherit` 를 받지 않는다 - 상속은 "이 기계의 하네스 그대로(자기 로그인 · 설정)" 인데 이 호출은 구독 로그인이 없고, 키를 든 채 남의 주소로 나가므로
         # 작업 폴더의 `.claude/settings.json`(env 로 주소를 덮거나 apiKeyHelper 를 더할 수 있다)과 개인 메모리는 격리 모드의 차단 플래그가 막는다
         inherit = harness_mode_of(node_spec) == INHERIT and endpoint is None
+        # 작업 폴더의 설정이 스스로 시작하는 것(D890). 사람이 믿지 않은 프로젝트에서는 그 설정을 빼고, 거기서 막아 둔 것만 옮긴다. 격리 모드는 본디 읽지 않는다
+        left_out, refusals = None, {}
+        if inherit:
+            try:
+                left_out = await asyncio.to_thread(folder_trust.left_out, workspace_dir, "claude")
+                refusals = await asyncio.to_thread(_limits_for, self.command, workspace_dir) if left_out else {}
+            except folder_trust.FolderTrustError as exc:
+                return AdapterResult(text="", duration=0.0, ok=False, error=exc.detail)
         # 조사 모드(D400) · 네트워크(D402) — 러너가 이 호출의 노드 사본에 싣은 표지. 조사 모드는 어댑터에 plan 으로 내려오고 표지가 붙는다.
         network = network_of(node_spec)
         # Del 턴(플랫폼 가상 서버가 붙은 호출)도 조사 모드의 모양으로 돈다. 네이티브 plan 은 `--allowedTools` 가 있어도 MCP 호출을 거부하므로(D561 실측)
@@ -701,7 +929,7 @@ class ClaudeCLIAdapter(Adapter):
         # (증류·ingest 등 표시 대상이 아닌 호출)에서 파싱만 복잡해지는 걸 막는다.
         # ⚠️ `-p` + stream-json 은 `--verbose` 가 필수다(없으면 CLI 가 거부한다).
         approval_hook = node_spec.get("_approval_hook")
-        streaming = on_progress is not None or approval_hook is not None
+        streaming = no_tools or on_progress is not None or approval_hook is not None
         args = [
             self.command, "-p",
             *(["--output-format", "stream-json", "--verbose"] if streaming
@@ -709,14 +937,20 @@ class ClaudeCLIAdapter(Adapter):
             # 실행 권한(D80) — plan=읽기전용 · edits=편집만 · full=헤드리스 우회(기본). 조사 모드는 plan 모드가 아니라 도구 허용 목록이다(아래)
             *(_RESEARCH_PERM_ARGS if research else _PERM_ARGS[permission]),
         ]
-        if streaming and endpoint is None and await asyncio.to_thread(accepts_thinking_display, self.command):
+        if streaming and not no_tools and endpoint is None and await asyncio.to_thread(accepts_thinking_display, self.command):
             # 생각 요약(D646) — 스트림으로 읽는 호출만 생각 글을 Trace 에 싣는다. 다른 벤더의 끝점(D487)은 그 요청 칸을 받는지 재지 않았다
             args += ["--thinking-display", THINKING_DISPLAY]
-        if research:
+        if no_tools:
+            args += ["--tools", ""]
+        elif research:
             # 읽기 전용을 도구 목록으로 건다(`_RESEARCH_PERM_ARGS` 주석). 웹 도구는 네트워크 요청이 허용일 때만 든다 — 조사 모드의 기본은 차단이다(D402)
             args += ["--tools", ",".join((*_RESEARCH_TOOLS, *(_WEB_TOOLS if network else ())))]
         if not inherit:
             args += isolation_args("claude")
+        if left_out:
+            # 사람의 설정만 읽는다. 작업 폴더를 "더한 폴더" 로도 주고 이 스위치를 켜면 CLAUDE.md 는 그대로 읽는다(2.1.355 실측)
+            args += ["--setting-sources", "user", "--add-dir", str(workspace_dir)]
+            env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
         if approval_hook is not None:
             args += ["--include-hook-events"]
             env["NABLA_APPROVAL_KEY"] = approval_hook["key"]
@@ -737,7 +971,7 @@ class ClaudeCLIAdapter(Adapter):
         # 이 호출의 설정 파일 자리 - MCP 선언과 승인 훅 설정(아래)이 같이 쓴다. MCP 가 없는 설치에서도 승인 훅은 이 자리가 있어야 한다(D663 - 전에는 그 길이
         # 이름 없는 `mcp_dir` 로 넘어졌다). 폴더는 쓸 때 만든다
         mcp_dir = cfg if cfg is not None else Path(artifacts_dir or workspace_dir)
-        if optional_modules.present("backend.mcp.registry"):
+        if not no_tools and optional_modules.present("backend.mcp.registry"):
             from backend.mcp import registry
 
             mcp_dir.mkdir(parents=True, exist_ok=True)
@@ -815,6 +1049,8 @@ class ClaudeCLIAdapter(Adapter):
             # (`useAutoModeDuringPlan`, 기본 켜짐 — 공식 permission-modes 문서). 읽기 전용으로 시킨 노드가 셸로 파일을
             # 쓰는 길이라 끈다. 끄면 plan 의 셸 명령은 승인을 묻고, `-p` 에는 물을 사람이 없어 거부된다.
             settings["useAutoModeDuringPlan"] = False
+        if no_tools:
+            settings["disableAllHooks"] = True
         # 동적 워크플로(ultracode) = effort 축의 특별값. 설정 키로 켠다(2026-08-03 실측 — `--effort ultracode` 도
         # v2.1.203 부터 받지만 격리 플래그와 함께 확인된 길은 이쪽이다). 정의 자체가 "xhigh + 상시 워크플로
         # 오케스트레이션"이라 실제 강도는 requires_effort(=xhigh)로 함께 보낸다.
@@ -863,11 +1099,11 @@ class ClaudeCLIAdapter(Adapter):
             settings.update(disableAllHooks=False, hooks={"PreToolUse": [{"matcher": "*", "hooks": [
                 {"type": "command", "command": command, "timeout": approval_hook["timeout_sec"] + 30,
                  "onFailure": "block"}]}]})
-            # 이름이 내용의 지문이라 나란히 도는 호출이 서로의 설정을 바꾸지 않고, 같은 설정이면 같은 파일이라 쌓이지 않는다(D853). 열쇠는 환경으로만 간다. 실홈에는 쓰지 않는다.
-            text = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
-            settings_path = mcp_dir / f"nabla-approval-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}.json"
-            await asyncio.to_thread(atomic_io.keep_text, settings_path, text, mode=0o600)
-            args += ["--settings", str(settings_path)]
+        # 프로젝트의 설정을 뺀 호출은 바뀐 것도 읽지 않고, 격리한 호출은 본디 읽지 않는다
+        settings = _joined(settings, refusals if left_out or not inherit else _HOLD)
+        if settings and (inherit or approval_hook is not None):
+            # 열쇠는 환경으로만 간다. 실홈에도 사람의 프로젝트에도 쓰지 않는다. 훅과 옮긴 규칙은 못 펴는 cmd shim 에 인자로 줄 수 없어 파일로 준다
+            args += ["--settings", await asyncio.to_thread(_keep, settings, *((mcp_dir, "nabla-approval-") if approval_hook is not None else ()))]
         elif settings:
             args += ["--settings", json.dumps(settings)]
         if effort:
@@ -900,6 +1136,11 @@ class ClaudeCLIAdapter(Adapter):
             # (D111), S9·S11 이 그 저장소에서 답을 읽고 이어 말한다.
             args += ["--no-session-persistence"]
 
+        if no_tools:
+            # 진행 표시, 추적, 실패 로그에 원문이 들어갈 수 있는 일반 파서를 거치지 않는다.
+            res = await run_cli(args, cwd=workspace_dir, env=env, input_text=prompt, timeout=timeout)
+            return _tool_free_result(res)
+
         tripwire = ApprovalHookTripwire() if approval_hook is not None else None
         trace = InvocationTrace(node_spec, transport="headless", model=submodel, cache_hits_only=endpoint is not None)
         # The CLI exposes these partial events publicly. Keep their parser local
@@ -928,6 +1169,7 @@ class ClaudeCLIAdapter(Adapter):
                 marker = {"_trace_observed": True} if trace.enabled and ev.get("kind") in {"tool", "write"} else {}
                 on_progress({**ev, "node": node_spec.get("id"), **marker})
 
+        tell_status(on_progress, node_spec, left_out)
         try:
             res = await run_cli(
                 args, cwd=workspace_dir, env=env, input_text=prompt, timeout=timeout,
@@ -951,11 +1193,13 @@ class ClaudeCLIAdapter(Adapter):
             # 남기므로 다음 재개의 차에도 실리지 않을 공산이 크다(재지 않았다).
             return AdapterResult(text="", duration=res.duration, ok=False, error="timeout", raw=res.stderr)
         # 세션 사용량 커서도 CLI 홈을 처음 보호할 수 있으므로 파서의 파일 IO는 루프 밖에서 한다.
-        return await asyncio.to_thread(self._parse, res, session_token,
-                                       streaming=streaming, resumed=resumed, tracked=tracked)
+        result = await asyncio.to_thread(self._parse, res, session_token, requested=submodel,
+                                         streaming=streaming, resumed=resumed, tracked=tracked)
+        self._report_answering_model(on_progress, node_spec, result.native)
+        return result
 
     def _parse(self, res, session_token, *, streaming: bool = False, resumed: bool = False,
-               tracked: bool = False) -> AdapterResult:
+               tracked: bool = False, requested: Optional[str] = None) -> AdapterResult:
         """CLI 출력 → 결과. `tracked` = 세션 기억을 쓰는 호출(계량 커서를 둔다), `resumed` = 그 세션을 `--resume` 으로 이었다
         (`session_token` 이 이은 세션 id). 둘 다 기본 False — 세션을 모르는 호출은 종전 그대로 읽는다."""
         text, tokens, err, cost_usd = res.stdout.strip(), {}, None, None
@@ -1073,6 +1317,9 @@ class ClaudeCLIAdapter(Adapter):
             if isinstance(native.get("models"), dict):
                 native["models"] = {name: {k: v for k, v in row.items() if k != "cost_usd"} for name, row in native["models"].items()}
         ok = res.returncode == 0 and err is None and bool(text)
+        if ok and isinstance(obj, dict):
+            models = _answer_models(requested, res.stdout if streaming else None, obj, on_endpoint)
+            _record_answer_model(native, requested, *models)
         raw_err: Optional[str] = err
         if not ok:
             if raw_err is None:
@@ -1105,6 +1352,71 @@ class ClaudeCLIAdapter(Adapter):
             ok=ok, error=err if not ok else None, session_token=session_token, native=native,
             exit_code=res.returncode, raw_error=raw_err if not ok else None,
         )
+
+    def report_terminal_answer(self, on_output: Optional[Callable[[dict], None]], node_spec: dict[str, Any],
+                               native: dict[str, Any], requested: str, model: str) -> None:
+        on_endpoint = endpoint_of(self.model_entry) is not None
+        models = _answer_models(requested, None, {}, on_endpoint, terminal_model=model)
+        _record_answer_model(native, (node_spec.get("model") or {}).get("submodel"), *models)
+        self._report_answering_model(on_output, node_spec, native)
+
+
+def _record_answer_model(native: dict[str, Any], requested: Optional[str],
+                         asked: Optional[str], actual: Optional[str]) -> None:
+    if asked and actual and _model_key(asked) != _model_key(actual):
+        native["answered_by"] = actual
+        if asked != requested:
+            native["requested_model"] = asked
+
+
+def _model_key(name: str) -> str:
+    return re.sub(r"[-@]\d{8}$", "", name.lower().removesuffix("[1m]"))
+
+
+def _answer_models(requested: Optional[str], stream: Optional[str], result: dict[str, Any], endpoint: bool,
+                   *, terminal_model: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
+    """주 대화의 답만 본다. 옛 CLI의 알림은 자식의 것일 수 있고, 끝점은 모델 이름을 바꿔 돌려줄 수 있다.
+    사람이 제 CLI에 걸어 둔 관문이나 다른 클라우드도 같은 모델을 제 표기로 돌려준다(`us.anthropic.claude-…`). 그래서 `claude-`로 시작하는 이름끼리만 견준다."""
+    def name(value: Any) -> Optional[str]:
+        return value if isinstance(value, str) and value.strip() and value.isprintable() and not value.startswith("<") and value != "unknown" else None
+
+    def full(value: Any) -> Optional[str]:
+        model = name(value)
+        return model if model and (endpoint or model.startswith("claude-")) else None
+
+    asked = full(requested)
+    if terminal_model is not None:
+        # 터미널 기록에는 별칭을 풀어 줄 init 줄이 없다.
+        return asked, None if endpoint else full(terminal_model)
+    if stream is None:
+        models = _table(result.get("modelUsage"))
+        actual = next(iter(models)) if not endpoint and len(models) == 1 else None
+        return asked, full(actual) if isinstance(models.get(actual), dict) else None
+
+    start = answer = fallback = None
+    seen = False
+    for line in reversed(stream.splitlines()):
+        if '"assistant"' not in line and '"model_refusal_fallback"' not in line and '"init"' not in line:
+            continue
+        try:
+            event = _table(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+        if event.get("parent_tool_use_id") or event.get("agent_id"):
+            continue
+        if event.get("type") == "assistant" and not endpoint and not seen:
+            model = _table(event.get("message")).get("model")
+            if model != "<synthetic>":
+                seen = True
+                answer = full(model)
+                if asked and answer:
+                    return asked, answer
+        elif event.get("type") == "system":
+            if event.get("subtype") == "init":          # 차례마다 온다. 넘어간 뒤의 것에는 바뀐 모델이 적히므로 맨 앞의 것이 부른 모델이다
+                start = full(event.get("model")) or start
+            elif not fallback and event.get("subtype") == "model_refusal_fallback" and event.get("scope") != "local" and event.get("direction") != "revert":
+                fallback = name(event.get("fallback_model"))
+    return asked or start, answer or fallback
 
 
 def _money(value: Any) -> Optional[float]:

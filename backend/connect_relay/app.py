@@ -14,7 +14,8 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from importlib import util
+from typing import Any, Callable
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -73,6 +74,7 @@ from backend.connect_relay.config import RelayConfig
 from backend.connect_relay.engine_mcp import install_engine_mcp
 from backend.connect_relay.guests import PAGE_STYLE, install_guests, style_source
 from backend.connect_relay.hooks import install_hooks
+from backend.connect_relay.reports import install_reports, reports_kept
 from backend.connect_relay.selection import install_selection, table_kept
 from backend.connect_relay.store import (
     DeviceLimitExceededError,
@@ -298,6 +300,7 @@ def create_relay_app(
     config: RelayConfig | None = None,
     *,
     http_transport: httpx.AsyncBaseTransport | None = None,
+    insights_clock: Callable[[], float] = time.time,
 ) -> FastAPI:
     """Create the Nabla Connect Relay FastAPI ASGI app.
 
@@ -315,7 +318,8 @@ def create_relay_app(
                 http_transport=http_transport,
             )
         try:
-            async with table_kept(application.state.relay.config):
+            cfg = application.state.relay.config
+            async with table_kept(cfg), reports_kept(application, cfg, insights_clock):
                 yield
         finally:
             rt: RelayRuntime | None = application.state.relay
@@ -366,6 +370,11 @@ def create_relay_app(
         )
 
     install_selection(app, get_runtime)
+    install_reports(app, require_account)
+    if util.find_spec("backend.connect_relay.insights_admin") is not None:
+        from backend.connect_relay.insights_admin import install_admin
+
+        install_admin(app, require_account)
 
     # ── Auth Endpoints ────────────────────────────────────────────────────────
 

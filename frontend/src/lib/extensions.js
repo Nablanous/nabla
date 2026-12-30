@@ -23,6 +23,7 @@ const SLOTS = Object.freeze({
   // · `inbox`(Inbox 의 Design plan 구역 `useRows` · `Plans` - 채팅 엔진의 Del 이 올린 계획, tabs/Inbox.jsx - 없으면 그 구역도 그 읽기도 없다. `useCount` 는 그 계획의 수를
   //   레일의 Inbox 알약 · Needs you 에 더한다, App.jsx)
   assistant: null,
+  rail: null,
   // 사람 여럿 · 계정(Pro, features/people/extension.js). 없으면 한 사람 설치다 - 멤버 앱이 아니고, Google 로그인 · 공유 로비 · 팀 기억 · 접속 표시 · 등급 글이 없다.
   // `inbox`(에이전트가 잠근 기억을 읽게 해 달라고 청한 것, D785 - `{ useRows(active) → {rows, error, loaded}, Section({ rows, error, onOpenRun }), useCount(active) → 수,
   //   Thread({ within(threadId), live }) }`. 앞의 셋은 Inbox 의 Locked memory 구역이고(tabs/Inbox.jsx) 수는 Inbox 의 수와 Needs you 에 더한다(App.jsx). `Thread` 는 그 대화의 요청이
@@ -54,7 +55,9 @@ const SLOTS = Object.freeze({
     PlaceSwitcher: null, PlaceNav: null, PlaceFoot: null, PlaceView: null, PlaceGate: null, TeamDialogs: null,
     // 방의 조각(D766 · D780) - `MemberRoom`(멤버의 방, Workspace.jsx - `{ project, joined, active, enter, news, onBack, backLabel }`) · `RoomPeople`(함께 보는 사람의 칸, Room.jsx -
     // `{ people, active, onClose }`) · `SharedSessionPanel`(공유 세션의 칸, Room.jsx - `{ sid, you, faceOf(row), active, onSummary(detail), onGone(), onClose() }`)
+    // 조직 메시지와 Inbox 에서 읽은 나머지 보류를 세션 주소별로 준다.
     MemberRoom: null, RoomPeople: null, SharedSessionPanel: null,
+    useChannelMessages: () => null, ChannelMessage: null,
     // 다른 사람이 들어왔다 - 앞사람이 읽은 것과 못 보낸 말을 잊는다(Workspace.jsx). `forgetKept` 는 이 PC 의 주인이 이 브라우저에 남긴 것까지 지운다(App.jsx)
     forget: () => {}, forgetKept: () => {},
     // Chat 의 런타임 호스트에 확장이 놓을 값(D675 · D677) - `useRuntimeOrgs({active, setOrgs, setOrgMessages})` 는 훅이다(features/chat/RuntimeChat.jsx 가 부른다).
@@ -68,7 +71,7 @@ const SLOTS = Object.freeze({
     // `SessionMessages`(세션 칸의 메시지 줄과 허락 칸, features/workspace/SessionPanel.jsx - `{ orgId, projectId, address, session, active, still }`) ·
     // `TaskBoard`(조직 프로젝트의 Tasks 보기 - 코어의 ProjectTasks 를 갈음한다, Room.jsx - `{ model, project, placeId, active, onOpenThread(threadId),
     //   onOpenShared(sid), onNewSession() }`) ·
-    // `ClaimChip`(흐름의 메시지에 서는 클레임 칩, RoomTimeline.jsx - `{ orgId, projectId, address, row }`) ·
+    // `ClaimChip`(세션 옆 칸의 클레임 칩, SessionPanel.jsx - `{ orgId, projectId, address, row }`) ·
     // `ClaimField`(입력칸의 Working on 칸, RoomComposer.jsx - `{ orgId, projectId, disabled, gate }` - `gate.current` 에 `{ before?() → Promise<boolean>,
     //   after?({ address }) → void | Promise<void> }` 를 단다: 시작 전에 `before` 가 거짓이면 시작하지 않고, 시작한 뒤 `after` 가 새 세션의 주소를 받으며 비동기면 기다린다)
     inbox: null, SessionMessages: null, TaskBoard: null, ClaimChip: null, ClaimField: null,

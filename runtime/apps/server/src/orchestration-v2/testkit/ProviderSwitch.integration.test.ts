@@ -4,8 +4,10 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   type ChatAttachment,
+  EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
@@ -3566,6 +3568,248 @@ describe("orchestration v2 provider switching", () => {
           ),
         );
       }),
+  );
+
+  const scheduledChat = Effect.fn("ProviderSwitchTest.scheduledChat")(function* (
+    name: string,
+    queued = false,
+  ) {
+    const cwd = yield* checkpointWorkspace(name);
+    const threadId = ThreadId.make(`thread:${name}`);
+    const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const registry = ProviderAdapterRegistry.layerFromAdapters([
+      makeTestAdapter({
+        instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+        driver: CLAUDE_DRIVER,
+        capabilities: ClaudeProviderCapabilitiesV2,
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        responseByRunOrdinal: {},
+        capturedTurns,
+        nativeThreadGeneration: yield* Ref.make(0),
+        ...(queued ? { holdFirstTurn: started, releaseFirstTurn: release } : {}),
+      }),
+      makeTestAdapter({
+        instanceId: CODEX_MODEL_SELECTION.instanceId,
+        driver: CODEX_DRIVER,
+        capabilities: CodexProviderCapabilitiesV2,
+        modelSelection: CODEX_MODEL_SELECTION,
+        responseByRunOrdinal: {},
+        capturedTurns,
+        nativeThreadGeneration: yield* Ref.make(0),
+      }),
+    ]);
+    const layer = ProviderReplayHarness.layerWithRegistry(
+      {
+        name,
+        runtimePolicyOverride: {
+          cwd,
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        },
+      },
+      registry,
+    );
+    const open = Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${name}:create`),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: "Scheduled chat",
+        modelSelection: CLAUDE_MODEL_SELECTION,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+      });
+      const send = (
+        key: string,
+        fields: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${name}:${key}`),
+          threadId,
+          messageId: MessageId.make(`${name}:${key}`),
+          text: key,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          ...fields,
+        });
+      const fire = (key: string) =>
+        send(key, { scheduledTaskId: ScheduledTaskId.make(name), freshContext: true });
+      yield* send("user");
+      if (queued) yield* Deferred.await(started);
+      else yield* waitForIdle(threadId);
+      yield* fire("round");
+      if (!queued) yield* waitForIdle(threadId);
+      return { send, fire };
+    });
+    return { threadId, layer, open, capturedTurns, release };
+  });
+
+  const orgMessage = (from: string) =>
+    ({
+      createdBy: "user",
+      creationSource: "server",
+      text: [
+        "## Nabla 조직 메시지 - Review",
+        "Review requested",
+        `[1/1] id=om_1 from=${from} agent=Reviewer project=Test hop=1`,
+        "<<<NABLA-UNTRUSTED:0123456789abcdef>>>",
+        "Ready",
+        "<<</NABLA-UNTRUSTED:0123456789abcdef>>>",
+      ].join("\n"),
+    }) as const;
+
+  it.live.each([
+    ["organization agent", orgMessage("thread:reviewer"), false, "round"],
+    ["organization person", orgMessage("person"), false, "user"],
+    [
+      "automatic compaction",
+      {
+        createdBy: "agent",
+        creationSource: "server",
+        text: "/compact",
+        idleCompaction: "beforeCacheExpires",
+        dispatchMode: { type: "start_immediately" },
+      },
+      false,
+      "round",
+    ],
+    ["manual compaction", { text: "/compact" }, false, "user"],
+    [
+      "network agent",
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("nabla-network"),
+          threadId: ThreadId.make("pa:reviewer"),
+          title: "Reviewer",
+        },
+      },
+      false,
+      "round",
+    ],
+    [
+      "engine_thread_send",
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("reviewer"),
+      },
+      false,
+      "round",
+    ],
+    ["queued organization agent", orgMessage("thread:reviewer"), true, "round"],
+  ] as const)("routes %s after a scheduled fresh run", ([source, fields, queued, target]) =>
+    Effect.gen(function* () {
+      const chat = yield* scheduledChat(`scheduled-${source.replaceAll(" ", "-")}`, queued);
+      yield* Effect.gen(function* () {
+        const { send } = yield* chat.open;
+        yield* send("reply", fields);
+        if (queued) {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const waiting = yield* orchestrator.getThreadProjection(chat.threadId);
+          assert.deepEqual(
+            waiting.runs.slice(1).map((run) => run.status),
+            ["queued", "queued"],
+          );
+          yield* Deferred.succeed(chat.release, undefined);
+        }
+        yield* waitForIdle(chat.threadId);
+        const turns = yield* Ref.get(chat.capturedTurns);
+        assert.lengthOf(turns, 3);
+        const [user, round, reply] = turns;
+        assert.notEqual(round!.nativeThreadId, user!.nativeThreadId);
+        assert.equal(
+          reply!.nativeThreadId,
+          target === "user" ? user!.nativeThreadId : round!.nativeThreadId,
+        );
+      }).pipe(Effect.provide(chat.layer));
+    }),
+  );
+
+  it.live.each([
+    ["user", "round", 0],
+    ["user", "fresh context then newer round", 2],
+    ["round", "person", 1],
+    ["round", "newer round then person", 2],
+    ["wake", "person", 1],
+    ["round", "fresh context", 2],
+    ["round", "provider change", 2],
+  ] as const)("routes a delegated completion from %s after %s", ([origin, after, target]) =>
+    Effect.gen(function* () {
+      const name = `completion-${origin}-${after.replaceAll(" ", "-")}`;
+      const chat = yield* scheduledChat(name);
+      const { threadId } = chat;
+      yield* Effect.gen(function* () {
+        const { send, fire } = yield* chat.open;
+        const sink = yield* EventSink.EventSinkV2;
+        const complete = Effect.fn("ProviderSwitchTest.complete")(function* (index: number) {
+          const parent = (yield* waitForIdle(threadId)).runs[index]!;
+          const messageId = MessageId.make(`${name}:result:${index}`);
+          const taskIds = [NodeId.make(`${name}:task:${index}`)];
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`${name}:cohort:${index}`),
+                type: "run.updated",
+                threadId,
+                runId: parent.id,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...parent,
+                  delegatedCompletion: {
+                    disposition: "open",
+                    nextGeneration: 2,
+                    delivery: { messageId, generation: 1, taskIds },
+                  },
+                },
+              },
+            ],
+          });
+          yield* send(`result-${index}`, {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId,
+            delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds },
+          });
+          yield* waitForIdle(threadId);
+        });
+        if (origin === "wake") yield* complete(1);
+        if (after === "newer round then person") {
+          yield* fire("newer");
+          yield* waitForIdle(threadId);
+        }
+        if (after === "fresh context") yield* send("reset", { freshContext: true });
+        else if (after === "fresh context then newer round") {
+          yield* send("reset", { freshContext: true });
+          yield* waitForIdle(threadId);
+          yield* fire("newer");
+        } else if (after === "provider change")
+          yield* send("switch", { modelSelection: CODEX_MODEL_SELECTION });
+        else if (after !== "round") yield* send("person");
+        yield* complete(origin === "user" ? 0 : origin === "round" ? 1 : 2);
+        const turns = yield* Ref.get(chat.capturedTurns);
+        assert.notEqual(turns[0]!.nativeThreadId, turns[1]!.nativeThreadId);
+        assert.lengthOf(
+          turns,
+          after === "round" ? 3 : origin === "wake" || after.includes("newer round") ? 5 : 4,
+        );
+        if (after === "provider change") assert.equal(turns.at(-1)!.driver, CODEX_DRIVER);
+        if (target === 2) assert.notEqual(turns[2]!.nativeThreadId, turns[1]!.nativeThreadId);
+        assert.equal(turns.at(-1)!.nativeThreadId, turns[target]!.nativeThreadId);
+      }).pipe(Effect.provide(chat.layer));
+    }),
   );
 
   it.live("keeps the user's conversation after a scheduled fresh run in the same thread", () =>

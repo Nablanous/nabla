@@ -20,6 +20,7 @@ import {
 import { DEFAULT_CLIENT_SETTINGS } from "@nabla-engine/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -53,9 +54,11 @@ import {
   assistantItem,
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
+  dispatchedCommands,
   emitThreadEvent,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  runningRun,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -65,7 +68,7 @@ import { setNablaEmbedded } from "./nablaEmbedded";
 import { setNablaViews } from "./nablaViews";
 import { NablaWorkText } from "./NablaWorkLine";
 import { setNablaHost } from "./native/host";
-import { makeTestNablaHost } from "../../test/nablaHost";
+import { makeTestFolderTrust, makeTestNablaHost } from "../../test/nablaHost";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
@@ -976,5 +979,135 @@ describe("DE4 Nabla timeline invariants (embedded vs standalone)", () => {
 
     await userEvent.click(notice.getByRole("button", { name: "Dismiss" }));
     await expect.element(notice).not.toBeInTheDocument();
+  });
+
+  it("waits for the answer about a project's own programs, and leads back to it", async () => {
+    using stack = new DisposableStack();
+    setupEmbedded(stack, true);
+    const folder = "/workspace/render";
+    const found = (state: string, trust: boolean | null) => ({
+      folder,
+      agents: { codex: state },
+      things: [
+        {
+          key: "server-1",
+          kind: "server",
+          file: ".codex/config.toml",
+          name: "notes",
+          what: "npx notes-mcp",
+          known: true,
+          agents: ["codex"],
+          trust,
+        },
+      ],
+    });
+    const folderTrust = makeTestFolderTrust(found("ask", null));
+    folderTrust.answer.mockImplementation(async (_folder, _keys, trust) =>
+      folderTrust.say(found(trust ? "trusted" : "without", trust)),
+    );
+    setNablaHost(makeTestNablaHost({ folderTrust }));
+    const history = threadWithHistory("own-programs", 2);
+    const run = history.runs.at(-1)!;
+    const message =
+      "This agent can't leave out this project's programs. Trust the project or pick another agent.";
+    const thread: FakeThread = {
+      ...history,
+      runs: [...history.runs.slice(0, -1), { ...run, status: "failed" }],
+      items: [
+        ...history.items.slice(0, -1),
+        {
+          ...assistantItem(history.id, run.id, "own-programs-error", history.items.length, ""),
+          type: "error",
+          status: "failed",
+          providerTurnId: ProviderTurnId.make("own-programs"),
+          failure: { class: "provider_error", message, code: null, retryable: false },
+        },
+      ],
+    };
+    stack.use(
+      installFakeEnvironment([thread], {
+        acceptCommands: true,
+        providers: [{ ...CODEX_PROVIDER, folderAgent: "codex" }],
+      }),
+    );
+    // The app keeps the providers of the test before until it is told to read them again.
+    appAtomRegistry.refresh(
+      serverEnvironment.configProjection({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+    const refreshed: Array<unknown> = [];
+    stack.use(
+      answerRpc(WS_METHODS.serverRefreshProviders, (input: { readonly fresh?: boolean }) => {
+        if (input.fresh) refreshed.push(input);
+        return Effect.succeed({ providers: [] });
+      }),
+    );
+    await page.viewport(1400, 900);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    // AppRoot brings its own router.
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const card = page.getByRole("group", { name: "This project starts programs by itself" });
+    const sent = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch").length;
+
+    await expect.element(card).toBeVisible();
+    expect(folderTrust.follow).toHaveBeenCalledWith(folder);
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("Read the notes{Enter}");
+    await expect
+      .element(page.getByRole("button", { name: "Answer the question above first" }))
+      .toBeVisible();
+    // Nothing to look up in the menu yet: the question itself is open.
+    await userEvent.click(page.getByRole("button", { name: "Permissions: Full access" }));
+    await expect.element(page.getByRole("menuitemradio", { name: "Full access" })).toBeVisible();
+    const row = page.getByRole("menuitem", { name: /^This project's programs/ });
+    await expect.element(row).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(sent()).toBe(0);
+
+    await userEvent.click(card.getByRole("button", { name: "Use without them" }));
+    await expect.element(card).not.toBeInTheDocument();
+    expect(folderTrust.answer.mock.calls).toEqual([[folder, ["server-1"], false]]);
+    // The commands and skills of the composer are read again for this folder.
+    await vi.waitFor(() =>
+      expect(refreshed).toEqual([
+        expect.objectContaining({ instanceId: "codex", cwd: folder, fresh: true }),
+      ]),
+    );
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() => expect(sent()).toBe(1));
+
+    await userEvent.click(page.getByRole("button", { name: "Permissions: Full access" }));
+    await expect.element(row.getByText("Left out")).toBeVisible();
+    await userEvent.click(row);
+    await expect.element(card.getByRole("button", { name: "Trust and use" })).toBeVisible();
+    await userEvent.click(card.getByRole("button", { name: "Close" }));
+    await expect.element(card).not.toBeInTheDocument();
+
+    // The turn that would not start without them says so, and opens the question beside it.
+    await userEvent.click(page.getByRole("button", { name: "Review this project's programs" }));
+    await userEvent.click(card.getByRole("button", { name: "Trust and use" }));
+    await expect.element(card).not.toBeInTheDocument();
+    expect(folderTrust.answer).toHaveBeenLastCalledWith(folder, ["server-1"], true);
+
+    // Something was added while an agent works: it can still be told more, and its end is looked at.
+    const live = runningRun(thread.id, "own-programs-live", 3, "own-programs-user-2");
+    await emitThreadEvent(thread.id, { type: "run.created", payload: live });
+    folderTrust.say(found("ask", null));
+    await expect.element(card).toBeVisible();
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("And the index");
+    await expect.element(page.getByRole("button", { name: "Steer message" })).toBeEnabled();
+    expect(folderTrust.refresh).not.toHaveBeenCalled();
+    await emitThreadEvent(thread.id, {
+      type: "run.updated",
+      payload: { ...live, status: "completed", completedAt: live.startedAt },
+    });
+    await vi.waitFor(() => expect(folderTrust.refresh).toHaveBeenCalledTimes(1));
+    await expect
+      .element(page.getByRole("button", { name: "Answer the question above first" }))
+      .toBeVisible();
   });
 });

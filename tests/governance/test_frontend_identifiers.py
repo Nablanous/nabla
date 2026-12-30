@@ -48,7 +48,7 @@ GLOBALS = sorted({
     "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "CustomEvent", "Infinity", "NaN",
     "undefined", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent",
     "Boolean", "RegExp", "Symbol", "BigInt", "Intl", "structuredClone", "globalThis", "performance", "Blob", "File",
-    "FileReader", "TextEncoder", "TextDecoder", "AbortController", "crypto", "alert", "confirm", "prompt",
+    "FileReader", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal", "crypto", "alert", "confirm", "prompt",
     "reportError", "arguments",
     "Float64Array", "Int32Array", "Uint8Array", "Uint32Array",   # 형식화 배열 — 레이아웃 탐색과 루틴 ID 생성에 사용
     "DataView",   # 버퍼를 바이트 순서를 정해 쓴다 — graph.js 의 sha1Hex4 가 SHA-1 길이 칸을 빅엔디언으로 적는다

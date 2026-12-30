@@ -2,7 +2,7 @@
 // 켜기와 지금 실행은 사람이 카드에서 누른 것만 온다 - 에이전트의 도구에는 이 길이 없다(계약 4.10). 보는 카드가 있고 Chat 이 보이는 동안만 읽고, 대화가 도는 컴퓨터에 없는 Routine 은 다시 읽지 않는다.
 // 본인의 다른 컴퓨터에서 도는 대화의 것은 awayRoutines.js 다(D886) - 규칙(`routinesOf`)과 값(`valueOf`)은 하나이고 묻는 곳만 다르다.
 import { api } from '../../api.js'
-import { chatRoutine } from '../../lib/chatRoutine.js'
+import { chatRoutine, chatSetup } from '../../lib/chatRoutine.js'
 import { effortName } from '../../lib/chatStatus.js'
 import { errorText } from '../../lib/errorText.js'
 import { friendlyModelLabel } from '../../lib/format.js'
@@ -18,26 +18,34 @@ const PACE = { look: 10_000, running: 3_000 }
 const DRIVER = { claude: 'claudeAgent' }
 
 /** 한 줄을 카드의 값 `now` 와, 켜는 것이 허락하는 것의 지문 `consent` 로 - 이름을 못 읽은 것은 id 로 서므로 카드를 막지 않는다 */
-export function valueOf(row, { roster = [], models, teams = [], projects = [] }) {
+export function valueOf(row, names) {
+  return { now: chatRoutine(row, cardNames(names)), consent: row.definition.consent }
+}
+
+function cardNames({ roster = [], models, teams = [], projects = [] }) {
   const agentOf = (agentId) => roster.find((agent) => agent.id === agentId)
   const driverOf = (agentId) => {
     const harness = agentOf(agentId)?.harness_id
     return harness ? DRIVER[harness] || harness : null
   }
   const modelOf = (agentId, chat) => [chat.model && friendlyModelLabel(modelChoicesFor(models, agentOf(agentId)).entry, chat.model), effortName(chat.effort)].filter(Boolean).join(' · ')
-  return { now: chatRoutine(row, { roster, teams, projects, driverOf, modelOf }), consent: row.definition.consent }
+  return { roster, teams, projects, driverOf, modelOf }
 }
 
 async function readHere(id) {
   const { routines } = await api.routines()
   const [row] = agentRoutineRows(routines.filter((definition) => definition.id === id))
   if (!row) return null
+  return valueOf(row, await namesHere([row]))
+}
+
+async function namesHere(rows) {
   const [registry, teams, projects] = await Promise.all([
     refreshRegistry().catch(() => null),
-    row.owner.kind === 'team' ? refreshTeams().catch(() => null) : null,
-    row.definition.project_id ? refreshProjects().catch(() => null) : null,
+    rows.some((row) => row.owner.kind === 'team') ? refreshTeams().catch(() => null) : null,
+    rows.some((row) => row.definition.project_id) ? refreshProjects().catch(() => null) : null,
   ])
-  return valueOf(row, { roster: registry?.roster, models: registry?.models, teams: teams?.rows, projects: projects?.projects })
+  return { roster: registry?.roster, models: registry?.models, teams: teams?.rows, projects: projects?.projects }
 }
 
 /** 답을 듣지 못한 것인가 - 거절이면 하지 않은 것이고, 아니면 했을 수 있다 */
@@ -90,8 +98,125 @@ export function routinesOf({ read, on, start, pace }) {
 }
 
 /** 이 컴퓨터의 대화의 것 */
-export const routineCards = routinesOf({
+const savedCards = routinesOf({
   read: readHere, pace: PACE,
   on: async (id, seen) => { await commitAgentRoutine(id, await api.enableRoutine(id, true, undefined, seen)) },
   start: (id, seen) => api.runRoutine(id, undefined, seen),
 })
+
+// 설정 요청은 이 PC 에서만 읽고 결정한다. 도구의 답은 위치만 가리키며 승인할 값은 세션으로 다시 읽는다.
+async function reviewHere(id, routineId, threadId, set) {
+  const view = await api.setupRequest(id, set)
+  if (view.id !== id || view.kind !== 'routine' || view.thread_id !== threadId || view.after?.id !== routineId) return null
+  if (view.state !== 'pending') return { display: { state: view.state } }
+  const [after] = agentRoutineRows([view.after])
+  const [before] = agentRoutineRows([view.before])
+  if (!after || (view.change === 'create' ? view.before !== null : view.change !== 'update' || before?.id !== routineId)) return null
+  const names = cardNames(await namesHere(before ? [before, after] : [after]))
+  const problem = view.problem ? errorText(Object.assign(new Error(view.problem), { status: 409 })).line : null
+  if (!problem && (typeof view.mark !== 'string' || !view.mark)) return null
+  return {
+    mark: view.mark, asked: view.asked_mark ?? view.mark, set,
+    display: { state: 'pending', ...chatSetup(before, after, view.raises, names, problem ? null : view.choices), problem, warnings: view.warnings ?? [] },
+  }
+}
+
+function offered(choices, key, value) {
+  const field = key === 'runtime_seconds' ? choices?.time_limit : key === 'permission' && choices?.permission
+  return field?.options?.some((option) => option.value === value)
+}
+
+const setups = new Map()
+function setup(id, routineId, threadId) {
+  const key = JSON.stringify([id, routineId, threadId])
+  if (setups.has(key)) return setups.get(key)
+  const read = (set) => reviewHere(id, routineId, threadId, set)
+  // 다른 곳에서 권한 상한 등을 바꾸면 앞서 고른 값으로는 요청 자체를 읽을 수 없다.
+  // 원래 요청에서 아직 허용하는 값만 다시 얹고, 바뀐 내용을 새로 검토하게 한다.
+  async function reread(set) {
+    try {
+      return await read(set)
+    } catch (error) {
+      if (!set || error.status !== 422) throw error
+    }
+    const base = await read()
+    const kept = Object.entries(set).filter(([key, value]) => offered(base?.display.choices, key, value))
+    return kept.length && kept.length < Object.keys(set).length ? read(Object.fromEntries(kept)) : base
+  }
+  let choosing
+  let settled
+  let busy = false
+  const source = hostSource(async () => {
+    if (settled) return settled
+    const shown = source.current().data
+    const attempt = choosing
+    let next
+    try {
+      next = attempt ? await read(attempt.set) : await reread(shown?.set)
+      if (attempt && !next) throw new Error('Cannot review these settings')
+    } catch (error) {
+      // 고르다 거절되면 마지막으로 본 값과 지문을 한 벌로 남긴다.
+      if (attempt) {
+        attempt.error = new Error(errorText(error).line)
+        return shown
+      }
+      next = { set: shown?.set, display: { state: error.status === 403 ? 'local' : 'failed' } }
+    }
+    // 내가 고른 값이 아니라 원래 요청이 바뀌었을 때만 다시 검토한다.
+    if (next?.display.state === 'pending') {
+      next.display.revision = shown?.display.state === 'pending'
+        ? shown.display.revision + Number(shown.asked !== next.asked || (!attempt && shown.set !== next.set))
+        : 0
+    }
+    return JSON.stringify(shown) === JSON.stringify(next) ? shown : next
+  }, { every: (data) => data?.display.state === 'pending' ? PACE.look : null })
+
+  // 읽기가 끝나기 전에 또 고르면 아직 화면에 서지 않은 값에도 이어 붙인다.
+  // readStore 는 맨 나중에 떠난 답만 놓는다. 그 답이 놓일 때까지 결정은 막는다.
+  async function choose(patch) {
+    const shown = source.current().data
+    const choices = shown?.display.choices
+    const fields = Object.keys(patch)
+    if (busy || !fields.length || !fields.every((key) => offered(choices, key, patch[key]))) {
+      throw new Error('Cannot use these settings')
+    }
+    const attempt = { set: { ...(choosing?.set ?? shown.set), ...patch } }
+    choosing = attempt
+    try {
+      await source.refresh()
+      if (choosing === attempt && attempt.error) throw attempt.error
+    } finally {
+      if (choosing === attempt) choosing = undefined
+    }
+  }
+
+  // 지금 화면에 서 있는 객체와 같은 답의 지문만 보낸다. 다시 읽는 사이 바뀐 값에는 예전 누름을 쓰지 않는다.
+  async function decide(display, choice) {
+    const review = source.current().data
+    if (choosing) throw new Error('Waiting for the new settings')
+    if (busy || review?.display !== display || display?.state !== 'pending') throw Object.assign(new Error('The settings changed'), { changed: true })
+    if (choice !== 'decline' && (choice !== 'approve' || display.problem || !review.mark)) throw new Error('Cannot approve this request')
+    busy = true
+    try {
+      const answer = choice === 'approve' ? await api.approveSetup(id, review.mark, review.set) : await api.declineSetup(id)
+      settled = { display: { state: answer.state } }
+      if (answer.state === 'applied') void commitAgentRoutine(routineId, answer.after)
+    } catch (error) {
+      await source.refresh()
+      // 422 는 고른 값이 그사이 막힌 것이다. 카드에는 이미 다시 읽은 내용이 서 있다.
+      const changed = (error.status === 409 || error.status === 422) && review.mark !== source.current().data?.mark
+      throw Object.assign(new Error(errorText(error).line), { changed })
+    } finally {
+      if (settled) await source.refresh()
+      busy = false
+    }
+  }
+  const card = Object.freeze({
+    current: () => source.current().data?.display ?? (source.current().phase === 'ready' ? null : undefined),
+    subscribe: source.subscribe, retry: source.retry, choose, decide,
+  })
+  setups.set(key, card)
+  return card
+}
+
+export const routineCards = Object.freeze({ ...savedCards, setup })

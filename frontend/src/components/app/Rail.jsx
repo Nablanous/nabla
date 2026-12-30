@@ -24,7 +24,7 @@ const ITEM = '[data-rail-item]'
  * 누름의 뜻(PRD §4.2): 다른 보기에서 누르면 그 보기로 가며 마지막 상태를 살린다. 이미 Chat 이 보이는 채 Chat 을 다시 누르면 Nabla 칸을 보인다
  * (home pane 의 고른 칸이 웹 칸이었으면 Nabla 칸이 골라지고, 이미 Nabla 칸이면 아무 일도 없다).
  */
-export default function Rail({ tabs, current, chatVisible = false, onSelect, itemProps = null, onIntent = null, onHome = null, homeLabel = 'Go to Chat', children }) {
+export default function Rail({ tabs, extraTab = null, current, chatVisible = false, onSelect, itemProps = null, onIntent = null, onHome = null, homeLabel = 'Go to Chat', children }) {
   const chatMark = useChatRailMark(chatVisible)
   const rootRef = useRef(null)
   const navRef = useRef(null)
@@ -50,7 +50,7 @@ export default function Rail({ tabs, current, chatVisible = false, onSelect, ite
       nav.removeEventListener('scroll', measure)
       if (observer) observer.disconnect()
     }
-  }, [tabs])
+  }, [tabs, extraTab])
 
   // 포커스를 쥔 항목이 DOM 에서 사라지면 브라우저는 포커스를 body 로 떨어뜨린다(키보드 사용자는 처음부터 다시 Tab 해야 한다). 항목 목록이 바뀐 뒤 그 항목이
   // 더는 연결돼 있지 않고 포커스가 body 에 있으면, 사라진 항목이 있던 자리(바뀌기 전 목록의 순번)의 항목으로 - 끝이었으면 바로 위 항목으로 - 포커스를 넘긴다.
@@ -135,6 +135,7 @@ export default function Rail({ tabs, current, chatVisible = false, onSelect, ite
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden rail-scroll flex flex-col items-center gap-1 px-2 py-1">
         {list.filter((t) => !t.end).map(tabItem)}
         {list.filter((t) => t.end).map(tabItem)}
+        {extraTab && tabItem(extraTab)}
       </nav>
       {children}
     </aside>

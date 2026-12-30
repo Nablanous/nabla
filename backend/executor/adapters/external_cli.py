@@ -48,11 +48,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from backend import harness_acp
+from backend import folder_trust, harness_acp
 from backend.chat_replay import REPLAY_KEY
 from backend.executor.adapters.base import (
     DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, has_token_counts, placeholders_in,
-    substitute_placeholders)
+    substitute_placeholders, tell_status)
 from backend.executor.adapters.cli_common import (
     clean_env, dig_path as _dig, nonneg_int as _whole, preamble_prompt, run_cli, strip_ansi)
 
@@ -197,6 +197,60 @@ def run_env(cli: dict[str, Any]) -> dict[str, str]:
     return env
 
 
+#: 프로젝트의 무엇을 읽는지 재 둔 프로그램 -> `folder_trust.AGENTS` 의 낱말
+_MEASURED = {"agy": "antigravity", **{name: name for name in ("antigravity", "claude", "codex", "gemini", "grok", "hermes", "kimi", "opencode")}}
+
+
+def project_agent(command: Any) -> str:
+    """이 명령이 프로젝트의 무엇을 읽는지 가르는 낱말. 감싼 스크립트와 `npx` 는 무엇을 띄우는지 몰라 `other` 다."""
+    return _MEASURED.get(re.sub(r"\.(exe|cmd|bat|ps1)$", "", re.split(r"[/\\]", str(command or ""))[-1].lower()), "other")
+
+
+def in_project(state: str, agent: str, argv: list[str], env: dict[str, str], folder: Path, *,
+               granted: Optional[Callable[[str], bool]] = None, screen: bool = False) -> tuple[list[str], dict[str, str]]:
+    """프로젝트가 스스로 시작하는 것에 대한 사람의 답(`state`, `folder_trust.state`)대로 띄우는 (명령, 환경)이다(D890). 제 어댑터가 없는 길(이 어댑터, ACP, 터미널 걸음)이 함께
+    쓴다. 믿지 않은 프로젝트의 설정을 뺄 길이 없으면 `FolderTrustError` 다. 판을 묻고 파일을 읽으므로 블로킹이다.
+
+    `granted` 는 OpenCode 가 물었을 때 이 호출이 허락하는 도구인가이고, `screen` 은 사람이 보는 창이다."""
+    from backend import opencode_cli
+    from backend.executor.adapters import claude_cli, codex_cli, grok_cli, kimi_cli
+    from backend.executor.adapters.isolation import KIMI_NO_WATCH, hermes_source_home
+    from backend.hermes_import.wsl_run import plugins_on
+
+    if agent == "kimi":
+        env = {**env, **KIMI_NO_WATCH}
+        if screen:
+            return argv, kimi_cli.in_window(env, folder, state)
+    if state not in folder_trust.LEFT_OUT:
+        if agent == "claude":
+            return claude_cli.holding(argv), env
+        # Gemini CLI 는 제가 모르는 폴더에서 `-p` 로는 시작하지도 않는다(0.74.1, 종료 코드 55). 믿는다는 답을 그대로 건넨다
+        return argv, {**env, "GEMINI_CLI_TRUST_WORKSPACE": "true"} if (agent, state) == ("gemini", "trusted") else env
+    if agent == "claude":
+        return claude_cli.without_project(argv, env, folder)
+    if agent == "codex":
+        return codex_cli.without_project(argv, env, folder, screen=screen), env
+    if agent == "opencode":
+        return argv, opencode_cli.without_project(argv, env, folder, granted)
+    if agent == "grok":
+        return grok_cli.without_project(argv, env, folder, screen=screen)
+    if agent == "kimi":
+        return argv, kimi_cli.without_project(argv, env, folder)
+    if agent == "hermes":
+        home, _ = hermes_source_home(env, argv[1:])
+        try:
+            if home is not None and plugins_on(home):  # 제 `.env` 의 값이 아래 환경을 이긴다
+                raise folder_trust.FolderTrustError(folder_trust.ITSELF.format(name="Hermes"))
+        except OSError:
+            raise folder_trust.FolderTrustError(folder_trust.UNREAD.format(what="Hermes' .env")) from None
+        return argv, {**env, "HERMES_ENABLE_PROJECT_PLUGINS": "0"}
+    if agent == "gemini" and "--acp" in argv:
+        folder_trust.needs(argv[0], "Gemini CLI", "0.57")
+        words = [word for word in argv if not re.match(r"(?i)--skip-?trust(=|$)", word)]
+        return words, {**env, "GEMINI_CLI_TRUST_WORKSPACE": "false"}
+    raise folder_trust.FolderTrustError(folder_trust.NO_WAY)
+
+
 class ExternalCLIAdapter(Adapter):
     # manifest `engine.resume`(M1 프로브 실측)를 argv 에 **실제로** 적용한다는 선언. 세션 층은 이것이
     # 있어야 재개 가능으로 내건다 — 토큰을 받기만 하고 버리는 어댑터가 재개를 광고하면 루프 노드가
@@ -274,6 +328,16 @@ class ExternalCLIAdapter(Adapter):
 
             own = await asyncio.to_thread(studio_harness_builders.hermes_instructions, self.model_entry)
             system_prompt = "\n\n".join(part for part in (own, system_prompt) if part) or None
+        # 작업 폴더의 설정이 스스로 시작하는 것(D890). 격리 홈이 있는 두 가족은 본디 읽지 않는다
+        agent = project_agent(self.command)
+        state = "none" if isolated else await asyncio.to_thread(folder_trust.state, workspace_dir, agent)
+        left_out = folder_trust.LEFT_OUT.get(state)
+        if left_out and agent == "codex" and not resume_token and "project_doc_max_bytes=0" not in (self.cli.get("args") or ()):
+            from backend.executor.adapters import codex_cli
+
+            home = Path(run_env(self.cli).get("CODEX_HOME") or Path.home() / ".codex")
+            notes = await asyncio.to_thread(codex_cli.project_notes, workspace_dir, home, None if self.cli.get("stdin") else 16_000)
+            context_md = "\n\n".join(part for part in (context_md, notes) if part) or None
         # 외부 에이전트는 print 모드에 system 채널이 없다고 가정 — 정체성·역할을 프리앰블로.
         # (grok·kimi·agy 어댑터와 같은 규약)
         body = preamble_prompt(prompt, system_prompt, context_md)
@@ -324,9 +388,13 @@ class ExternalCLIAdapter(Adapter):
         from backend import opencode_cli
 
         try:
+            args, env = await asyncio.to_thread(in_project, state, agent, args, env, workspace_dir)
             args, env = await opencode_cli.launch_async(args, env, workspace_dir)
+        except folder_trust.FolderTrustError as e:
+            return AdapterResult(text="", duration=0.0, ok=False, error=e.detail)
         except ValueError as e:
             return AdapterResult(text="", duration=0.0, ok=False, error=str(e))
+        tell_status(on_progress, node_spec, left_out)
 
         # 도는 동안 흘려보낸다(표시용, 결과엔 무영향). `on_progress` 가 없으면 스트리밍
         # 자체를 안 켠다 — 기존 경로 그대로다.

@@ -23,7 +23,7 @@ import Skeleton, { SkeletonLines } from '../components/Skeleton.jsx'
 import Switch from '../components/Switch.jsx'
 import Toast from '../components/Toast.jsx'
 import { IconClock, IconPlus, IconSearch, IconX } from '../components/icons.jsx'
-import RoutineEditor from '../components/automations/RoutineEditor.jsx'
+import RoutineEditor, { TASK_LIMIT } from '../components/automations/RoutineEditor.jsx'
 import RoutineHistory from '../components/automations/RoutineHistory.jsx'
 import RoutineList, { RoutineDetail, RoutineHeaderActions, RoutineNotice, RoutineTechnical } from '../components/automations/RoutineList.jsx'
 import { Notice } from '../components/ui/index.js'
@@ -305,11 +305,12 @@ export default function Automations({ active = true, ownerRequest = null, focusR
         kind="routine"
         context={assistedRoutine.context}
         onClose={() => setAssistedRoutine(null)}
-        onManual={() => openManualRoutine(assistedRoutine.manual)}
+        manualLimit={TASK_LIMIT}
+        onManual={(task) => openManualRoutine({ ...assistedRoutine.manual, task })}
       />
     )}
     {editor && <RoutineEditor definition={editor.definition} initialAgent={editor.agent} initialTeam={editor.team}
-      initialProject={editor.project} roster={roster} models={models} teams={teams} projects={projects}
+      initialTask={editor.task} initialProject={editor.project} roster={roster} models={models} teams={teams} projects={projects}
       onSaved={savedRoutine} onClose={() => setEditor(null)} />}
     {history && <RoutineHistory routineId={history.id} name={routineTitle(history)}
       onOpenRun={onOpenRun} onClose={() => setHistory(null)} />}

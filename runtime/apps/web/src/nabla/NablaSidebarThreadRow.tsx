@@ -1,14 +1,9 @@
 import { useAtomMount } from "@effect/atom-react";
-import { toServerClock } from "@nabla-engine/client-runtime/clock";
 import { scopeThreadRef, scopedThreadKey } from "@nabla-engine/client-runtime/environment";
-import {
-  formatWorkingDurationLabel,
-  resolveThreadProviderStack,
-} from "@nabla-engine/client-runtime/state/models";
+import { resolveThreadProviderStack } from "@nabla-engine/client-runtime/state/models";
 import { providerInstanceInitials } from "@nabla-engine/client-runtime/state/provider-instance-display";
 import type { EnvironmentProject } from "@nabla-engine/client-runtime/state/shell";
 import { asLaunchingThread } from "@nabla-engine/client-runtime/state/thread-inbox";
-import { resolveThreadActivityTimestamp } from "@nabla-engine/client-runtime/state/thread-sort";
 import {
   resolveThreadCurrentPullRequestLink,
   resolveThreadPullRequestBadge,
@@ -17,7 +12,6 @@ import {
   AuthOrchestrationOperateScope,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
-  type EnvironmentId,
   type EnvironmentMachineKind,
   type NablaEngineAgent,
   type ProviderInstanceId,
@@ -28,7 +22,6 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
-  CheckIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   GitBranchIcon,
@@ -57,7 +50,6 @@ import {
   resolveSidebarRowAccessibility,
   resolveSidebarRowStatus,
   resolveThreadLastVisitedAt,
-  resolveWorkingStartedAt,
   setFileDragActive,
   type SidebarDropVerb,
   type SidebarThreadStatus,
@@ -90,7 +82,6 @@ import { Kbd } from "../components/ui/kbd";
 import { MiddleTruncate } from "../components/ui/middle-truncate";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useThreadHasUnsentDraft } from "../composerDraftStore";
-import { useNowSecond } from "../hooks/useNowSecond";
 import { useSupportsMultiplePullRequests } from "../hooks/useSupportsMultiplePullRequests";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { cn } from "../lib/utils";
@@ -111,15 +102,14 @@ import { AgentFace, AgentModelLine } from "./AgentFace";
 import {
   nablaAgentNameForInstance,
   nablaGoneAgentModelName,
+  nablaTeamStart,
   nablaThreadAgent,
   nablaThreadAgentName,
   type NablaAgentIdentity,
 } from "./agentNames";
 import { SCRATCH_PROJECT_TITLE } from "../components/settings/ProjectSettingsPanel.logic";
 import { NablaEnvironmentBadge } from "./NablaEnvironmentBadge";
-import { NablaRowTime } from "./NablaRowTime";
-import { NablaRunningArc } from "./NablaRunningArc";
-import { NablaStateWord } from "./NablaStateWord";
+import { NablaRowStatus } from "./NablaRowStatus";
 import { nablaThreadState } from "./nablaThreadState";
 import { unlistedModelLabel } from "./unlistedModel";
 import "./nablaSidebar.css";
@@ -175,21 +165,6 @@ function resolveNablaRowAgentName(
   const trimmedRuntime = runtimeProviderName?.trim();
   if (trimmedRuntime) return trimmedRuntime;
   return humanizeInstanceId(modelInstanceId) || modelInstanceId;
-}
-
-function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
-  const startedMs = props.startedAt !== null ? Date.parse(props.startedAt) : Number.NaN;
-  if (Number.isNaN(startedMs)) return null;
-  return <WorkingDurationLabel environmentId={props.environmentId} startedMs={startedMs} />;
-}
-
-function WorkingDurationLabel(props: { environmentId: EnvironmentId; startedMs: number }) {
-  const nowMs = useNowSecond();
-  return (
-    <span className="tabular-nums">
-      {formatWorkingDurationLabel(toServerClock(props.environmentId, nowMs) - props.startedMs)}
-    </span>
-  );
 }
 
 function terminalProcessLabel(count: number): string {
@@ -541,7 +516,7 @@ function statusAccessibilityLabel(
 /**
  * Nabla's avatar-first 3-line sidebar thread row (DE2): a 32px face with its harness's
  * logo, or a default agent's bare logo; bold agent name + its state or time (swapping to Settle on
- * hover), thread title, and a muted line of the device and the last message.
+ * hover), thread title, and a muted line of the team or device.
  */
 const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
   props: NablaSidebarThreadRowProps,
@@ -668,9 +643,11 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
     thread.runtime?.providerName,
   );
   const state = nablaThreadState(status, isWoke);
+  const team = agent?.teamName;
+  const started = nablaTeamStart(thread, agent);
 
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: started ? `${thread.title}, ${started}` : thread.title,
     statusLabel: statusAccessibilityLabel(
       status,
       isWoke,
@@ -945,64 +922,13 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
                   </Kbd>
                 </span>
               ) : (
-                <span
-                  data-nabla-row-status-slot=""
-                  className="group/sidebar-status-slot relative ml-auto flex h-4 min-w-8 shrink-0 items-stretch justify-end text-xs"
-                >
-                  <span
-                    data-nabla-row-status-content=""
-                    className={cn(
-                      "flex items-center self-center justify-self-end gap-1.5",
-                      canSettleThread &&
-                        "pointer-events-none group-focus-visible/sidebar-row:absolute group-focus-visible/sidebar-row:right-0 group-focus-visible/sidebar-row:opacity-0 group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",
-                    )}
-                  >
-                    {state === "running" ? (
-                      <>
-                        <NablaRunningArc />
-                        <span
-                          data-testid="nabla-row-time"
-                          data-nabla-row-time=""
-                          className="shrink-0 tabular-nums text-sidebar-muted-foreground"
-                        >
-                          <WorkingDuration
-                            environmentId={thread.environmentId}
-                            startedAt={resolveWorkingStartedAt(thread)}
-                          />
-                        </span>
-                      </>
-                    ) : state !== null ? (
-                      <NablaStateWord {...state} />
-                    ) : (
-                      <NablaRowTime timestamp={resolveThreadActivityTimestamp(thread)} />
-                    )}
-                  </span>
-                  {canSettleThread ? (
-                    <span
-                      data-testid="nabla-row-settle-slot"
-                      data-nabla-row-settle-slot=""
-                      className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 group-focus-visible/sidebar-row:pointer-events-auto group-focus-visible/sidebar-row:static group-focus-visible/sidebar-row:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:static group-any-hover/sidebar-row:opacity-100"
-                    >
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <button
-                              type="button"
-                              aria-label="Settle thread"
-                              onClick={handleSettleClick}
-                              onPointerDown={handleActionPointerDown}
-                              className="-mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            />
-                          }
-                        >
-                          <CheckIcon className="size-3.5" />
-                          Settle
-                        </TooltipTrigger>
-                        <TooltipPopup>Settle thread</TooltipPopup>
-                      </Tooltip>
-                    </span>
-                  ) : null}
-                </span>
+                <NablaRowStatus
+                  thread={thread}
+                  state={state}
+                  showActivityTime
+                  onSettle={canSettleThread ? handleSettleClick : undefined}
+                  onPointerDown={handleActionPointerDown}
+                />
               )}
             </div>
 
@@ -1040,9 +966,19 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
               data-nabla-row-meta=""
               className="flex h-4 min-w-0 items-center gap-1 text-sidebar-muted-foreground"
             >
-              {/* The computer alone. The branch and the project are on the hover card. */}
-              <span className="flex min-w-0 flex-1 items-center">
-                {computer ? (
+              <span className="flex min-w-0 flex-1 items-center gap-1">
+                {team ? (
+                  <>
+                    {team !== thread.title ? (
+                      <span className="min-w-0 truncate">{team}</span>
+                    ) : null}
+                    {started ? (
+                      <time dateTime={thread.createdAt} className="shrink-0 tabular-nums">
+                        {started}
+                      </time>
+                    ) : null}
+                  </>
+                ) : computer ? (
                   <NablaEnvironmentBadge
                     label={computer}
                     machine={props.environmentMachine}

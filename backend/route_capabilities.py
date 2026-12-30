@@ -43,6 +43,16 @@ def _with_legacy_team_routes(rows: dict[tuple[str, str], RouteCapability]) -> di
     }}
 
 
+# 새 쓰기 주소의 Viewer 거절은 D898 의 오류 꼴이다. 배정 해제와 공유하는 DELETE 는 0.7.8 의 답을 유지한다.
+ORG_PROJECT_WRITES = (
+    ("POST", "/api/organizations/{org_id}/projects"),
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/restore"),
+    ("PUT", "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"),
+)
+ORG_PROJECT_DELETE = ("DELETE", "/api/organizations/{org_id}/projects/{project_id}")
+
+
 # 계정에 노출하는 각 행의 능력과 추가 경계. 선택형 OAuth 라우트도 같은 표에 선언한다.
 ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("GET", "/api/structures"): READ,
@@ -354,6 +364,10 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("GET", "/api/hermes-import/detect"): HOST,
     ("POST", "/api/hermes-import/preview"): HOST,
     ("POST", "/api/hermes-import/import"): HOST,
+    ("GET", "/api/setup-requests"): HOST,
+    ("GET", "/api/setup-requests/{id}"): HOST,
+    ("POST", "/api/setup-requests/{id}/approve"): HOST,
+    ("POST", "/api/setup-requests/{id}/decline"): HOST,
     ("GET", "/api/automations/routines"): HOST,
     ("GET", "/api/hermes-import/status"): HOST,
     ("POST", "/api/automations/routines"): HOST,
@@ -446,7 +460,6 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("PUT", "/api/organizations/{org_id}/workspace-members/{member_id}"): ADMIN,
     ("DELETE", "/api/organizations/{org_id}/workspace-members/{member_id}"): ADMIN,
     ("PUT", "/api/organizations/{org_id}/projects/{project_id}"): ADMIN,
-    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}"): ADMIN,
     ("GET", "/api/organizations/{org_id}/projects"): READ,
     # 초대 링크와 스스로 나가기(D780). 링크는 이 PC 주인만, 나가기는 그 사람 자신만(처리기가 다시 잰다)
     ("GET", "/api/organizations/{org_id}/invite-links"): HOST,
@@ -486,9 +499,19 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("PATCH", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}"): RUN,
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}/keep"): RUN,
     ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}"): RUN,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos"): RUN,
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"): RUN,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move"): RUN,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start"): HOST,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish"): RUN,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen"): RUN,
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"): RUN,
     ("GET", "/api/connections/{conn_id}/engine/org/claims"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/org/claims"): HOST,
     ("DELETE", "/api/connections/{conn_id}/engine/org/claims/{claim_id}"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/org/todos"): HOST,
+    ("POST", "/api/connections/{conn_id}/engine/org/todos"): HOST,
+    ("PATCH", "/api/connections/{conn_id}/engine/org/todos/{todo_id}"): HOST,
     # 멀티플레이 M4(D679) - 조직 프로젝트 과제 보드와 조직 Now 보기. 읽기는 조직 멤버(보드는 프로젝트 도달까지, 처리기가 다시 잰다)
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/board"): READ,
     ("GET", "/api/organizations/{org_id}/now"): READ,
@@ -656,6 +679,8 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/connections/{conn_id}/managed-projects"): HOST,
     ("GET", "/api/connections/{conn_id}/managed-projects/{project_id}"): HOST,
     ("POST", "/api/connections/{conn_id}/managed-projects/{project_id}/reports"): HOST,
+    ("GET", "/api/connections/{conn_id}/managed-projects/{project_id}/todos"): HOST,
+    ("POST", "/api/connections/{conn_id}/managed-projects/{project_id}/todos"): HOST,
     # 구조화 인수인계 · 원클릭 재개 패키지 · 단계별 체크포인트 · 침묵 감지 — PC 주인 전용 HOST 표면
     ("GET", "/api/handoffs"): HOST,
     ("POST", "/api/handoffs"): HOST,
@@ -709,6 +734,28 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/connections/{conn_id}/event-subscriptions/remove"): HOST,
     # 채팅 엔진(D648 · D649) - 엔진의 제어 평면은 루프백에서 그 연결의 열쇠만 받고(처리기가 다시 잰다), 주인 라우트는 이 PC 의 에이전트 · 계정 폴더 · 엔진 웹의
     # 일회용 자격에 닿는다. 모두 `host` 다(계정 세션에는 닫힌다)
+    # 문제 신고(D897) - 다른 컴퓨터나 계정 세션에 열지 않는다.
+    ("GET", "/api/share"): HOST,
+    ("PUT", "/api/share"): HOST,
+    ("DELETE", "/api/share"): HOST,
+    ("POST", "/api/share/reports"): HOST,
+    ("GET", "/api/share/reports"): HOST,
+    ("GET", "/api/share/reports/{report_id}"): HOST,
+    ("PATCH", "/api/share/reports/{report_id}"): HOST,
+    ("POST", "/api/share/reports/{report_id}/send"): HOST,
+    ("POST", "/api/share/reports/{report_id}/dismiss"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/share"): HOST,
+    ("POST", "/api/connections/{conn_id}/engine/share/reports"): HOST,
+    ("GET", "/api/service/overview"): HOST,
+    ("GET", "/api/service/people"): HOST,
+    ("GET", "/api/service/people/{person_id}"): HOST,
+    ("GET", "/api/service/reports"): HOST,
+    ("GET", "/api/service/reports/{report_id}"): HOST,
+    ("DELETE", "/api/service/people/{person_id}"): HOST,
+    ("PATCH", "/api/service/reports/{report_id}"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/service/reports"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/service/reports/{report_id}"): HOST,
+    ("PATCH", "/api/connections/{conn_id}/engine/service/reports/{report_id}"): HOST,
     ("GET", "/api/connections/{conn_id}/engine/agents"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/overlay"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/admit"): HOST,
@@ -886,6 +933,10 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/connections/{conn_id}/engine/memory/capture"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/memory/start"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/next-plan"): HOST,
+    # 프로젝트가 스스로 시작하는 것(D890) - 엔진의 읽기와, 이 PC 의 사람이 카드에서 보고 답하는 길(처리기의 세션 문)
+    ("POST", "/api/connections/{conn_id}/engine/folder-trust"): HOST,
+    ("POST", "/api/engine/folder-trust"): HOST,
+    ("PUT", "/api/engine/folder-trust"): HOST,
     ("GET", "/api/connections/{conn_id}/engine/network/team"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/network/messages"): HOST,
     ("GET", "/api/connections/{conn_id}/engine/network/messages"): HOST,
@@ -917,6 +968,18 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("DELETE", "/api/projects/{project_id}/manager"): HOST,
     ("POST", "/api/projects/{project_id}/manager/notes"): HOST,
     ("GET", "/api/preview-fonts/{name}"): HOST,
+    ("POST", "/api/organizations/{org_id}/projects"): RUN,
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}"): RUN,
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/restore"): RUN,
+    ("PUT", "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"): RUN,
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}"): RUN,  # 등록된 프로젝트는 처리기에서 require_organization_admin 을 거친다.
+    ("GET", "/api/connections/{conn_id}/engine/org/projects"): HOST,
+    ("POST", "/api/connections/{conn_id}/engine/org/projects"): HOST,
+    ("PATCH", "/api/connections/{conn_id}/engine/org/projects/{project_id}"): HOST,
+    ("DELETE", "/api/connections/{conn_id}/engine/org/projects/{project_id}"): HOST,
+    ("POST", "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/org/projects/{project_id}/place"): HOST,
+    ("PUT", "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}"): HOST,
 }))
 
 ROLE_CAPABILITIES = MappingProxyType({
@@ -1002,6 +1065,13 @@ DEVICE_ROUTES = frozenset({
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/claims"),
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/claims"),
     ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos"),
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
     ("GET", "/api/organizations/{org_id}/messages"),
     ("POST", "/api/organizations/{org_id}/messages"),
     ("GET", "/api/shared-sessions"),
@@ -1023,6 +1093,8 @@ DEVICE_ROUTES = frozenset({
     ("GET", "/api/projects/{project_id}/overview"),
     ("GET", "/api/projects/{project_id}/activity"),
     ("GET", "/api/engine/targets"),
+    *ORG_PROJECT_WRITES,
+    ORG_PROJECT_DELETE,
 })
 NOT_FROM_COMPUTER = "Do this on that computer"
 
@@ -1043,7 +1115,7 @@ def refusal(found: Any, access_role: Any) -> str:
     if access_role != "viewer":
         return NOT_ON_SHARED
     row = lookup(found)
-    if row is None or row.capability != RUN.capability:
+    if row is None or row.capability != RUN.capability or (found[0], found[1]) == ORG_PROJECT_DELETE:
         return VIEWER_OWNER_ONLY
     method, template, _ = found
     return VIEWER_CANT_SEND if ("GET" if method == "HEAD" else method, template) == _SHARED_SEND else VIEWER_READ_ONLY

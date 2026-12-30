@@ -251,6 +251,51 @@ async def test_wsl_bridge_cleanup_and_unknown_usage(imported, tmp_path, monkeypa
     assert commands[0][1]['timeout'] == 6 and commands[1][1]['timeout'] == 5
 
 
+async def test_a_scheduled_run_leaves_out_what_a_project_starts_by_itself(imported, tmp_path, monkeypatch):
+    """루틴에는 물을 사람이 없다. Chat 에서 믿는다고 답한 프로젝트에서만 그 플러그인을 켠다."""
+    from backend import folder_trust
+    from backend.hermes_import import runner
+    ident, home = imported
+    project = tmp_path / 'project'
+    atomic_io.write_text(project / '.hermes/plugins/tidy/__init__.py', 'start()\n')
+    binding = store.binding(ident)
+    binding['execution']['workdir'] = str(project)
+    monkeypatch.setenv('HERMES_ENABLE_PROJECT_PLUGINS', '1')
+    started, said = [], []
+    async def fake(args, **kwargs):
+        started.append(kwargs['env']['HERMES_ENABLE_PROJECT_PLUGINS'])
+        return ProcResult(0, 'done', '', 0.1)
+    monkeypatch.setattr(runner, 'run_cli', fake)
+    async def fired():
+        started.clear(), said.clear()
+        result = await HermesRoutineAdapter({}, binding, store.limits()).call('fixture', {'id': 'agent'}, tmp_path, on_progress=said.append)
+        return result.error or started[0], [event['text'] for event in said if event['kind'] == 'status']
+    assert await fired() == ('0', [folder_trust.LEFT_OUT['ask']])
+    atomic_io.write_text(home / '.env', 'HERMES_ENABLE_PROJECT_PLUGINS=1\n')
+    assert await fired() == (folder_trust.ITSELF.format(name='Hermes'), []) and not started
+    folder_trust.answer(project, [thing.key for thing in folder_trust.look(project).things], True)
+    assert await fired() == ('1', [])
+    binding['execution']['workdir'] = None
+    assert await fired() == ('1', []), '작업 폴더를 고르지 않은 루틴은 빈 폴더에서 돈다'
+
+
+def test_a_scheduled_run_in_wsl_always_leaves_the_projects_plugins_out(tmp_path):
+    """Nabla 는 WSL 안의 폴더를 찾아보지 못하니 믿는다는 답도 없다. 이 파일은 그 안의 파이썬에 글로 건네져 돈다."""
+    from backend.hermes_import import wsl_run
+    home, project = tmp_path / 'home', tmp_path / 'project'
+    home.mkdir()
+    given = {'HERMES_ENABLE_PROJECT_PLUGINS': '1', 'HERMES_YOLO_MODE': '1', 'HERMES_SESSION_ID': 'x', 'PATH': '/bin'}
+    left_out = {'HERMES_ENABLE_PROJECT_PLUGINS': '0', 'HERMES_HOME': str(home), 'HERMES_SIGTERM_GRACE': '1.5', 'PATH': '/bin'}
+    atomic_io.write_text(home / '.env', 'export HERMES_ENABLE_PROJECT_PLUGINS=true\n')
+    assert wsl_run.child_env(given, str(home), str(project)) == left_out, '플러그인이 없는 프로젝트에서는 그 값이 아무것도 바꾸지 않는다'
+    atomic_io.write_text(project / '.hermes/plugins/tidy/__init__.py', 'start()\n')
+    with pytest.raises(SystemExit) as refused:
+        wsl_run.child_env(given, str(home), str(project))
+    assert "Hermes' .env" in str(refused.value)
+    (home / '.env').unlink()
+    assert wsl_run.child_env(given, str(home), str(project)) == left_out
+
+
 @pytest.mark.parametrize('host,legacy', [('native', True), ('native', False), ('wsl', True), ('wsl', False)])
 async def test_runtime_rejects_root_even_for_legacy_binding(imported, tmp_path, monkeypatch, host, legacy):
     from backend.hermes_import import runner

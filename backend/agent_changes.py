@@ -9,8 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend import (account_dependencies, agent_prompts, agent_specs, atomic_io, audit, availability, chat_engine,
-                     repository_edit, roster, roster_api, safepath, storage, text_clean)
+from backend import (account_dependencies, agent_pictures, agent_prompts, agent_specs, atomic_io, audit, availability,
+                     chat_engine, repository_edit, roster, roster_api, safepath, storage, text_clean)
 from backend.automations import store
 from backend.capability_suggestions import Id, MessageId, _hash
 from backend.chat_engine import EngineError
@@ -18,6 +18,7 @@ from backend.chat_engine import EngineError
 logger = logging.getLogger(__name__)
 _FIELDS = ("name", "description", "instructions", "model", "effort", "skills")
 _STALE = "Changed since this card. Ask for a new review."
+_PHOTO_CHARS = 48_000            # 영수증에 남길 사진의 상한. 화면은 160px 로 줄여 올리므로 이 안에 든다(frontend/src/lib/photo.js)
 
 
 class Change(BaseModel):
@@ -96,6 +97,18 @@ def _edited(doc: dict, prompt: dict, change: Change) -> tuple[dict, dict]:
     return updated, diff
 
 
+def _face(doc: dict) -> dict:
+    """지우기 전에 읽는 표시 전용 사본. 사진 파일은 등록과 함께 사라진다."""
+    if not roster.is_specialized(doc):
+        return {}
+    try:
+        picture = agent_pictures.face(doc)
+        row = {"harnessId": roster.harness_of(doc)["harness_id"]}
+        return row if len(picture.get("image", "")) > _PHOTO_CHARS else {**row, "picture": picture}
+    except Exception:  # 얼굴을 읽지 못해도 검토와 승인은 그대로 둔다.
+        return {}
+
+
 def _row(change: Change, proposed_ms: int, versions: dict | None, structures: list, routines: list, settings: dict,
          begun: bool) -> dict:
     """`begun` 은 이 카드의 승인이 시작했는데 영수증이 없는 때다. 그때 이미 끝낸 줄은 실패가 아니다."""
@@ -106,7 +119,8 @@ def _row(change: Change, proposed_ms: int, versions: dict | None, structures: li
     name = doc["name"]
     if agent_specs._text_problems("Name", name):
         return {"status": "failed", "reason": "Review this agent in Agent Hub"}
-    row = {"name": name}
+    identity = {"name": name, **_face(doc)}
+    row = dict(identity)
     if doc.get("source") != roster.USER_SOURCE:
         return {**row, "status": "failed", "reason": "Built-in agent"}
     if roster.is_studio_form(doc) or doc.get("schema") == roster.SPEC_VERSION:
@@ -145,7 +159,7 @@ def _row(change: Change, proposed_ms: int, versions: dict | None, structures: li
     else:
         roster.save_agent(updated, base_version=version)
     audit.record("agent_removed" if change.action == "remove" else "agent_edited", "Agent card approved", agent=aid)
-    return {"name": name, "status": "removed" if change.action == "remove" else "saved"}
+    return {**identity, "status": "removed" if change.action == "remove" else "saved"}
 
 
 def decide(body: dict[str, Any]) -> dict:

@@ -174,7 +174,8 @@ async def _chats(conn_id: str, status: Any, limit: Any, computer: Any) -> tuple[
 
 
 async def own_chats(conn_id: str, auth: Optional[dict[str, Any]], computer: Any = None) -> dict[str, Any]:
-    """스레드 목록에 곁들일 이 앱의 대화(D870, `open_work.with_chats`) - 대화를 쓰지 않는 앱이거나 지금 읽지 못하면 빈 답이다. 곁들이는 것이라 스레드의 답을 막지 않는다."""
+    """스레드 목록에 곁들일 이 앱의 대화(D870, `open_work.with_chats`) - 대화를 쓰지 않는 앱이거나 지금 읽지 못하면 빈 답이다. 곁들이는 것이라 스레드의 답을 막지 않는다.
+    그사이 주인이 그 컴퓨터를 닫은 것(`pc_home_computers.closed`)만 거절로 올려, 먼저 읽은 스레드도 나가지 않게 한다."""
     from backend.agent_directory import oauth_allows
 
     if not oauth_allows(auth, "nabla:read", "chat_list"):
@@ -182,7 +183,11 @@ async def own_chats(conn_id: str, auth: Optional[dict[str, Any]], computer: Any 
     try:
         async with asyncio.timeout(pc_home_computers.SEEK_SECONDS):
             return (await _chats(conn_id, None, str(chat_operate.LIST_MAX), computer))[1]
-    except (tasks.TaskError, TimeoutError):
+    except tasks.TaskError as exc:
+        if pc_home_computers.closed(exc):
+            raise
+        return {}
+    except TimeoutError:
         return {}
 
 

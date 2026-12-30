@@ -330,7 +330,7 @@ describe("the sidebar's organization split", () => {
           computer: "Desk",
           environmentId,
           problem: "",
-          threads: ["live", "done", "older"].map((threadId) => ({
+          threads: ["live", "busy", "done", "older"].map((threadId) => ({
             threadId,
             projectName: "Web",
             title: threadId,
@@ -343,7 +343,7 @@ describe("the sidebar's organization split", () => {
       {
         pinnedThreads: [],
         activeThreads: [local, remote("live"), remote("a-acme")],
-        workingThreads: [],
+        workingThreads: [remote("busy")],
         snoozedThreads: [],
         settledThreads: [remote("done")],
       },
@@ -352,12 +352,13 @@ describe("the sidebar's organization split", () => {
     expect(split.activeThreads).toEqual([local, remote("a-acme")]);
     expect(split.settledThreads).toEqual([]);
     const region = split.nablaOrg!;
-    expect(ids(region.hiddenThreads)).toEqual(["live", "done"]);
+    expect(ids(region.hiddenThreads)).toEqual(["live", "busy", "done"]);
+    expect(ids(region.workingThreads)).toEqual(["busy"]);
     expect(ids(region.settledThreads)).toEqual(["done"]);
     expect(region.entryFor(remote("done"))?.orgId).toBe(orgId);
     expect(region.view.orgs.away![0]!.threads.map((t) => t.threadId)).toEqual(["live", "older"]);
     expect(region.regionThreads).toEqual([]);
-    expect(orgs.away[0]!.threads).toHaveLength(3);
+    expect(orgs.away[0]!.threads).toHaveLength(4);
   });
 
   it("leaves the partition itself untouched without an organization view", () => {
@@ -372,8 +373,9 @@ describe("the sidebar's organization split", () => {
     expect(ids(split.workingThreads)).toEqual([]);
     expect(ids(split.snoozedThreads)).toEqual(["z-personal"]);
     expect(ids(split.settledThreads)).toEqual(["s-personal"]);
-    expect(ids(split.nablaOrg!.regionThreads)).toEqual(["p-acme", "a-acme", "a-beta", "w-acme"]);
-    // What is put away ends the region, each kind on its own.
+    expect(ids(split.nablaOrg!.regionThreads)).toEqual(["p-acme", "a-acme", "a-beta"]);
+    expect(ids(split.nablaOrg!.workingThreads)).toEqual(["w-acme"]);
+    // Each shelf keeps its own order.
     expect(ids(split.nablaOrg!.snoozedThreads)).toEqual(["z-acme"]);
     expect(ids(split.nablaOrg!.settledThreads)).toEqual(["s-acme", "s-beta"]);
     expect(split.snoozeNow).toBe("2026-11-20T10:00:00Z");
@@ -381,7 +383,9 @@ describe("the sidebar's organization split", () => {
 
   it("shows only the chosen organization and keeps the others for the search alone", () => {
     const split = splitNablaOrgThreads(partition(), view("acme"));
-    expect(ids(split.nablaOrg!.regionThreads)).toEqual(["p-acme", "a-acme", "w-acme"]);
+    expect(ids(split.nablaOrg!.regionThreads)).toEqual(["p-acme", "a-acme"]);
+    expect(ids(split.nablaOrg!.workingThreads)).toEqual(["w-acme"]);
+    expect(splitNablaOrgThreads(partition(), view("beta")).nablaOrg!.workingThreads).toEqual([]);
     expect(ids(split.nablaOrg!.snoozedThreads)).toEqual(["z-acme"]);
     expect(ids(split.nablaOrg!.settledThreads)).toEqual(["s-acme"]);
     expect(ids(split.settledThreads)).toEqual(["s-personal"]);
@@ -429,8 +433,8 @@ describe("the sidebar's organization split", () => {
   });
 
   it("counts my threads that wait on me over every organization, whatever is in scope", () => {
-    // s-acme waits too but is settled: it is not counted. a-personal is not an organization's.
-    const waiting = new Set(["a-acme", "z-acme", "a-beta", "s-acme", "a-personal"]);
+    // The snoozed and settled rows are counted on their shelves. a-personal is not an organization's.
+    const waiting = new Set(["p-acme", "a-acme", "z-acme", "a-beta", "s-acme", "a-personal"]);
     const waitsOnMe = (candidate: { id: string }) => waiting.has(candidate.id);
     const count = (scope: string | null) =>
       nablaOrgNeedYou(splitNablaOrgThreads(partition(), view(scope)).nablaOrg!, waitsOnMe);
@@ -446,8 +450,6 @@ describe("the sidebar's organization split", () => {
       "p-acme",
       "a-acme",
       "a-beta",
-      "w-acme",
-      "z-acme",
     ]);
   });
 });

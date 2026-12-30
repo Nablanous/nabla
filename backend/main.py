@@ -180,7 +180,7 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
                 _log.warning("Labs shutdown failed (%s)", type(exc).__name__)
 
         # 부분 기동 실패와 정상 종료가 같은 정리 경로를 지나도록 각 자원의 시작 상태를 기록한다.
-        task = sources_task = reaper = usage_task = db_task = memory_warm = labs_task = None
+        task = sources_task = reaper = usage_task = db_task = memory_warm = labs_task = triage_task = None
         sampler_started = notifier_bound = scheduler_started = pa_wake_started = engine_watch_started = thread_delivery_started = False
         system_load_mod = None
         try:
@@ -443,8 +443,27 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - Connect 실패가 로컬 백엔드 기동을 막지 않는다
                 app.state.connect_manager_error = f"{type(exc).__name__}: {exc}"
                 _log.warning("Nabla Connect manager did not start (%s: %s)", type(exc).__name__, exc)
+            # 문제 신고는 로그인 갱신을 Connect 의 루프에 맡긴다. 닫을 때도 그 루프를 비워 둔다.
+            app.state.problem_reports = None
+            try:
+                reports = await asyncio.to_thread(problem_reports_api.build, app, asyncio.get_running_loop())
+                reports.start()
+                app.state.problem_reports = reports
+                if optional_modules.present("backend.insights_api") and not os.environ.get("NABLA_MOCK"):
+                    from backend import insights_api
+
+                    # 관리자의 PC 가 아니면 모델도 서버도 부르지 않는다
+                    triage_task = asyncio.create_task(_after_warm_delay(warm_delay, lambda: insights_api.keep(reports)))
+            except Exception as exc:  # noqa: BLE001 - 신고를 보관할 수 없어도 앱은 뜬다
+                _log.warning("Problem reports unavailable (%s)", type(exc).__name__)
             yield
         finally:
+            if triage_task is not None:
+                triage_task.cancel()
+            reports = getattr(app.state, "problem_reports", None)
+            if reports is not None:
+                app.state.problem_reports = None
+                await asyncio.to_thread(reports.close)
             # 취소로 기동이 중단되어도 이미 시작된 SQLite 초기화까지 회수한다.
             initializing = getattr(app.state, "connect_manager_init", None)
             if initializing is not None:
@@ -715,9 +734,10 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
     from backend import notifications_api
 
     app.include_router(notifications_api.router, prefix="/api")
-    from backend import automations_api
+    from backend import automations_api, setup_requests_api
 
     app.include_router(automations_api.router, prefix="/api")
+    app.include_router(setup_requests_api.router, prefix="/api")
 
     tenancy_router = _tenancy_router()
     if tenancy_router is not None:
@@ -852,7 +872,7 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
 
     # 채팅 엔진(D648 · D649) - 엔진이 그 연결의 열쇠로 부르는 제어 평면(`/api/connections/{conn_id}/engine/*`, 능력 `chat_engine`)과 화면의 주인 라우트
     # (`/api/engine/*`). 기존 순서 뒤에만 더한다
-    from backend import chat_engine_api
+    from backend import chat_engine_api, problem_reports_api
 
     app.include_router(chat_engine_api.router, prefix="/api")
 
@@ -923,6 +943,15 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
 
     # 문서 미리보기의 한중일 글꼴(D875). 맨 끝이라 기존 순서는 그대로다
     app.include_router(preview_fonts.router, prefix="/api")
+
+    # 이 PC 의 문제 신고와 채팅 엔진의 두 길(D897).
+    app.add_middleware(problem_reports_api.NoStore)
+    app.add_exception_handler(problem_reports_api.ReportRefusal, problem_reports_api.refusal)
+    app.include_router(problem_reports_api.router, prefix="/api")
+    if optional_modules.present("backend.insights_api"):
+        from backend import insights_api
+
+        app.include_router(insights_api.router, prefix="/api")
 
     return app
 

@@ -71,6 +71,7 @@ import { mergeProviderInstanceEnvironment } from "@nabla-engine/provider-core/se
 import { engineOrchestrationSystemPrompt } from "@nabla-engine/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@nabla-engine/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
+import { notTrusted } from "./nablaFolders.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@nabla-engine/provider-core/server/ProviderContinuationRequests";
@@ -1096,6 +1097,11 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const scope = yield* Effect.scope;
         const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
+        // Nabla: OpenCode 1 has no way to leave a project's plugins out (interface 4.15).
+        const { folderTrust } = input.runtimePolicy;
+        if (ProviderAdapter.folderStart(folderTrust, "opencode") === "without") {
+          return yield* notTrusted(folderTrust);
+        }
         const connection = yield* runtime.connectToOpenCodeServer({
           binaryPath: options.settings.binaryPath,
           directory: cwd,

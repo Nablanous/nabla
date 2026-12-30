@@ -6,7 +6,19 @@ A routine runs a task for you again and again: every morning, every hour, or whe
 
 ## Make a routine
 
-The quickest way is to ask in [Chat](chat.md), such as *Every weekday at 9, look at the checks that failed and fix them*. The agent sets the routine up and shows it as a card in the conversation. Select its name to read the whole task and what it may do, then select **Turn on**. **Run now** tries it once.
+The quickest way is to ask in [Chat](chat.md), such as *Every weekday at 9, look at the checks that failed and fix them*. Select the routine's name on the card to read the full task and settings. If the agent saved it paused, select **Turn on** when you're ready. **Run now** tries it once.
+
+You can ask the agent to prepare a routine for approval. For example, *Schedule a review every Monday at 9 with Auto permission and a four-hour limit. Turn it on when I approve.* Review the request on the computer running the chat. Requests expire after seven days.
+
+When you create or turn on a routine, the card shows its schedule, permission, time limit, project and any web or webhook settings. **Auto-accept edits** and **Auto** also show where edits will land. **As in Chat** means the agent can use its usual Chat tools.
+
+The card highlights wider access and higher limits. When you turn a routine back on, it compares the proposed settings with the last enabled settings if available. Select the name to read both versions of a changed task. If someone else changes the settings during review, approval pauses for two seconds.
+
+Select the permission or time limit on a routine's card to change it before approval. When several routines share a card, **Set for all** applies your choice to every routine that supports it.
+
+Read any warnings below the settings. Select **Approve and turn on** to save and start the schedule, or **Approve** to accept the changes shown. **Decline** leaves the current routine alone. If a setting is hidden, decline and ask the agent to rewrite the request without sensitive information.
+
+Routines from the same answer share one card. Clear the checkbox of any you don't want yet, then approve the rest with one button; if one fails, its row shows the reason and **Retry**. When an agent has turned a routine off, the card shows who did and why.
 
 To set it up yourself:
 
@@ -17,7 +29,7 @@ To set it up yourself:
 5. Choose when it runs and the time zone, then **Save**.
 6. Read the details once more, then turn on the switch at the top.
 
-A new routine is always off. By turning it on, you approve the task, the permission and the project in its details.
+A routine you save manually starts off. By turning it on, you approve the task, the permission and the project in its details.
 
 ## Choose what it may do
 
@@ -26,7 +38,7 @@ A new routine is always off. By turning it on, you approve the task, the permiss
 | **Report (read-only)** | Reads and writes a report, but changes no files. It opens the web only with **Allow web access** under **Run options**. | **Inbox** and **Runs** |
 | **Chat** | Works in a conversation, so it can change files and run commands. | **Inbox** and **Chat** |
 
-**Project** is the folder the agent works in. Without one, it gets an empty folder.
+**Project** is the folder the agent works in. Without one, it gets an empty folder. If the project's own settings start programs, open it in Chat once and [answer the question](chat.md#when-a-project-starts-programs-by-itself). Until you trust them, the routine works without them.
 
 With **Chat**, you also choose:
 
@@ -41,7 +53,7 @@ When the agent needs more than its permission allows, the conversation waits for
 
 **Schedule** can be every day, weekdays, chosen days, an interval of one minute or more, one time, or a cron expression. **On a webhook** has no time. The routine then runs when [another service calls](#run-it-from-another-service).
 
-A run may take an hour, not counting the time it waits for your approval. If the work needs more or less time, change **Time limit** under **Run options**.
+Each run has a one-hour time limit by default. You can ask in Chat for a limit from 10 seconds to 24 hours and check it on the routine card before you turn it on. You can also change **Time limit** under **Run options**.
 
 To start a routine at once, even one that is off, select **Run now**. **⋯** has **Edit**, **History** and **Delete routine**. The history tells you why a run was skipped or failed.
 
@@ -100,10 +112,11 @@ Your jobs in Hermes stay as they are until you pause them. **Rollback · resume 
 ## Good to know
 
 - Routines run while Nabla is open and the computer is awake. After a break, Nabla catches up on the latest missed run only. A webhook request that comes while the computer is off is lost.
-- A run in Chat stops after an hour of work. The time it waits for you does not count.
+- A run in Chat stops when it reaches its time limit. The time it waits for you does not count.
 - A routine does not start again while its last run is still at work.
 - When the processor or memory of your computer is almost full, reports and teams wait and start as soon as there is room.
 - Turning a routine off does not stop a run in Chat that has already started. Stop it in Chat.
-- An agent that sets up a routine can give it permissions up to **Auto-accept edits**. Only you can give more. When an agent changes what a routine does, the routine turns off until you turn it on again.
+- An agent can save permissions up to **Auto-accept edits** and request **Auto** for your approval. Set **Full access** yourself in Routines. If an agent directly changes what a routine can do, you may need to turn it on again.
+- An agent in Chat can turn off a routine it can edit without waiting for your approval, for example when its runs would fail. A run already in progress continues. Only you can turn it on again.
 - An agent that is paid per use needs your [cost approval](usage-and-cost.md) before its routine runs.
 - Not every agent can run a routine. See [Which agents work where](agents.md#which-agents-work-where).

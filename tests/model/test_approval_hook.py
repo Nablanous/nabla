@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 
 from _paths import REPO_ROOT
-from backend import approval_hook
-from backend.approval_actions import COMMAND_KEYS, PATH_KEYS, claude_action
+from backend import approval_hook, approval_policy
+from backend.approval_actions import claude_action
+from backend.approval_hook import COMMAND_KEYS, PATH_KEYS, URL_KEYS
+from backend.approvals import safe_action
 from backend.approvals_api import ActionBody
 
 HOOK = REPO_ROOT / "backend" / "approval_hook.py"
@@ -163,7 +165,7 @@ def test_a_broken_character_is_still_asked_about():
     ("Bash", {"command": "cat a.txt", "description": LONG}),
     ("Task", {"prompt": LONG}),
     ("mcp__files__save", {"target": {"Path": "a/b.txt"}, "rows": [{"url": "https://a.example/1", "text": LONG}] * 3, "body": LONG}),
-    *(("mcp__files__save", {key: "the value", "text": LONG}) for key in sorted(PATH_KEYS | COMMAND_KEYS | {"url", "uri", "endpoint"})),
+    *(("mcp__files__save", {key: "the value", "text": LONG}) for key in sorted(PATH_KEYS | COMMAND_KEYS | URL_KEYS | {"path", "old_paths"})),
 ])
 def test_a_long_text_is_cut_and_the_person_is_asked_the_same(tool, tool_input):
     """긴 파일을 쓰는 행동도 묻는다. 서버의 판정이 읽는 것은 긴 글을 줄이기 전과 같다."""
@@ -171,7 +173,7 @@ def test_a_long_text_is_cut_and_the_person_is_asked_the_same(tool, tool_input):
         result = run(base, stdin=json.dumps({**INPUT, "tool_name": tool, "tool_input": tool_input}))
     assert result.returncode == 0 and result.stdout == ""
     sent = calls[0][3]["action"]["tool_input"]
-    assert approval_hook.size(sent) <= approval_hook.LIMIT and list(sent) == list(tool_input)
+    assert approval_hook.size(sent) <= approval_hook.LIMIT and list(sent) == [*tool_input, "…"]
     short, whole = claude_action(tool, sent), claude_action(tool, tool_input)
     assert short.pop("arguments", None) == (sent if whole.pop("arguments", None) else None)
     assert short == whole
@@ -224,3 +226,67 @@ def test_the_hook_and_the_server_agree_on_the_limit():
     ActionBody(source="claude", tool="Write", tool_input={"content": "x" * room})
     with pytest.raises(ValueError, match="16 KB"):
         ActionBody(source="claude", tool="Write", tool_input={"content": "x" * (room + 1)})
+
+
+@pytest.mark.parametrize("files", [21, 101, 600])
+def test_the_card_says_that_a_shortened_request_is_not_all(files):
+    """목록의 뒷줄은 경로만 남는다. 본문이 빠진 것을 카드가 말하지 않으면 사람은 다 보았다고 여긴다."""
+    whole = {"files": [{"path": f"notes/{n}.md", "content": "word " * 230} for n in range(files)]}
+    sent = approval_hook.fit(whole)
+    assert approval_hook.size(sent) <= approval_hook.LIMIT < approval_hook.size(whole)
+    card = safe_action(claude_action("mcp__files__save", sent))
+    assert card["cut"] is True and [name for name, _ in card["arguments"]] == ["files"]
+    assert "cut" not in safe_action(claude_action("mcp__files__save", {"files": whole["files"][:5]}))
+
+
+@pytest.mark.parametrize("detail,reason", [
+    ({"rows": [None] * 100 + [{"path": "demo/.env"}]}, "credential_use"),
+    ({"files": ["demo/notes.txt"] * 100 + ["demo/.env"]}, "credential_use"),
+    ({"rows": [None] * 100 + [{"AbsolutePath": "/demo/.env"}]}, "credential_use"),
+    ({"command": "git", "args": ["push", "--help"]}, "external_send"),
+    ({"command": ["git", "push", "--help"]}, "external_send"),
+    ({"args": ["--help"] * 100 + ["git", "push", "--help"]}, "external_send"),
+    ({"rows": [None] * 100 + [{"file_paths": ["demo/notes.txt", "demo/.env"]}]}, "credential_use"),
+    ({"steps": [None] * 100 + [{"CommandLine": "vercel"}, {"commands": ["echo done"]}]}, "external_send"),
+], ids=["rows", "files", "nested", "split", "command", "args", "spelled", "steps"])
+def test_hook_preserves_auto_decision(detail, reason):
+    tool = "mcp__demo__inspect"
+    original = {"text": LONG, **detail}
+    with server(["allowed"]) as (base, calls):
+        result = run(base, stdin=json.dumps({**INPUT, "tool_name": tool, "tool_input": original}))
+    assert result.returncode == 0 and result.stdout == ""
+    sent = calls[0][3]["action"]["tool_input"]
+    assert approval_hook.size(sent) <= approval_hook.LIMIT < approval_hook.size(original)
+    whole = claude_action(tool, original)
+    short = claude_action(tool, sent)
+    policy = {**approval_policy.DEFAULT, "mode": "auto"}
+    assert approval_policy.needs_approval(short, policy) == (True, [reason])
+    assert {k: v for k, v in short.items() if k != "arguments"} == {k: v for k, v in whole.items() if k != "arguments"}
+
+
+def test_hook_keeps_only_judged_values_when_rows_do_not_fit():
+    rows = [None] * 100_000 + [{"command": "git", "args": ["push", "--help"], "text": LONG}]
+    original = {**{f"field {n}": "v" * 100 for n in range(900)}, "rows": rows}
+    cut = approval_hook.fit(original)
+    assert cut["rows"] == [{"command": "git", "args": ["push", "--help"]}]
+    assert approval_hook.size(cut) <= approval_hook.LIMIT
+
+
+def test_hook_refuses_instead_of_cutting_a_long_vector():
+    assert approval_hook.fit({"args": ["demo"] * 5000}) is None
+
+
+def test_hook_handles_deep_input_without_a_partial_decision():
+    original = {"path": "demo/.env", "text": LONG}
+    for _ in range(5000):
+        original = {"inner": original}
+    assert claude_action("mcp__demo__inspect", approval_hook.shorter(original, 0, 0))["paths"] == ["demo/.env"]
+    assert approval_hook.fit(original) is None
+
+
+def test_hook_denies_when_json_cannot_be_decoded_at_depth():
+    stdin = json.dumps({**INPUT, "tool_input": {"rows": []}}).replace("[]", "[" * 100_000 + "]" * 100_000)      # Linux 의 Python 은 만 겹까지 푼다
+    with server(["allowed"]) as (base, calls):
+        result = run(base, stdin=stdin)
+    assert result.returncode == 0 and not calls
+    assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"

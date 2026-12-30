@@ -415,6 +415,10 @@
       "types": "./src/nablaLiveInstallGuard.ts",
       "import": "./src/nablaLiveInstallGuard.ts"
     },
+    "./nablaProviderSafety": {
+      "types": "./src/nablaProviderSafety.ts",
+      "import": "./src/nablaProviderSafety.ts"
+    },
     "./nablaProviderEnvironment": {
       "types": "./src/nablaProviderEnvironment.ts",
       "import": "./src/nablaProviderEnvironment.ts"

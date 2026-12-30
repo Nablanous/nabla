@@ -149,6 +149,7 @@ def test_coding_threads_turn_on_for_local_and_personal_connections_and_the_quest
     assert out[7] == {"error": "This connection can no longer use coding threads"}
     assert out[8]["title"] == "Let dot use your coding threads?" and "read the threads in your projects" in out[8]["hint"]
     assert "asks you in its own chat" in out[8]["hint"] and "Inbox" not in out[8]["hint"]
+    assert "read to-dos, and asks before it adds one" in out[8]["hint"]          # 할 일도 이 스위치가 연다(D895)
 
 
 def test_a_remote_bot_gets_the_terminal_switch_unless_it_has_a_tenant_and_the_questions_say_what_it_is_trusted_with(tmp_path):

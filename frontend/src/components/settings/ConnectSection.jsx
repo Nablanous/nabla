@@ -844,7 +844,8 @@ export default function ConnectSection({
     setDevicesError(null)
     try {
       if (kind === 'connect' || kind === 'delegate') {
-        const res = kind === 'delegate' ? await api.enablePeerLink(id) : await api.connectDevice(id)
+        const options = attempt.waitId == null ? { manual: true } : { waitId: attempt.waitId }
+        const res = kind === 'delegate' ? await api.enablePeerLink(id, options) : await api.connectDevice(id, options)
         // 연결됐으면 화면이 닫혔어도 Chat 에 짝짓는다 - 그 기기의 짝짓기가 아직 이 시도의 것일 때만(취소 · 끊기 · 지우기 · 로그아웃 · 새 시도가 걷는다)
         if (kind === 'connect' && res?.status === 'connected') {
           if (current()) {
@@ -871,6 +872,7 @@ export default function ConnectSection({
           setPendingConnect((prev) => ({ ...prev, [id]: {
             attempt, approval_id: res.approval_id, verification_code: res.verification_code,
           } }))
+          attempt.waitId = res.wait_id ?? ''
           attempt.waiting = true
           if (connectPollMs > 0) attempt.poll = setTimeout(() => runAttempt(attempt), connectPollMs)
           return
@@ -911,6 +913,7 @@ export default function ConnectSection({
       }
       if (current()) await loadAll({ silent: true })
     } catch (err) {
+      if (attempt.waitId != null && err?.body?.error?.code === 'approval_wait_ended') return
       if (current()) setDevicesError(connectError(ATTEMPT_ERROR_TITLES[kind] || "Couldn't update connection", err))
     } finally {
       attempt.running = false

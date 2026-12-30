@@ -258,14 +258,19 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { NablaConnectedEnvironmentsBar } from "../nabla/NablaEnvironmentBadge";
 import { SortableNablaSidebarThreadRow } from "../nabla/NablaSidebarThreadRow";
-import { NablaBotThreadsSection, NablaThreadsHeading } from "../nabla/NablaBotThreadsSection";
+import { useNablaBotRows } from "../nabla/NablaBotThreadsSection";
+import { nablaChatList } from "../nabla/nablaChatList";
 import { withNablaSidebarViews } from "../nabla/NablaSidebarViews";
 import { ROUTE_PANE_ID, useSplitPaneStore } from "../splitPaneStore";
 import { focusSplitPane } from "./chat/SplitPaneWorkspace";
-import { NablaOrgRegion, useNablaOrgView } from "../nabla/NablaOrgRegion";
+import { useNablaOrgView } from "../nabla/NablaOrgRegion";
 import { nablaOrgHoldsOlder, splitNablaOrgThreads } from "../nabla/nablaOrgThreads.logic";
 import { NABLA_SHELF_LINE, NablaShelfCount, NablaShowMore } from "../nabla/NablaQuietRow";
-import { nablaSettledDemand, useNablaSettledTail, useNablaShelf } from "../nabla/nablaSettledTail";
+import {
+  NABLA_WORKING_OPEN_KEY,
+  nablaSettledDemand,
+  useNablaSettledTail,
+} from "../nabla/nablaSettledTail";
 import { nablaWaitingCount } from "../nabla/nablaSettledWaiting";
 import { TooltipProvider } from "./ui/tooltip";
 import {
@@ -372,8 +377,7 @@ interface SidebarThreadPartitionInput {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly workingShelfEnabled: boolean;
-  /** Nabla: threads at work stand in the one list, in the inbox order, and no shelf holds them. */
-  readonly workingInList: boolean;
+  readonly insideNabla: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
   // Snooze wakes, the queued-turn grace and the Working shelf's exit grace depend
@@ -445,7 +449,6 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
-  // Nabla: threads at work are rows of the one list of open threads, not a shelf (D790, D872).
   readonly insideNabla: boolean;
 }) {
   const {
@@ -462,8 +465,8 @@ function useSidebarThreads(input: {
     insideNabla,
   } = input;
   // Folders already separate the work, so boring mode has no Working shelf.
-  const workingShelfEnabled =
-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
+  const showWorking = useClientSettings((s) => s.sidebarWorkingShelfEnabled);
+  const workingShelfEnabled = insideNabla || (showWorking && folderGroups === null);
   const inboxReturnsVersion = useSyncExternalStore(
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
@@ -482,8 +485,8 @@ function useSidebarThreads(input: {
     Schema.Boolean,
   );
   const [workingShelfExpanded, setWorkingShelfExpanded] = useLocalStorage(
-    WORKING_SHELF_EXPANDED_KEY,
-    false,
+    insideNabla ? NABLA_WORKING_OPEN_KEY : WORKING_SHELF_EXPANDED_KEY,
+    insideNabla,
     Schema.Boolean,
   );
   // Shared with the old per-project sidebar, so folders keep their open state.
@@ -496,12 +499,10 @@ function useSidebarThreads(input: {
   if (settledTail.scopeKey !== projectScopeKey) {
     setSettledTail({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
   }
-  // Nabla: how far the settled rows of the list and of the organization region are open.
   const nablaOrgView = useNablaOrgView();
-  const nablaSettledTail = useNablaSettledTail(projectScopeKey);
-  const nablaOrgSettledTail = useNablaSettledTail(nablaOrgView?.scope ?? null);
-  const nablaOrgSettledShelf = useNablaShelf("organization-settled");
-  const nablaOrgShelfExpanded = nablaOrgView?.open === true && nablaOrgSettledShelf.expanded;
+  const nablaSettledTail = useNablaSettledTail(
+    JSON.stringify([projectScopeKey, nablaOrgView?.scope]),
+  );
   const settledVisibleCount = insideNabla
     ? nablaSettledTail.count
     : settledTail.scopeKey === projectScopeKey
@@ -516,7 +517,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     workingShelfEnabled,
-    workingInList: insideNabla,
+    insideNabla,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
@@ -528,11 +529,8 @@ function useSidebarThreads(input: {
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: olderSettledScopes([...serverConfigs.keys()], scopedProjectKeys),
-    expanded: settledShelfExpanded || nablaOrgShelfExpanded,
-    visibleCount: Math.max(
-      settledShelfExpanded ? settledVisibleCount : 0,
-      nablaOrgShelfExpanded ? nablaOrgSettledTail.count : 0,
-    ),
+    expanded: settledShelfExpanded,
+    visibleCount: settledShelfExpanded ? settledVisibleCount : 0,
   });
   const listedSettledThreads = settledThreads.filter(olderSettledShelf.isListed);
   const orgSettledThreads =
@@ -545,8 +543,8 @@ function useSidebarThreads(input: {
           { rows: listedSettledThreads, count: settledVisibleCount, open: settledShelfExpanded },
           {
             rows: orgSettledThreads,
-            count: nablaOrgSettledTail.count,
-            open: nablaOrgShelfExpanded,
+            count: settledVisibleCount,
+            open: settledShelfExpanded,
           },
         ]),
   );
@@ -634,10 +632,6 @@ function useSidebarThreads(input: {
     hiddenSettledCount: Math.max(0, settledCount - visibleSettledThreads.length),
     nablaSettledTail,
     nablaSettledCount: nablaOrgOlder ? null : settledCount,
-    nablaOrgSettledShelf,
-    nablaOrgSettledCount: nablaOrgOlder ? null : (partition.nablaOrg?.settledThreads.length ?? 0),
-    nablaOrgSettledTail,
-    moreNablaOrgSettled: orgSettledThreads.length > nablaOrgSettledTail.count || nablaOrgOlder,
     showMoreSettled: () =>
       setSettledTail((current) => ({
         scopeKey: current.scopeKey,
@@ -686,7 +680,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     serverConfigs,
     optimisticDrop,
     workingShelfEnabled,
-    workingInList,
+    insideNabla,
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
@@ -697,7 +691,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const working: EnvironmentThreadShell[] = [];
   const inbox = (thread: EnvironmentThreadShell, manuallyMoved = false) =>
     workingShelfEnabled &&
-    !workingInList &&
+    (!insideNabla || !thread.pendingGuestMessageCount) &&
     (manuallyMoved ? isThreadWorking(thread) : inboxObservation.isWorking(thread))
       ? working
       : active;
@@ -1412,16 +1406,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     snoozeNow,
     searchableThreads,
     settledVisibleCount,
-    settledCount,
+    settledCount: personalSettledCount,
     olderSettledShelf,
     hiddenSettledCount,
     showMoreSettled,
     nablaSettledTail,
     nablaSettledCount,
-    nablaOrgSettledShelf,
-    nablaOrgSettledCount,
-    nablaOrgSettledTail,
-    moreNablaOrgSettled,
     settledShelfExpanded,
     toggleSettledShelf,
     snoozedShelfExpanded,
@@ -1778,6 +1768,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   };
+  // The list builder runs during render. Only a later click may read the settling refs.
+  const settleOrgThread = useStableCallback(attemptSettle);
+  const settlementSupported = (id: EnvironmentId) => serverConfigs.has(id);
+  const snoozeSupported = (id: EnvironmentId) => serverConfigs.has(id);
   // oxlint-disable-next-line engine/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettle), [attemptSettle]);
   const settleThreads = (threadKeys: readonly string[]) => {
@@ -2068,6 +2062,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
+  const bots = useNablaBotRows(threadSearchQuery);
+  const workingCount =
+    workingThreads.length + bots.working.length + (nablaOrg?.workingThreads.length ?? 0);
+  const snoozedCount = snoozedThreads.length + (nablaOrg?.snoozedThreads.length ?? 0);
+  const settledCount =
+    personalSettledCount + bots.settled.length + (nablaOrg?.settledThreads.length ?? 0);
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -2080,12 +2080,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.
     if (
       !hasProjectFolders &&
-      pinnedThreads.length +
-        activeThreads.length +
-        workingThreads.length +
-        snoozedThreads.length +
-        settledCount ===
-        0
+      !nablaOrg &&
+      bots.active.length === 0 &&
+      pinnedThreads.length + activeThreads.length + workingCount + snoozedCount + settledCount === 0
     ) {
       return [];
     }
@@ -2096,11 +2093,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(activeThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
-    if (workingThreads.length > 0) {
+    if (workingCount > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
     }
-    if (snoozedThreads.length > 0) {
+    if (snoozedCount > 0) {
       items.push({ kind: "marker", marker: "snoozed-header" });
       items.push(...rowsOf(visibleSnoozedThreads, "snoozed"));
     }
@@ -2145,9 +2142,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState === null && sidebarListItems.length + visibleDraftSessionCount > 0;
   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
-  const shelfExpansionKey = [workingShelfExpanded, snoozedShelfExpanded, settledShelfExpanded].join(
-    ":",
-  );
+  const shelfExpansionKey = JSON.stringify([
+    workingShelfExpanded,
+    snoozedShelfExpanded,
+    settledShelfExpanded,
+    nablaOrg?.view.open,
+    nablaOrg?.view.scope,
+  ]);
   const previousShelfExpansionKeyRef = useRef(shelfExpansionKey);
   // oxlint-disable-next-line engine/no-unreasoned-state-sync -- records moved rows and updates list motion after each layout-affecting commit
   useLayoutEffect(() => {
@@ -3354,9 +3355,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>,
         )}
       >
-        <NablaBotThreadsSection searchQuery={threadSearchQuery} />
         <SidebarGroup className="flex-1" role="presentation">
-          <NablaThreadsHeading searchQuery={threadSearchQuery} />
+          {bots.results.length > 0 ? <ul>{bots.results}</ul> : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <TooltipProvider
@@ -3427,7 +3427,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   </ul>
                 </DndContext>
               </TooltipProvider>
-            ) : (
+            ) : bots.results.length > 0 ? null : (
               <p
                 role="status"
                 className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
@@ -3439,13 +3439,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {!isSearchingThreads &&
           chatAnswered &&
+          !nablaOrg &&
+          bots.active.length === 0 &&
           !hasProjectFolders &&
           visibleDraftSessionCount === 0 &&
-          pinnedThreads.length +
-            activeThreads.length +
-            workingThreads.length +
-            snoozedThreads.length ===
-            0 &&
+          pinnedThreads.length + activeThreads.length + workingCount + snoozedCount === 0 &&
           (settledCount === 0 ||
             scopedProjectGroups.length > 0 ||
             effectiveEnvironmentFilter !== null) ? (
@@ -3518,6 +3516,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <SortableContext items={sortableIds} strategy={sidebarSortingStrategy}>
                   <ul
                     ref={attachTreeRef}
+                    data-nabla-chat-list={insideNabla ? "" : undefined}
                     // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                     // controls.
                     role="presentation"
@@ -3562,7 +3561,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 optimisticDrop !== null
                               }
                               thread={thread}
-                              settlementSupported={serverConfigs.has(thread.environmentId)}
+                              settlementSupported={settlementSupported(thread.environmentId)}
                               pinningSupported={serverConfigs.has(thread.environmentId)}
                               isPinned={thread.pinnedAt != null}
                               dropVerb={
@@ -3657,8 +3656,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   ? "unsettle"
                                   : "settle"
                             }
-                            settlementSupported={serverConfigs.has(thread.environmentId)}
-                            snoozeSupported={serverConfigs.has(thread.environmentId)}
+                            settlementSupported={settlementSupported(thread.environmentId)}
+                            snoozeSupported={snoozeSupported(thread.environmentId)}
                             pinningSupported={serverConfigs.has(thread.environmentId)}
                             isPinned={thread.pinnedAt != null}
                             dropVerb={
@@ -3747,11 +3746,43 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onDraftContextMenu={handleDraftContextMenu}
                         />,
                       ];
+                      const chat = insideNabla
+                        ? nablaChatList({
+                            bots,
+                            org: {
+                              split: nablaOrg,
+                              nablaAgentsByEnvironment,
+                              activeThread: routeThreadRef,
+                              onOpenThread: (thread) =>
+                                navigateToThread(scopeThreadRef(thread.environmentId, thread.id)),
+                              onThreadContextMenu: handleThreadContextMenu,
+                              settlementSupported,
+                              snoozeSupported,
+                              onSettle: settleOrgThread,
+                              onUnsettle: attemptUnsettle,
+                              onUnsnooze: attemptUnsnooze,
+                            },
+                            active: projectFolders === null ? activeThreads : [],
+                            working: visibleWorkingThreads,
+                            snoozed: visibleSnoozedThreads,
+                            settled: renderedSettledThreads,
+                            workingOpen: workingShelfExpanded,
+                            snoozedOpen: snoozedShelfExpanded,
+                            settledOpen: settledShelfExpanded,
+                            limit: settledVisibleCount,
+                            returnedAt: inboxReturns.returnedAt,
+                          })
+                        : null;
+                      let section: "active" | "working" | "snoozed" | "settled" = "active";
                       for (const item of sidebarListItems) {
                         if (item.kind === "thread") {
                           // Folders draw active rows in their own place below.
                           if (projectFolders !== null && item.section === "active") continue;
-                          items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                          const thread = threadByKey.get(item.key)!;
+                          items.push(
+                            chat?.before(item.section, thread),
+                            renderThreadRow(thread, item.section),
+                          );
                           continue;
                         }
                         if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -3821,13 +3852,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                             break;
                           case "working-header":
+                            if (chat) items.push(...chat.end(section));
+                            section = "working";
                             items.push(
                               <SidebarSectionHeader
                                 key="working-shelf-header"
                                 marker="working-header"
-                                className="mt-auto"
+                                className={insideNabla ? "" : "mt-auto"}
                                 label="Working"
-                                count={workingThreads.length}
+                                count={workingCount}
                                 toggle={{
                                   expanded: workingShelfExpanded,
                                   onToggle: toggleWorkingShelf,
@@ -3836,16 +3869,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                             break;
                           case "snoozed-header":
+                            if (chat) items.push(...chat.end(section));
+                            section = "snoozed";
                             items.push(
                               <SidebarSectionHeader
                                 key="snoozed-shelf-header"
                                 marker="snoozed-header"
                                 className={cn(
-                                  workingThreads.length === 0 && "mt-auto",
+                                  (insideNabla || workingThreads.length === 0) && "mt-auto",
                                   insideNabla && NABLA_SHELF_LINE,
                                 )}
                                 label="Snoozed"
-                                count={snoozedThreads.length}
+                                count={snoozedCount}
+                                accessory={
+                                  insideNabla && !snoozedShelfExpanded ? (
+                                    <NablaShelfCount
+                                      waiting={
+                                        nablaWaitingCount(snoozedThreads) +
+                                        nablaWaitingCount(nablaOrg?.snoozedThreads ?? [])
+                                      }
+                                      count={snoozedCount}
+                                    />
+                                  ) : undefined
+                                }
                                 toggle={{
                                   expanded: snoozedShelfExpanded,
                                   onToggle: toggleSnoozedShelf,
@@ -3854,15 +3900,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             );
                             break;
                           case "settled-header":
+                            if (chat) items.push(...chat.end(section));
+                            section = "settled";
                             items.push(
                               <SidebarSectionHeader
                                 key="settled-shelf-header"
                                 marker="settled-header"
                                 className={cn(
-                                  workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
-                                  insideNabla && snoozedThreads.length === 0 && NABLA_SHELF_LINE,
+                                  (insideNabla
+                                    ? snoozedCount === 0
+                                    : workingThreads.length + snoozedThreads.length === 0) &&
+                                    "mt-auto",
+                                  insideNabla && snoozedCount === 0 && NABLA_SHELF_LINE,
                                   // Nabla: with nothing settled it is only a place to drop a row on.
-                                  insideNabla && settledCount === 0 && from === null && "invisible",
+                                  insideNabla && settledCount === 0 && from === null && "hidden",
                                 )}
                                 label="Settled"
                                 count={settledCount}
@@ -3870,9 +3921,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   insideNabla ? (
                                     <NablaShelfCount
                                       waiting={
-                                        settledShelfExpanded ? 0 : nablaWaitingCount(settledThreads)
+                                        settledShelfExpanded
+                                          ? 0
+                                          : nablaWaitingCount(settledThreads) + (chat?.waiting ?? 0)
                                       }
-                                      count={nablaSettledCount}
+                                      count={nablaSettledCount === null ? null : settledCount}
                                     />
                                   ) : undefined
                                 }
@@ -3905,14 +3958,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             break;
                         }
                       }
+                      if (chat && section === "settled") items.push(...chat.end(section));
                       return items;
                     })()}
                     {insideNabla ? (
                       settledShelfExpanded ? (
                         <NablaShowMore
-                          column="list"
                           tail={nablaSettledTail}
-                          more={hiddenSettledCount > 0}
+                          more={
+                            hiddenSettledCount > 0 ||
+                            bots.settled.length > settledVisibleCount ||
+                            (nablaOrg?.settledThreads.length ?? 0) > settledVisibleCount
+                          }
                           older={olderSettledShelf}
                         />
                       ) : null
@@ -3947,17 +4004,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
-      <NablaOrgRegion
-        split={nablaOrg}
-        activeThreadId={routeThreadRef?.threadId ?? null}
-        settledShelf={nablaOrgSettledShelf}
-        settledCount={nablaOrgSettledCount}
-        settledTail={nablaOrgSettledTail}
-        moreSettled={moreNablaOrgSettled}
-        olderSettled={olderSettledShelf}
-        onOpenThread={(thread) => navigateToThread(scopeThreadRef(thread.environmentId, thread.id))}
-        onThreadContextMenu={handleThreadContextMenu}
-      />
       <SidebarChromeFooter />
     </SidebarFolderDrop>
   );

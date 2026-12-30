@@ -22,7 +22,8 @@
 ## 폴더 신뢰도 같은 원리다 (S9 design §9.5)
 
 codex 는 `-c 'projects={"<cwd>"={trust_level="trusted"}}'` 인라인 표로 그 cwd 를 **그 호출에만** 신뢰한다(측정 2026-09-07:
-점 키 `projects."…".trust_level` 은 안 먹고 인라인 표는 먹는다). claude 는 argv 로 줄 길이 없어 스크래치 뿌리를 한 번
+점 키 `projects."…".trust_level` 은 안 먹고 인라인 표는 먹는다). 그러면 그 폴더의 설정에 적힌 서버도 시작되므로, 부르는 쪽은 프로젝트가 아무것도
+시작하지 않거나 사람이 믿은 때만 `cwd` 를 준다(D890). claude 는 argv 로 줄 길이 없어 스크래치 뿌리를 한 번
 신뢰하는 것이 전제다 — 그것은 사용자의 온보딩 행동이고 이 모듈은 관여하지 않는다.
 """
 from __future__ import annotations

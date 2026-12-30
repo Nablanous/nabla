@@ -980,10 +980,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // from caching the mode options, and the footer then re-renders on every keystroke.
   // Nabla: a picked agent's ceiling limits modes as an administrator's does. The policy hook keeps
   // a statement of its own: called inside withAgentModeCeiling, it stops that caching too.
-  const nablaAgent = useSelectedNablaAgent(environmentId, selectedInstanceId);
+  const { agent: nablaAgent, recipient } = useSelectedNablaAgent(environmentId, selectedInstanceId);
   const delAvailable = useDelAvailable(environmentId);
   const nablaIdlePlaceholder = resolveNablaComposerPlaceholder({
-    nablaAgent,
+    nablaAgent: recipient,
     selectedInstanceId,
     selectedProviderEntry: selectedProviderEntry ?? null,
     multipleModelSelections,
@@ -2360,6 +2360,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       (!liveNablaUiAction && !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
     ) {
       event?.preventDefault();
+      if (insideNabla && showProviderUnavailable && liveSubmissionTarget === "provider-turn") {
+        composerFormRef.current
+          ?.querySelector<HTMLButtonElement>('[data-chat-provider-unavailable="true"]')
+          ?.focus();
+      }
       return false;
     }
     // A send while a pasted image is still compressing would strand that image:
@@ -3291,7 +3296,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       hasProviderSetupInstance: Boolean(providerSetupInstanceId),
     });
     if (fallback === "open-hub") {
-      openInNabla({ place: "agents" });
+      openInNabla({ place: "agents", providers: true });
       return;
     }
     if (fallback === "open-provider-setup" && providerSetupInstanceId) {

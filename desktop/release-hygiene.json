@@ -44,6 +44,7 @@
     "agents"
   ],
   "compiled_only": [
+    "backend/insights_api.py",
     "backend/selection/*",
     "backend/expertise/*",
     "backend/toolsmith/*",
@@ -54,9 +55,11 @@
     "backend/agent_practices.py",
     "backend/labs/*",
     "backend/labs_api.py",
-    "backend/labs_service.py"
+    "backend/labs_service.py",
+    "backend/report_triage.py"
   ],
   "left_out": [
+    "backend/connect_relay/insights_admin.py",
     "backend/selection_build"
   ],
   "left_out_on": {

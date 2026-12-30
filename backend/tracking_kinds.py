@@ -77,6 +77,10 @@ _PAYLOAD = {
     "org.allow_revoked": "org_id project_id rule_id",
     "org.claim_made": "org_id project_id claim_id task_ref path_count overlap",
     "org.claim_ended": "org_id project_id claim_id reason",
+    "org.todo_added": "org_id project_id todo_id team link_count",
+    "org.todo_started": "org_id project_id todo_id team link_count",
+    "org.todo_done": "org_id project_id todo_id team link_count",
+    "org.todo_removed": "org_id project_id todo_id team link_count",
     "org.settings_changed": "org_id member_sessions agent_messages claim_idle_minutes knowledge_base",
     "org.invite_sent": "org_id invite_id delivery code",
     # 팀 방에서 사람이 한 말(D780) - 글은 싣지 않는다. 말은 방에 있으므로 Activity 에는 뜨지 않는다
@@ -85,6 +89,13 @@ _PAYLOAD = {
 
 # 조직의 추적 종류(D676) - 단위마다 같은 이름을 쓴다(M2 메시지 · M3 클레임 · M5 초대 메일 · M1 설정)
 ORG_KINDS = frozenset(kind for kind in _PAYLOAD if kind.startswith("org."))
+
+TODO_SUMMARIES = {
+    "org.todo_added": "To-do added",
+    "org.todo_started": "To-do started",
+    "org.todo_done": "To-do completed",
+    "org.todo_removed": "To-do removed",
+}
 
 SPAN_KEYS = frozenset({"span_id", "parent_span_id", "started_at", "seconds", "status", "error_kind"})
 COMMON_PAYLOAD_KEYS = SPAN_KEYS | {"observed_for"}

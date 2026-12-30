@@ -53,6 +53,12 @@ class World:
             authoring.turn(ident, True, now=self.now)
         return ident
 
+    def edit(self, **changes):
+        doc = authoring.editable(store.definition('triage'))
+        doc, errors, _ = authoring.validate({**doc, **changes}, now=self.now)
+        assert errors == []
+        return authoring.update(doc, now=self.now)
+
     async def send(self, body=None, *, ident='triage', token=None, query='', headers=None):
         raw = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
         return await self.door.deliver(HookRequest(token=token or webhook.token_of(store.definition(ident), KEY), method='POST', query=query,
@@ -208,6 +214,134 @@ async def test_a_request_that_came_before_does_not_run_again_unless_it_never_ran
     assert await world.send(headers={'x-delivery': 'a'}) == 'duplicate'
     world.now += timedelta(days=8)
     assert await world.send(headers={'x-delivery': 'a'}) == 'accepted'
+
+
+async def test_edit_skips_waiting_requests_and_allows_the_same_delivery_again(world):
+    world.routine(dedupe_key='{{body.id}}')
+    assert await world.send({'id': 7}) == 'accepted'
+    trigger = authoring.editable(store.definition('triage'))['trigger']
+    saved = world.edit(trigger={**trigger, 'filters': [{'path': 'body.title', 'op': 'exists'}]}, chat={'permission': 'auto'})
+    assert saved['enabled'] and saved['chat']['permission'] == 'auto'
+    assert outcomes() == [('skipped', 'changed', 1)]
+    await world.tick()
+    assert world.words() == [] and 'daily' not in store.state('triage')
+    assert await world.send({'id': 7, 'title': 'New'}) == 'accepted'
+    await world.tick()
+    assert len(world.words()) == 1 and 'New' in world.words()[0]
+
+
+async def test_waiting_request_is_checked_after_restart_even_if_cleanup_failed(world, monkeypatch):
+    world.routine()
+    assert await world.send() == 'accepted'
+
+    def unavailable(*args, **kwargs):
+        raise OSError('Cannot write the request log')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(webhook, 'drop_waiting', unavailable)
+        assert world.edit(chat={'permission': 'auto'})['enabled']
+    assert outcomes() == [('waiting', None, 1)]
+    world.restart()
+    await world.tick()
+    assert world.words() == [] and 'daily' not in store.state('triage')
+    assert outcomes() == [('skipped', 'changed', 1)]
+
+
+async def test_waiting_request_uses_the_terms_read_by_the_door(world, monkeypatch):
+    world.routine()
+    receive = webhook.receive
+
+    def edit_then_receive(*args, **kwargs):
+        world.edit(trigger={'kind': 'webhook', 'timezone': 'UTC', 'filters': [{'path': 'body.title', 'op': 'exists'}]})
+        return receive(*args, **kwargs)
+
+    monkeypatch.setattr(webhook, 'receive', edit_then_receive)
+    assert await world.send() == 'accepted'
+    await world.tick()
+    assert world.words() == [] and 'daily' not in store.state('triage')
+    assert outcomes() == [('skipped', 'changed', 1)]
+
+
+@pytest.mark.parametrize('switch_to_schedule', [False, True])
+async def test_fire_checks_that_the_selected_request_is_still_waiting(world, monkeypatch, switch_to_schedule):
+    world.routine()
+    assert await world.send() == 'accepted'
+    fire = world.scheduler.fire
+
+    async def edit_then_fire(ident, *, hook):
+        if switch_to_schedule:
+            world.edit(trigger={'kind': 'schedule', 'every_minutes': 30, 'timezone': 'UTC'})
+        else:
+            world.edit(task={'template': 'Summarize'})
+        return await fire(ident, hook=hook)
+
+    monkeypatch.setattr(world.scheduler, 'fire', edit_then_fire)
+    await world.tick()
+    assert world.words() == [] and 'daily' not in store.state('triage')
+    assert outcomes() == ([] if switch_to_schedule else [('skipped', 'changed', 1)])
+
+
+async def test_cleanup_keeps_requests_received_under_the_new_definition(world, monkeypatch):
+    ident = world.routine()
+    assert await world.send({'title': 'Old'}) == 'accepted'
+    drop = webhook.drop_waiting
+
+    def receive_then_drop(*args, **kwargs):
+        request = HookRequest(token='', method='POST', query='', headers={}, body=b'{"title":"New"}', received_at=0.0)
+        webhook.receive(store.definition(ident), request, None, world.scheduler.now)
+        drop(*args, **kwargs)
+
+    monkeypatch.setattr(webhook, 'drop_waiting', receive_then_drop)
+    world.edit(task={'template': 'Review {{body.title}}'})
+    assert outcomes() == [('skipped', 'changed', 1), ('waiting', None, 1)]
+    await world.tick()
+    assert len(world.words()) == 1 and 'New' in world.words()[0]
+
+
+async def test_a_waiting_request_whose_content_is_gone_could_not_start(world):
+    ident = world.routine()
+    assert await world.send() == 'accepted'
+    [row] = webhook.requests(ident)
+    atomic_io.unlink(store.path('state', ident, f"hook-{row['id']}.json"))
+    await world.tick()
+    assert outcomes() == [('failed', 'launch_failed', 1)]
+    assert world.words() == [] and 'daily' not in store.state(ident)
+
+
+async def test_waiting_request_survives_name_notification_and_limit_edits(world):
+    world.routine()
+    assert await world.send({'title': 'Keep me'}) == 'accepted'
+    world.edit(name='New name', notify={'when': 'never'}, limits={'runtime_seconds': 600, 'daily_runs': 3})
+    await world.tick()
+    assert outcomes() == [('started', None, 1)] and 'Keep me' in world.words()[0]
+
+
+async def test_waiting_requests_under_different_tasks_do_not_combine(world, monkeypatch):
+    world.routine(combine={'key': '{{body.pr}}', 'seconds': 60})
+    assert await world.send({'pr': 7, 'title': 'Old'}) == 'accepted'
+    monkeypatch.setattr(webhook, 'drop_waiting', lambda *args, **kwargs: None)
+    world.edit(task={'template': 'Review {{body.title}}'})
+    assert await world.send({'pr': 7, 'title': 'New'}) == 'accepted'
+    await world.tick(1)
+    await world.tick()
+    assert outcomes() == [('skipped', 'changed', 1), ('started', None, 1)]
+    assert len(world.words()) == 1 and 'New' in world.words()[0]
+
+
+@pytest.mark.parametrize('undo', [False, True])
+async def test_waiting_requests_without_a_mark_run_unless_the_definition_changes(world, undo):
+    ident = world.routine()
+    previous = store.definition(ident)
+    world.edit(task={'template': 'Review'})
+    assert await world.send() == 'accepted'
+    file = store.path('state', ident, 'hooks.json')
+    book = store.read(file)
+    book['log'][0].pop('mark', None)
+    atomic_io.write_json(file, book)
+    if undo:
+        authoring.restore(previous, now=world.now)
+    await world.tick()
+    assert outcomes() == ([('skipped', 'changed', 1)] if undo else [('started', None, 1)])
 
 
 async def test_requests_with_one_key_become_one_round_with_the_last_of_them(world):

@@ -48,6 +48,7 @@ import {
   offeredModes,
   harnessExitCause,
   harnessStartError,
+  type InProject,
   isNablaHarness,
 } from "./nablaHarness.ts";
 import * as AcpSessionRuntime from "@nabla-engine/provider-acp/server/AcpSessionRuntime";
@@ -398,7 +399,13 @@ export interface AcpRegistryConfigurationProbeInput {
   readonly environment: NodeJS.ProcessEnv;
 }
 
-type AcpRegistryManagementInput = AcpRegistryConfigurationProbeInput;
+interface AcpRegistryManagementInput extends AcpRegistryConfigurationProbeInput {
+  /** Nabla: how the agent starts in the project these calls run in (D890). */
+  readonly inProject?: (
+    cwd: string,
+    resolved: AcpRegistrySupport.ResolvedAcpRegistryAgent,
+  ) => Effect.Effect<InProject, EffectAcpErrors.AcpError, ChildProcessSpawner.ChildProcessSpawner>;
+}
 
 export interface AcpRegistryConfigurationProbeResult {
   readonly probe: AcpRegistryProbeResult;
@@ -651,9 +658,12 @@ const makeAcpRegistryManagementRuntime = Effect.fn("AcpRegistryProbe.makeManagem
     const resolved = yield* catalog
       .resolve(input.settings, input.cwd, input.environment)
       .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError));
+    const { start } = (yield* input.inProject?.(input.cwd, resolved) ?? Effect.undefined) ?? {
+      start: { spawn: resolved.spawn },
+    };
     const runtimeContext = yield* Layer.build(
       AcpSessionRuntime.layer({
-        spawn: resolved.spawn,
+        ...start,
         cwd: input.cwd,
         clientCapabilities: {
           auth: { terminal: false },
@@ -749,6 +759,8 @@ function managementFailure(
   }
   const classified = acpRegistryProbeFailure(error);
   if (classified.reason === "authentication_failed") return classified;
+  // Nabla: a refusal of its own says what to do.
+  if (harnessStartError(error) !== undefined) return classified;
   const failure =
     operation === "delete"
       ? { reason: "session_delete_failed" as const, message: "Could not delete the ACP session." }

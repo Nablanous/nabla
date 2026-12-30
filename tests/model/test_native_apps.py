@@ -1054,7 +1054,7 @@ def test_opencode_2_settings_lose_the_app_where_it_is_written(world, monkeypatch
     world["shell"]._opencode = layers
     pending = native_apps.sign_in("opencode", "notion")
     assert _argv(pending) == ("opencode", "mcp", "auth", "--standalone", "notion")
-    assert json.loads(pending.plan.env["OPENCODE_CONFIG_CONTENT"]) == {"automations": False}
+    assert json.loads(pending.plan.env["OPENCODE_CONFIG_CONTENT"])["automations"] is False
     native_apps.remove("opencode", "notion")
     assert _json(path) == {"mcp": left} and world["shell"].writes == []
 

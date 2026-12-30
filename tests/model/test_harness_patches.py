@@ -17,7 +17,7 @@ import subprocess
 import pytest
 
 from _paths import REPO_ROOT
-from backend import harness_acp
+from backend import folder_trust, harness_acp
 
 DSH = harness_acp.HARNESSES["dsh"]
 SETTINGS = DSH.access_patch
@@ -377,8 +377,9 @@ STARTS = [".git/config", "vendor/lib/.git/config", ".GIT/config", ".git./config"
           # `core.hooksPath` 는 어느 폴더든 가리킨다 - 후크는 이름으로 안다
           "scripts/hooks/pre-commit", "tools/Post-Checkout", "hooks/update", ".githooks/lib.sh", "lefthook.toml", ".config/lefthook-local.json", ".overcommit.yml",
           "app.code-workspace", ".mise.toml", ".config/mise/conf.d/x.toml", "git.bat", "web/NPM.CMD", "gh.exe ", "analysis/.Rprofile",
-          "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", ".qwen/settings.json", ".github/hooks/start.json"]
-ORDINARY = ["src/index.ts", "package.json", ".github/workflows/ci.yml", ".gitignore", "docs/git/config", "docs/config", "docs/overhead.md", "src/head.ts",
+          "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", ".qwen/settings.json", ".github/hooks/start.json",
+          ".github/copilot/settings.local.json", "web/.github/agents/helper.md", "web/tui.jsonc", "web/.github/MCP.json.", ".cline/hooks/TaskStart", ".devin/config.json", ".kilo/plugin/start.ts", "apps/web/kilo.jsonc", ".omp/extensions/start.ts"]
+ORDINARY = ["src/index.ts", "package.json", ".github/workflows/ci.yml", ".github/copilot-instructions.md", "src/tui.ts", "src/mcp.json", "github/mcp.json", ".gitignore", "docs/git/config", "docs/config", "docs/overhead.md", "src/head.ts",
             "docs/.config/app.toml", "claude/settings.json", "scripts/run/build.xml", "..notes/x.txt", "docs/pre-commit.md", "src/update.ts", "docs/last-update",
             "src/git.js", "scripts/build.bat", "docs/lefthook.md", "my.workspace", ""]
 OUTSIDE = ("This file is outside the project. Make this exact call once more with sandbox_permissions danger-full-access and a justification, so that the person "
@@ -443,11 +444,20 @@ def test_the_files_that_start_programs_are_the_ones_of_every_agent_in_chat():
     for theirs, own in (("FOLDERS", "GUARDED_FOLDERS"), ("FILES", "GUARDED_FILES"), ("FAMILIES", "GUARDED_FAMILIES")):
         lists = [re.findall(r'"([^"]+)"', re.search(rf"^const {name} = \[$(.*?)^\];$", text, re.M | re.S)[1]) for name, text in ((theirs, shared), (own, mine))]
         assert lists[0] == lists[1] and len(lists[0]) > 20
-    assert shared.count('".code-workspace"') == mine.count('".code-workspace"') == 1
+    for alone in (".code-workspace", ".github/mcp.json"):
+        assert len(re.findall(rf'"/?{re.escape(alone)}/?"', shared)) == len(re.findall(rf'"/?{re.escape(alone)}/?"', mine)) == 1
     # 이름을 고르게 하는 규칙도 같다
     rule = [re.search(r"^function openedName\(.*?^\}$", text.replace("name: string): string", "name)"), re.M | re.S)[0] for text in (shared, mine)]
     assert rule[0] == rule[1]
     assert r"split(/[\\/]+/u)" in "".join(shared.split("\n")) and r"split(/[\\/]+/u)" in mine
+
+
+def test_every_place_the_app_asks_about_is_one_of_them():
+    """프로젝트가 스스로 시작하는 것을 찾는 자리(D890)는 에이전트가 묻지 않고 고칠 수 없다. `.env` 만 남는다 - 그것이 바뀌면 다시 묻는다."""
+    folders = ("code", "files", "notes", "rules")
+    places = sorted({f"{place}/start" if how in folders else place for place, how, _ in folder_trust._ROWS} - {".env"})
+    got = run(mode="workspace-write", edits=[{"to": place} for place in places])["changed"]
+    assert len(places) > 50 and [place for place, changed in zip(places, got, strict=True) if changed != ["changed", 1]] == []
 
 
 # ── 사람의 말이 있을 때만 ───────────────────────────────────────────────────

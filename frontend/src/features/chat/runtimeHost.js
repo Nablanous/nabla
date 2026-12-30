@@ -81,6 +81,9 @@ let teamRuns = null
 // 채팅에서 저장한 Routine 을 대화의 카드가 따라가고 켜는 길 - RuntimeChat 이 놓는다(`provideRuntimeRoutines`). `routinesThere(deviceId)` 는 본인의 다른 컴퓨터의 것이다(D886)
 let routines = null
 let routinesThere = null
+let reports = null
+// 프로젝트가 스스로 시작하는 것과 사람의 답을 카드가 읽고 적는 길(D890) - RuntimeChat 이 놓는다(`provideRuntimeFolderTrust`)
+let folderTrust = null
 // 런타임이 청한 자리를 셸의 입구보다 먼저 받는 손잡이 - Chat 칸이 Sources 줄의 Create project 창을 그 칸 위에 연다(D697)
 let placeHandler = null
 // 이 문서가 데스크톱의 작은 창인가(D841) - 런타임이 대화 목록과 제 머리를 그리지 않고, 다른 대화의 알림과 에이전트의 브라우저는 본 창에 맡긴다
@@ -106,8 +109,10 @@ const host = Object.freeze({
   get builder() { return builder },
   builderFor: (environmentId) => wayTo(environmentId, builderThere),
   get teamRuns() { return teamRuns },
+  get reports() { return reports },
   get routines() { return routines },
   routinesFor: (environmentId) => wayTo(environmentId, routinesThere),
+  get folderTrust() { return folderTrust },
   get quick() { return quick },
   openPlace: (place, onRecovered) => {
     const checked = readOpenMessage({ ...place, type: 'nabla:open' }, SECTION_IDS)
@@ -139,6 +144,15 @@ export function provideRuntimeTeamRuns(next) {
 export function provideRuntimeRoutines(next, there = null) {
   routines = next
   routinesThere = there
+}
+
+export function provideRuntimeReports(next) {
+  reports = next
+}
+
+/** 프로젝트가 스스로 시작하는 것을 묻는 카드의 길(folderTrust.js)을 놓는다 */
+export function provideRuntimeFolderTrust(next) {
+  folderTrust = next
 }
 
 /** 셸의 입구보다 먼저 자리를 받는 함수(참을 돌려주면 받았다)를 건다 - 걷는 함수를 돌려준다 */

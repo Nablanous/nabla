@@ -151,8 +151,8 @@ def test_claude_inherit_ultracode_carries_the_effort_in_the_same_settings(tmp_pa
     asyncio.run(a.call("p", spec, tmp_path))
     args = captured[0]
     assert args.count("--settings") == 1
-    assert json.loads(args[args.index("--settings") + 1]) == {"ultracode": True,
-                                                            "env": {"CLAUDE_CODE_EFFORT_LEVEL": "xhigh"}}
+    settings = json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8"))
+    assert settings["ultracode"] is True and settings["env"] == {"CLAUDE_CODE_EFFORT_LEVEL": "xhigh"}
 
 
 def test_claude_normal_effort_untouched(tmp_path, monkeypatch):

@@ -230,6 +230,7 @@ export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error
 export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
+    readonly nextPlan?: boolean;
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
@@ -305,6 +306,9 @@ interface LiveSessionEntry {
   readonly openedCwd: string | null;
   /** Nabla: the adapter a Nabla agent's runtime was opened with; undefined for any other. */
   readonly openedAgentAdapter: ProviderAdapter.ProviderAdapterV2["Service"] | undefined;
+  /** Nabla: whose word about its folder a runtime starts by, unless it follows a new one itself. */
+  readonly folderAgent: ProviderAdapter.ProviderAdapterV2["Service"]["folderAgent"];
+  readonly openedFolderStart: string | undefined;
   /** null marks an unknown catalog; undefined means MCP refresh is not configured. */
   readonly openedWithLinkedEnvironments: boolean | null | undefined;
   readonly linkedEnvironmentsByThread: ReadonlyMap<ThreadId, boolean | null>;
@@ -2315,16 +2319,17 @@ export const layerWithOptions = (
         );
       });
 
-      /** Ends a runtime that was opened for something else, once nothing would be lost. */
+      /** Ends a runtime that was opened for something else, preserving work except on a full account. */
       const releaseToReopen = Effect.fn("ProviderSessionManager.releaseToReopen")(function* (
         entry: LiveSessionEntry,
         detail: string,
+        limitedThreadId?: ThreadId,
       ) {
         if (entry.busyTurns.size > 0) return;
         const providerSessionId = entry.runtime.providerSessionId;
         const generation = entry.idleGeneration;
         const hasPendingWork =
-          entry.runtime.hasPendingBackgroundWork === undefined
+          limitedThreadId !== undefined || entry.runtime.hasPendingBackgroundWork === undefined
             ? false
             : yield* entry.runtime.hasPendingBackgroundWork.pipe(
                 Effect.catchCause(() => Effect.succeed(true)),
@@ -2345,6 +2350,7 @@ export const layerWithOptions = (
                 ) ||
                 projection.providerThreads.some(
                   (providerThread) =>
+                    projection.thread.id !== limitedThreadId &&
                     providerThread.providerSessionId === providerSessionId &&
                     (providerThread.pendingBackgroundTasks ?? []).length > 0,
                 ),
@@ -2370,6 +2376,19 @@ export const layerWithOptions = (
           ? Effect.void
           : releaseToReopen(entry, "Workspace changed; reopening the provider session.");
 
+      /** Nabla: an exclusive runtime starts with a project's own settings, or without them. */
+      const releaseForFolderAnswer = (
+        entry: LiveSessionEntry,
+        { folderTrust }: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+      ) =>
+        entry.supportsMultipleProviderThreads ||
+        ProviderAdapter.folderStartKey(folderTrust, entry.folderAgent) === entry.openedFolderStart
+          ? Effect.void
+          : releaseToReopen(
+              entry,
+              "What the project may start has changed; reopening the provider session.",
+            );
+
       /** Nabla: the adapter an agent's instance runs with now; undefined for any other. */
       const agentAdapter = (instanceId: ProviderInstanceId) =>
         !isNablaInstanceId(instanceId) || registry.getMetadata === undefined
@@ -2384,10 +2403,25 @@ export const layerWithOptions = (
        * stays on the one it was opened with, so the next turn reopens it.
        */
       const releaseForChangedAgent = Effect.fn("ProviderSessionManager.releaseForChangedAgent")(
-        function* (entry: LiveSessionEntry) {
+        function* (entry: LiveSessionEntry, limitedThreadId?: ThreadId) {
           const adapter = yield* agentAdapter(entry.runtime.instanceId);
           if (adapter === undefined || adapter === entry.openedAgentAdapter) return;
-          yield* releaseToReopen(entry, "The agent has changed; reopening the provider session.");
+          yield* releaseToReopen(
+            entry,
+            "The agent has changed; reopening the provider session.",
+            limitedThreadId,
+          );
+          const { providerSessionId, instanceId } = entry.runtime;
+          if (
+            limitedThreadId !== undefined &&
+            (yield* Ref.get(sessions)).get(sessionKey(providerSessionId))?.runtime === entry.runtime
+          ) {
+            return yield* new ProviderSessionOpenError({
+              instanceId,
+              providerSessionId,
+              cause: "The previous account is still in use.",
+            });
+          }
         },
       );
 
@@ -3277,8 +3311,9 @@ export const layerWithOptions = (
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) {
-                yield* releaseForChangedAgent(live);
+                yield* releaseForChangedAgent(live, input.nextPlan ? input.threadId : undefined);
                 yield* releaseForWorkspaceChange(live, cwd);
+                yield* releaseForFolderAnswer(live, input.runtimePolicy);
               }
               const liveAfterWorkspace = (yield* Ref.get(sessions)).get(key);
               if (liveAfterWorkspace !== undefined) {
@@ -3394,11 +3429,18 @@ export const layerWithOptions = (
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const folderAgent =
+                adapter.followsFolderAnswer === true ? undefined : adapter.folderAgent;
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
                 openedCwd: input.runtimePolicy.cwd,
                 openedAgentAdapter,
+                folderAgent,
+                openedFolderStart: ProviderAdapter.folderStartKey(
+                  input.runtimePolicy.folderTrust,
+                  folderAgent,
+                ),
                 openedWithLinkedEnvironments,
                 linkedEnvironmentsByThread: new Map(),
                 mcpCredentialIdByThread:

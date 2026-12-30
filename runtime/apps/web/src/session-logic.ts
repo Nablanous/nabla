@@ -52,7 +52,13 @@ import {
 
 import { teamRunRequestOf } from "./nabla/agents/teamRun.logic";
 import { buildToolOf, shownText } from "./nabla/builder/buildItem";
-import { routineCardItems } from "./nabla/routines/routineCard.logic";
+import { sentOrgMessageOf } from "./nabla/orgMessage.logic";
+import { reportCardOf } from "./nabla/reports/reportCard.logic";
+import {
+  routineCardItems,
+  routineCardOf,
+  type RoutineCardRow,
+} from "./nabla/routines/routineCard.logic";
 import {
   isImageAttachment,
   type ChatAttachment,
@@ -163,6 +169,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "event";
+      readonly routineRows?: ReadonlyArray<RoutineCardRow>;
       readonly createdAt: string;
       readonly projectedItem: OrchestrationV2ProjectedTurnItem;
     }
@@ -266,7 +273,7 @@ const PERSISTENT_RESOURCE_V2_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"
   // Still answerable after a steer supersedes the attempt that asked.
   "secret_request",
   "link_request",
-  // Nabla's builder cards: no other tool call is an event.
+  // Nabla's cards and the messages between agents: no other tool call is an event.
   "dynamic_tool",
 ]);
 
@@ -558,7 +565,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : [],
     ),
   );
-  const routineCards = routineCardItems(input.visibleTurnItems);
+  const groupedRoutines = new Set<OrchestrationV2TurnItem["id"]>();
+  const routineCards = routineCardItems(input.visibleTurnItems, groupedRoutines);
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
@@ -692,15 +700,22 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
+    const routineRows = routineCards.get(item.id);
+    if (groupedRoutines.has(item.id)) continue;
     if (
       STANDALONE_V2_ITEM_TYPES.has(item.type) ||
       buildToolOf(item) !== undefined ||
       teamRunRequestOf(item) !== undefined ||
-      routineCards.has(item.id)
+      sentOrgMessageOf(item) !== undefined ||
+      reportCardOf(item) !== undefined ||
+      routineRows !== undefined
     ) {
       entries.push({
-        id: item.id,
+        // The row stays the same one when another call replaces the card's first routine,
+        // so the person's choices, the review delay and the scroll position stay with it.
+        id: routineRows && item.runId ? `routine:${item.runId}` : item.id,
         kind: "event",
+        ...(routineRows && { routineRows }),
         createdAt,
         projectedItem: row,
         ...attemptMetadata,
@@ -914,6 +929,9 @@ function canRederiveInPlace(
     item.item.type !== "user_message" &&
     item.item.type !== "assistant_message" &&
     item.item.type !== "user_input_request" &&
+    // A completed routine changes the first card in the run, not just this item.
+    !routineCardOf(previousItem.item) &&
+    !routineCardOf(item.item) &&
     // An app call projects two entries; in-place reuse replaces one.
     (previousItem.item.type !== "dynamic_tool" ||
       mcpAppFromToolItem(previousItem.item) === undefined) &&
@@ -959,13 +977,14 @@ function reuseTimelineEntries(
   ) {
     return null;
   }
-  // Answer rows can replace a message already present in the retained prefix.
+  // Answers and routine cards can change an entry already present in the retained prefix.
   if (
     appended &&
     input.visibleTurnItems
       .slice(before.visibleTurnItems.length)
       .some(
         ({ item }) =>
+          routineCardOf(item) !== undefined ||
           (item.type === "user_input_request" && item.questionAnswer !== undefined) ||
           (item.type === "user_message" && item.messageId.startsWith("async-answer:")),
       )

@@ -7,6 +7,7 @@ import { AgentScope } from "@nabla-engine/shared/AgentScope";
 import {
   EnvironmentId,
   type ModelSelection,
+  type NablaFolderTrust,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2PromptSuggestion,
@@ -716,6 +717,10 @@ function layerTest(input: {
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly taskThreadsLayer?: Layer.Layer<NablaTaskThreads.NablaTaskThreads>;
   readonly instanceIds?: ReadonlyArray<ProviderInstanceId>;
+  readonly folderAnswers?: Pick<
+    ProviderAdapter.ProviderAdapterV2["Service"],
+    "folderAgent" | "followsFolderAnswer"
+  >;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -770,6 +775,7 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
+      Effect.map((adapter) => ({ ...adapter, ...input.folderAnswers })),
       Effect.map((adapter) =>
         input.instanceIds === undefined
           ? ProviderAdapterRegistry.layerSingle(adapter)
@@ -5605,6 +5611,96 @@ it.effect(
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 reopens an exclusive session on a new answer about its folder",
+  () =>
+    Effect.gen(function* () {
+      const answer = (word: string, mark = "one"): NablaFolderTrust => ({
+        agents: { grok: word },
+        marks: { grok: mark },
+        roots: [],
+      });
+      /** How often the agent was started, after each message with one of these answers. */
+      const starts = Effect.fnUntraced(function* (
+        options: Partial<Parameters<typeof layerTest>[0]>,
+        ...answers: ReadonlyArray<NablaFolderTrust | undefined>
+      ) {
+        const state = yield* Ref.make(emptyState);
+        return yield* Effect.gen(function* () {
+          const eventSink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const threadId = ThreadId.make("thread-provider-session-manager-folder-answers");
+          const now = yield* DateTime.now;
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          const counts = yield* Effect.forEach(answers, (folderTrust) =>
+            manager
+              .open({
+                threadId,
+                providerSessionId,
+                modelSelection,
+                runtimePolicy: {
+                  ...runtimePolicy,
+                  ...(folderTrust === undefined ? {} : { folderTrust }),
+                },
+              })
+              .pipe(
+                Effect.andThen(Ref.get(state)),
+                Effect.map(({ openCount }) => openCount),
+              ),
+          );
+          yield* manager.close(providerSessionId);
+          return counts;
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              idleTimeoutMs: 1_000,
+              capabilities: ExclusiveCapabilities,
+              folderAnswers: { folderAgent: "grok" },
+              ...options,
+            }),
+          ),
+        );
+      });
+      // It starts the same way until the person answers, and after "use without them".
+      assert.deepEqual(
+        yield* starts({}, undefined, answer("none"), answer("ask"), answer("without")),
+        [1, 1, 2, 2],
+      );
+      assert.deepEqual(
+        yield* starts(
+          {},
+          answer("without"),
+          answer("trusted"),
+          answer("trusted"),
+          // What the project starts has changed, and the person trusts that too.
+          answer("trusted", "two"),
+          // Nabla did not answer.
+          { agents: {}, roots: [] },
+        ),
+        [1, 2, 2, 3, 4],
+      );
+      const changing = [undefined, answer("ask"), answer("trusted"), answer("trusted", "two")];
+      for (const options of [
+        { hasPendingBackgroundWork: Effect.succeed(true) },
+        // It takes the new answer over by itself.
+        { folderAnswers: { folderAgent: "grok", followsFolderAnswer: true } },
+        // One process for many chats, and an agent that no project starts programs in.
+        { capabilities: CodexCapabilities },
+        { folderAnswers: {} },
+      ] as const) {
+        assert.deepEqual(yield* starts(options, ...changing), [1, 1, 1, 1]);
+      }
+    }),
 );
 
 it.effect(

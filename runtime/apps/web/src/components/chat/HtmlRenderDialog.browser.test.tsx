@@ -4,7 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 vi.mock(import("~/hooks/useHtmlRenderTheme"), async (original) => ({
   ...(await original()),
@@ -16,6 +16,7 @@ import { HtmlRenderDialog } from "./HtmlRenderDialog";
 
 const dialog = (
   <HtmlRenderDialog
+    refresh={async () => null}
     src="https://environment.test/page.html"
     htmlRender={{ attachmentId: "html", title: "Diagram", height: 400 }}
     onClose={() => {}}
@@ -71,4 +72,35 @@ it("zooms by reflowing the page to the card's width instead of overflowing it", 
   }
   expect(frame.getBoundingClientRect().width).toBeCloseTo(contentWidth, 0);
   expect(frame.getBoundingClientRect().height).toBe(150);
+});
+
+it("keeps the dialog open for a fresh address after a failed load", async () => {
+  const refresh = vi.fn(async () => "about:blank");
+  using _timers = fakeTimers();
+  await using _screen = await render(
+    <HtmlRenderDialog
+      src="/missing-page"
+      refresh={refresh}
+      htmlRender={{ attachmentId: "html", title: "Diagram", height: 1200 }}
+      onClose={() => {}}
+    />,
+  );
+  const { frame, card } = frameAndCard();
+  const originalFetch = window.fetch;
+  const fetchPage = vi.fn(async () => new Response(null, { status: 500 }));
+  using _fetch = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) =>
+      input === "/missing-page" ? fetchPage() : originalFetch(input, init),
+    );
+  await act(async () => {
+    frame.dispatchEvent(new Event("load"));
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(fetchPage).toHaveBeenCalledOnce();
+  expect(card.clientHeight).toBeLessThan(200);
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Try again" }));
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(frameAndCard().frame).not.toBe(frame);
 });

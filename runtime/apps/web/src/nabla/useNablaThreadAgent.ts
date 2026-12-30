@@ -13,7 +13,7 @@ import {
 
 import { useQuietThreadShell } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { nablaAgentIdentity, type NablaAgentIdentity } from "./agentNames";
+import { nablaChatAgent, type NablaAgentIdentity } from "./agentNames";
 import { useNablaAgents } from "./nablaAgents";
 
 /** Who answers in a thread that runs no Nabla agent, as the rebranded timeline names it. */
@@ -58,7 +58,7 @@ export function useNablaInstanceAgent(
     registeredDriver === null || registeredName === null
       ? null
       : { displayName: registeredName, driverKind: ProviderDriverKind.make(registeredDriver) };
-  return nablaAgentIdentity(agentInstance, entry, agents);
+  return nablaChatAgent(agentInstance, entry, agents);
 }
 
 /**

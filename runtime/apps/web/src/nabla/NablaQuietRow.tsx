@@ -1,22 +1,17 @@
 import { snoozeWakeLabel } from "@nabla-engine/client-runtime/state/thread-settled";
-import { AlarmClockIcon, ChevronDownIcon } from "lucide-react";
+import { AlarmClockIcon, AlarmClockOffIcon, ChevronDownIcon, Undo2Icon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useRef } from "react";
 
-import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { cn } from "../lib/utils";
-import type { NablaSettledTail, NablaShelf } from "./nablaSettledTail";
+import type { NablaSettledTail } from "./nablaSettledTail";
 import { NablaStateWord } from "./NablaStateWord";
 import "./nablaSidebar.css";
 
-/** The open rows' picture column, which a quiet row keeps: the thread list's or the region's. */
-type RowColumn = "list" | "region";
-
-const PICTURE_COLUMN: Readonly<Record<RowColumn, string>> = { list: "w-8", region: "w-5" };
-const ROW_SIZE: Readonly<Record<RowColumn, string>> = {
-  list: "h-9 gap-2.5",
-  region: "h-8 gap-2",
-};
+/** The open rows' picture column, which a quiet row keeps. */
+const PICTURE_COLUMN = "w-8";
+const ROW_SIZE = "h-9 gap-2.5";
 
 /** A line parts what is put away from the open rows above it, and takes no room of its own. */
 export const NABLA_SHELF_LINE =
@@ -42,67 +37,23 @@ export function NablaShelfCount(props: {
   return count === null ? null : <span className="font-normal tabular-nums">{count}</span>;
 }
 
-/** The heading of what is put away in a list Nabla draws; it opens and closes those rows. */
-export function NablaShelfHeading(props: {
-  readonly column: RowColumn;
-  readonly label: "Snoozed" | "Settled";
-  readonly shelf: NablaShelf;
-  /** The rows it holds; `null` when older ones may be missing here. */
-  readonly count: number | null;
-  /** How many of them wait for the person. */
-  readonly waiting?: number;
-  /** Whether open rows stand right above it. */
-  readonly first: boolean;
-}) {
-  const { column, label, shelf, count, waiting = 0, first } = props;
-  return (
-    <li className={cn("list-none", column === "list" && "mx-0.5", first && NABLA_SHELF_LINE)}>
-      <CollapsibleSectionHeader
-        expanded={shelf.expanded}
-        onClick={shelf.toggle}
-        data-nabla-shelf={label.toLowerCase()}
-        data-nabla-org-row={column === "region" ? "" : undefined}
-        // Open, the rows say it themselves.
-        accessory={<NablaShelfCount waiting={shelf.expanded ? 0 : waiting} count={count} />}
-      >
-        {label}
-      </CollapsibleSectionHeader>
-    </li>
+export function nablaQuietRowClass(active: boolean) {
+  return cn(
+    "flex w-full cursor-pointer items-center rounded-md px-2.5 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    ROW_SIZE,
+    active ? "bg-sidebar-row-active" : "hover:bg-sidebar-row-hover",
   );
 }
 
-/** A conversation put away: one quiet line, with its picture in the open rows' column. */
-export function NablaQuietRow({
-  column,
-  active,
-  title,
-  face,
-  end,
-  ...props
-}: Omit<ComponentProps<"button">, "title" | "children" | "className"> & {
-  readonly column: RowColumn;
-  readonly active: boolean;
-  readonly title: string;
-  readonly face: ReactNode;
-  /** What stands at the row's end: its time, or its state. */
-  readonly end: ReactNode;
-}) {
+type QuietContent = { title: string; face: ReactNode; end: ReactNode };
+
+export function NablaQuietContent({ title, face, end }: QuietContent) {
   return (
-    <button
-      {...props}
-      type="button"
-      aria-current={active ? "page" : undefined}
-      data-nabla-quiet-row=""
-      className={cn(
-        "flex w-full cursor-pointer items-center rounded-md px-2.5 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        ROW_SIZE[column],
-        active ? "bg-sidebar-row-active" : "hover:bg-sidebar-row-hover",
-      )}
-    >
+    <>
       <span
         aria-hidden
         data-nabla-quiet-face=""
-        className={cn("flex shrink-0 items-center justify-center", PICTURE_COLUMN[column])}
+        className={cn("flex shrink-0 items-center justify-center", PICTURE_COLUMN)}
       >
         {face}
       </span>
@@ -110,7 +61,62 @@ export function NablaQuietRow({
         {title}
       </span>
       {end}
+    </>
+  );
+}
+
+/** A conversation put away: one quiet line, with its picture in the open rows' column. */
+export function NablaQuietRow({
+  active,
+  title,
+  face,
+  end,
+  ...props
+}: Omit<ComponentProps<"button">, "title" | "children" | "className"> &
+  QuietContent & { active: boolean }) {
+  return (
+    <button
+      {...props}
+      type="button"
+      aria-current={active ? "page" : undefined}
+      data-nabla-quiet-row=""
+      className={nablaQuietRowClass(active)}
+    >
+      <NablaQuietContent title={title} face={face} end={end} />
     </button>
+  );
+}
+
+export function NablaRestoreButton({
+  action,
+  isWoke,
+  onClick,
+  onPointerDown,
+}: Pick<ComponentProps<"button">, "onClick" | "onPointerDown"> & {
+  action: "unsnooze" | "unsettle";
+  isWoke?: boolean;
+}) {
+  const wake = action === "unsnooze";
+  const props = {
+    type: "button" as const,
+    onClick,
+    onPointerDown,
+    className: cn(
+      "pointer-events-none absolute inset-y-0 right-0 -mr-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
+      isWoke && "group-any-hover/sidebar-row:static",
+    ),
+  };
+  return wake ? (
+    <button {...props} aria-label="Wake thread now">
+      <AlarmClockOffIcon className="mb-px size-3" />
+    </button>
+  ) : (
+    <Tooltip>
+      <TooltipTrigger render={<button {...props} aria-label="Un-settle thread" />}>
+        <Undo2Icon className="mb-px size-3.5" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">Un-settle thread</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -130,7 +136,6 @@ export function NablaWakeTime({ until }: { readonly until: string }) {
 
 /** Under a list's quiet rows: shows more of them, and folds them back to the first ones. */
 export function NablaShowMore(props: {
-  readonly column: RowColumn;
   readonly tail: NablaSettledTail;
   /** Whether rows are left to show. */
   readonly more: boolean;
@@ -141,7 +146,7 @@ export function NablaShowMore(props: {
     readonly retry: () => void;
   };
 }) {
-  const { column, tail, more, older } = props;
+  const { tail, more, older } = props;
   const mainRef = useRef<HTMLButtonElement>(null);
   const { showLess } = tail;
   if (!more && showLess === undefined) return null;
@@ -153,7 +158,6 @@ export function NablaShowMore(props: {
       <button
         ref={mainRef}
         type="button"
-        data-nabla-org-row={column === "region" ? "" : undefined}
         data-sidebar-row="settled:more"
         aria-disabled={loading || undefined}
         onClick={() => {
@@ -162,9 +166,9 @@ export function NablaShowMore(props: {
           older?.retry();
           tail.showMore();
         }}
-        className={cn(button, ROW_SIZE[column], "min-w-0 flex-1")}
+        className={cn(button, ROW_SIZE, "min-w-0 flex-1")}
       >
-        <span className={cn("flex shrink-0 justify-center", PICTURE_COLUMN[column])}>
+        <span className={cn("flex shrink-0 justify-center", PICTURE_COLUMN)}>
           <ChevronDownIcon aria-hidden className={cn("size-3.5", !more && "rotate-180")} />
         </span>
         <span className="truncate">
@@ -185,7 +189,7 @@ export function NablaShowMore(props: {
             mainRef.current?.focus({ preventScroll: true });
             showLess();
           }}
-          className={cn(button, ROW_SIZE[column], "shrink-0")}
+          className={cn(button, ROW_SIZE, "shrink-0")}
         >
           Show less
         </button>

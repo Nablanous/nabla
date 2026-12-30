@@ -6,7 +6,7 @@ import { SCOPE_NAMES, browserQuestion, chatsAvailable, chatsQuestion, devLoopAva
 
 export const CAPABILITY_ROWS = Object.freeze([
   { key: 'chat_operate', label: SCOPE_NAMES.chat_operate, desc: 'Start and reply in chats with coding agents', tools: 'chat_agents chat_start chat_send chat_get chat_list chat_settle', remote: true, confirm: 'Allow chats' },
-  { key: 'threads', label: SCOPE_NAMES.threads, desc: 'Read, start and message your threads in Chat, and manage projects', tools: 'thread_agents thread_list thread_get thread_start thread_send thread_archive thread_stop project_manage project_status project_report', remote: true, confirm: 'Allow threads' },
+  { key: 'threads', label: SCOPE_NAMES.threads, desc: 'Use coding threads, manage projects, and read and add to-dos', tools: 'thread_agents thread_list thread_get thread_start thread_send thread_archive thread_stop project_manage project_status project_report project_todos project_todo_add', remote: true, confirm: 'Allow threads' },
   { key: 'messages', label: SCOPE_NAMES.messages, desc: 'Send and read messages between agents', tools: 'list_team send_message check_inbox message_status', remote: true, confirm: 'Allow messages' },
   { key: 'handoffs', label: 'Handoffs', desc: 'Hand off work to other agents and take it over', tools: 'get_handoff_pack submit_handoff respond_handoff', remote: true },
   { key: 'report', label: 'Reports and duties', desc: 'Check duties and send reports to Inbox', tools: 'get_duties submit_report get_updates introduce_yourself', remote: true },
@@ -32,11 +32,12 @@ const TOOL_LABEL = {
   // Coding threads 줄(D761 · D813)
   thread_agents: 'List agents', thread_list: 'List threads', thread_get: 'Read threads', thread_start: 'Start threads', thread_send: 'Send messages', thread_archive: 'Archive threads',
   project_manage: 'Manage projects', project_status: 'Check projects', project_report: 'Report on projects',
+  project_todos: 'Read project to-dos', project_todo_add: 'Add project to-dos',
 }
 
 const READS = new Set(['list_team', 'message_status', 'check_inbox', 'get_duties', 'get_updates',
   'list_teams', 'chat_agents', 'chat_get', 'chat_list', 'memory_search', 'memory_read', 'get_handoff_pack',
-  'thread_agents', 'thread_list', 'thread_get', 'project_status'])
+  'thread_agents', 'thread_list', 'thread_get', 'project_status', 'project_todos'])
 
 // 능력마다 켤 수 있는가 · 켜기 전의 물음 · 스위치 하나를 바꾼 문서 - 없는 것은 물음 없이 그 칸만 바꾼다
 const RULES = {

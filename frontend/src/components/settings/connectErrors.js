@@ -33,7 +33,9 @@ const REASONS = new Map(Object.entries({
 
 /** `ErrorState` 의 `title` 과 `detail` - 모르는 코드는 제목만 남는다 */
 export function connectError(title, err) {
-  return { title, detail: REASONS.get(err?.body?.error?.code) }
+  const code = err?.body?.error?.code
+  if (code === 'this_computer_only') return { title: 'Open Nabla on this computer to do this' }
+  return { title, detail: REASONS.get(code) }
 }
 
 /** Chat 짝짓기 실패의 상세 문구 - 알려진 고정 오류 코드에만 매핑하며 원격 오류 원문은 절대 화면에 내보내지 않는다 */

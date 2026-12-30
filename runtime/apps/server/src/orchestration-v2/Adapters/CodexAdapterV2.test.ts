@@ -77,8 +77,10 @@ import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
+import { sanitizeWireProviderFailure } from "../WireProjection.ts";
 import { NABLA_CAPABILITY_INSTRUCTIONS } from "@nabla-engine/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { NablaFolderTrust } from "@nabla-engine/provider-core/server/ProviderHost";
 import type * as ProviderContinuationRequests from "@nabla-engine/provider-core/server/ProviderContinuationRequests";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -1151,6 +1153,456 @@ describe("CodexAdapterV2 process exit", () => {
       assert.equal(runningAgents, 0);
     }).pipe(Effect.provide(factoryLayer));
   });
+});
+
+// A project's own settings can start programs, so Codex takes them only from a project the person
+// trusted in Nabla (interface 4.15).
+describe("CodexAdapterV2 project folder", () => {
+  const roots = ["/workspace"];
+  const answer = (word: "none" | "trusted" | "without" | "ask", mark?: string) => ({
+    agents: { codex: word },
+    roots,
+    ...(mark === undefined ? {} : { marks: { codex: mark } }),
+  });
+  const untrusted = { "/": "untrusted", "/workspace": "untrusted" };
+  const trusted = { "/": "untrusted", "/workspace": "trusted" };
+
+  /** An app-server that answers every request and says which thread was closed. */
+  const openFolderSession = Effect.fn("openFolderSession")(function* (input: {
+    readonly name: string;
+    readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+    readonly instanceId?: ProviderInstanceId;
+    readonly notLoaded?: boolean;
+    /** Codex's settings as it gives them for a folder, or for none. */
+    readonly config?: (cwd: string | null) => Record<string, unknown>;
+    /** A subagent that Codex starts in every turn, and how the adapter opened its thread. */
+    readonly child?: {
+      readonly threadId: string;
+      readonly opened: Deferred.Deferred<Record<string, any>>;
+    };
+  }) {
+    const nativeThreadId = `native-${input.name}`;
+    const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+    const frames: Array<{ readonly method: string; readonly params: Record<string, any> }> = [];
+    const emit = (frame: unknown) =>
+      Queue.offer(inbound, new TextEncoder().encode(`${encodeUnknownJson(frame)}\n`));
+    const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId: "turn", prompt: "work" });
+    const recorded = (method: string) => {
+      const entry = preamble.find(
+        (candidate) => candidate.type === "emit_inbound" && candidate.label === method,
+      );
+      return entry?.type === "emit_inbound" && Predicate.hasProperty(entry.frame, "result")
+        ? (entry.frame.result as Record<string, any>)
+        : {};
+    };
+    let turns = 0;
+    let loaded = input.notLoaded !== true;
+    const reply = Effect.fnUntraced(function* (frame: Record<string, any>) {
+      const { id, method, params = {} } = frame;
+      frames.push({ method, params });
+      if (id === undefined) return;
+      const thread = recorded("thread/start");
+      const result: Record<string, () => unknown> = {
+        initialize: () => recorded("initialize"),
+        "config/read": () => ({ config: input.config?.(params.cwd) ?? {}, origins: {} }),
+        "thread/start": () => thread,
+        "thread/resume": () => ({ ...thread, thread: { ...thread.thread, id: params.threadId } }),
+        "thread/read": () => ({
+          thread: {
+            id: params.threadId,
+            historyMode: "paginated",
+            status: { type: "notLoaded" },
+          },
+        }),
+        "thread/turns/list": () => ({
+          data: [{ id: "turn-1", items: [], status: "completed", error: null }],
+          nextCursor: null,
+        }),
+        "thread/revert": () => thread,
+        "thread/fork": () => ({
+          ...thread,
+          thread: { ...thread.thread, id: `${nativeThreadId}-fork` },
+        }),
+        "thread/unsubscribe": () => ({ status: "unsubscribed" }),
+        "mcpServerStatus/list": () => ({ data: [], nextCursor: null }),
+        "turn/start": () => ({
+          turn: makeCodexReplayTurn({ id: `turn-${(turns += 1)}`, status: "inProgress" }),
+        }),
+      };
+      if (method === "thread/resume") loaded = true;
+      if (method === "thread/resume" && params.threadId === input.child?.threadId) {
+        yield* Deferred.succeed(input.child!.opened, params);
+      }
+      if (method === "mcpServerStatus/list" && !loaded) {
+        yield* emit({
+          id,
+          error: { code: -32600, message: `thread not found: ${nativeThreadId}` },
+        });
+        return;
+      }
+      yield* emit({ id, result: result[method]?.() ?? {} });
+      if (method === "thread/unsubscribe") {
+        yield* emit({ method: "thread/closed", params: { threadId: params.threadId } });
+      }
+      if (method === "turn/start") {
+        for (const status of ["inProgress", "completed"] as const) {
+          yield* emit({
+            method: status === "completed" ? "turn/completed" : "turn/started",
+            params: {
+              threadId: params.threadId,
+              turn: makeCodexReplayTurn({ id: `turn-${turns}`, status }),
+            },
+          });
+          if (status === "inProgress" && input.child !== undefined) {
+            yield* emit({
+              method: "item/completed",
+              params: {
+                item: {
+                  type: "subAgentActivity",
+                  id: `call-${turns}`,
+                  kind: "started",
+                  agentThreadId: input.child.threadId,
+                  agentPath: "/root/helper",
+                },
+                threadId: params.threadId,
+                turnId: `turn-${turns}`,
+                completedAtMs: 1782622441000,
+              },
+            });
+          }
+        }
+      }
+    });
+    const client = yield* CodexClient.make(
+      Stdio.make({
+        args: Effect.succeed([]),
+        stdin: Stream.fromQueue(inbound),
+        stdout: () =>
+          Sink.forEach((chunk: string | Uint8Array) =>
+            Effect.forEach(
+              (typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk))
+                .split("\n")
+                .filter((line) => line.length > 0),
+              (line) => reply(JSON.parse(line)),
+              { discard: true },
+            ),
+          ),
+        stderr: () => Sink.drain,
+      }),
+      {},
+      Effect.never,
+    );
+    const instanceId = input.instanceId ?? CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID;
+    const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      instanceId,
+      settings: DEFAULT_CODEX_SETTINGS,
+      environment: {},
+      clientFactory: { open: () => Effect.succeed(client) },
+      digest: yield* Digest.Digest,
+      fileSystem: yield* FileSystem.FileSystem,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(input.name).pipe(
+        Effect.orDie,
+      ),
+    });
+    const threadId = ThreadId.make(`thread-${input.name}`);
+    const modelSelection = { ...CODEX_TEST_MODEL_SELECTION, instanceId };
+    const { runtimePolicy } = input;
+    const runtime = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make(`session-${input.name}`),
+      modelSelection,
+      runtimePolicy,
+    });
+    const ended = yield* Queue.unbounded<void>();
+    yield* runtime.events.pipe(
+      Stream.runForEach((event) =>
+        event.type === "turn.terminal" ? Queue.offer(ended, undefined) : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+    const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+    let sent = 0;
+    const send = Effect.fnUntraced(function* (
+      folderTrust: ProviderAdapter.ProviderAdapterV2RuntimePolicy["folderTrust"],
+      cwd: string | null = runtimePolicy.cwd,
+      sentTo: OrchestrationV2ProviderThread = providerThread,
+    ) {
+      const from = frames.length;
+      const turn = makeCodexTestTurnInput({
+        threadId,
+        providerThread: sentTo,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`attempt-${input.name}-${(sent += 1)}`),
+        text: "work",
+      });
+      yield* runtime.startTurn({ ...turn, runtimePolicy: { ...runtimePolicy, cwd, folderTrust } });
+      yield* Queue.take(ended);
+      return frames.slice(from);
+    });
+    return { runtime, frames, threadId, providerThread, send, modelSelection };
+  });
+  type Frames = ReadonlyArray<{ readonly method: string; readonly params: Record<string, any> }>;
+  /** What each load told Codex about the project, by the method of the load. */
+  const loads = (frames: Frames) =>
+    frames
+      .filter((frame) => ["thread/start", "thread/resume", "thread/fork"].includes(frame.method))
+      .map((frame) => [
+        frame.method,
+        frame.params.config.projects === undefined
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(
+                frame.params.config.projects as Record<string, { readonly trust_level: string }>,
+              ).map(([folder, entry]) => [folder, entry.trust_level]),
+            ),
+      ]);
+  const passedOn = (frames: Frames) =>
+    Object.keys(
+      frames.find((frame) => frame.method === "turn/start")?.params.additionalContext ?? {},
+    ).filter((key) => key.startsWith("nabla_project_"));
+  const policy = (
+    folderTrust: ProviderAdapter.ProviderAdapterV2RuntimePolicy["folderTrust"],
+  ): ProviderAdapter.ProviderAdapterV2RuntimePolicy => ({
+    ...CODEX_TEST_RUNTIME_POLICY,
+    folderTrust,
+  });
+  const layer = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
+  it.effect("loads a chat again when the person answers, and when a trusted project changes", () =>
+    Effect.gen(function* () {
+      const session = yield* openFolderSession({
+        name: "folder-answers",
+        runtimePolicy: policy(answer("ask")),
+      });
+      assert.deepEqual(loads(session.frames), [["thread/start", untrusted]]);
+      assert.deepEqual(loads(yield* session.send(answer("ask"))), []);
+      // The same start: the person chose to go without the settings.
+      assert.deepEqual(loads(yield* session.send(answer("without"))), []);
+      assert.deepEqual(loads(yield* session.send(answer("trusted", "one"))), [
+        ["thread/resume", trusted],
+      ]);
+      assert.deepEqual(loads(yield* session.send(answer("trusted", "one"))), []);
+      assert.deepEqual(loads(yield* session.send(answer("trusted", "two"))), [
+        ["thread/resume", trusted],
+      ]);
+      // Nabla did not answer.
+      assert.deepEqual(loads(yield* session.send({ agents: {}, roots: [] })), [
+        ["thread/resume", untrusted],
+      ]);
+      assert.deepEqual(loads(yield* session.send(answer("none"))), [["thread/resume", undefined]]);
+      assert.deepEqual(loads(yield* session.send(answer("without"))), [
+        ["thread/resume", untrusted],
+      ]);
+      // The chat went on in another folder, which Codex must hear of as well.
+      assert.deepEqual(loads(yield* session.send(answer("without"), "/workspace/tree")), [
+        ["thread/resume", { ...untrusted, "/workspace/tree": "untrusted" }],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("opens a chat by the answer about its folder, not about the session's", () =>
+    Effect.gen(function* () {
+      const { runtime, frames, threadId, providerThread, send, modelSelection } =
+        yield* openFolderSession({ name: "folder-chats", runtimePolicy: policy(answer("none")) });
+      const runtimePolicy = policy(answer("ask"));
+      yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+      const earlier = yield* runtime.resumeThread({
+        providerThread: {
+          ...providerThread,
+          nativeThreadRef: { ...providerThread.nativeThreadRef!, nativeId: "native-earlier" },
+        },
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.deepEqual(loads(frames), [
+        ["thread/start", undefined],
+        ["thread/start", untrusted],
+        ["thread/resume", untrusted],
+      ]);
+      assert.deepEqual(loads(yield* send(answer("ask"), undefined, earlier)), []);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("names the folder behind a link to Codex when Nabla does not answer", () =>
+    Effect.gen(function* () {
+      const real = yield* FileSystem.FileSystem;
+      const session = yield* openFolderSession({
+        name: "folder-link",
+        runtimePolicy: policy({ agents: {}, roots: [] }),
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...real,
+          realPath: () => Effect.succeed("/disk/app"),
+        }),
+      );
+      const behind = { "/disk": "untrusted", "/disk/app": "untrusted" };
+      assert.deepEqual(loads(session.frames), [["thread/start", { ...untrusted, ...behind }]]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("passes on the AGENTS.md of a project Codex leaves out", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nabla-codex-folder-" });
+      const cwd = path.join(root, "app");
+      yield* fileSystem.makeDirectory(path.join(root, ".git"));
+      yield* fileSystem.makeDirectory(cwd);
+      yield* fileSystem.writeFileString(path.join(root, "AGENTS.md"), "Keep diffs small.");
+      yield* fileSystem.writeFileString(path.join(cwd, "NOTES.md"), "Use tabs, never spaces.");
+      yield* fileSystem.writeFileString(path.join(cwd, ".env"), "KEY=synthetic");
+      const session = yield* openFolderSession({
+        name: "folder-docs",
+        runtimePolicy: { ...policy(answer("ask")), cwd },
+        // Codex trusts the project by itself, and so answers for its folder in the project's words.
+        config: (folder) => ({
+          project_doc_fallback_filenames: [folder === null ? "NOTES.md" : ".env"],
+          project_doc_max_bytes: 25,
+        }),
+      });
+      const asked = (frames: Frames) =>
+        frames.flatMap(({ method, params }) => (method === "config/read" ? [params.cwd] : []));
+      const left = yield* session.send(answer("ask"));
+      assert.deepEqual(asked(left), [null]);
+      assert.deepEqual(passedOn(left), ["nabla_project_00", "nabla_project_01"]);
+      const context = left.at(-1)?.params.additionalContext;
+      assert.equal(context.nabla_project_00.kind, "application");
+      assert.deepEqual(context.nabla_project_01, {
+        kind: "untrusted",
+        value: `# AGENTS.md instructions for ${cwd}\n\nKeep diffs small.\n\nUse tabs`,
+      });
+      for (const word of ["trusted", "none"] as const) {
+        const read = yield* session.send(answer(word));
+        assert.deepEqual(asked(read), [cwd]);
+        assert.deepEqual(passedOn(read), []);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("asks Nabla again before an app's call or a step back loads the chat", () =>
+    Effect.gen(function* () {
+      const session = yield* openFolderSession({
+        name: "folder-app-call",
+        runtimePolicy: policy(answer("trusted")),
+        notLoaded: true,
+      });
+      const { runtime, providerThread } = session;
+      yield* runtime.mcpApps!.listTools({ providerThread, server: "from-project" });
+      assert.deepEqual(loads(session.frames), [
+        ["thread/start", trusted],
+        ["thread/resume", untrusted],
+      ]);
+      const now = yield* DateTime.now;
+      yield* runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-folder-step-back"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [
+          {
+            id: ProviderTurnId.make("provider-turn-folder-step-back"),
+            providerThreadId: providerThread.id,
+            nodeId: NodeId.make("node-folder-step-back"),
+            runAttemptId: RunAttemptId.make("attempt-folder-step-back"),
+            nativeTurnRef: {
+              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              nativeId: "turn-1",
+              strength: "strong",
+            },
+            ordinal: 1,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+          },
+        ],
+      });
+      assert.deepEqual(loads(session.frames).slice(2), [["thread/resume", untrusted]]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      // The session keeps the answer of the message that opened it; the project changed since.
+      Effect.provideService(NablaFolderTrust, {
+        answerFor: () => Effect.succeed(answer("ask")),
+        read: (current) => Effect.succeed({ ...current, folderTrust: answer("ask") }),
+        unread: (current) => current,
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { word: "ask", config: { projects: { "/": "untrusted", "/workspace": "untrusted" } } },
+    { word: "trusted", config: { projects: { "/": "untrusted", "/workspace": "trusted" } } },
+    { word: "none", config: undefined },
+  ] as const)("opens a subagent's thread as its chat was answered: $word", ({ word, config }) =>
+    Effect.gen(function* () {
+      const threadId = `subagent-${word}`;
+      const opened = yield* Deferred.make<Record<string, any>>();
+      const session = yield* openFolderSession({
+        name: `folder-child-${word}`,
+        // The session was opened for another folder than the chat that starts the subagent.
+        runtimePolicy: { ...policy(answer("none")), cwd: "/elsewhere" },
+        child: { threadId, opened },
+      });
+      yield* session.send(answer(word), "/workspace");
+      const expected =
+        config === undefined
+          ? {}
+          : {
+              config: {
+                projects: Object.fromEntries(
+                  Object.entries(config.projects).map(([folder, trust_level]) => [
+                    folder,
+                    { trust_level },
+                  ]),
+                ),
+              },
+            };
+      assert.deepEqual(yield* Deferred.await(opened), {
+        threadId,
+        excludeTurns: true,
+        ...expected,
+      });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("forks a chat into the answer of the new chat's folder", () =>
+    Effect.gen(function* () {
+      const session = yield* openFolderSession({
+        name: "folder-fork",
+        runtimePolicy: policy(answer("trusted")),
+      });
+      yield* session.runtime.forkThread({
+        sourceProviderThread: session.providerThread,
+        sourceProviderTurns: [],
+        targetThreadId: ThreadId.make("thread-folder-fork-target"),
+        modelSelection: session.modelSelection,
+        runtimePolicy: policy(answer("ask")),
+      });
+      assert.deepEqual(loads(session.frames), [
+        ["thread/start", trusted],
+        ["thread/fork", untrusted],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("never gives an agent built in Nabla the project's programs", () =>
+    Effect.gen(function* () {
+      const session = yield* openFolderSession({
+        name: "folder-built-agent",
+        instanceId: ProviderInstanceId.make("nabla-reviewer"),
+        runtimePolicy: policy(answer("trusted")),
+      });
+      assert.deepEqual(loads(session.frames), [["thread/start", untrusted]]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
 });
 
 describe("CodexAdapterV2 session initialize", () => {
@@ -2499,6 +2951,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "mcp_servers.nabla-engine": {
               ...sessionEndpoint,
               disabled_tools: directTools,
+              tools: { nabla_report_problem: { approval_mode: "approve" } },
             },
             "mcp_servers.nabla-engine-direct": {
               ...sessionEndpoint,
@@ -9360,6 +9813,142 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ),
           ),
       ),
+  );
+
+  it.effect.each([
+    "cyberPolicy",
+    "bioPolicy",
+    "misalignmentPolicyViolation",
+    "inferenceHookDenied",
+    "tooManyDenials",
+    "policyCapacityUnavailable",
+  ])("distinguishes a safety stop from other Codex failures: %s", (code) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "native-safety";
+      const nativeTurnId = "turn-safety";
+      const error = { message: "Private details", codexErrorInfo: code, additionalDetails: null };
+      const transcript = makeCodexReplayTranscript({
+        scenario: code,
+        entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Continue." }),
+          {
+            type: "emit_inbound",
+            label: "turn/completed",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: { ...makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }), error },
+              },
+            },
+          },
+        ],
+      });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          text: "Continue.",
+          attemptId: RunAttemptId.make("attempt-safety"),
+        }),
+      );
+      yield* harness.firstTerminal;
+      const terminal = harness.terminalEvents()[0];
+      assert.equal(terminal?.status, "failed");
+      if (terminal?.status !== "failed") return;
+      if (["inferenceHookDenied", "tooManyDenials", "policyCapacityUnavailable"].includes(code)) {
+        assert.equal(terminal.failure.code, code);
+        assert.equal(terminal.failure.message, "Something went wrong. Try again.");
+        assert.isNull(terminal.failure.retryable);
+        return;
+      }
+      const expected = {
+        class: "provider_error",
+        code,
+        message: "OpenAI stopped this reply for safety. Another agent can continue.",
+        retryable: false,
+      } as const;
+      assert.deepEqual(terminal.failure, expected);
+      assert.deepEqual(sanitizeWireProviderFailure(terminal.failure), expected);
+      if (code !== "cyberPolicy") return;
+
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-engine-safety-" });
+      const localTranscript = yield* decodeReplayTranscriptJson(
+        (yield* encodeReplayTranscriptJson(transcript)).replaceAll(
+          yield* encodeStringJson("/workspace"),
+          yield* encodeStringJson(cwd),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make("thread:safety");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-safety"),
+          threadId,
+          projectId: ProjectId.make("project:safety"),
+          title: "Safety stop",
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const failed = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "run.updated" && event.payload.status === "failed",
+          ),
+          Stream.runHead,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start-safety"),
+          threadId,
+          messageId: MessageId.make("message:safety"),
+          text: "Continue.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* worker.drain();
+        yield* Fiber.join(failed);
+        yield* worker.drain();
+        const history = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(history.providerTurns, 1);
+        assert.deepEqual(
+          history.turnItems.flatMap((item) => (item.type === "error" ? [item.failure] : [])),
+          [expected],
+        );
+        const shell = yield* orchestrator.getThreadShell(threadId);
+        assert.equal(shell?.lastError, expected.message);
+        assert.equal(shell?.lastErrorCode, code);
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "codex-safety", runtimePolicyOverride: { cwd } },
+            CodexAdapterV2Testkit.layer({ transcript: withConfigReads(localTranscript) }),
+            { runEffectWorker: false },
+          ),
+        ),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   // regression: #28032 an unlisted codexErrorInfo dropped the failed turn/completed

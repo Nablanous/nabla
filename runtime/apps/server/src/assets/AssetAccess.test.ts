@@ -26,6 +26,7 @@ import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effec
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
+import { assetUrlName } from "../nabla/assetUrlName.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
@@ -285,6 +286,7 @@ describe("AssetAccess", () => {
       });
       for (const name of [
         "data.csv",
+        "C# 50%;.csv",
         "report.docx",
         "sheet.xlsx",
         "slides.pptx",
@@ -304,7 +306,14 @@ describe("AssetAccess", () => {
           const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
           const separator = suffix.indexOf("/");
           const token = suffix.slice(0, separator);
-          const asset = yield* resolveAsset(token, suffix.slice(separator + 1));
+          const segment = suffix.slice(separator + 1);
+          if (name === "C# 50%;.csv") {
+            expect(segment).toBe("C_%2050__.csv");
+            expect(yield* resolveAsset(token, encodeURIComponent(name))).toMatchObject({
+              fileName: name,
+            });
+          }
+          const asset = yield* resolveAsset(token, segment);
           expect(asset).toMatchObject({
             kind: "file",
             download: true,
@@ -314,6 +323,7 @@ describe("AssetAccess", () => {
           if (asset?.kind !== "file") throw new Error("Expected a downloadable file");
           const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
           expect(response.headers.get("content-disposition")).toContain("attachment;");
+          expect(response.headers.get("content-disposition")).toContain(`filename="${name}"`);
           expect(response.headers.get("content-type")).toBe("application/octet-stream");
           expect(yield* Effect.promise(() => response.text())).toBe("shared file bytes");
           expect(yield* resolveAsset(token, "sibling.docx")).toBeNull();
@@ -1255,6 +1265,16 @@ describe("AssetAccess", () => {
 
         expect(yield* resolveAsset(token, name)).toEqual({ kind: "file", path: canonicalFile });
         if (name.endsWith(".png")) {
+          expect(suffix.slice(suffix.indexOf("/") + 1)).toBe("icon_v2.png");
+          yield* fileSystem.writeFileString(path.join(directory, "icon_v2.png"), "sibling");
+          expect(yield* resolveAsset(token, "icon_v2.png")).toEqual({
+            kind: "file",
+            path: canonicalFile,
+          });
+          expect(yield* resolveAsset(token, encodeURIComponent(name))).toEqual({
+            kind: "file",
+            path: canonicalFile,
+          });
           expect(yield* resolveAsset(token, "other.png")).toBeNull();
         }
       }
@@ -1270,6 +1290,69 @@ describe("AssetAccess", () => {
         workspaceRoot: root,
       }).pipe(Effect.flip);
       expect(error).toBeInstanceOf(AssetPreviewTypeValidationError);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("issues proxy-safe attachment URLs without renaming the signed file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const imageId = "thread-1-00000000-0000-4000-8000-000000000031";
+      const htmlId = `${imageId}-html`;
+      const htmlPath = path.join(config.attachmentsDir, `${htmlId}.html`);
+      const imagePath = path.join(config.attachmentsDir, `${imageId}.png`);
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(htmlPath, "<p>preview</p>");
+      yield* fs.writeFile(imagePath, screenshotPng);
+      const cases = yield* fs.readFileString(
+        path.join(import.meta.dirname, "../nabla/assetUrlNameCases.ndjson"),
+      );
+      const rows = cases.trim().split("\n");
+      expect(rows.length).toBeGreaterThanOrEqual(14);
+      for (const row of rows) {
+        const { name, segment } = JSON.parse(row) as { name: string; segment: string };
+        const image = name.endsWith(".png");
+        const mimeType = image ? "image/png" : "text/html";
+        const { relativeUrl } = yield* issueAssetUrl({
+          resource: {
+            _tag: "attachment",
+            attachmentId: image ? imageId : htmlId,
+            fileName: name,
+            mimeType,
+            disposition: "inline",
+          },
+        });
+        const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        expect(encodeURIComponent(assetUrlName(name))).toBe(segment);
+        expect(suffix.slice(separator + 1)).toBe(segment);
+        expect(yield* resolveAsset(suffix.slice(0, separator), segment)).toMatchObject({
+          kind: "file",
+          path: image ? imagePath : htmlPath,
+          fileName: name,
+          mimeType,
+        });
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("issues URLs even when a title ends in half an emoji", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const attachmentId = "thread-1-00000000-0000-4000-8000-000000000031-html";
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(path.join(config.attachmentsDir, `${attachmentId}.html`), "chart");
+      const { relativeUrl } = yield* issueAssetUrl({
+        resource: {
+          _tag: "attachment",
+          attachmentId,
+          fileName: "chart\ud83d.html",
+        },
+      });
+      expect(relativeUrl.split("/").at(-1)).toBe("chart%EF%BF%BD.html");
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1410,7 +1493,7 @@ describe("AssetAccess", () => {
         resource: {
           _tag: "attachment",
           attachmentId,
-          fileName: "archive.7z",
+          fileName: "archive#50%;.7z",
           mimeType: "text/html",
           disposition: "inline",
         },
@@ -1418,9 +1501,17 @@ describe("AssetAccess", () => {
       const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separatorIndex = suffix.indexOf("/");
 
-      expect(
-        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
-      ).toMatchObject({ kind: "file", path: attachmentPath, download: true });
+      const asset = yield* resolveAsset(
+        suffix.slice(0, separatorIndex),
+        suffix.slice(separatorIndex + 1),
+      );
+      expect(asset).toMatchObject({ kind: "file", path: attachmentPath, download: true });
+      if (asset?.kind !== "file") throw new Error("Expected a downloadable attachment");
+      const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
+      expect(response.headers.get("content-disposition")).toBe(
+        'attachment; filename="archive#50%;.7z"',
+      );
+      expect(yield* Effect.promise(() => response.bytes())).toEqual(new Uint8Array([1, 2, 3]));
     }).pipe(Effect.provide(layerTest)),
   );
   it.effect("issues project favicon capabilities with a signed fallback", () =>

@@ -47,8 +47,13 @@ def safe_action(action: dict, *, secret: str | None = None) -> dict:
         cut = cut or len(rows) > _ROWS
         out[key] = [text(v, 1024) for v in rows[:_ROWS]]
     sent = approval_hook.fit(action.get("arguments") or {})     # 넘치면 줄인 자리마다 얼마를 뺐는지 적힌다
-    cut = cut or sent is None
-    rows = asked_rows(sent or {}, lambda value: text(value, COMMAND_CHARS))
+    shown = {key: value for key, value in (sent or {}).items() if (key, value) != approval_hook.CUT}
+    cut = cut or sent is None or len(shown) < len(sent)
+    try:
+        rows = asked_rows(shown, lambda value: text(value, COMMAND_CHARS))
+    except RecursionError:
+        # 상세 인자를 글로 펼 수 없는 깊이여도 판정한 경로와 명령은 카드에 남긴다.
+        rows, cut = [], True
     if rows:
         out["arguments"] = rows         # 앱의 도구에 보내는 것 · 시작하면 맡길 일
     hints = action.get("annotations") or {}

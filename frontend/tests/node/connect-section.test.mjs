@@ -334,6 +334,7 @@ async function openHarness(initialOverrides = {}, { mountProps = {}, runtimeUp =
         const id = decodeURIComponent(pathname.slice('/api/connect/devices/'.length, -'/connect'.length))
         const next = st.connectResponses.length > 0 ? st.connectResponses.shift() : null
         if (!next) return jsonRes({ detail: 'No mock connect response' }, 500)
+        if (next.error) return refuse(next.error, next.httpStatus ?? 409)
         if (next.status === 'connected') {
           st.devices = st.devices.map((d) => (d.device_id === id
             ? { ...d, connected: true, transport: next.transport, local_proxy_origin: next.proxy_origin }
@@ -439,6 +440,7 @@ async function openHarness(initialOverrides = {}, { mountProps = {}, runtimeUp =
         const next = st.peerLinkResponses.length > 0
           ? st.peerLinkResponses.shift()
           : { status: 'linked', environment_id: dev?.engine_environment_id || 'env_peer' }
+        if (next.error) return refuse(next.error, 409)
         if (next.status === 'linked' && dev) {
           dev.peer_linked = true
           st.peerLinks.push({
@@ -707,6 +709,30 @@ describe("ConnectSection and Chat's device pairing", () => {
       await close()
     }
   })
+
+  for (const peer of [false, true]) {
+    test(`a closed ${peer ? 'delegation' : 'Connect'} wait ends automatic polling quietly`, async () => {
+      const replies = [{ ...approval(), wait_id: 'waiting' }, { error: 'approval_wait_ended' }]
+      const { page, close } = await openHarness({
+        devices: [{ ...desktop, connected: peer }],
+        ...(peer ? { peerLinkResponses: replies } : { connectResponses: replies }),
+      }, { mountProps: { connectPollMs: 30 } })
+      try {
+        const button = page.getByTestId(peer ? 'connect-device-peer-link-desk' : 'connect-device-connect-desk')
+        await button.click()
+        await page.waitForFunction(() => window.__CALLS__.filter(c => c.method === 'POST').length >= 2)
+        await page.getByTestId('connect-device-approval-banner-desk').waitFor({ state: 'hidden' })
+        const target = peer ? { device_id: 'desk' } : {}
+        assert.deepEqual(await page.evaluate(() => window.__CALLS__.filter(c => c.method === 'POST').map(c => c.body)),
+          [{ ...target, manual_connect: true }, { ...target, wait_id: 'waiting' }])
+        assert.equal(await page.getByTestId('connect-devices-error').count(), 0)
+        assert.equal(await page.evaluate(() => window.__PAIR_CALLS__.length), 0)
+        assert.ok(await button.isEnabled())
+      } finally {
+        await close()
+      }
+    })
+  }
 
   test('cancelling a pending poll ignores its late result and leaves other devices alone', async () => {
     const { page, close } = await openHarness({
@@ -1097,6 +1123,8 @@ describe("ConnectSection and Chat's device pairing", () => {
       await h.page.getByTestId('connect-device-connect-dev_desk_002').click()
       await h.page.getByTestId('connect-device-approval-banner-dev_desk_002').waitFor()
       assert.equal(await h.page.getByTestId('connect-device-verification-code-dev_desk_002').textContent(), 'A7K-9QM')
+      assert.deepEqual(await h.page.evaluate(() => window.__CALLS__.find(c => c.pathname.endsWith('/dev_desk_002/connect')).body),
+        { manual_connect: true })
       const bannerText = await h.page.getByTestId('connect-device-approval-banner-dev_desk_002').textContent()
       assert.match(bannerText, /Confirm code A7K-9QM on Home Desktop to approve/)
 
@@ -1702,7 +1730,7 @@ describe("ConnectSection and Chat's device pairing", () => {
 
       const calls = await h.page.evaluate(() => window.__CALLS__.filter((c) => c.pathname.startsWith('/api/connect/peer-links') && c.method !== 'GET'))
       assert.deepEqual(calls, [
-        { method: 'POST', pathname: '/api/connect/peer-links', body: { device_id: 'dev_gpu_003' } },
+        { method: 'POST', pathname: '/api/connect/peer-links', body: { device_id: 'dev_gpu_003', manual_connect: true } },
         { method: 'DELETE', pathname: '/api/connect/peer-links/env_gpu_003', body: null },
       ])
     } finally {
@@ -2406,6 +2434,19 @@ describe('A failure on the page is one short line', () => {
     })
   }
 
+  test('Connect tells a remote owner to open Nabla on this computer', async () => {
+    const h = await openHarness({ ...signedIn, connectResponses: [{ error: 'this_computer_only', httpStatus: 403 }] })
+    try {
+      await h.page.getByTestId('connect-device-connect-off').click()
+      const failed = h.page.getByTestId('connect-devices-error')
+      await failed.waitFor()
+      assert.equal(await failed.getByText('Open Nabla on this computer to do this', { exact: true }).isVisible(), true)
+      assert.ok(!(await failed.innerHTML()).includes(SENT))
+    } finally {
+      await h.close()
+    }
+  })
+
   test('a known reason is folded under the line', async () => {
     const h = await openHarness({ ...signedIn, fail: { '/api/connect/devices/off/connect': 'host_offline' } })
     try {
@@ -2805,6 +2846,26 @@ describe('One-time pairing codes', () => {
     }
   })
 
+  test('code entry tells a remote owner to open Nabla on this computer', async () => {
+    const h = await openHarness({
+      ...computer(),
+      redeemResponses: [{ error: 'this_computer_only' }],
+      directRedeemError: { status: 403, body: { error: { code: 'this_computer_only' }, detail: SENT } },
+    })
+    try {
+      const message = 'Open Nabla on this computer to do this'
+      await h.page.getByTestId('pairing-enter').click()
+      for (const text of ['K7M4-QP2A', 'nabla-pair://v1/sample-offline-code']) {
+        await h.page.getByTestId('pairing-code-input').fill(text)
+        await h.page.getByTestId('pairing-connect').click()
+        await saysOnly(h.page, message)
+      }
+      assert.equal(await h.page.evaluate(() => window.__PAIR_CALLS__.length), 0)
+    } finally {
+      await h.close()
+    }
+  })
+
   test('a wrong code says so and stays selected, ready to be typed over', async () => {
     const h = await openHarness({ ...computer(), redeemResponses: [{ error: 'pairing_code_rejected' }, CONNECTED] })
     try {
@@ -2847,6 +2908,8 @@ describe('One-time pairing codes', () => {
       await h.page.getByTestId('pairing-connect').click()
       await studioPaired(h.page)
       assert.deepEqual(await calls(h.page, 'POST', '/api/connect/pairing-codes'), ['/api/connect/pairing-codes/redeem'])
+      assert.deepEqual(await h.page.evaluate(() => window.__CALLS__.find(c => c.pathname.endsWith('/connect')).body),
+        { manual_connect: true })
     } finally {
       await h.close()
     }

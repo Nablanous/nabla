@@ -46,7 +46,8 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { SCRATCH_PROJECT_TITLE } from "../settings/ProjectSettingsPanel.logic";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { NablaAgentsTrigger } from "../../nabla/agents/NablaAgentsTrigger";
-import { NablaThreadAgentBadge } from "../../nabla/NablaAgentBadge";
+import { useNablaThreadAgent } from "../../nabla/useNablaThreadAgent";
+import { NablaLeadLabel, NablaThreadAgentBadge } from "../../nabla/NablaAgentBadge";
 import { NablaHeaderContextTrigger } from "../../nabla/NablaChatChrome";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
 import { NablaThreadOrgBadge } from "../../nabla/NablaOrgRegion";
@@ -182,6 +183,8 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const agent = useNablaThreadAgent(isServerThread ? activeThreadRef : null);
+  const lead = insideNabla && agent?.teamName ? agent : null;
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -345,6 +348,7 @@ export const ChatHeader = memo(function ChatHeader({
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10" : "pr-24",
+        lead && "@container/header",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -453,7 +457,11 @@ export const ChatHeader = memo(function ChatHeader({
                 render={
                   <button
                     type="button"
-                    aria-label={`Thread actions for ${activeThreadTitle}`}
+                    aria-label={
+                      lead
+                        ? `Thread actions for ${activeThreadTitle}, ${lead.name}, leads ${lead.teamName}`
+                        : `Thread actions for ${activeThreadTitle}`
+                    }
                     aria-haspopup="menu"
                     onClick={openMenuFromTitle}
                     onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
@@ -461,7 +469,11 @@ export const ChatHeader = memo(function ChatHeader({
                   />
                 }
               >
-                <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
+                {lead ? <NablaLeadLabel agent={lead} /> : null}
+                <h2
+                  className={cn("min-w-0", lead && "@max-md/header:hidden")}
+                  dir={textDirection(activeThreadTitle)}
+                >
                   <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
                 </h2>
                 <ChevronDownIcon
@@ -498,8 +510,8 @@ export const ChatHeader = memo(function ChatHeader({
               </TooltipPopup>
             </Tooltip>
           ) : null}
-          {renamingTitle === null && isServerThread ? (
-            <NablaThreadAgentBadge threadRef={activeThreadRef} />
+          {renamingTitle === null && isServerThread && agent && !lead ? (
+            <NablaThreadAgentBadge threadRef={activeThreadRef} agent={agent} />
           ) : null}
           {renamingTitle === null && isServerThread ? (
             <NablaThreadOrgBadge threadId={activeThreadId} />
@@ -507,7 +519,9 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
-      {showAgents && isServerThread ? <NablaAgentsTrigger threadRef={activeThreadRef} /> : null}
+      {isServerThread && (showAgents || lead) ? (
+        <NablaAgentsTrigger threadRef={activeThreadRef} teamName={lead?.teamName} />
+      ) : null}
       {insideNabla && isServerThread && onToggleThreadPanel ? (
         <NablaHeaderContextTrigger
           contextWindow={contextWindow ?? null}

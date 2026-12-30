@@ -12,7 +12,6 @@ import {
   type NablaAgentIdentity,
 } from "./agentNames";
 import { unlistedModelLabel } from "./unlistedModel";
-import { useNablaThreadAgent } from "./useNablaThreadAgent";
 
 const NO_PROVIDERS: ReadonlyArray<never> = [];
 
@@ -21,11 +20,14 @@ const NO_PROVIDERS: ReadonlyArray<never> = [];
  * trigger show it (interface 12c): its face, its name and its harness's logo, with
  * `<agent> · <model>` on hover. The agent is the one on top of the thread's provider stack.
  */
-export function NablaThreadAgentBadge(props: { readonly threadRef: ScopedThreadRef }) {
-  const agent = useNablaThreadAgent(props.threadRef);
+export function NablaThreadAgentBadge(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly agent: NablaAgentIdentity;
+}) {
+  const { agent } = props;
   const thread = useQuietThreadShell(props.threadRef);
   const providers = useEnvironmentProviders().get(props.threadRef.environmentId) ?? NO_PROVIDERS;
-  if (agent === null || thread === null) return null;
+  if (thread === null) return null;
   const entries = deriveProviderInstanceEntries(providers);
   const model = thread.modelSelection.model;
   const entry = entries.find(
@@ -54,6 +56,24 @@ export function NablaThreadAgentBadge(props: { readonly threadRef: ScopedThreadR
       </TooltipTrigger>
       <TooltipPopup side="top">{nablaAgentModelLabel(agent.name, modelLabel)}</TooltipPopup>
     </Tooltip>
+  );
+}
+
+/** The thread title menu keeps the lead in view even when only the name fits. */
+export function NablaLeadLabel({ agent }: { readonly agent: NablaAgentIdentity }) {
+  return (
+    <span
+      data-nabla-thread-agent=""
+      className="flex min-w-0 items-center gap-2 @md/header:mr-2 @md/header:max-w-60"
+    >
+      <AgentFace agent={agent} size={28} />
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-sm font-medium leading-4">{agent.name}</span>
+        <span className="truncate text-xs font-normal leading-4 text-muted-foreground @max-md/header:hidden">
+          Leads {agent.teamName}
+        </span>
+      </span>
+    </span>
   );
 }
 

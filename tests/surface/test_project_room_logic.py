@@ -165,10 +165,10 @@ const codex = { id: 'codex', name: 'Codex' }
 const faceOf = room.facesOf([codex])
 const row = (id, base, teamId) => ({ agent: { id, base, teamId } })
 out({ same: faceOf(row('codex')) === faceOf(row('codex')), known: faceOf(row('codex')).agent.name, other: faceOf(row('acct-7', 'claudeAgent')), bare: room.facesOf()(row('x')),
-      team: faceOf(row('team--shop', 'claudeAgent', 'shop')) })
+      team: faceOf(row('team--shop', 'claudeAgent', 'shop')), deleted: faceOf(row('team--gone', 'claudeAgent')) })
 """)
     # 저장한 팀은 리더의 로고가 아니라 팀의 얼굴이다
-    assert got == {"same": True, "known": "Codex", "other": {"agentRef": "claudeAgent"}, "bare": {"agentRef": "x"}, "team": {"team": "shop"}}
+    assert got == {"same": True, "known": "Codex", "other": {"agentRef": "claudeAgent"}, "bare": {"agentRef": "x"}, "team": {"team": "shop"}, "deleted": {"team": "gone"}}
 
 
 def test_a_chat_a_bot_opened_stands_under_the_bots_own_name_and_face(tmp_path):
@@ -276,9 +276,39 @@ def test_only_web_addresses_become_links_and_the_words_around_them_stay(tmp_path
     assert [p["url"] for p in parts if p["url"]] == links
 
 
+def test_the_speaker_and_face_follow_the_lead_without_repeating_names(tmp_path):
+    got = node(tmp_path, ROWS + """
+const lead = { id: 'app_lead', name: 'Nabla App Lead' }
+const team = { teamId: 'app', agentName: 'Nabla App', agentId: 'team--app', driver: 'codex' }
+const face = room.facesOf([lead])
+const show = (title, over) => {
+  const row = lib.engineSession(shell('a', null, { title, ...over }))
+  return [room.speakerOf(row), face(row)]
+}
+out([show('  NABLA app  ', { ...team, lead }), show('Nabla App Lead', { ...team, lead }),
+     show('Update the app', { ...team, lead: { id: 'claude', name: 'Claude Code' } }),
+     show('Nabla App', { ...team, lead: { name: 'Broken' } }), show(' CLAUDE ', { driver: 'claude' })])
+""")
+    lead = [{"name": "Nabla App Lead", "team": "", "title": ""}, {"agent": {"id": "app_lead", "name": "Nabla App Lead"}}]
+    assert got == [lead, lead, [{"name": "Claude Code", "team": "Nabla App", "title": "Update the app"}, {"agentRef": "claude"}],
+                   [{"name": "Nabla App", "team": "", "title": ""}, {"team": "app"}],
+                   [{"name": "Claude", "team": "", "title": ""}, {"agentRef": "claude"}]]
+
+
 def test_a_shared_session_row_says_what_runs_what_failed_and_the_last_answer(tmp_path):
     got = node(tmp_path, """
 const row = (over) => { const s = lib.sharedSession({ id: 's1', status: 'idle', owner: { id: 'u', name: 'Ana Lee' }, agent: { id: 'codex', name: 'Codex' }, ...over }); return [s.state, s.reply && s.reply.text] }
 out([row({ reply: { text: ' Done. ', at: null, status: null } }), row({ reply: { text: 'No quota', status: 'failed' } }), row({ status: 'queued', reply: { text: 'Old answer' } }), row({ status: 'running' }), row({ reply: { text: 'x', status: 'stopped' } }), row({})])
 """)
-    assert got == [["idle", "Done."], ["failed", "No quota"], ["working", None], ["working", None], ["idle", "x"], ["idle", None]]
+    assert got == [["idle", "Done."], ["failed", "No quota"], ["working", "Old answer"], ["working", None], ["idle", "x"], ["idle", None]]
+
+
+def test_agent_project_notices_use_the_creation_time_and_disappear_on_undo(tmp_path):
+    got = node(tmp_path, ROWS + """
+const project = { id: 'below', parent_id: 'folder', created_by: { agent_name: 'App Lead' }, created_at: '2026-12-19T09:00:00Z' }
+const sources = { roomId: 'folder', engine: engine(shell('new', '2026-12-20T09:00:00Z'), shell('old', '2026-12-18T09:00:00Z')) }
+const flow = room.roomFlow({ ...sources, projects: [project, { ...project, id: 'other', parent_id: 'away' }, { ...project, id: 'human', created_by: {} }] })
+const removed = room.flowSlots(room.roomFlow(sources), room.flowSlots(flow))
+out([flow.map((r) => r.id), removed.map((slot) => slot.key)])
+""")
+    assert got == [["old", "below", "new"], ["chat:old", "chat:new"]]

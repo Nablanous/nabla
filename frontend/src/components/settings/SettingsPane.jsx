@@ -11,9 +11,9 @@
 // 이 PC 의 사람(Members)은 Account 절의 People on this computer(D674 - 조직은 Workspace 에 있다), API 키는 API keys, 원격 MCP · 연결 열쇠 · 에이전트 신원 · 개인 에이전트 깨우기는 Agent access 다.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../../api.js'
-import { useAsk } from '../AskBox.jsx'
+import { Button, useAsk } from '../ui/index.js'
 import {
-  IconBell, IconBook, IconChat, IconCheck, IconCheckCircle, IconClock, IconCoffee, IconEye, IconFile, IconGauge, IconGitBranch, IconGlobe, IconInfo, IconKey, IconKeyboard, IconLink,
+  IconBell, IconBook, IconChat, IconCheck, IconCheckCircle, IconClock, IconCoffee, IconEye, IconEyeOff, IconFile, IconGauge, IconGitBranch, IconGlobe, IconInfo, IconKey, IconKeyboard, IconLink,
   IconListPlus, IconMic, IconPlug, IconPointer, IconSignIn, IconSignOut, IconUser, IconUsers, IconWrench,
 } from '../icons.jsx'
 import './settings.css'
@@ -44,6 +44,8 @@ const lazySection = (load, opts = {}) => lazyComponent(load, { fallback: SECTION
 const ConnectApps = lazySection(() => import('../../features/connect-apps/ConnectApps.jsx'))
 const ApprovalSettings = lazySection(() => import('../ApprovalSettings.jsx'))
 const SpendSettings = lazySection(() => import('../SpendSettings.jsx'))
+const PrivacySection = lazySection(() => import('./PrivacySection.jsx'))
+const NewReport = lazySection(() => import('./ReportDialog.jsx'))
 const NotificationChannels = lazySection(() => import('../NotificationChannels.jsx'))
 const Memory = lazySection(() => import('../../tabs/Memory.jsx'))
 const MemoryAutomation = lazySection(() => import('../../features/memory/MemoryAutomation.jsx'))
@@ -68,7 +70,7 @@ const EngineTeamLimitRow = lazySection(loadSettingsParts, { pick: (m) => m.Engin
 // min-h-0 을 두지 않는다 - 페이지의 바닥 높이가 열을 받쳐 Nabla 의 줄이 길면 칸이 스크롤한다(페이지가 240px 상자로 눌리지 않는다, 플랫폼 N7 검토)
 const STACK = 'flex flex-1 flex-col gap-5'
 const SECTION_ICONS = {
-  account: IconUser, appearance: IconEye, notifications: IconBell,
+  account: IconUser, appearance: IconEye, notifications: IconBell, privacy: IconEyeOff,
   chat: IconChat, voice: IconMic, 'new-threads': IconListPlus, diffs: IconFile, 'projects-git': IconGitBranch,
   'scheduled-prompts': IconClock, shortcuts: IconKeyboard, 'connect-apps': IconPlug,
   approvals: IconCheckCircle, spend: IconGauge, 'api-keys': IconKey, 'agent-access': IconUsers,
@@ -240,18 +242,26 @@ function ChatVersion() {
   )
 }
 
-// About 의 안내 - 설명서 · 개인정보 처리방침 · 이용약관은 홈페이지의 것이고, 소스와 문제 신고는 공개 저장소에 있다(D877)
+// About 의 안내 - 설명서 · 개인정보 처리방침 · 이용약관은 홈페이지의 것이고, 소스와 공개 이슈는 공개 저장소에 있다(D877)
 const HELP_PAGES = [
   ['Guides', 'https://nablanous.com/docs.html'],
   ['Privacy policy', 'https://nablanous.com/privacy.html'],
   ['Terms of service', 'https://nablanous.com/terms.html'],
   ['Source code', 'https://github.com/Nablanous/nabla'],
-  ['Report a problem', 'https://github.com/Nablanous/nabla/issues'],
+  ['Public issues', 'https://github.com/Nablanous/nabla/issues'],
 ]
-function Help() {
+function Help({ local }) {
+  const [reporting, setReporting] = useState(false)
   return (
     <Sub title="Help" testId="settings-help">
       <div className="settings-group">
+        {local && (
+          <div className="settings-row">
+            <span className="settings-row-title">Report a problem</span>
+            <Button size="sm" aria-label="Report a problem" onClick={() => setReporting(true)}>Open</Button>
+          </div>
+        )}
+        {reporting && local && <NewReport onClose={() => setReporting(false)} />}
         {HELP_PAGES.map(([name, address]) => (
           <div key={name} className="settings-row">
             <span className="settings-row-title">{name}</span>
@@ -279,7 +289,7 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
   const mcp = useFeature('mcp')
   const desktop = !!desktopInfo()
   const { askConfirm, askEl } = useAsk()
-  const sections = visibleSections({ member, engine, mcp })
+  const sections = visibleSections({ member, engine, mcp, account })
   const current = pickSection(section, last, sections)
   const meta = sectionById(current)
   // This installation(D669) - `team` 슬롯의 맨 위 칸이다(lib/extensions.js · features/team/extension.js). 슬롯이 없는 판(공개판)은 null 이라 칸이 없다
@@ -318,7 +328,7 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
   const wide = useSideBySide()
   const search = useSettingsSearch({
     sections, engine,
-    have: [!member && !account && 'owner', MembersSettings && 'people', desktop && 'desktop', mcp && 'mcp'].filter(Boolean),
+    have: [!member && !account && 'owner', !member && !account && access?.via === 'session' && !access.remote && 'local', MembersSettings && 'people', desktop && 'desktop', mcp && 'mcp'].filter(Boolean),
   })
   const searching = search.query.trim() !== ''
   const reveal = useRef(null)
@@ -347,6 +357,8 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
         return <AccountSection member={member} role={access?.person?.access_role || ''} />
       case 'appearance':
         return <Appearance embedded />
+      case 'privacy':
+        return <PrivacySection active={current === 'privacy'} />
       case 'notifications':
         return (
           <div className={STACK}>
@@ -452,7 +464,7 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
             )}
             {desktop && <VersionAndUpdates onOpenUpdate={onOpenUpdate} />}
             {engine && <ChatVersion />}
-            <Help />
+            <Help local={!account && !member && access?.via === 'session' && !access.remote} />
             {!member && InstallationIds && <InstallationIds />}
             {engine && <Sub fill>{frame('licenses')}</Sub>}
           </div>

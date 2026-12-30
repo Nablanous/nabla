@@ -18,6 +18,7 @@ import {
   type ThreadId,
 } from "@nabla-engine/contracts";
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
+import { resolveEngineMcpToolId } from "@nabla-engine/shared/engineMcpToolPresentation";
 import {
   latestRootProviderFailure,
   usageLimitBlockedRun,
@@ -31,6 +32,13 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  awaitingProviderThreadId,
+  cancelledRosterTaskWork,
+  cancelledTurnItemWork,
+  mergeRestartCancelledBackgroundWork,
+  restartCancelledBackgroundWorkNote,
+} from "../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "../provider/ProviderInstanceRegistryMutator.ts";
@@ -50,6 +58,13 @@ interface EndedRun {
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run;
 }
+
+const nextPlanMessageId = (source: RunId) => MessageId.make(`message:next-plan:${source}`);
+
+/** The reset timer also names the failed run, but only a move sends this server message. */
+export const isNextPlanRun = (run: OrchestrationV2Run): boolean =>
+  run.usageLimitContinuationOfRunId !== undefined &&
+  run.userMessageId === nextPlanMessageId(run.usageLimitContinuationOfRunId);
 
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn stopped at a usage limit, so check what it already did before you repeat an action that changes something.";
@@ -190,6 +205,48 @@ const readRequest = Effect.fn("NablaNextPlan.readRequest")(function* (
     : { message, driver: providerThreads[0]?.driver };
 });
 
+/** Read just before dispatch: the switch can detach the former CLI before turn start. */
+const backgroundNote = Effect.fn("NablaNextPlan.backgroundNote")(function* (
+  { chats, threadId, run }: EndedRun,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) {
+  if (run.providerThreadId === null) return "";
+  const { providerThreads, turnItems } = yield* chats.getThreadRecords(
+    threadId,
+    ["providerThreads", "turnItems"],
+    {
+      turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+      turnItemStatuses: ["pending", "running", "waiting"],
+    },
+  );
+  const source = providerThreads.find((thread) => thread.id === run.providerThreadId);
+  if (source === undefined) return "";
+  const recorded = new Set<string>();
+  const items = turnItems.flatMap((item) => {
+    if (
+      (item.type === "subagent" && item.origin === "app_owned") ||
+      (item.type === "dynamic_tool" && resolveEngineMcpToolId(item.toolName) === "delegate_task") ||
+      awaitingProviderThreadId(item, runs) !== source.id
+    )
+      return [];
+    const child =
+      item.providerThreadId === source.id
+        ? undefined
+        : providerThreads.find((thread) => thread.id === item.providerThreadId);
+    const work = cancelledTurnItemWork(item, child?.nativeThreadRef?.nativeId ?? undefined);
+    if (work === undefined) return [];
+    if (item.nativeItemRef?.nativeId != null) recorded.add(item.nativeItemRef.nativeId);
+    return [work];
+  });
+  const tasks = (source.pendingBackgroundTasks ?? []).filter(
+    (task) =>
+      !recorded.has(task.taskId) &&
+      !(task.parentTaskId !== undefined && recorded.has(task.parentTaskId)),
+  );
+  const work = mergeRestartCancelledBackgroundWork(items, tasks.map(cancelledRosterTaskWork));
+  return work.length === 0 ? "" : restartCancelledBackgroundWorkNote(work);
+});
+
 const listsModel = (models: ServerProvider["models"], model: string) =>
   models.some((row) => row.slug === model || row.aliases?.includes(model));
 
@@ -284,6 +341,11 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
           }
         : ownSelection(next, instanceId, models);
     if (selection === null) return undefined;
+    const note =
+      agent === null && instanceId === run.providerInstanceId
+        ? ""
+        : yield* backgroundNote(ended, limit.runs);
+    const prompt = note === "" ? CONTINUE_PROMPT : `${note}\n\n${CONTINUE_PROMPT}`;
     const model = `${nameOf(models, selection.model)}${agent === null ? "" : " until the limit resets"}`;
     const summary =
       from === to
@@ -292,15 +354,15 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
     return {
       type: "message.dispatch",
       commandId: CommandId.make(`command:next-plan:${run.id}`),
-      messageId: MessageId.make(`message:next-plan:${run.id}`),
+      messageId: nextPlanMessageId(run.id),
       threadId,
       usageLimitContinuationOfRunId: run.id,
       modelSelection: selection,
       // Another company's CLI is handed the history as text, without what was attached to it.
       ...(sameCompany
-        ? { text: CONTINUE_PROMPT, attachments: [] }
+        ? { text: prompt, attachments: [] }
         : {
-            text: `${CONTINUE_PROMPT}\n\nThe request you were on:\n\n${request.message.text}`,
+            text: `${prompt}\n\nThe request you were on:\n\n${request.message.text}`,
             attachments: request.message.attachments,
             ...(request.message.context === undefined ? {} : { context: request.message.context }),
           }),

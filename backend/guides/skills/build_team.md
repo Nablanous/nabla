@@ -15,6 +15,8 @@ tools: nabla_agents_list, nabla_teams_list, nabla_build_ask, nabla_build_agent, 
 
 저장한 에이전트를 고치거나 지울 때는 `nabla_change_agents` 한 장에 20명까지 제안한다. 이름, 설명, 지침, 모델, effort, 스킬만 고칠 수 있고 사람이 눌러야 적용된다.
 
+새 에이전트가 필요하면 먼저 `nabla_build_agent` 로 만든다. 팀 하나는 `nabla_build_team` 으로 제안한다. 팀이 둘 이상이거나 에이전트를 함께 고치거나 지울 때는 `nabla_change_agents` 한 장의 `teams` 에 새 팀을 여덟까지 담는다. 팀만 만들 때는 `changes: []` 를 보낸다. `teams` 에는 `workflow` 칸이 없으니 워크플로도 함께 만들 팀은 `nabla_build_team` 으로 따로 띄운다.
+
 ## 작업 절차
 
 1. **목표를 안다.** 무엇을 맡기고 마지막에 무엇을 받는지 모르면 `nabla_build_ask` 로 한 가지만 묻는다. 이미 들었으면 묻지 않는다.

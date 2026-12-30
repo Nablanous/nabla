@@ -96,12 +96,23 @@ async def test_an_app_call_shows_what_it_sends_and_the_audit_line_does_not_repea
 
 
 def test_an_app_call_too_long_for_the_card_says_what_is_missing():
-    rows = dict(safe_action({"source": "mcp", "tool": "add", "arguments": {"to": "a@x.example", "text": "word " * 9000, "rows": [[n, "x"] for n in range(5000)]}})["arguments"])
-    assert rows["to"] == "a@x.example"
+    card = safe_action({"source": "mcp", "tool": "add", "arguments": {"to": "a@x.example", "text": "word " * 9000, "rows": [[n, "x"] for n in range(5000)]}})
+    rows = dict(card["arguments"])
+    assert card["cut"] is True and list(rows) == ["to", "text", "rows"] and rows["to"] == "a@x.example"
     assert rows["text"].startswith("word word ") and rows["text"].endswith(" more characters)")
     assert rows["rows"].startswith("- 0, x\n- 1, x\n") and rows["rows"].endswith(" more)")
     nothing_fits = safe_action({"source": "mcp", "tool": "add", "command": "x" * 20000, "arguments": {"command": "x" * 20000}})
     assert "arguments" not in nothing_fits and nothing_fits["cut"] is True
+
+
+def test_deep_arguments_keep_the_action_on_the_card():
+    arguments = {"path": "demo/.env"}
+    for _ in range(600):
+        arguments = {"row": arguments}
+    action = acp_action({"kind": "other", "title": "Inspect", "rawInput": arguments}, [])
+    card = safe_action(action)
+    assert card["paths"] == ["demo/.env"]
+    assert card["cut"] is True and "arguments" not in card
 
 
 async def test_a_broken_character_does_not_stop_the_ask(policy, tmp_path):

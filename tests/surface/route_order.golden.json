@@ -1405,6 +1405,22 @@
   ],
   [
     "GET",
+    "/api/setup-requests"
+  ],
+  [
+    "GET",
+    "/api/setup-requests/{id}"
+  ],
+  [
+    "POST",
+    "/api/setup-requests/{id}/approve"
+  ],
+  [
+    "POST",
+    "/api/setup-requests/{id}/decline"
+  ],
+  [
+    "GET",
     "/api/team-memory/scopes"
   ],
   [
@@ -1596,6 +1612,46 @@
     "/api/connections/{conn_id}/engine/org/claims/{claim_id}"
   ],
   [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/todos"
+  ],
+  [
+    "PATCH",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen"
+  ],
+  [
+    "DELETE",
+    "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/org/todos"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/engine/org/todos"
+  ],
+  [
+    "PATCH",
+    "/api/connections/{conn_id}/engine/org/todos/{todo_id}"
+  ],
+  [
     "GET",
     "/api/organizations/{org_id}/projects/{project_id}/board"
   ],
@@ -1666,6 +1722,50 @@
   [
     "POST",
     "/api/people/invite-mail/test"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects"
+  ],
+  [
+    "PATCH",
+    "/api/organizations/{org_id}/projects/{project_id}"
+  ],
+  [
+    "POST",
+    "/api/organizations/{org_id}/projects/{project_id}/restore"
+  ],
+  [
+    "PUT",
+    "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/org/projects"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/org/projects/{project_id}/place"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/engine/org/projects"
+  ],
+  [
+    "PATCH",
+    "/api/connections/{conn_id}/engine/org/projects/{project_id}"
+  ],
+  [
+    "DELETE",
+    "/api/connections/{conn_id}/engine/org/projects/{project_id}"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore"
+  ],
+  [
+    "PUT",
+    "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}"
   ],
   [
     "GET",
@@ -2688,6 +2788,18 @@
     "/api/connections/{conn_id}/engine/next-plan"
   ],
   [
+    "POST",
+    "/api/connections/{conn_id}/engine/folder-trust"
+  ],
+  [
+    "POST",
+    "/api/engine/folder-trust"
+  ],
+  [
+    "PUT",
+    "/api/engine/folder-trust"
+  ],
+  [
     "GET",
     "/api/engine/threads"
   ],
@@ -3221,6 +3333,98 @@
   ],
   [
     "GET",
+    "/api/connections/{conn_id}/managed-projects/{project_id}/todos"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/managed-projects/{project_id}/todos"
+  ],
+  [
+    "GET",
     "/api/preview-fonts/{name}"
+  ],
+  [
+    "GET",
+    "/api/share"
+  ],
+  [
+    "PUT",
+    "/api/share"
+  ],
+  [
+    "DELETE",
+    "/api/share"
+  ],
+  [
+    "POST",
+    "/api/share/reports"
+  ],
+  [
+    "GET",
+    "/api/share/reports"
+  ],
+  [
+    "GET",
+    "/api/share/reports/{report_id}"
+  ],
+  [
+    "PATCH",
+    "/api/share/reports/{report_id}"
+  ],
+  [
+    "POST",
+    "/api/share/reports/{report_id}/send"
+  ],
+  [
+    "POST",
+    "/api/share/reports/{report_id}/dismiss"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/share"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/engine/share/reports"
+  ],
+  [
+    "GET",
+    "/api/service/overview"
+  ],
+  [
+    "GET",
+    "/api/service/people"
+  ],
+  [
+    "GET",
+    "/api/service/people/{person_id}"
+  ],
+  [
+    "DELETE",
+    "/api/service/people/{person_id}"
+  ],
+  [
+    "GET",
+    "/api/service/reports"
+  ],
+  [
+    "GET",
+    "/api/service/reports/{report_id}"
+  ],
+  [
+    "PATCH",
+    "/api/service/reports/{report_id}"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/service/reports"
+  ],
+  [
+    "GET",
+    "/api/connections/{conn_id}/engine/service/reports/{report_id}"
+  ],
+  [
+    "PATCH",
+    "/api/connections/{conn_id}/engine/service/reports/{report_id}"
   ]
 ]

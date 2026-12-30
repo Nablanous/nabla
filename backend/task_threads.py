@@ -53,7 +53,7 @@ _ATTEMPT_RE = re.compile(r"^[0-9a-f]{32}$")
 _LEASES: dict[str, contextlib.ExitStack] = {}
 #: 엔진 run 의 끝 낱말 → Task 의 끝 상태(= 결과의 `run_status`). Nabla 실행기의 낱말로 옮긴다 - 연결이 읽는 MCP 의 결과 어휘가 바뀌지 않게(설계 §4.7)
 _ENDS = {"completed": "completed", "failed": "failed", "rolled_back": "failed", "interrupted": "stopped", "cancelled": "stopped"}
-#: 도는 run - 차례를 가진 것과 남긴 일을 기다리는 것(`waiting`). 줄 선(`queued`) run 은 Stop 뒤에는 붙잡혀 저절로 돌지 않는다
+#: 도는 run - 차례를 가진 것과 남긴 일을 기다리는 것(`waiting`). 줄 선(`queued`) run 은 붙잡히면(`held` - Stop, 실패, 요금제의 한도) 저절로 돌지 않는다
 _ACTIVE = frozenset({"preparing", "starting", "running", "waiting"})
 UNACKED = 600.0                 # 보낸 지 이만큼 지나도 엔진이 그 메시지의 run 을 모르면 받지 못한 것이다(감시자의 `UNACKED_WINDOW` 와 같다)
 MEMORY_BOUND = 10.0             # 꾸러미를 짓는 문장 · 잠금 대기의 상한(러너의 `MEMORY_STEP_TIMEOUT` 과 같다)
@@ -732,10 +732,11 @@ def _since(runs: list[dict[str, Any]], run_id: Optional[str]) -> list[dict[str, 
     return runs[:ids.index(run_id) + 1] if run_id in ids else runs
 
 
-def closing(after: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """그 차례들(새것부터)을 끝낸 차례. 줄 서 있다가 시작하지 않고 걷힌 것은 끝이 아니다: 사람이 먼저 답한 승인의 알림과, 도는 차례가 넘겨받은 말이 그렇다.
-    모두 걷혔으면 그 일은 시작한 적이 없다 - 걷힌 것이 끝이다."""
-    return next((r for r in after if r.get("status") != "cancelled" or r.get("startedAt")), after[0] if after else None)
+def closing(after: list[dict[str, Any]], *, stopped: bool = False) -> Optional[dict[str, Any]]:
+    """그 차례들(새것부터)을 끝낸 차례. 줄 서 있는 것과, 줄 서 있다가 시작하지 않고 걷힌 것은 끝이 아니다: 사람이 먼저 답한 승인의 알림과, 도는 차례가 넘겨받은
+    말이 그렇게 걷힌다. 모두 그렇다면 그 일은 시작한 적이 없다 - 가장 새것이 끝이다. `stopped` 면 줄 선 것은 Stop 이 붙잡은 일이라 거기가 끝이다."""
+    ran = (r for r in after if (stopped or r.get("status") != "queued") and (r.get("status") != "cancelled" or r.get("startedAt")))
+    return next(ran, after[0] if after else None)
 
 
 def _verdict(status: str, run_id: Optional[str], *, word: Optional[str] = None, text: str = "", truncated: bool = False,
@@ -748,7 +749,8 @@ def seen(entry: dict[str, Any], *, watch: Any = None) -> Optional[dict[str, Any]
 
     Task 가 따르는 것은 그 줄의 run 과 **그 뒤의 run** 이다 - 사람이 Chat 에서 끼어든 말, 엔진의 이어가기(배경 작업 · 재시작)가 그 일을 잇는다. 그 가운데 도는 run 이
     있거나 스레드가 남긴 일을 기다리면 도는 중이고, 사람의 답을 기다리는 요청이 있으면 Needs you(`waiting`)다. 다 끝났으면 마지막에 돈 run(`closing`)의 낱말이 끝 상태이고
-    그 run 의 `finalText` 가 결과다. Stop 뒤에는 줄 선 run 이 붙잡혀 돌지 않으므로 끝난 것으로 본다. 엔진이 그 메시지의 run 을 끝내 보이지 않으면(10분) 받지 못한 것이다."""
+    그 run 의 `finalText` 가 결과다. 그 뒤에 줄 섰다가 붙잡힌 run 은 사람이 이어 갈 때까지 돌지 않으므로 끝난 것으로 본다(그 줄의 run 이 붙잡혔으면 아직 시작하지 않은
+    일이다). 엔진이 그 메시지의 run 을 끝내 보이지 않으면(10분) 받지 못한 것이다."""
     eng = _obj(entry.get("engine"))
     thread_id = eng.get("thread_id")
     if not engine_threads.is_nabla_thread_id(thread_id):
@@ -768,7 +770,8 @@ def seen(entry: dict[str, Any], *, watch: Any = None) -> Optional[dict[str, Any]
             return _verdict("failed", run_id, error=NOT_RECEIVED)
         return _verdict("running", run_id)
     after = _since(runs, run_id)
-    live = [r for r in after if r.get("status") in _ACTIVE or (r.get("status") == "queued" and not stopped)]
+    live = [r for r in after if r.get("status") in _ACTIVE
+            or r.get("status") == "queued" and not stopped and (r["runId"] == run_id or r.get("held") is not True)]
     if live or (row.get("status") == "waiting" and not stopped):
         count = row.get("pendingRequestCount")
         needs = isinstance(count, int) and not isinstance(count, bool) and count > 0
@@ -781,7 +784,7 @@ def seen(entry: dict[str, Any], *, watch: Any = None) -> Optional[dict[str, Any]
         # Stop 뒤에 선 run(엔진의 이어가기)은 비용 문이 멈춘 Task 의 것으로 거절해 실패로 끝난다 - 그 Task 의 끝은 그 앞의 run(Stop 이 멈춘 것, 또는 그 전에 끝난 것)이고,
         # 남은 실패도 사람이 멈춘 일이다
         ended = [r for r in ended if r.get("status") != "failed"] or ended
-    final = closing(ended)
+    final = closing(ended, stopped=stopped)
     if final is None:
         return None
     word = final.get("status")

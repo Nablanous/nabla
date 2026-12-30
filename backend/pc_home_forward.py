@@ -306,7 +306,8 @@ def _repeatable(value: Any) -> Any:
 class OutOfTime(ValueError):
     """서명도 짝도 맞는데 시각이 창 밖이다 - 이 PC 의 시계가 틀렸거나 요청이 오는 길에 늦었다. 받지 않는 것은 같지만 짝은 살아 있다."""
 
-    def __init__(self, late: float) -> None:
+    def __init__(self, late: float, pair: Mapping[str, Any]) -> None:
+        self.pair = pair
         about = f"about {round(abs(late))} seconds" if abs(late) < 120 else f"about {round(abs(late) / 60)} minutes"
         super().__init__(
             f"The clock of your owner's computer is {about} behind, so it refuses every request. Ask your owner to set that computer's time automatically"
@@ -316,6 +317,14 @@ class OutOfTime(ValueError):
         )
 
 
+def _active_home(root: Path, identifier: str, owner: str) -> dict[str, Any]:
+    # 짝의 JSON 을 못 읽은 것과 요청 자체의 JSON 이 틀린 것을 구별한다.
+    try:
+        return engine_grants.active_home(root, identifier, owner)
+    except (json.JSONDecodeError, UnicodeError, RecursionError, AttributeError, TypeError):
+        raise pc_home.HomeUnavailable("The computer could not read its pairing record") from None
+
+
 def verify(root: Path, issuer: str, owner: str, authorization: str, body: bytes) -> tuple[dict[str, Any], dict[str, Any], Optional[dict[str, Any]]]:
     data = json.loads(body)
     if (not isinstance(data, dict) or not isinstance(data.get("home"), str) or not ed.HEX.fullmatch(data["home"])
@@ -323,7 +332,7 @@ def verify(root: Path, issuer: str, owner: str, authorization: str, body: bytes)
         raise ValueError("Invalid PC Home envelope")
     identifier = data["home"]
     with filelock.exclusive(root / "lock", timeout=2):
-        grant = engine_grants.active_home(root, identifier, owner)
+        grant = _active_home(root, identifier, owner)
         key = Ed25519PublicKey.from_public_bytes(cp.b64url_decode(grant["public"]))
         key.verify(cp.b64url_decode(authorization[len(pc_home.PREFIX):]), body)
         now = time.time()
@@ -339,7 +348,7 @@ def verify(root: Path, issuer: str, owner: str, authorization: str, body: bytes)
                 or not tasks.valid_connection_id(caller["id"])):
             raise ValueError("Invalid PC Home claim")
         if abs(now - data["issued"]) > cp.CLOCK_SKEW_S:
-            raise OutOfTime(now - data["issued"])
+            raise OutOfTime(now - data["issued"], {**grant, "home": identifier})
         seen = {k: exp for k, exp in (grant.get("seen") or {}).items() if isinstance(exp, (int, float)) and exp > now}
         if data["nonce"] in seen or len(seen) >= 512:
             raise ValueError("Replay or nonce limit")
@@ -599,7 +608,8 @@ def _create_pc_execution_agent(conn: dict[str, Any], args: dict[str, Any]) -> di
     }
 
 
-async def _threads(op: str, args: dict[str, Any], grant: dict[str, Any], caller: Mapping[str, Any]) -> dict[str, Any]:
+async def _threads(op: str, args: dict[str, Any], grant: dict[str, Any], caller: Mapping[str, Any], *,
+                   recheck: Optional[Callable] = None) -> dict[str, Any]:
     """코딩 스레드(D761)와 맡은 프로젝트(D813) - 허락과 물음은 이 PC 의 것으로 정한다. 물음(`confirmation_required`)도 답이다."""
     def who() -> assistant_threads.Caller:
         conn = _local_connection(grant)
@@ -612,7 +622,7 @@ async def _threads(op: str, args: dict[str, Any], grant: dict[str, Any], caller:
         if op == "thread_get":
             return await assistant_threads.get_waiting(who, args.get("thread_id"), after=args.get("after"),
                                                        wait=min(float(args.get("wait") or 0), MAX_WAIT_SECS), still_there=still_there)
-        return await asyncio.to_thread(assistant_threads.call, lambda: assistant_threads.serve(who(), op, args))
+        return await asyncio.to_thread(assistant_threads.call, lambda: assistant_threads.serve(who(), op, args, recheck=recheck))
     except pa_confirmation.ConfirmationRequired as exc:
         return exc.response
 
@@ -1267,7 +1277,7 @@ async def _scoped(conn: dict[str, Any], eff_caller: Optional[Mapping[str, Any]])
         raise pc_home.HomeUnavailable("Nabla could not read its agent roster. Try again in a moment") from exc
 
 
-async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any) -> dict[str, Any]:
+async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any, *, recheck: Optional[Callable] = None) -> dict[str, Any]:
     op = data["op"]
     args = data["args"]
     caller = data["caller"]
@@ -1300,7 +1310,7 @@ async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any) -> di
 
         return {"ok": True, "data": await pc_home_self.overview(args, app, threads=lambda name, given: _threads(name, given, grant, caller), chats=own_chats)}
     if op.startswith(("thread_", "project_")):
-        return {"ok": True, "data": await _threads(op, args, grant, caller)}
+        return {"ok": True, "data": await _threads(op, args, grant, caller, recheck=recheck)}
     if op == "memory_export":
         return await asyncio.to_thread(_memory_export, conn, grant, args)
     if op == "memory_import":
@@ -1540,6 +1550,31 @@ async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any) -> di
     raise tasks.Invalid("Unsupported PC Home operation")
 
 
+def _remote_settings(store: Any) -> Mapping[str, Any]:
+    try:
+        settings = store.get_settings()
+    except Exception:
+        raise pc_home.HomeUnavailable("The computer could not read its remote app setting") from None
+    if not isinstance(settings, Mapping) or not isinstance(settings.get("allow_remote_mcp"), bool):
+        raise pc_home.HomeUnavailable("Invalid remote app setting")
+    return settings
+
+
+def _reply_access(root: Path, pair: Mapping[str, Any], owner: str, store: Any) -> str:
+    """요청을 받아들인 그 짝(`pair`)이 답을 보내는 지금도 살아 있는가."""
+    try:
+        if store is not None and not _remote_settings(store)["allow_remote_mcp"]:
+            return "disabled"
+        now = _active_home(root, pair["home"], owner)
+        if any(now[key] != pair[key] for key in engine_grants.HOME_PAIR):
+            return "revoked"
+    except (FileNotFoundError, ValueError):
+        return "revoked"
+    except Exception:
+        return "unavailable"
+    return "allowed"
+
+
 async def forward(
     root: Path,
     issuer: str,
@@ -1554,13 +1589,39 @@ async def forward(
     settings: Any = None
     if store is not None:
         try:
-            settings = await asyncio.to_thread(store.get_settings)
-            if not settings.get("allow_remote_mcp", True):
-                await _send_json_reply(reply, 403, {"ok": False, "error": "remote_mcp_disabled"})
-                return
-        except Exception:
+            settings = await asyncio.to_thread(_remote_settings, store)
+        except pc_home.HomeUnavailable:
             await reply(status=503)
             return
+        if not settings["allow_remote_mcp"]:
+            await _send_json_reply(reply, 403, {"ok": False, "error": "remote_mcp_disabled"})
+            return
+
+    async def send_answer(pair: Mapping[str, Any], result: dict[str, Any], *, write: bool) -> None:
+        # 빈 403 을 받은 게이트웨이는 기다리던 다른 PC 에 같은 요청을 보낼 수 있다.
+        # 쓰기가 이미 돌았을 수 있으면 504 로 끝낸다. 짝마다 요청 번호의 기록이 다르다.
+        state = await asyncio.to_thread(_reply_access, root, pair, owner, store)
+        if state != "allowed":
+            if state == "unavailable":
+                await reply(status=503)
+            elif write:
+                await reply(status=504)
+            elif state == "disabled":
+                await _send_json_reply(reply, 403, {"ok": False, "error": "remote_mcp_disabled"})
+            else:
+                await reply(status=403)
+            return
+
+        payload = pc_home.encode_json({"jsonrpc": "2.0", "id": 1, "result": {**result, "computer": pc_home_self.card(settings)}})
+        for start in range(0, len(payload), cp.ENGINE_MCP_CHUNK):
+            await reply(chunk=cp.b64url_encode(payload[start : start + cp.ENGINE_MCP_CHUNK]))
+        # 릴레이는 403 에도 모은 조각을 싣는다. 503 과 504 는 본문을 버린다.
+        state = await asyncio.to_thread(_reply_access, root, pair, owner, store)
+        if state != "allowed":
+            await reply(status=504 if write and state != "unavailable" else 503)
+            return
+        await reply(status=200)
+
     try:
         if "mcp-session-id" in headers or "mcp-protocol-version" in headers:
             raise ValueError("Stateless RPC only")
@@ -1572,9 +1633,7 @@ async def forward(
         await reply(status=503)
         return
     except OutOfTime as exc:
-        # 403 은 서버에게 짝이 끊겼다는 말이라, 비서가 `pc_pair` 를 되풀이한다
-        await _send_json_reply(reply, 200, {"jsonrpc": "2.0", "id": 1, "result": {"ok": False, "status": 502, "error": str(exc),
-                                                                                  "computer": pc_home_self.card(settings)}})
+        await send_answer(exc.pair, {"ok": False, "status": 502, "error": str(exc)}, write=False)
         return
     except (InvalidSignature, ValueError, TypeError, KeyError, RecursionError):
         await reply(status=403)
@@ -1584,7 +1643,11 @@ async def forward(
         result = cached
     else:
         try:
-            result = await _dispatch(data, grant, app)
+            if data["op"] in pc_home.OPS_PROJECT_TODOS:
+                pair = {**grant, "home": data["home"]}
+                result = await _dispatch(data, grant, app, recheck=lambda: _reply_access(root, pair, owner, store) != "allowed")
+            else:
+                result = await _dispatch(data, grant, app)
         except tasks.TaskError as exc:
             result = {"ok": False, "status": exc.status, "error": str(exc)}
         except Exception:
@@ -1600,11 +1663,8 @@ async def forward(
         elif isinstance(write_key, str) and data.get("_reserved_write") is True:
             await asyncio.to_thread(_release_pending_write, root, data["home"], write_key)
 
-    # 서명을 지난 요청에만 이름표를 단다(D870) - 거절(403)에는 이 컴퓨터의 이름이 없다
-    payload = pc_home.encode_json({"jsonrpc": "2.0", "id": 1, "result": {**result, "computer": pc_home_self.card(settings)}})
-    for start in range(0, len(payload), cp.ENGINE_MCP_CHUNK):
-        await reply(chunk=cp.b64url_encode(payload[start : start + cp.ENGINE_MCP_CHUNK]))
-    await reply(status=200)
+    # 스레드와 프로젝트는 _write_key 없이 각자의 저장소에서 되풀이를 가린다.
+    await send_answer({**grant, "home": data["home"]}, result, write=data["op"] not in pc_home.OPS_READ)
 
 
 async def _send_json_reply(reply: Any, status: int, data: dict[str, Any]) -> None:

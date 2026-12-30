@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import time
+from contextlib import closing
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -13,10 +16,15 @@ from fastapi.routing import iter_route_contexts
 from _guest_world import Person
 from _optional import has
 from _own_world import ONLY_ASKED, Screen, connect, make_app, token, two
+from _reviewed import assert_reviewed
+from test_connect_e2e import _wait_until
+from tests.test_connect_pairing import Chat
+from backend import api_auth, approval_policy, connect_api
 from backend import connect_own, connect_protocol as cp, connection_keys, ingress, own_computers, route_capabilities
-from backend.connect_client import _ClientRelayTunnel
+from backend.connect_client import LocalDeviceProxy, _ClientRelayTunnel
 from backend.connect_errors import ConnectError
 from backend.connect_own import Answer, Question
+from backend.connect_store import ConnectStore
 
 pytestmark = pytest.mark.no_api_auth
 LAPTOP = ingress.Device("j" * 43, "dev_" + "a" * 26, "Laptop", lambda: True)
@@ -75,6 +83,399 @@ async def test_resume_never_asks_for_approval_or_undoes_disconnect(tmp_path, mon
         assert not pc.asked.list_approvals()["approvals"]
 
 
+async def _auto_connect(manager, device):
+    return next(d["auto_connect"] for d in (await manager.list_devices())["devices"] if d["device_id"] == device)
+
+
+async def _remove_and_return(here, there):
+    await here.delete_device(there.store.get_or_create_device_key()[2])
+    await _wait_until(lambda: there.store.get_settings()["host_removed"])
+    await there.update_settings({"host_enabled": True})
+    assert await there.host_runner.wait_connected(timeout=8.0)
+
+
+@pytest.mark.parametrize("action", ["remove", "disconnect_while_waiting"])
+async def test_resume_waits_for_connect_even_without_a_saved_device(tmp_path, monkeypatch, action):
+    async with two(tmp_path, monkeypatch, connected=action == "remove") as pc:
+        if action == "remove":
+            await _remove_and_return(pc.asking, pc.asked)
+        else:
+            assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 202
+            await pc.asking.disconnect_device(pc.device)
+            pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        assert pc.asking.store.get_saved_device(pc.device) is None
+        await pc.asking.stop()
+        await pc.asking.start()
+        assert pc.device not in pc.asking._proxies
+        assert await _auto_connect(pc.asking, pc.device) is False
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="resume")) == (409, "device_disconnected")
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        assert await _auto_connect(pc.asking, pc.device) is True
+        assert (await pc.asking.connect_or_wait(pc.device, requested_role="resume"))[0] == 200
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+async def test_removed_client_cannot_resume_into_the_computer_that_removed_it(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        await _remove_and_return(pc.asked, pc.asking)
+        await pc.asked.stop()
+        await pc.asked.start()
+        assert await pc.asked.host_runner.wait_connected(timeout=8.0)
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (403, "approval_denied")
+        assert not pc.asked.list_approvals()["approvals"]
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        assert (await pc.asking.connect_device(pc.device, approved_only=True))[0] == 200
+
+
+@pytest.mark.parametrize(("failure", "error"), [
+    ("offline", (502, "relay_unreachable")),
+    ("server_error", (503, "device_delete_failed")),
+    ("lost_reply", (502, "relay_unreachable")),
+])
+async def test_failed_delete_blocks_both_directions_before_the_relay(tmp_path, monkeypatch, failure, error):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asking.host_runner.own = Echo()
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        laptop = await connect(pc.asked, pc.asking)
+        peer_key = pc.asked.store.get_or_create_dpop_key()[2]
+        before = pc.asking.store.get_saved_device(pc.device)
+        proxy = pc.asking._proxies[pc.device]
+        stop, delete = proxy.stop, httpx.AsyncClient.delete
+        observed = []
+
+        def read_block():
+            with closing(ConnectStore(pc.asking.store.connect_dir)) as reopened:
+                saved = reopened.get_saved_device(pc.device)
+                assert saved == {**before, "auto_connect": False}
+                assert not reopened.can_auto_connect(pc.device, None, pc.who.user_id)
+                assert not reopened.get_approved_client(peer_key)["owner_user_id"]
+
+        async def stopping():
+            await stop()
+            read_block()
+            observed.append("stop")
+
+        async def failing(client, url, **kwargs):
+            read_block()
+            observed.append("delete")
+            assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "approval_denied")
+            if failure == "offline":
+                raise httpx.ConnectError("offline")
+            if failure == "lost_reply":
+                assert (await delete(client, url, **kwargs)).is_success
+                raise httpx.ReadTimeout("lost reply")
+            return httpx.Response(503)
+
+        with monkeypatch.context() as m:
+            m.setattr(proxy, "stop", stopping)
+            m.setattr(httpx.AsyncClient, "delete", failing)
+            assert await refused(pc.asking.delete_device(pc.device)) == error
+        assert observed == ["stop", "delete"]
+        read_block()
+        assert await _auto_connect(pc.asking, pc.device) is False
+        if failure == "lost_reply":
+            await _wait_until(lambda: pc.asked.store.get_settings()["host_removed"])
+            await pc.asked.update_settings({"host_enabled": True})
+            assert await pc.asked.host_runner.wait_connected(timeout=8.0)
+        await pc.asking.stop()
+        await pc.asking.start()
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        assert pc.device not in pc.asking._proxies
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (409, "device_disconnected")
+        assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "approval_denied")
+        if failure == "offline":
+            assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+            assert await _auto_connect(pc.asking, pc.device) is True
+        else:
+            await pc.asking.delete_device(pc.device)
+            assert pc.asking.store.get_saved_device(pc.device) is None
+
+
+async def test_signed_out_delete_removes_locally_and_waits_for_connect(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asking.host_runner.own = Echo()
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        await connect(pc.asked, pc.asking)
+        peer_key = pc.asked.store.get_or_create_dpop_key()[2]
+        await pc.asking.logout()
+        with monkeypatch.context() as m:
+            m.setattr(pc.asking, "_relay_client", lambda: pytest.fail("Unexpected relay request"))
+            assert (await pc.asking.delete_device(pc.device))["ok"]
+        assert pc.asking.store.get_saved_device(pc.device) is None
+        assert not pc.asking.store.get_approved_client(peer_key)["owner_user_id"]
+        await pc.asking.stop()
+        pc.relay.sign_in(pc.asking, pc.who)
+        await pc.asking.start()
+        assert pc.device not in pc.asking._proxies
+        assert await _auto_connect(pc.asking, pc.device) is False
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="resume")) == (409, "device_disconnected")
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        assert await _auto_connect(pc.asking, pc.device) is True
+
+
+async def _move_both(pc, who):
+    for manager in (pc.asking, pc.asked):
+        await manager.logout()
+        await manager.stop()
+        pc.relay.sign_in(manager, who)
+    await pc.asked.start()
+    assert await pc.asked.host_runner.wait_connected(timeout=8.0)
+    await pc.asking.start()
+
+
+async def test_resume_and_restore_follow_the_account_that_connected(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        await _move_both(pc, Person("ana@example.test"))
+        assert pc.device not in pc.asking._proxies
+        assert await _auto_connect(pc.asking, pc.device) is False
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (409, "device_disconnected")
+        await _move_both(pc, pc.who)
+        assert pc.device in pc.asking._proxies
+        assert await _auto_connect(pc.asking, pc.device) is True
+        assert (await pc.asking.connect_device(pc.device, approved_only=True))[0] == 200
+
+
+async def test_both_directions_wait_after_switch_and_rebind_on_connect(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asking.host_runner.own = Echo()
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        laptop = await connect(pc.asked, pc.asking)
+        await _move_both(pc, Person("ana@example.test"))
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        for manager, device in ((pc.asking, pc.device), (pc.asked, laptop)):
+            assert device not in manager._proxies
+            assert await _auto_connect(manager, device) is False
+            assert await refused(manager.connect_device(device, approved_only=True)) == (409, "device_disconnected")
+            assert (await manager.connect_device(device, manual_connect=True))[0] == 200
+            assert await _auto_connect(manager, device) is True
+            assert (await manager.connect_device(device, approved_only=True))[0] == 200
+        assert not pc.asking.list_approvals()["approvals"] and not pc.asked.list_approvals()["approvals"]
+
+
+async def test_host_checks_the_approval_account_even_for_an_old_client(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        # 0.7.8처럼 붙는 쪽이 저장한 계정을 재지 않고 서명한 요청을 보낸다.
+        pc.asking.store.delete_saved_device(pc.device)
+        await _move_both(pc, Person("ana@example.test"))
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (403, "approval_denied")
+        assert not pc.asked.list_approvals()["approvals"]
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        assert (await pc.asking.connect_device(pc.device, approved_only=True))[0] == 200
+
+
+async def _start_after_078(pc, who, *, signed_in=True):
+    for manager in (pc.asking, pc.asked):
+        await manager.logout()
+        await manager.stop()
+        if signed_in:
+            pc.relay.sign_in(manager, who)
+        # 0.7.8의 두 표에 새 칸을 더한 직후의 행이다.
+        with closing(sqlite3.connect(manager.store.db_path)) as db, db:
+            db.execute("UPDATE saved_remote_devices SET owner_user_id = NULL")
+            db.execute("UPDATE approved_clients SET owner_user_id = NULL")
+        if not signed_in:
+            await manager.start()
+            await manager.stop()
+            pc.relay.sign_in(manager, who)
+    await pc.asked.start()
+    assert await pc.asked.host_runner.wait_connected(timeout=8.0)
+    await pc.asking.start()
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+async def test_first_start_after_078_waits_for_connect_on_both_computers(tmp_path, monkeypatch, signed_in):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asking.host_runner.own = Echo()
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        laptop = await connect(pc.asked, pc.asking)
+        other = Person("ana@example.test")
+        await _start_after_078(pc, other, signed_in=signed_in)
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        directions = [(pc.asking, pc.asked, pc.device), (pc.asked, pc.asking, laptop)]
+        for here, there, device in directions:
+            jkt = here.store.get_or_create_dpop_key()[2]
+            assert here.store.get_saved_device(device)["owner_user_id"] is None
+            assert there.store.get_approved_client(jkt)["owner_user_id"] is None
+            assert not there.host_runner._may_resume(jkt, other.user_id)
+            assert device not in here._proxies
+            assert await _auto_connect(here, device) is False
+            assert await refused(here.connect_device(device, approved_only=True)) == (409, "device_disconnected")
+        for here, there, device in directions:
+            assert (await here.connect_device(device, manual_connect=True))[0] == 200
+            assert not there.list_approvals()["approvals"]
+            assert here.store.get_saved_device(device)["owner_user_id"] == other.user_id
+            assert there.store.get_approved_client(here.store.get_or_create_dpop_key()[2])["owner_user_id"] == other.user_id
+        for manager in (pc.asking, pc.asked):
+            await manager.stop()
+            await manager.start()
+            assert await manager.host_runner.wait_connected(timeout=8.0)
+        for here, _, device in directions:
+            assert device in here._proxies
+            assert await _auto_connect(here, device) is True
+            assert (await here.connect_device(device, approved_only=True))[0] == 200
+
+
+@pytest.mark.parametrize("change", ["remove", "offline", "upgrade", "switch"])
+async def test_organizations_follow_the_current_remote_access_account(tmp_path, monkeypatch, change):
+    async with two(tmp_path, monkeypatch) as pc:
+        host = pc.asked.host_runner
+        echo = host.own = Echo("organizations")
+        assert (await pc.ask("GET", "/organizations"))[0] == 200
+        device = host._own_device(pc.jkt)
+        assert device.let_in()
+        if change in ("remove", "offline"):
+            await pc.asking.update_settings({"host_enabled": True})
+            assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+            if change == "remove":
+                await _remove_and_return(pc.asked, pc.asking)
+            else:
+                async def offline(*args, **kwargs):
+                    raise httpx.ConnectError("offline")
+
+                with monkeypatch.context() as m:
+                    m.setattr(httpx.AsyncClient, "delete", offline)
+                    laptop = pc.asking.store.get_or_create_device_key()[2]
+                    assert await refused(pc.asked.delete_device(laptop)) == (502, "relay_unreachable")
+                assert host._sessions
+        else:
+            if change == "upgrade":
+                await _start_after_078(pc, pc.who)
+            else:
+                await _move_both(pc, Person("ana@example.test"))
+            assert (await pc.asking.connect_device(pc.device, requested_role="peer", manual_connect=True))[0] == 200
+        status, body = await pc.ask("GET", "/organizations")
+        assert (status, body.get("code"), device.let_in(), len(echo.asked)) == (403, "remote_access_needed", False, 1)
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        assert (await pc.ask("GET", "/organizations"))[0] == 200
+        assert device.let_in()
+
+
+async def test_078_delegation_proxy_returns_only_after_manual_delegation(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        await connect(pc.asking, pc.asked, role="peer")
+        pc.asking.store.set_peer_linked(pc.device, True)
+        await _start_after_078(pc, pc.who)
+        assert pc.device not in pc.asking._proxies
+        assert await _auto_connect(pc.asking, pc.device) is False
+
+        async def link_peer(**kwargs):
+            assert kwargs["expected_environment_id"] == "env-there"
+
+        monkeypatch.setattr(pc.asking.engine, "link_peer", link_peer)
+        assert (await pc.asking.enable_peer_link(pc.device, manual_connect=True))[0] == 200
+        assert pc.asking.store.get_saved_device(pc.device)["owner_user_id"] == pc.who.user_id
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] is None
+        assert pc.asked.store.may_only_delegate(pc.jkt)
+        await pc.asking.stop()
+        await pc.asking.start()
+        assert pc.device in pc.asking._proxies
+        assert (await refused(pc.asking.connect_or_wait(pc.device, requested_role="pair")))[0] == 403
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+async def test_delegation_only_binds_the_address_after_switch_and_disconnect(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        other = Person("ana@example.test")
+        await _move_both(pc, other)
+        await pc.asking.disconnect_device(pc.device)
+        assert (await pc.asking.connect_device(pc.device, requested_role="peer", manual_connect=True))[0] == 200
+        saved = pc.asking.store.get_saved_device(pc.device)
+        assert saved["owner_user_id"] == other.user_id
+        assert not saved["auto_connect"]
+        assert not pc.asking.store.can_auto_connect(pc.device, None, other.user_id)
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == pc.who.user_id
+
+
+async def test_only_a_successful_manual_connection_clears_disconnect(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        await pc.asking.disconnect_device(pc.device)
+        await pc.asking.disconnect_device(pc.device)
+        assert (await pc.asking.connect_device(pc.device, requested_role="peer", manual_connect=True))[0] == 200
+        assert await _auto_connect(pc.asking, pc.device) is False
+        await pc.asked.revoke_client(pc.jkt)
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 202
+        pc.asked.deny_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        assert await refused(pc.asking.connect_device(pc.device, manual_connect=True)) == (403, "approval_denied")
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (409, "device_disconnected")
+        await connect(pc.asking, pc.asked)
+        assert await _auto_connect(pc.asking, pc.device) is True
+
+
+@pytest.mark.parametrize("action", ["disconnect", "delete", "switch", "no_proxy"])
+async def test_late_chat_pair_cannot_reconnect_or_change_accounts(tmp_path, monkeypatch, action):
+    async with two(tmp_path, monkeypatch) as pc:
+        if action == "disconnect":
+            await pc.asking.disconnect_device(pc.device)
+        elif action == "delete":
+            await _remove_and_return(pc.asking, pc.asked)
+        elif action == "switch":
+            await _move_both(pc, Person("ana@example.test"))
+        else:
+            await pc.asking.stop()
+        saved = pc.asking.store.get_saved_device(pc.device)
+        owner = pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"]
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="pair")) == (409, "device_disconnected")
+        assert pc.device not in pc.asking._proxies
+        assert pc.asking.store.get_saved_device(pc.device) == saved
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == owner
+        assert await _auto_connect(pc.asking, pc.device) is (action == "no_proxy")
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+async def test_chat_pair_needs_auto_connect_even_with_a_proxy(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch) as pc:
+        await pc.asking.disconnect_device(pc.device)
+        assert (await pc.asking.connect_device(pc.device, requested_role="peer", manual_connect=True))[0] == 200
+        assert pc.device in pc.asking._proxies
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="pair")) == (409, "device_disconnected")
+        assert await _auto_connect(pc.asking, pc.device) is False
+
+
+async def test_chat_pair_never_upgrades_delegation_or_rebinds_host_approval(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        await connect(pc.asking, pc.asked, role="peer")
+        path = f"/api/connect/devices/{pc.device}/connect"
+
+        async def pair():
+            return (await pc.screen("POST", path, json={"requested_role": "pair"}))[0]
+
+        assert await pair() == 403
+        assert pc.asked.store.may_only_delegate(pc.jkt)
+        assert not pc.asked.list_approvals()["approvals"]
+        await connect(pc.asking, pc.asked)
+        assert await pair() == 200
+        pc.asked.store.bind_approved_client(pc.jkt, "another")
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="pair")) == (403, "approval_denied")
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == "another"
+        assert not pc.asked.list_approvals()["approvals"]
+
+
+@pytest.mark.parametrize("action", ["disconnect", "delete", "logout"])
+async def test_chat_pair_checks_for_teardown_after_old_hello(tmp_path, monkeypatch, action):
+    async with two(tmp_path, monkeypatch) as pc:
+        async def interrupted(line):
+            if action == "logout":
+                await pc.asking.logout()
+            elif action == "delete":
+                await _remove_and_return(pc.asking, pc.asked)
+            else:
+                await pc.asking.disconnect_device(pc.device)
+            raise ConnectError(409, "update_needed", "Older host")
+
+        monkeypatch.setattr(connect_own.Line, "check_resume", interrupted)
+        expected = (401, "not_signed_in") if action == "logout" else (409, "device_disconnected")
+        assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="pair")) == expected
+        assert pc.device not in pc.asking._proxies
+        if action != "logout":
+            assert await _auto_connect(pc.asking, pc.device) is False
+
+
 async def test_resume_stays_closed_when_approval_changes_after_hello(tmp_path, monkeypatch):
     async with two(tmp_path, monkeypatch) as pc:
         original = connect_own.Line.check_resume
@@ -88,6 +489,834 @@ async def test_resume_stays_closed_when_approval_changes_after_hello(tmp_path, m
         assert not pc.asked.list_approvals()["approvals"]
 
 
+@pytest.mark.parametrize("request_kind", ["pair_fallback", "unmarked", "old_window", "disconnected"])
+async def test_only_manual_connect_updates_the_account(tmp_path, monkeypatch, request_kind):
+    async with two(tmp_path, monkeypatch) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+        pc.asked.store.bind_approved_client(pc.jkt, "previous")
+        if request_kind == "pair_fallback":
+            async def old_hello(line):
+                raise ConnectError(409, "update_needed", "Older host")
+
+            monkeypatch.setattr(connect_own.Line, "check_resume", old_hello)
+            assert (await pc.screen("POST", path, json={"requested_role": "pair"}))[0] == 200
+        elif request_kind == "disconnected":
+            await pc.asking.disconnect_device(pc.device)
+            for body in ({}, {"manual_connect": "true"}, {"manual_connect": 1}):
+                status, answer = await pc.screen("POST", path, json=body)
+                assert status == 409 and answer["error"]["code"] == "refresh_needed"
+                assert "Refresh" in answer["detail"] and "Connect" in answer["detail"]
+                assert await _auto_connect(pc.asking, pc.device) is False
+        else:
+            if request_kind == "old_window":
+                await _move_both(pc, Person("ana@example.test"))
+            assert (await pc.screen("POST", path, json={}))[0] == 200
+            assert pc.asking.store.get_saved_device(pc.device)["owner_user_id"] == pc.who.user_id
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == "previous"
+        assert (await pc.screen("POST", path, json={"manual_connect": True}))[0] == 200
+        assert await _auto_connect(pc.asking, pc.device) is True
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == pc.asking.store.get_saved_device(pc.device)["owner_user_id"]
+
+
+@pytest.mark.parametrize("card", [True, False])
+async def test_an_unmarked_connection_gets_chat_and_only_a_card_binds_the_host(tmp_path, monkeypatch, card):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+        if card:
+            assert (await pc.screen("POST", path, json={}))[0] == 202
+            pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        else:
+            await pc.asked.update_settings({"require_device_approval": False})
+        status, answer = await pc.screen("POST", path, json={})
+        assert status == 200 and answer["status"] == "connected" and answer["credential"]
+        assert not pc.asking.store.get_saved_device(pc.device)["owner_user_id"]
+        assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == (pc.who.user_id if card else "")
+
+
+def _connect_target(pc, role):
+    if role == "peer":
+        return "/api/connect/peer-links", {"device_id": pc.device}
+    return f"/api/connect/devices/{pc.device}/connect", {}
+
+
+def _as_caller(monkeypatch, auth):
+    def resolve(self, headers, scope, lan):
+        if auth.get("remote"):
+            scope["client"] = (ingress.LISTENER_SOURCE, 50000)
+        return auth, False, False, None, None
+
+    monkeypatch.setattr(api_auth.ApiAuth, "_resolve", resolve)
+
+
+@pytest.mark.parametrize(("path", "operation"), [
+    ("approvals/a/approve", "approve_request"),
+    ("pairing-codes", "create_pairing_code"),
+    ("pairing-link", "create_pairing_link"),
+    ("direct-pairing/create", "create_direct_pairing"),
+])
+async def test_approval_and_code_issue_require_owner_session_here_or_away(tmp_path, monkeypatch, path, operation):
+    app = make_app(tmp_path, monkeypatch)
+    window = await Screen.open(app)
+    machine = Screen(app, Authorization=f"Bearer {token()}")
+    monkeypatch.setattr(approval_policy, "load", lambda: {**approval_policy.DEFAULT, "mode": "none"})
+    action = (Mock if operation == "approve_request" else AsyncMock)(return_value={"ok": True})
+    app.state.connect_manager = SimpleNamespace(**{operation: action})
+    url = f"/api/connect/{path}"
+    assert (await Screen(app)("POST", url))[0] == 401
+    status, refused = await machine("POST", url)
+    assert status == 403 and refused["needs"] == "session"
+    with monkeypatch.context() as caller:
+        _as_caller(caller, {"kind": "tailnet"})
+        assert (await window("POST", url))[0] == 403
+    action.assert_not_called()
+    assert await window("POST", url) == (200, {"ok": True})
+    _as_caller(monkeypatch, {"kind": "session", "session": "away", "remote": True})
+    assert await window("POST", url) == (200, {"ok": True})
+    assert action.call_count == 2
+
+
+@pytest.mark.parametrize("mode", ["none", "all"])
+@pytest.mark.parametrize("direct", [False, True])
+async def test_redeem_requires_a_local_session(tmp_path, monkeypatch, mode, direct):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asked.store.bind_approved_client(pc.jkt, "previous")
+        await pc.asking.disconnect_device(pc.device)
+        saved = pc.asking.store.get_saved_device(pc.device)["owner_user_id"]
+        monkeypatch.setattr(approval_policy, "load", lambda: {**approval_policy.DEFAULT, "mode": mode})
+        if direct:
+            path = "/api/connect/direct-pairing/redeem"
+            body = {"pairing_code": cp.encode_offline_pairing_code({
+                "endpoints": ["https://desk.example.test"], "environment_id": "env-there",
+                "credential": "synthetic", "expires_at": 4102444800,
+            })}
+            monkeypatch.setattr(LocalDeviceProxy, "select_transport", AsyncMock(return_value="direct"))
+        else:
+            path = "/api/connect/pairing-codes/redeem"
+            body = {"code": (await pc.asked.create_pairing_code())["code"]}
+        manager = AsyncMock(wraps=connect_api._manager)
+        monkeypatch.setattr(connect_api, "_manager", manager)
+        for auth in ({"kind": "token"}, {"kind": "tailnet"}, {"kind": "session", "session": "away", "remote": True}):
+            with monkeypatch.context() as caller:
+                _as_caller(caller, auth)
+                status, answer = await pc.screen("POST", path, json=body)
+            assert status == 403
+            if auth.get("remote"):
+                assert answer["error"]["code"] == "this_computer_only"
+            manager.assert_not_called()
+            assert pc.asking.store.was_disconnected(pc.device)
+            assert pc.asking.store.get_saved_device(pc.device)["owner_user_id"] == saved
+            assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == "previous"
+        status, done = await pc.screen("POST", path, json=body)
+        assert status == 200 and done["status"] == "connected"
+        manager.assert_awaited_once()
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("unmarked_role", ["client", "peer"])
+async def test_unmarked_request_preserves_manual_wait(tmp_path, monkeypatch, role, unmarked_role):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        old_window = await Screen.open(pc.here)
+        monkeypatch.setattr(pc.asking.engine, "link_peer", AsyncMock())
+        status, waiting = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert status == 202
+        with monkeypatch.context() as caller:
+            ask = AsyncMock(wraps=pc.asking.connect_device)
+            caller.setattr(pc.asking, "connect_device", ask)
+            other_path, other_target = _connect_target(pc, unmarked_role)
+            status, answer = await old_window("POST", other_path, json=other_target)
+            assert status == 409 and answer["error"]["code"] == "refresh_needed"
+            ask.assert_not_called()
+        pc.asked.approve_request(waiting["approval_id"])
+        status, done = await pc.screen("POST", path, json={**target, "wait_id": waiting["wait_id"]})
+        assert (status, done["status"]) == (200, "linked" if role == "peer" else "connected")
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_click_outranks_an_unmarked_request_answered_first(tmp_path, monkeypatch, role, approved):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        monkeypatch.setattr(pc.asking.engine, "link_peer", AsyncMock())
+        ask, clicked, answered = pc.asking.connect_device, asyncio.Event(), asyncio.Event()
+
+        async def held(*args, manual_connect=False, _wait=None, **kwargs):
+            if manual_connect:
+                clicked.set()
+                await answered.wait()
+            return await ask(*args, manual_connect=manual_connect, _wait=_wait, **kwargs)
+
+        monkeypatch.setattr(pc.asking, "connect_device", held)
+        click = asyncio.create_task(pc.screen("POST", path, json={**target, "manual_connect": True}))
+        await clicked.wait()
+        status, old = await pc.screen("POST", path, json=target)
+        assert status == 202
+        if approved:
+            pc.asked.approve_request(old["approval_id"])
+        answered.set()
+        status, done = await click
+        if not approved:
+            assert status == 202
+            # 밀려난 옛 창은 누른 대기를 건드리지 못한다.
+            status, answer = await pc.screen("POST", path, json=target)
+            assert status == 409 and answer["error"]["code"] == "refresh_needed"
+            pc.asked.approve_request(done["approval_id"])
+            status, done = await pc.screen("POST", path, json={**target, "wait_id": done["wait_id"]})
+        assert (status, done["status"]) == (200, "linked" if role == "peer" else "connected")
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("end", ["logout", "disconnect", "remove"])
+async def test_late_click_preserves_wait_started_after_teardown(tmp_path, monkeypatch, role, end):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        ask = pc.asking.connect_device
+        ready, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_first_answer(*args, **kwargs):
+            result = await ask(*args, **kwargs)
+            if kwargs.get("manual_connect") and not ready.is_set():
+                assert result[0] == 202
+                ready.set()
+                await release.wait()
+            return result
+
+        monkeypatch.setattr(pc.asking, "connect_device", hold_first_answer)
+        click = asyncio.create_task(pc.screen("POST", path, json={**target, "manual_connect": True}))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=10)
+            if end == "logout":
+                await pc.asking.logout()
+                pc.relay.sign_in(pc.asking, pc.who)
+            else:
+                if end == "disconnect":
+                    await pc.asking.disconnect_device(pc.device)
+                else:
+                    await _remove_and_return(pc.asking, pc.asked)
+                # 끊은 뒤에는 사람이 다시 이어야 옛 창도 물을 수 있다. 호스트는 승인을 다시 묻도록 한다.
+                await connect(pc.asking, pc.asked)
+                await pc.asked.revoke_client(pc.jkt)
+            status, pending = await pc.screen("POST", path, json=target)
+            assert status == 202
+            fresh = pc.asking._approval_waits[pc.device, role]
+        finally:
+            release.set()
+            status, answer = await click
+        assert status == 409 and answer["error"]["code"] == "approval_wait_ended"
+        # 번호 없는 조회도 새 대기를 다시 만들지 않고 이어야 한다.
+        status, again = await pc.screen("POST", path, json=target)
+        assert status == 202 and again["approval_id"] == pending["approval_id"]
+        assert pc.asking._approval_waits[pc.device, role] is fresh
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("mode", ["none", "all"])
+async def test_every_connect_and_wait_requires_a_local_session(tmp_path, monkeypatch, role, mode):
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asked.store.bind_approved_client(pc.jkt, "previous")
+        await pc.asking.disconnect_device(pc.device)
+        path, target = _connect_target(pc, role)
+        monkeypatch.setattr(approval_policy, "load", lambda: {**approval_policy.DEFAULT, "mode": mode})
+        manager = AsyncMock(wraps=connect_api._manager)
+        monkeypatch.setattr(connect_api, "_manager", manager)
+        monkeypatch.setattr(pc.asking.engine, "link_peer", AsyncMock())
+
+        # 인증을 마친 다섯 신원을 주입한다. 원격 주인은 리스너 쪽에서 온 세션이다.
+        for auth in ({"kind": "token"}, {"kind": "tailnet"}, {"kind": "session", "session": "away", "remote": True},
+                     {"kind": "account", "access_role": "viewer", "relay": True}, {"kind": "device"}):
+            _as_caller(monkeypatch, auth)
+            for body in ({}, {"manual_connect": True}, {"wait_id": "unknown"}, {"wait_id": None}):
+                status, answer = await pc.screen("POST", path, json={**target, **body})
+                assert status == 403, (auth["kind"], body, status)
+                if auth.get("remote"):
+                    assert answer["error"]["code"] == "this_computer_only"
+                    assert answer["detail"] == "Open Nabla on this computer to do this"
+                manager.assert_not_called()
+                assert pc.asked.store.get_approved_client(pc.jkt)["owner_user_id"] == "previous"
+                assert pc.asking.store.was_disconnected(pc.device)
+
+
+@pytest.mark.parametrize("end", ["disconnect", "remove", "logout"])
+async def test_a_delegation_that_finishes_after_teardown_is_taken_back(tmp_path, monkeypatch, end):
+    async with two(tmp_path, monkeypatch) as pc:
+        path, target = _connect_target(pc, "peer")
+        linking, answer = asyncio.Event(), asyncio.Event()
+
+        async def link(**_):
+            linking.set()
+            await answer.wait()
+
+        unlink = AsyncMock()
+        monkeypatch.setattr(pc.asking.engine, "link_peer", link)
+        monkeypatch.setattr(pc.asking.engine, "unlink_peer", unlink)
+        click = asyncio.create_task(pc.screen("POST", path, json={**target, "manual_connect": True}))
+        try:
+            await asyncio.wait_for(linking.wait(), timeout=10)
+            await {"disconnect": lambda: pc.asking.disconnect_device(pc.device), "remove": lambda: pc.asking.delete_device(pc.device),
+                   "logout": pc.asking.logout}[end]()
+        finally:
+            answer.set()
+            status, _ = await click
+        assert status == (401 if end == "logout" else 409)
+        unlink.assert_awaited_once_with("env-there")
+        saved = pc.asking.store.get_saved_device(pc.device)
+        assert saved is None if end == "remove" else not saved["peer_linked"]
+
+
+@pytest.mark.parametrize("outcome", ["refuse", "timeout", "logout_timeout", "lost_link_reply", "cancel", "superseded"])
+async def test_peer_cleanup_preserves_teardown_and_new_links(tmp_path, monkeypatch, outcome):
+    async with two(tmp_path, monkeypatch) as pc:
+        manager = pc.asking
+        path, target = _connect_target(pc, "peer")
+        linked = {}
+        began, reply, next_connected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        connect_peer = manager.connect_or_wait
+        failing = outcome in ("refuse", "timeout", "logout_timeout")
+
+        async def connected(*args, **kwargs):
+            result = await connect_peer(*args, **kwargs)
+            if began.is_set():
+                next_connected.set()
+            return result
+
+        async def link(**kwargs):
+            linked[kwargs["expected_environment_id"]] = "new" if began.is_set() else "old"
+            if not began.is_set():
+                began.set()
+                await reply.wait()
+                if outcome == "lost_link_reply":
+                    raise ConnectError(502, "engine_unreachable", "No reply")
+            return {}
+
+        async def unlink(environment):
+            if failing:
+                raise ConnectError(503 if outcome == "refuse" else 502, "engine_error", "Try later")
+            linked.pop(environment, None)
+            return {}
+
+        def click():
+            return pc.screen("POST", path, json={**target, "manual_connect": True})
+
+        undo = AsyncMock(side_effect=unlink)
+        monkeypatch.setattr(manager, "connect_or_wait", connected)
+        monkeypatch.setattr(manager.engine, "link_peer", link)
+        monkeypatch.setattr(manager.engine, "unlink_peer", undo)
+        old = asyncio.create_task(manager.enable_peer_link(pc.device, manual_connect=True) if outcome == "cancel" else click())
+        new = None
+        try:
+            await asyncio.wait_for(began.wait(), 10)
+            if outcome == "logout_timeout":
+                await manager.logout()
+            else:
+                await manager.disconnect_device(pc.device)
+            assert pc.device not in manager._proxies
+            if outcome == "superseded":
+                new = asyncio.create_task(click())
+                await asyncio.wait_for(next_connected.wait(), 10)
+            if outcome == "cancel":
+                old.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await old
+        finally:
+            reply.set()
+            if new:
+                assert (await new)[0] == 200
+        if outcome != "cancel":
+            status, body = await old
+            assert (status, body["error"]["code"]) == (
+                (401, "not_signed_in") if outcome == "logout_timeout" else (409, "device_disconnected")
+            )
+        if failing:
+            undo.assert_awaited_with("env-there")
+            assert linked == {"env-there": "old"}
+            with closing(ConnectStore(manager.store.connect_dir)) as reopened:
+                assert reopened.list_pending_peer_unlinks() == ["env-there"]
+            failing = False
+            manager.notify_engine_ready()
+            await _wait_until(lambda: not manager.store.list_pending_peer_unlinks())
+        assert linked == ({"env-there": "new"} if new else {})
+        assert manager.store.get_saved_device(pc.device)["peer_linked"] is bool(new)
+
+
+@pytest.mark.parametrize("end", ["switch", "remove"])
+async def test_a_card_left_from_before_cannot_be_approved(tmp_path, monkeypatch, end):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        status, waiting = await pc.asking.connect_device(pc.device, manual_connect=True)
+        assert (status, waiting["status"]) == (202, "approval_required")
+        if end == "switch":
+            await _move_both(pc, Person("ana@example.test"))
+        else:
+            await pc.asked.delete_device(pc.asking.store.get_or_create_device_key()[2])
+        assert pc.asked.list_approvals()["approvals"] == []
+        with pytest.raises(ConnectError) as caught:
+            pc.asked.approve_request(waiting["approval_id"])
+        assert (caught.value.status, caught.value.code) == (404, "approval_not_found")
+        assert not pc.asked.store.is_client_approved(pc.jkt)
+
+
+async def test_a_card_is_approved_only_by_the_account_it_was_asked_under(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        await pc.asking.connect_device(pc.device, manual_connect=True)
+        store, card = pc.asked.store, pc.asked.list_approvals()["approvals"][0]["approval_id"]
+        for other in ("", "someone-else"):
+            assert store.approve_pending(card, owner_user_id=other) is None
+        assert not store.is_client_approved(pc.jkt)
+        assert pc.asked.approve_request(card)["ok"]
+        # 다른 계정으로 다시 청하면 앞의 카드를 잇지 않고 새 번호로 묻는다.
+        ask = dict(client_jkt=pc.jkt, client_device_id="dev_laptop", client_label="Laptop", client_jwk=pc.asking.store.get_or_create_dpop_key()[1],
+                   verification_code="A7K-9QM")
+        first, again, other = (store.create_or_get_pending_approval(**ask, owner_user_id=who)["approval_id"] for who in ("one", "one", "two"))
+        assert first == again != other
+        assert [row["approval_id"] for row in store.list_pending_approvals()] == [other]
+
+
+@pytest.mark.parametrize("when", ["before_delete", "during_delete", "delete_succeeded"])
+async def test_removal_blocks_pending_card_writes(tmp_path, monkeypatch, when):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        host = pc.asked
+        laptop = pc.asking.store.get_or_create_device_key()[2]
+        verify = host.host_runner._verify_mint_assertion_with_jwks
+        verified, release = asyncio.Event(), asyncio.Event()
+        deleting, finish = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            result = await verify(*args, **kwargs)
+            verified.set()
+            await release.wait()
+            return result
+
+        async def unavailable(*args, **kwargs):
+            deleting.set()
+            await finish.wait()
+            return httpx.Response(503)
+
+        monkeypatch.setattr(host.host_runner, "_verify_mint_assertion_with_jwks", delayed)
+        removing = None
+        if when != "delete_succeeded":
+            monkeypatch.setattr(httpx.AsyncClient, "delete", unavailable)
+        if when == "during_delete":
+            removing = asyncio.create_task(host.delete_device(laptop))
+            await asyncio.wait_for(deleting.wait(), 10)
+        asking = asyncio.create_task(pc.asking.connect_device(pc.device, manual_connect=True))
+        try:
+            await asyncio.wait_for(verified.wait(), 10)
+            if when == "delete_succeeded":
+                assert (await host.delete_device(laptop))["ok"]
+            elif when == "before_delete":
+                removing = asyncio.create_task(host.delete_device(laptop))
+                await asyncio.wait_for(deleting.wait(), 10)
+            assert host.store.was_disconnected(laptop)
+            release.set()
+            assert await refused(asking) == (403, "approval_denied")
+            assert not host.list_approvals()["approvals"]
+        finally:
+            release.set()
+            finish.set()
+            await asyncio.gather(asking, return_exceptions=True)
+            if removing is not None:
+                assert await refused(removing) == (503, "device_delete_failed")
+        assert not host.host_runner._may_resume(pc.jkt, pc.who.user_id)
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+async def test_removed_wait_cannot_open_another_card(tmp_path, monkeypatch, role):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        status, first = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert status == 202
+        laptop = pc.asking.store.get_or_create_device_key()[2]
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.AsyncClient, "delete", AsyncMock(return_value=httpx.Response(503)))
+            assert await refused(pc.asked.delete_device(laptop)) == (503, "device_delete_failed")
+        assert not pc.asked.list_approvals()["approvals"]
+        status, body = await pc.screen("POST", path, json={**target, "wait_id": first["wait_id"]})
+        assert (status, body["error"]["code"]) == (409, "approval_wait_ended")
+        assert not pc.asked.list_approvals()["approvals"]
+        assert not pc.asked.store.is_client_approved(pc.jkt)
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("when", ["before_the_answer", "during_the_answer"])
+async def test_removal_after_approval_ends_the_wait(tmp_path, monkeypatch, role, when):
+    """승인은 지운 뒤에도 남지만, 지우기 전에 시작한 기다림이 그 승인으로 붙지는 않는다."""
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        link = AsyncMock(return_value={})
+        monkeypatch.setattr(pc.asking.engine, "link_peer", link)
+        status, waiting = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert status == 202
+        assert pc.asked.approve_request(waiting["approval_id"])["ok"]
+        laptop = pc.asking.store.get_or_create_device_key()[2]
+        issue = pc.asked.engine._mint_credential_fn
+
+        def remove():
+            pc.asked.store.disconnect_device(laptop, both_directions=True)
+
+        async def remove_while_issuing(*args, **kwargs):
+            remove()
+            return await issue(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if when == "before_the_answer":
+                remove()
+            else:
+                patch.setattr(pc.asked.engine, "_mint_credential_fn", remove_while_issuing)
+            for _ in range(2):
+                status, answer = await pc.screen("POST", path, json={**target, "wait_id": waiting["wait_id"]})
+                assert (status, answer["error"]["code"]) == (409, "approval_wait_ended")
+        assert pc.asked.store.was_disconnected(laptop)
+        assert pc.device not in pc.asking._proxies and pc.asking.store.get_saved_device(pc.device) is None
+        link.assert_not_called()
+        assert not pc.asked.list_approvals()["approvals"]
+        # 지운 뒤에 사람이 다시 누른 것은 새 요청이다.
+        status, done = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert (status, done["status"]) == (200, "linked" if role == "peer" else "connected")
+
+
+def _chat_there(pc, monkeypatch):
+    """부탁받는 쪽의 채팅 엔진이 자격마다 번호를 붙인다. 거둔 번호는 `withdrawn` 에 남는다."""
+    chat = Chat()
+    chat.withdrawn = []
+
+    async def mint(*args, **kwargs):
+        return {**await chat.mint(*args, **kwargs), "environmentId": "env-there"}
+
+    async def withdraw(credential_id):
+        chat.withdrawn.append(credential_id)
+        return chat.take_back(credential_id)
+
+    monkeypatch.setattr(pc.asked.engine, "_mint_credential_fn", mint)
+    monkeypatch.setattr(pc.asked.engine, "_revoke_client_fn", chat.revoke)
+    monkeypatch.setattr(pc.asked.engine, "withdraw_credential", withdraw)
+    monkeypatch.setattr(pc.asking.engine, "link_peer", AsyncMock(return_value={}))
+    return chat
+
+
+@pytest.mark.parametrize("asked", ["client", "peer", "client_without_approval", "resume"])
+async def test_removal_while_the_answer_waits_to_be_sent(tmp_path, monkeypatch, asked):
+    """자격을 받은 뒤에도 답은 앞선 답이 나가기를 기다린다. 그동안 지운 컴퓨터에는 보내지 않고 그 자격만 거둔다."""
+    async with two(tmp_path, monkeypatch, connected=asked == "resume") as pc:
+        chat = _chat_there(pc, monkeypatch)
+        path, target = _connect_target(pc, "peer" if asked == "peer" else "client")
+        if asked == "resume":
+            body = {"requested_role": "resume"}
+        else:
+            status, waiting = await pc.screen("POST", path, json={**target, "manual_connect": True})
+            assert status == 202
+            body = {**target, "wait_id": waiting["wait_id"]}
+            if asked == "client_without_approval":
+                pc.asked.store.update_settings({"require_device_approval": False})
+            else:
+                assert pc.asked.approve_request(waiting["approval_id"])["ok"]
+        laptop = pc.asking.store.get_or_create_device_key()[2]
+        runner = pc.asked.host_runner
+        heartbeat = runner._heartbeat
+
+        async def behind_another_answer(*frames, **kwargs):
+            if not (frames and frames[0].get("status") == "minted"):
+                return await heartbeat(*frames, **kwargs)
+            async with runner._ws_send_lock:
+                sending = asyncio.create_task(heartbeat(*frames, **kwargs))
+                await asyncio.sleep(0)
+                pc.asked._begin_device_teardown(laptop)
+                pc.asked.store.disconnect_device(laptop, both_directions=True)
+                pc.asked._end_device_teardown(laptop)
+            return await sending
+
+        approved = pc.asked.store.is_client_approved(pc.jkt)
+        monkeypatch.setattr(runner, "_heartbeat", behind_another_answer)
+        status, answer = await pc.screen("POST", path, json=body)
+        assert (status, answer["error"]["code"]) == (
+            (403, "approval_denied") if asked == "resume" else (409, "approval_wait_ended"))
+        await _wait_until(lambda: chat.withdrawn == ["id-cred-1"])
+        assert chat.issued == 1 and pc.asked.store.is_client_approved(pc.jkt) is approved
+        pc.asking.engine.link_peer.assert_not_called()
+        if asked != "resume":
+            assert pc.device not in pc.asking._proxies and pc.asking.store.get_saved_device(pc.device) is None
+        assert not pc.asked.store.list_pending_revocations()
+
+
+@pytest.mark.parametrize("role,newer", [("client", "peer"), ("peer", "client")])
+@pytest.mark.parametrize("card", ["replaced", "denied"])
+async def test_a_wait_only_goes_on_with_its_own_card(tmp_path, monkeypatch, role, newer, card):
+    """다른 카드로 승인된 기기라도, 밀려났거나 거절된 카드로 기다리던 요청은 하지 않는다."""
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        chat = _chat_there(pc, monkeypatch)
+        path, target = _connect_target(pc, role)
+        status, old = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert status == 202
+        window = await Screen.open(pc.here)
+        newer_path, newer_target = _connect_target(pc, newer)
+        fresh = {**newer_target, "manual_connect": True}
+        if card == "denied":
+            assert pc.asked.deny_request(old["approval_id"])["ok"]
+            assert (await window("POST", newer_path, json=fresh))[0] == 403  # 거절은 그 기기에 한 번 알린다
+        status, new = await window("POST", newer_path, json=fresh)
+        assert status == 202 and new["approval_id"] != old["approval_id"]
+        assert pc.asked.approve_request(new["approval_id"])["ok"]
+
+        status, answer = await pc.screen("POST", path, json={**target, "wait_id": old["wait_id"]})
+        assert (status, answer["error"]["code"]) == (
+            (403, "approval_denied") if card == "denied" else (409, "approval_wait_ended"))
+        assert chat.issued == 0
+        pc.asking.engine.link_peer.assert_not_called()
+        assert (await window("POST", newer_path, json={**newer_target, "wait_id": new["wait_id"]}))[0] == 200
+
+
+async def test_fresh_click_after_removal_can_be_approved(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, _ = _connect_target(pc, "client")
+        status, first = await pc.screen("POST", path, json={"manual_connect": True})
+        assert status == 202
+        await pc.asking.update_settings({"host_enabled": True})
+        assert await pc.asking.host_runner.wait_connected(timeout=8.0)
+        await _remove_and_return(pc.asked, pc.asking)
+        status, new = await pc.screen("POST", path, json={"manual_connect": True})
+        assert status == 202 and new["approval_id"] != first["approval_id"]
+        assert pc.asked.approve_request(new["approval_id"])["ok"]
+        status, done = await pc.screen("POST", path, json={"wait_id": new["wait_id"]})
+        assert (status, done["status"]) == (200, "connected")
+        assert pc.asked.host_runner._may_resume(pc.jkt, pc.who.user_id)
+
+
+def _insert_078_card(db, public):
+    # 0.7.8 은 계정 칸을 모른다. 새 DB 를 다시 열어도 이 칸은 쓰지 않는다.
+    db.execute("""
+        INSERT INTO pending_approvals (
+            approval_id, client_jkt, client_device_id, client_label, client_jwk_json,
+            verification_code, requested_role, created_at, expires_at, status
+        ) VALUES ('apr_legacy', ?, 'dev_sample', 'Sample', ?, 'ABC-DEF', 'client', 1, 4102444800, 'pending')
+    """, (cp.compute_dpop_jkt(public), json.dumps(public)))
+
+
+def test_upgrade_expires_078_cards_without_an_account(tmp_path):
+    public = cp.dpop_public_jwk(cp.generate_dpop_keypair()[1])
+    with closing(ConnectStore(tmp_path)) as store:
+        store._conn.execute("ALTER TABLE pending_approvals DROP COLUMN owner_user_id")
+        _insert_078_card(store._conn, public)
+    with closing(ConnectStore(tmp_path)) as store:
+        assert not store.list_pending_approvals()
+        assert store.approve_pending("apr_legacy", owner_user_id="") is None
+        assert store.approve_pending("apr_legacy", owner_user_id="new") is None
+        assert not store.is_client_approved(cp.compute_dpop_jkt(public))
+
+
+async def test_signing_out_blocks_both_current_and_ownerless_cards(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        host = pc.asked
+        _, pending = await pc.asking.connect_device(pc.device, manual_connect=True)
+        public = cp.dpop_public_jwk(cp.generate_dpop_keypair()[1])
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(*args):
+            started.set()
+            await release.wait()
+
+        monkeypatch.setattr(host, "_leave_account", hold)
+        signing_out = asyncio.create_task(host.logout())
+        try:
+            await asyncio.wait_for(started.wait(), 10)
+            with closing(sqlite3.connect(host.store.db_path)) as db, db:
+                _insert_078_card(db, public)
+            for card in (pending["approval_id"], "apr_legacy"):
+                with pytest.raises(ConnectError) as denied:
+                    host.approve_request(card)
+                assert denied.value.status == 404
+            assert not host.store.is_client_approved(cp.compute_dpop_jkt(public))
+            assert not host.store.is_client_approved(pc.jkt)
+        finally:
+            release.set()
+            await signing_out
+        assert not host.list_approvals()["approvals"]
+
+
+async def test_signing_out_blocks_incoming_cards(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        host = pc.asked
+        stop = host.host_runner.stop
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def hold():
+            started.set()
+            await release.wait()
+            await stop()
+
+        monkeypatch.setattr(host.host_runner, "stop", hold)
+        monkeypatch.setattr(host, "_leave_account", AsyncMock())
+        signing_out = asyncio.create_task(host.logout())
+        try:
+            await asyncio.wait_for(started.wait(), 10)
+            assert await refused(pc.asking.connect_device(pc.device, manual_connect=True)) == (403, "approval_denied")
+            assert not host.list_approvals()["approvals"]
+        finally:
+            release.set()
+            await signing_out
+        assert not host.list_approvals()["approvals"]
+
+
+async def test_only_a_new_click_can_change_the_role_on_a_pending_card(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        peer, target = _connect_target(pc, "peer")
+        client, _ = _connect_target(pc, "client")
+        assert (await pc.screen("POST", peer, json=target))[0] == 202
+        status, first = await pc.screen("POST", client, json={"manual_connect": True})
+        assert status == 202 and first["wait_id"]
+        status, refused = await pc.screen("POST", peer, json=target)
+        assert status == 409 and refused["error"]["code"] == "refresh_needed"
+        status, second = await pc.screen("POST", peer, json={**target, "manual_connect": True})
+        assert status == 202 and second["approval_id"] != first["approval_id"]
+        cards = pc.asked.list_approvals()["approvals"]
+        assert [(card["requested_role"], card["approval_id"]) for card in cards] == [("peer", second["approval_id"])]
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+async def test_unmarked_wait_has_no_id_and_can_poll_without_one(tmp_path, monkeypatch, role):
+    # 방금 물었으면(기다린 시간의 4분의 1) 상대에게 다시 묻지 않고 앞선 답을 준다. 여기서는 승인하자마자 다시 묻는다.
+    monkeypatch.setattr("backend.connect_client._APPROVAL_ASK_S", 0)
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        monkeypatch.setattr(pc.asking.engine, "link_peer", AsyncMock())
+        other = await Screen.open(pc.here)
+        status, waiting = await pc.screen("POST", path, json=target)
+        assert status == 202 and "wait_id" not in waiting
+        status, again = await other("POST", path, json=target)
+        assert status == 202 and "wait_id" not in again
+        assert again["approval_id"] == waiting["approval_id"]
+        status, answer = await pc.screen("POST", path, json={**target, "wait_id": "unknown"})
+        assert status == 409 and answer["error"]["code"] == "approval_wait_ended"
+        pc.asked.approve_request(waiting["approval_id"])
+        status, done = await pc.screen("POST", path, json=target)
+        assert (status, done["status"]) == (200, "linked" if role == "peer" else "connected")
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+async def test_only_the_starting_browser_session_can_finish_approval(tmp_path, monkeypatch, role):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path, target = _connect_target(pc, role)
+        link = AsyncMock()
+        monkeypatch.setattr(pc.asking.engine, "link_peer", link)
+        other = await Screen.open(pc.here)
+        await pc.asking.disconnect_device(pc.device)
+        status, waiting = await pc.screen("POST", path, json={**target, "manual_connect": True})
+        assert status == 202 and waiting["status"] == "approval_required"
+        retry = {**target, "wait_id": waiting["wait_id"]}
+        pc.asked.approve_request(waiting["approval_id"])
+        status, answer = await other("POST", path, json=retry)
+        assert status == 409 and answer["error"]["code"] == "approval_wait_ended"
+        assert answer == (await other("POST", path, json={**target, "wait_id": "unknown"}))[1]
+        assert pc.asking.store.was_disconnected(pc.device)
+        link.assert_not_called()
+        status, done = await pc.screen("POST", path, json=retry)
+        assert (status, done["status"]) == (200, "linked" if role == "peer" else "connected")
+        assert link.await_count == (1 if role == "peer" else 0)
+        assert pc.asking.store.was_disconnected(pc.device) == (role == "peer")
+
+
+@pytest.mark.parametrize("role", ["client", "peer"])
+@pytest.mark.parametrize("end", ["disconnect", "remove", "logout", "timeout"])
+async def test_approval_retry_only_continues_a_live_wait(tmp_path, monkeypatch, role, end):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+        target = {}
+        linked = []
+
+        async def link_peer(**kwargs):
+            linked.append(kwargs["expected_environment_id"])
+
+        monkeypatch.setattr(pc.asking.engine, "link_peer", link_peer)
+        if role == "peer":
+            path = "/api/connect/peer-links"
+            target = {"device_id": pc.device}
+
+        async def post(**body):
+            return await pc.screen("POST", path, json={**target, **body})
+
+        # 지운 주소가 이미 없는 컴퓨터도 기다리는 동안에는 다시 켜지지 않는다.
+        await pc.asking.disconnect_device(pc.device)
+        status, waiting = await post(manual_connect=True)
+        assert status == 202
+        pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        if end == "remove":
+            await _remove_and_return(pc.asking, pc.asked)
+        elif end == "logout":
+            await pc.asking.logout()
+            pc.relay.sign_in(pc.asking, pc.who)
+        elif end == "disconnect":
+            await pc.asking.disconnect_device(pc.device)
+        else:
+            pc.asking._approval_waits[pc.device, role].since -= cp.PENDING_APPROVAL_TTL_S
+
+        for _ in range(2):
+            status, body = await post(wait_id=waiting["wait_id"])
+            assert status == 409 and body["error"]["code"] == "approval_wait_ended"
+            assert pc.device not in pc.asking._proxies and not linked
+            assert pc.asking.store.get_saved_device(pc.device) is None
+            assert pc.asking.store.was_disconnected(pc.device)
+        assert (await post(manual_connect=True))[0] == 200
+        assert pc.device in pc.asking._proxies
+        assert pc.asking.store.was_disconnected(pc.device) == (role == "peer")
+        assert linked == (["env-there"] if role == "peer" else [])
+
+
+async def test_approval_wait_is_bound_to_one_device_role_and_attempt(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+
+        async def post(**body):
+            return await pc.screen("POST", path, json=body)
+
+        await pc.asking.disconnect_device(pc.device)
+        status, pending = await post(manual_connect=True)
+        assert status == 202
+        wait_id = pending["wait_id"]
+        assert wait_id and wait_id != pending["approval_id"]
+        for wrong in ({"wait_id": "unknown"}, {"wait_id": ""}, {"wait_id": None},
+                      {"wait_id": wait_id, "requested_role": "peer"}):
+            status, error = await post(**wrong)
+            assert (status, error["error"]["code"]) == (409, "approval_wait_ended")
+        assert (await pc.screen("POST", "/api/connect/devices/other/connect", json={"wait_id": wait_id}))[0] == 409
+        assert (await post(wait_id=wait_id))[1]["wait_id"] == wait_id
+        status, fresh = await post(manual_connect=True)
+        assert status == 202 and fresh["wait_id"] != wait_id
+        assert (await post(wait_id=wait_id))[0] == 409
+        pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        signed = []
+        sign = cp.sign_client_mint_proof
+
+        def record(*args, **kwargs):
+            signed.append(kwargs["manual_connect"])
+            return sign(*args, **kwargs)
+
+        monkeypatch.setattr(cp, "sign_client_mint_proof", record)
+        assert (await post(wait_id=fresh["wait_id"]))[0] == 200
+        assert signed == [False]
+        assert not pc.asking.store.was_disconnected(pc.device)
+        assert await _auto_connect(pc.asking, pc.device)
+        assert (await post(wait_id=fresh["wait_id"]))[0] == 409
+
+
+async def test_wait_must_still_be_live_when_the_answer_arrives(tmp_path, monkeypatch):
+    async with two(tmp_path, monkeypatch, connected=False) as pc:
+        path = f"/api/connect/devices/{pc.device}/connect"
+        await pc.asking.disconnect_device(pc.device)
+        status, pending = await pc.screen("POST", path, json={"manual_connect": True})
+        assert status == 202
+        pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
+        post = httpx.AsyncClient.post
+
+        async def last_answer(client, url, **kwargs):
+            response = await post(client, url, **kwargs)
+            if url.endswith("/mint"):
+                pc.asking._approval_waits[pc.device, "client"].since -= cp.PENDING_APPROVAL_TTL_S
+            return response
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", last_answer)
+        status, body = await pc.screen("POST", path, json={"wait_id": pending["wait_id"]})
+        assert status == 409 and body["error"]["code"] == "approval_wait_ended"
+        assert pc.asking.store.was_disconnected(pc.device)
+        assert pc.device not in pc.asking._proxies
+
+
 async def test_resume_will_not_mint_on_an_older_host(tmp_path, monkeypatch):
     async with two(tmp_path, monkeypatch) as pc:
         async def old_hello(tunnel, question, body=b""):
@@ -96,6 +1325,18 @@ async def test_resume_will_not_mint_on_an_older_host(tmp_path, monkeypatch):
 
         monkeypatch.setattr(connect_own.Line, "_exchange", staticmethod(old_hello))
         assert await refused(pc.asking.connect_or_wait(pc.device, requested_role="resume")) == (409, "update_needed")
+        saved = pc.asking.store.get_saved_device(pc.device)
+        sign = cp.sign_client_mint_proof
+        flags = []
+
+        def record(*args, **kwargs):
+            flags.append((kwargs["requested_role"], kwargs["approved_only"]))
+            return sign(*args, **kwargs)
+
+        monkeypatch.setattr(cp, "sign_client_mint_proof", record)
+        assert (await pc.asking.connect_or_wait(pc.device, requested_role="pair"))[0] == 200
+        assert flags == [("client", False)]
+        assert pc.asking.store.get_saved_device(pc.device) == saved
 
 
 async def test_the_screen_here_asks_the_app_there(tmp_path, monkeypatch):
@@ -128,7 +1369,8 @@ async def test_only_a_person_at_a_window_can_ask(tmp_path, monkeypatch):
     monkeypatch.setattr(connection_keys, "stamp_for_verified", lambda conn, raw: None)
     resume = "/api/connect/devices/dev_x/connect"
     for headers, status in (({}, 401), (bearer, 403), (key, 403), ({"Authorization": "Bearer expired"}, 401)):
-        assert (await process("POST", resume, headers=headers, json={"requested_role": "resume"}))[0] == status
+        for role in ("resume", "pair"):
+            assert (await process("POST", resume, headers=headers, json={"requested_role": role}))[0] == status
     for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         assert [(await process(method, url, headers=headers))[0] for headers in ({}, bearer, key)] == [401, 403, 403]
         assert (await process(method, url, headers={**bearer, "X-Nabla-Ingress": "lan", "X-Forwarded-For": "192.168.0.9"}))[0] in (401, 403)
@@ -183,6 +1425,89 @@ def _layers(app):
         layer = getattr(layer, "app", None)
 
 
+# 다른 PC만 쓰는 길과 이 PC도 쓰는 길을 따로 검토한다. 메서드, 경로 순으로 한 줄씩 적는다.
+ASKED_ONLY_ROUTES = [
+    ("DELETE", "/api/provider-sign-ins/{attempt}"),
+    ("GET", "/api/agent-hub"),
+    ("GET", "/api/chat-cards/models"),
+    ("GET", "/api/chat-cards/providers"),
+    ("GET", "/api/chat-cards/routines/{ident}"),
+    ("GET", "/api/chat-cards/run"),
+    ("GET", "/api/chat-cards/teams"),
+    ("GET", "/api/new-agents"),
+    ("GET", "/api/new-agents/programs"),
+    ("GET", "/api/provider-accounts"),
+    ("GET", "/api/provider-sign-ins/{attempt}"),
+    ("POST", "/api/chat-cards/capability"),
+    ("POST", "/api/chat-cards/crew"),
+    ("POST", "/api/chat-cards/evals"),
+    ("POST", "/api/chat-cards/evals/attach"),
+    ("POST", "/api/chat-cards/routines/{ident}/on"),
+    ("POST", "/api/chat-cards/routines/{ident}/run"),
+    ("POST", "/api/chat-cards/run/resume"),
+    ("POST", "/api/chat-cards/run/stop"),
+    ("POST", "/api/chat-cards/run/use"),
+    ("POST", "/api/chat-cards/swarm"),
+    ("POST", "/api/chat-cards/teams"),
+    ("POST", "/api/chat-cards/teams/check"),
+    ("POST", "/api/chat-cards/test"),
+    ("POST", "/api/chat-cards/test-plan"),
+    ("POST", "/api/chat-cards/tools"),
+    ("POST", "/api/new-agents"),
+    ("POST", "/api/new-agents/check"),
+    ("POST", "/api/provider-sign-ins"),
+    ("POST", "/api/provider-sign-ins/{attempt}/code"),
+]
+
+OTHER_DEVICE_ROUTES = [
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/claims/{claim_id}"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}"),
+    ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
+    ("GET", "/api/engine/targets"),
+    ("GET", "/api/organizations"),
+    ("GET", "/api/organizations/chat"),
+    ("GET", "/api/organizations/{org_id}/activity"),
+    ("GET", "/api/organizations/{org_id}/messages"),
+    ("GET", "/api/organizations/{org_id}/now"),
+    ("GET", "/api/organizations/{org_id}/projects"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/board"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/claims"),
+    ("GET", "/api/organizations/{org_id}/projects/{project_id}/room"),
+    ("GET", "/api/projects/session-counts"),
+    ("GET", "/api/projects/{project_id}/activity"),
+    ("GET", "/api/projects/{project_id}/overview"),
+    ("GET", "/api/projects/{project_id}/room"),
+    ("GET", "/api/projects/{project_id}/sessions"),
+    ("GET", "/api/projects/{project_id}/sessions/{thread_id}"),
+    ("GET", "/api/shared-sessions"),
+    ("GET", "/api/shared-sessions/agents"),
+    ("GET", "/api/shared-sessions/{sid}"),
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}"),
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}"),
+    ("POST", "/api/organizations/{org_id}/messages"),
+    ("POST", "/api/organizations/{org_id}/projects"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/claims"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/presence/leave"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/restore"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/room/messages"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/finish"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/move"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/reopen"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/todos/{todo_id}/start"),
+    ("POST", "/api/projects/{project_id}/sessions"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/archive"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/messages"),
+    ("POST", "/api/projects/{project_id}/sessions/{thread_id}/stop"),
+    ("POST", "/api/runs/{run_id}/stop"),
+    ("POST", "/api/shared-sessions"),
+    ("POST", "/api/shared-sessions/{sid}/messages"),
+    ("POST", "/api/shared-sessions/{sid}/stop"),
+    ("PUT", "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"),
+]
+
+
 async def test_the_routes_made_for_it_are_closed_to_this_computer_itself(tmp_path, monkeypatch):
     """로그인(D883)과 대화의 카드(D886)를 부탁하는 길은 이 PC 의 창도, 토큰도, 연결 열쇠도 열지 못한다(조직의 줄은 이 PC 의 화면도 쓰던 길이다)."""
     app = make_app(tmp_path, monkeypatch)
@@ -190,9 +1515,9 @@ async def test_the_routes_made_for_it_are_closed_to_this_computer_itself(tmp_pat
     monkeypatch.setattr(connection_keys, "verify", lambda raw: {"id": "helper", "can": ["*"]})
     monkeypatch.setattr(connection_keys, "stamp_for_verified", lambda conn, raw: None)
     made = sorted(row for row in route_capabilities.DEVICE_ROUTES if row[1].startswith(ONLY_ASKED))
-    reads = {("GET", "/api/organizations/" + suffix) for suffix in ("chat", "{org_id}/now", "{org_id}/activity")}
-    assert reads <= route_capabilities.DEVICE_ROUTES and ("GET", "/api/agent-hub") in made
-    assert (len(made), len(route_capabilities.DEVICE_ROUTES - reads)) == (30, 60)   # 줄을 더하면 어느 쪽의 길인지 여기서 다시 본다
+    other = route_capabilities.DEVICE_ROUTES - set(made)
+    assert_reviewed(made, ASKED_ONLY_ROUTES, "ASKED_ONLY_ROUTES in test_connect_own.py")
+    assert_reviewed(other, OTHER_DEVICE_ROUTES, "OTHER_DEVICE_ROUTES in test_connect_own.py")
     for method, template in made:
         path, body = template.replace("{attempt}", "a" * 20), {"json": {}} if method == "POST" else {}
         assert (await window(method, path, **body))[0] == 403

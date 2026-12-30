@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import {
   isNablaLabelText,
@@ -337,22 +338,6 @@ export const NablaBuildAgentInput = Schema.Struct({
 });
 export type NablaBuildAgentInput = typeof NablaBuildAgentInput.Type;
 
-export const NablaChangeAgentsInput = Schema.Struct({
-  changes: Schema.Array(
-    Schema.Struct({
-      id: AgentId,
-      action: Schema.Literals(["edit", "remove"]),
-      name: Schema.optional(line(80)),
-      description: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
-      instructions: Schema.optional(Schema.String.check(Schema.isMaxLength(8000))),
-      model: Schema.optional(line(160)),
-      effort: Schema.optional(Schema.String.check(Schema.isMaxLength(24))),
-      skills: Schema.optional(Schema.Array(line(67)).check(Schema.isMaxLength(3))),
-    }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
-});
-export type NablaChangeAgentsInput = typeof NablaChangeAgentsInput.Type;
-
 export const NablaBuildStep = Schema.Struct({
   id: NewId,
   agent: AgentId,
@@ -403,6 +388,28 @@ export const NablaBuildTeamInput = Schema.Struct({
   workflow: Schema.optional(NablaBuildWorkflowInput),
 });
 export type NablaBuildTeamInput = typeof NablaBuildTeamInput.Type;
+
+export const NablaChangeAgentsInput = Schema.Struct({
+  changes: Schema.Array(
+    Schema.Struct({
+      id: AgentId,
+      action: Schema.Literals(["edit", "remove"]),
+      name: Schema.optional(line(80)),
+      description: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+      instructions: Schema.optional(Schema.String.check(Schema.isMaxLength(8000))),
+      model: Schema.optional(line(160)),
+      effort: Schema.optional(Schema.String.check(Schema.isMaxLength(24))),
+      skills: Schema.optional(Schema.Array(line(67)).check(Schema.isMaxLength(3))),
+    }),
+  ).check(Schema.isMaxLength(20)),
+  teams: Schema.optional(
+    Schema.Array(NablaBuildTeamInput.mapFields(Struct.omit(["mode", "workflow"]))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(8),
+    ),
+  ).annotate({ description: "Dynamic teams to create with the changes." }),
+});
+export type NablaChangeAgentsInput = typeof NablaChangeAgentsInput.Type;
 
 export const NablaBuildEval = Schema.Struct({
   id: NewId,

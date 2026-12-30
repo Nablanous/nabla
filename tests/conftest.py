@@ -347,7 +347,22 @@ def _ensure_database(url: str) -> None:
                 conn.execute("select pg_advisory_unlock(%s)", (_WORKER_DB_CREATE_LOCK,))
 
 
+def _yield_local_cpu():
+    if os.name != "nt" or "GITHUB_ACTIONS" in os.environ:
+        return
+
+    import psutil
+
+    try:
+        process = psutil.Process()
+        if process.nice() not in (psutil.IDLE_PRIORITY_CLASS, psutil.BELOW_NORMAL_PRIORITY_CLASS):
+            process.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    except (psutil.Error, OSError):
+        pass  # 우선순위를 바꿀 수 없어도 시험은 계속한다.
+
+
 def pytest_configure(config):
+    _yield_local_cpu()
     config.addinivalue_line("markers", "approval_tools: real run approval policy and local queue are under test")
     config.addinivalue_line("markers", "no_api_auth: default Bearer injection is off; test unauthenticated requests")
     config.addinivalue_line("markers", "human_api: existing approval behavior uses a real browser session")
@@ -1159,6 +1174,15 @@ def _hermetic_harness_key(monkeypatch):
 
     monkeypatch.setattr(harness_acp, "_saved_environment", lambda name: None)
     monkeypatch.setattr(harness_acp, "own_home", lambda harness: None)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_hermes_env_file(monkeypatch, tmp_path_factory):
+    """Hermes 프로필의 `.env` 에는 사람의 키가 있다. 어댑터는 거기서 스위치 하나만 보지만(D890), 시험은 시험 폴더 밖의 것을 열지 않는다."""
+    from backend.hermes_import import wsl_run
+
+    base, look = tmp_path_factory.getbasetemp(), wsl_run.plugins_on
+    monkeypatch.setattr(wsl_run, "plugins_on", lambda home: Path(home).is_relative_to(base) and look(home))
 
 
 @pytest.fixture(autouse=True)

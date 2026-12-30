@@ -65,7 +65,7 @@ _COST_MODULES = {"backend.agent_billing", "backend.memory.budget", "backend.memo
                  "backend.spend_gate", "backend.spend_guard", "backend.spend_ledger", "backend.task_cost", "backend.executor.team_runner",
                  "backend.harness_probe", "backend.node_chat", "backend.registry_api", "backend.tasks", "backend.automations.scheduler",
                  "backend.runs_api", "backend.run_manager", "backend.tenancy_license", "backend.tenancy_account", "backend.chat_engine_api", "backend.spend_chat_engine",
-                 "backend.model_tools", "backend.cli", "backend.spend_terminal"}
+                 "backend.model_tools", "backend.cli", "backend.spend_terminal", "backend.report_triage"}
 
 
 class Unproven(ValueError):

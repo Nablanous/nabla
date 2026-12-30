@@ -110,6 +110,8 @@ SOURCE_ENV_FAMILIES = frozenset({"hermes", "opencode"})
 #: 격리로 도는 Claude Code 에만 싣는 스위치(D853). 자동 메모리는 한 실행이 남긴 글을 다음 실행이 읽게 하는 자리라 격리와 맞지 않는다(그 안내도 요청마다 실린다).
 #: 터미널 제목은 헤드리스 호출에서 아무도 보지 않는데 호출마다 모델 요청 둘을 더 만든다(2026-12-25 실측, 2.1.355).
 CLAUDE_ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
+#: Kimi Code 가 도는 동안 바뀐 서버 설정을 바로 시작하지 않게 한다(D890, 2.11.0 실측) - 격리와 상관없이 모든 Kimi 호출에 싣는다
+KIMI_NO_WATCH = {"KIMI_CODE_WATCH": "0"}
 
 
 def isolation_env(family: str | None, *, home: Path | None = None,
@@ -131,6 +133,8 @@ def isolation_env(family: str | None, *, home: Path | None = None,
     elif family == "kimi":
         # 계정을 고른 노드(D721)는 그 계정 폴더의 자격을 잇는다 - 빼먹으면 기본 계정으로 돈다
         env["KIMI_CODE_HOME"] = str(home or isolated_kimi_code_home(**selected))
+        # 사람의 셸에 켜 둔 믿음이 격리한 노드까지 오지 않게 한다(D890). 설정의 같은 칸은 `PERSONAL_TOML_TABLES` 가 뺀다
+        env.update(KIMI_NO_WATCH, KIMI_CODE_TRUST_WORKSPACE="0")
     elif family == "hermes":
         source = dict(env)
         env["HERMES_HOME"] = str(home or isolated_hermes_home(source, argv, instance=instance))
@@ -289,8 +293,8 @@ def _skip_first_cleanup(d: Path) -> None:
 # 개인 스킬 폴더(`extra_skill_dirs`·`merge_all_available_skills`)가 있었고, `~/.grok/config.toml` 에는 개인 MCP
 # 서버(`[mcp_servers.fusion]`)가 있었다. 통째로 복사하면 격리 노드(kimi 는 auto, grok 은 bypassPermissions)에
 # 그것이 그대로 붙는다 — D89 가 "MCP Servers (0)" 으로 막은 상태가 조용히 되돌아간다. 그래서 복사할 때 걷는다.
-#: 표 이름(첫 키)이 이것이면 그 표(하위 표·배열 표 포함)를 통째로 뺀다.
-PERSONAL_TOML_TABLES = frozenset({"hooks", "mcp", "mcp_servers", "mcpServers"})
+#: 표 이름(첫 키)이 이것이면 그 표(하위 표·배열 표 포함)를 통째로 뺀다. `workspace` 는 사람이 더한 폴더와, 프로젝트를 믿는지 묻지 말라는 칸이다(D890).
+PERSONAL_TOML_TABLES = frozenset({"hooks", "mcp", "mcp_servers", "mcpServers", "workspace"})
 #: 루트의 이 키(값이 여러 줄이어도)를 뺀다 — 인라인 표로 적힌 훅·MCP 와 kimi 의 개인 스킬 폴더.
 PERSONAL_TOML_ROOT_KEYS = PERSONAL_TOML_TABLES | {"extra_skill_dirs", "merge_all_available_skills"}
 
@@ -399,8 +403,38 @@ def sanitize_vendor_toml(text: str, *, drop_tables: frozenset = PERSONAL_TOML_TA
     return clean
 
 
+# Kimi Code 모델 표(2026-12-29)와 CLI 2.11.1 설정. -p 와 ACP 는 로그인 때 받은 목록을 갱신하지 않는다.
+# https://www.kimi.com/code/docs/en/kimi-code/models.html
+_KIMI_FLASH_TOML = """
+[models."kimi-code/k3.2-flash"]
+provider = "managed:kimi-code"
+model = "k3.2-flash"
+max_context_size = 1048576
+capabilities = ["thinking", "always_thinking", "image_in", "video_in", "tool_use"]
+support_efforts = ["low", "high", "max"]
+default_effort = "high"
+"""
+
+
+def _with_kimi_flash(clean: str) -> str:
+    """구독 계정의 정제본에 빠진 별칭만 보충한다. 사용자가 정한 모델과 기본값은 그대로 둔다."""
+    config = tomllib.loads(clean)
+    providers, models = config.get("providers"), config.get("models", {})
+    if not isinstance(providers, dict) or not isinstance(providers.get("managed:kimi-code"), dict):
+        return clean
+    alias, = tomllib.loads(_KIMI_FLASH_TOML)["models"]
+    if not isinstance(models, dict) or alias in models:
+        return clean
+    candidate = clean + _KIMI_FLASH_TOML
+    try:
+        tomllib.loads(candidate)
+    except ValueError:  # 인라인 표 등은 뒤에 항목을 더할 수 없다
+        return clean
+    return candidate
+
+
 def copy_vendor_config(src: Path, dst: Path, *, drop_tables: frozenset = PERSONAL_TOML_TABLES,
-                       drop_root_keys: frozenset = PERSONAL_TOML_ROOT_KEYS) -> bool:
+                       drop_root_keys: frozenset = PERSONAL_TOML_ROOT_KEYS, kimi_home: bool = False) -> bool:
     """실홈 벤더 설정 → 격리 사본(정제본). 정제본을 썼거나 이미 같으면 True, 못 쓰면 False.
 
     `_copy_if` 와 달리 **mtime 으로 건너뛰지 않는다** — 격리 쪽 사본이 더 새것이어도 정제 전의 옛 사본일 수
@@ -413,7 +447,7 @@ def copy_vendor_config(src: Path, dst: Path, *, drop_tables: frozenset = PERSONA
     if source is None:
         return False
     try:
-        text = source.read_text(encoding="utf-8")
+        text = atomic_io.read_bytes(source).decode("utf-8") if kimi_home else source.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         text = None
     clean = sanitize_vendor_toml(text, drop_tables=drop_tables, drop_root_keys=drop_root_keys) if text is not None else None
@@ -421,6 +455,12 @@ def copy_vendor_config(src: Path, dst: Path, *, drop_tables: frozenset = PERSONA
         if clean is None:
             dst.unlink(missing_ok=True)
             return False
+        if kimi_home:
+            # ACP 가 함께 읽는 홈이다. 원본이 없으면 남은 사본만 정제하고, 최종본을 한 번에 교체한다.
+            if source == src:
+                clean = _with_kimi_flash(clean)
+            _put(dst, clean.encode("utf-8"))
+            return True
         if dst.is_file() and dst.read_text(encoding="utf-8") == clean:
             return True
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -651,7 +691,7 @@ def _copy_dir_if(src: Path, dst: Path) -> None:
 def isolated_kimi_code_home(real: Path | None = None, *, instance: str | None = None) -> Path:
     """kimi(신형 standalone Kimi Code CLI) 격리 홈 — KIMI_CODE_HOME 으로 지정한다.
 
-    크레덴셜(credentials/ OAuth JSON + oauth/ 토큰 파일)과 최소 config 만 복사하고 개인
+    크레덴셜은 연결하고 정제한 설정만 복사한다. 개인
     sessions/user-history/skills 는 두지 않아 개인 대화·지시가 실험 노드에 새지 않게 한다
     (claude 격리와 동일 원리). 노드 role(context_md)은 어댑터가 프롬프트 프리앰블로
     주입한다(kimi 는 print 모드에서 system 채널이 없음). instance 를 주면 병렬 노드별 별도 dir.
@@ -661,7 +701,7 @@ def isolated_kimi_code_home(real: Path | None = None, *, instance: str | None = 
     d.mkdir(parents=True, exist_ok=True)
     _copy_if(real / "device_id", d / "device_id")
     # 설정은 정제본으로 — 개인 훅·MCP·개인 스킬 폴더를 걷는다(D117, copy_vendor_config)
-    copy_vendor_config(real / "config.toml", d / "config.toml")
+    copy_vendor_config(real / "config.toml", d / "config.toml", kimi_home=True)
     # 크레덴셜·oauth 는 **복사가 아니라 링크** — 토큰 회전이 노드 사본들을 갈라놓는다(_link_dir).
     # 격리 목적(개인 sessions·user-history·skills 차단)은 그대로다. 크레덴셜은 어차피
     # 복사하고 있었으므로 링크로 바꾼다고 새로 새는 것은 없다.
@@ -1078,8 +1118,8 @@ def isolated_hermes_home(env: dict[str, str], argv: list[str] | None = None, *,
 #: OpenCode 가 따로 읽는 설정 위치 - 격리 실행에서 벗긴다(사람의 개인 설정 파일 · 폴더를 가리킨다)
 OPENCODE_CONFIG_ENV = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT")
 #: OpenCode 격리 스위치. XDG 폴더만 옮겨도 `~/.claude/skills` · `~/.agents/skills` 는 실홈에서 따로 읽고(OpenCode 1.19.6 실측: 스킬 33 → 33),
-#: 작업 폴더의 `opencode.json` · `.opencode/` 는 프로젝트 설정으로 올라온다. 아래 넷을 함께 걸어야 MCP 0 · 플러그인 0 · 스킬 1(내장)이 된다
-#: (2.x 는 뒤의 둘을 모른다 - `opencode_cli.launch` 가 같은 일을 하는 정책으로 옮긴다)
+#: 작업 폴더의 `opencode.json` · `.opencode/` 는 프로젝트 설정으로 올라온다. 아래 넷을 함께 걸어야 MCP 0 · 스킬 1(내장)이 된다. 1.x 의 프로젝트 플러그인은 그래도 돌아 그런 폴더에서는
+#: 시작하지 않는다(D890 실측 1.19.6). 2.x 는 뒤의 둘을 모른다 - `opencode_cli.launch` 가 같은 일을 하는 정책으로 옮긴다
 OPENCODE_ISOLATION_ENV = {"OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
                           "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1", "OPENCODE_PURE": "1"}
 #: OpenCode 설정에서 옮기는 키 - 모델 · 제공자 선택뿐이다(`mcp` · `plugin` · `permission` · `agent` · `instructions` 는 개인 하네스다). `providers` 는 2.x 의 이름이다

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@nabla-engine/contracts";
 import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -6,9 +7,9 @@ import { CardFoot } from "../inlineCard/CardFoot";
 import { CANCELLED_REPLY, cardText, reviewText } from "../inlineCard/inlineCard.logic";
 import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { NablaErrorState } from "../ui";
-import { outcomeText } from "./buildCard.logic";
 import type { AgentChangePlan, AgentChangeResult, AgentChangeRow } from "./builderHost";
-import { BuildFrame, Note } from "./parts";
+import { ChangeTeamRows, useChangeTeams } from "./ChangeTeamRows";
+import { BuilderAgentIcon, BuildFrame, Note, placeOf, Working } from "./parts";
 import { type BuildCardState, reasonOf } from "./useBuildCard";
 import { useHostSource } from "./useHostSource";
 
@@ -54,8 +55,15 @@ function ChangeRow({ row }: { readonly row: AgentChangeRow }) {
             : "Not saved";
   return (
     <li className="flex min-w-0 flex-col gap-1 py-1.5 text-sm">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="min-w-0 wrap-anywhere">
+      <div className="flex min-w-0 items-center gap-3">
+        <BuilderAgentIcon
+          agentId={row.id}
+          name={shown(row.name ?? row.id)}
+          driver={row.harnessId ?? null}
+          picture={row.picture}
+          size={32}
+        />
+        <span className="min-w-0 flex-1 wrap-anywhere">
           <span className="font-medium">{shown(row.name ?? row.id)}</span>
           {/* Two agents can share a name. */}
           {row.name && row.name !== row.id && (
@@ -95,14 +103,21 @@ function ChangeRow({ row }: { readonly row: AgentChangeRow }) {
 export function ChangeAgentsCard({
   card,
   plan,
+  environmentId,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly card: BuildCardState;
   readonly plan: AgentChangePlan;
 }) {
   // An older host can still expose agentChanges on its remote builder.
   const host = card.computer ? undefined : card.builder?.agentChanges;
   const copy = useInlineCardCopy();
-  const source = host?.preview(plan);
+  const { teams: proposed, ...agentPlan } = plan;
+  const teams = useChangeTeams(card, plan, environmentId);
+  const withTeams = !!proposed?.length;
+  const withAgents = plan.changes.length > 0;
+  const available = withAgents ? !!host : withTeams && !!card.builder;
+  const source = withAgents ? host?.preview(agentPlan) : undefined;
   const read = useHostSource(source);
   const [receipt, setReceipt] = useState<AgentChangeResult | null>(null);
   const retry = receipt?.retryable === true;
@@ -111,65 +126,98 @@ export function ChangeAgentsCard({
   const ready = rows.filter((row) => row.status === "ready" && row.version !== undefined);
   const removing = ready.filter((row) => row.action === "remove").length;
   const remove = `Remove ${removing} agent${removing === 1 ? "" : "s"}`;
-  const approve =
+  const agentApproval =
     removing === 0
       ? "Save changes"
       : removing === ready.length
         ? remove
         : `Save and ${remove.toLowerCase()}`;
   const cancelled = result?.status === "dismissed" || card.reply === CANCELLED_REPLY;
-  const asking = card.open && result?.status === "preview" && !cancelled && !!host;
+  const label = !withTeams
+    ? "Agent changes"
+    : withAgents
+      ? `${plan.changes.length + proposed.length} changes`
+      : proposed.length === 1
+        ? "New team"
+        : "New teams";
+  const saves = ready.length - removing + teams.count;
+  const approve = !withTeams
+    ? agentApproval
+    : !withAgents
+      ? `Create ${teams.count} team${teams.count === 1 ? "" : "s"}`
+      : !removing
+        ? `Save ${saves} change${saves === 1 ? "" : "s"}`
+        : saves
+          ? `Save ${saves} and ${remove.toLowerCase()}`
+          : remove;
+  const preview = result?.status === "preview";
+  const active = card.open && !cancelled && !(withTeams && card.resend);
+  const asking = active && available && (!withAgents || preview || (withTeams && !!result));
   const decide = (accept: boolean) => {
-    if (!asking || !host) return;
+    if (!asking) return;
     void card.save(async () => {
+      // The agent endpoint rejects an acceptance with no reviewed versions. Agents decided before a
+      // reload stay changed, so cancelling the rest still answers with them.
+      if (!withAgents || !preview || !host || (accept && ready.length === 0)) {
+        return teams.finish(rows, accept ? "create" : "skip");
+      }
       const versions = accept
         ? Object.fromEntries(
             ready.flatMap((row) => (row.version ? [[row.id, row.version] as const] : [])),
           )
         : undefined;
-      const done = await host.decide(plan, versions);
+      const done = await host.decide(agentPlan, versions);
       setReceipt(done);
       if (done.retryable) return null;
-      if (done.status === "dismissed") return CANCELLED_REPLY;
-      const changed = (row: AgentChangeRow) => row.status === "removed" || row.status === "saved";
-      return outcomeText(
-        done.rows.filter(changed).map((row) => `${row.status} ${row.id}`),
-        done.rows.filter((row) => !changed(row)).map((row) => row.id),
-        done.rows.flatMap((row) => (row.reason ? [`${row.id}: ${row.reason}`] : [])),
-      );
+      if (done.status === "dismissed" || !accept) return CANCELLED_REPLY;
+      return teams.finish(done.rows, "create");
     });
   };
+  const retryTeam = (id: string) => void card.save(() => teams.finish(rows, "retry", id));
+  const actions =
+    withTeams && card.busy ? (
+      <Working word="Saving…" />
+    ) : teams.failed ? (
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => void card.save(() => teams.finish(rows, "skip"))}
+      >
+        {copy.skip}
+      </Button>
+    ) : (
+      <>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={card.busy}
+          onClick={() =>
+            (withAgents && host) || teams.started ? decide(false) : card.answer(CANCELLED_REPLY)
+          }
+        >
+          Cancel
+        </Button>
+        {asking && (withTeams || ready.length > 0) && !(teams.started && !teams.count) && (
+          <Button
+            size="sm"
+            variant={removing ? "destructive" : "default"}
+            disabled={card.busy || !!teams.verify || saves + removing === 0}
+            onClick={() => decide(true)}
+          >
+            {approve}
+          </Button>
+        )}
+      </>
+    );
   return (
     <BuildFrame
       tool="nabla_change_agents"
-      label="Agent changes"
-      reopen={!host || result?.status === "preview" ? card.reopen : undefined}
+      label={label}
+      place={!withAgents && card.computer ? placeOf(copy, card.computer, teams.made) : null}
+      reopen={withTeams || !host || preview ? card.reopen : undefined}
       foot={
-        (asking || (!host && card.open && !cancelled)) && (
-          <CardFoot
-            answers={
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={card.busy}
-                  onClick={() => (host ? decide(false) : card.answer(CANCELLED_REPLY))}
-                >
-                  Cancel
-                </Button>
-                {asking && ready.length > 0 && (
-                  <Button
-                    size="sm"
-                    variant={removing ? "destructive" : "default"}
-                    disabled={card.busy}
-                    onClick={() => decide(true)}
-                  >
-                    {approve}
-                  </Button>
-                )}
-              </>
-            }
-          >
+        (asking || (!available && active)) && (
+          <CardFoot answers={actions}>
             {ready.some((row) => row.diff) && (
               <span className="pl-2 text-xs text-muted-foreground">Before → After</span>
             )}
@@ -177,23 +225,32 @@ export function ChangeAgentsCard({
         )
       }
     >
-      <p className="text-base font-medium">Agent changes</p>
+      <p className="text-base font-medium">{label}</p>
       {cancelled ? (
         <Note title="Cancelled" />
-      ) : !host ? (
+      ) : !available ? (
         <Note title={copy.notHere} />
       ) : read?.phase === "failed" && !receipt ? (
         <NablaErrorState
           title={reasonOf(read.error) || "Couldn't load agent changes"}
           onRetry={source?.retry}
         />
-      ) : !result ? (
+      ) : withAgents && !result ? (
         <Skeleton className="h-12" aria-label="Loading" />
       ) : (
         <ul className="divide-y divide-border">
           {rows.map((row) => (
             <ChangeRow key={row.id} row={row} />
           ))}
+          {withTeams && (
+            <ChangeTeamRows
+              environmentId={environmentId}
+              teams={teams}
+              teamsOnly={!withAgents}
+              choosing={asking && !card.busy && !teams.failed}
+              onRetry={asking && !card.busy ? retryTeam : undefined}
+            />
+          )}
         </ul>
       )}
       {retry && asking && <Note title="Couldn't save changes. Try again." />}
@@ -201,7 +258,7 @@ export function ChangeAgentsCard({
         <NablaErrorState
           title={card.problem.title}
           detail={card.problem.detail}
-          onRetry={card.resend}
+          onRetry={teams.verify ?? card.resend}
         />
       )}
     </BuildFrame>

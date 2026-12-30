@@ -34,6 +34,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { buildHandlers } from "./buildTools.ts";
 import { makeNetworkHandlers } from "./networkTools.ts";
 import { makeOrgHandlers } from "./orgTools.ts";
+import { reportProblem } from "./reportTools.ts";
 import { NablaToolkit } from "./tools.ts";
 
 const DEFAULT_SEARCH_LIMIT = 10;
@@ -438,6 +439,7 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
         .pipe(Effect.mapError(fromControlPlane));
     }),
   ),
+  nabla_report_problem: reportProblem,
   nabla_inbox_submit: McpToolAccess.actsAsCaller(({ title, body, reportKey }) =>
     Effect.gen(function* () {
       const caller = yield* callerOf();
@@ -550,7 +552,7 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
           ...given({ ...fields, ownerAgentId: agentId, ownerTeamId: teamId }),
         })
         .pipe(Effect.mapError(fromControlPlane));
-      return { ...result, next: ROUTINE_CREATED_NEXT };
+      return "request" in result ? result : { ...result, next: ROUTINE_CREATED_NEXT };
     }),
   ),
   nabla_routine_update: McpToolAccess.writes(({ routineId, agentId, teamId, ...fields }) =>
@@ -568,7 +570,12 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
           ...given({ ...fields, ownerAgentId: agentId, ownerTeamId: teamId }),
         })
         .pipe(Effect.mapError(fromControlPlane));
-      return { ...result, next: ROUTINE_UPDATED_NEXT };
+      if ("request" in result) return result;
+      const next =
+        fields.turnOff === undefined
+          ? ROUTINE_UPDATED_NEXT
+          : "The routine is off now. A run already in progress continues.";
+      return { ...result, next };
     }),
   ),
   nabla_routine_proposals: McpToolAccess.reads(({ routineId, status, limit }) =>

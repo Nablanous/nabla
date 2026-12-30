@@ -249,6 +249,39 @@ def test_codex_network_on_the_wider_permissions(monkeypatch, platform, permissio
 
 
 # ── ③ kimi · grok ────────────────────────────────────────────────────
+@pytest.mark.parametrize("mode", ["isolated", "inherit"])
+def test_kimi_default_selection(monkeypatch, ws, mode):
+    from backend import default_model
+    from _models import load_models
+
+    catalog = {m["id"]: m for m in load_models()}
+    node = {"model": {"id": "kimi"}, "harness_mode": mode}
+    default_model.fill(node, {"engine": {"model_id": "kimi"}}, catalog)
+    cap = _call(monkeypatch, kimi_cli, KimiCLIAdapter(catalog["kimi"]), _KIMI_STREAM, node, ws)
+    expected = "kimi-code/k3" if mode == "inherit" else "kimi-code/k3.2-flash"
+    assert _values(cap["args"], "-m") == [expected]
+    assert cap["env"].get("KIMI_MODEL_THINKING_EFFORT") == ("high" if mode == "inherit" else None)
+
+
+@pytest.mark.parametrize("permission, restrictions, key, tool", [
+    ("plan", {}, "enabled", "Read"),
+    ("edits", {NETWORK_KEY: False}, "disabled", "WebSearch"),
+    ("full", {"dynamic_workflow": "off"}, "disabled", "AgentSwarm"),
+])
+def test_kimi_tool_config_keeps_flash(monkeypatch, ws, _fake_home, permission, restrictions, key, tool):
+    from _models import load_models
+
+    entry = next(m for m in load_models() if m["id"] == "kimi")
+    src = _fake_home / ".kimi-code" / "config.toml"
+    original = b'[providers."managed:kimi-code"]\n[tools]\nenabled = ["Shell"]\n'
+    src.write_bytes(original)
+    cap = _call(monkeypatch, kimi_cli, KimiCLIAdapter(entry), _KIMI_STREAM, restrictions, ws, permission=permission)
+    config = cap["kimi_config"]
+    assert tool in config["tools"][key]
+    assert config["models"]["kimi-code/k3.2-flash"]["model"] == "k3.2-flash"
+    assert src.read_bytes() == original
+
+
 def test_kimi_plan_allowlist_keeps_or_drops_the_web_tools(monkeypatch, ws):
     for network, has_web in ((True, True), (None, True), (False, False)):
         node = {NETWORK_KEY: network} if network is not None else {}

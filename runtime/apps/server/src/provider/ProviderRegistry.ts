@@ -385,7 +385,8 @@ const correlateSnapshotWithSource = (
       ),
     );
   }
-  return Effect.succeed(snapshot);
+  const { folderAgent } = source;
+  return Effect.succeed(folderAgent === undefined ? snapshot : { ...snapshot, folderAgent });
 };
 
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
@@ -399,6 +400,7 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   getSnapshot: instance.snapshot.getSnapshot,
   refresh: instance.snapshot.refresh,
   streamChanges: instance.snapshot.streamChanges,
+  folderAgent: instance.orchestrationAdapter.folderAgent,
 });
 
 export const layer = Layer.effect(

@@ -284,13 +284,8 @@ def _signed(rule: dict[str, str], secret: Optional[str], request: connect_hooks.
 
 
 # ── 과제에 채우기 ────────────────────────────────────────────────────────────
-def filled(routine: dict[str, Any], hook: Optional[str]) -> dict[str, Any]:
-    """이 회차의 Routine — 과제의 빈자리를 요청의 값으로 채운 사본이다. `hook` 이 없으면 사람이 누른 회차다."""
-    request = None
-    if hook is not None:
-        request = read_request(routine['id'], hook)
-        if request is None:
-            raise ValueError('The webhook request is gone')
+def filled(routine: dict[str, Any], request: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """과제의 빈자리를 요청의 값으로 채운 사본이다. 요청이 없으면 사람이 누른 회차다."""
     return {**routine, 'task': {**routine['task'], 'template': fill(routine['task']['template'], request)}}
 
 
@@ -386,7 +381,10 @@ def tomorrow(trigger: dict[str, Any], now: datetime) -> datetime:
 
 def receive(routine: dict[str, Any], request: connect_hooks.HookRequest, secret: Optional[str], clock: Callable[[], datetime]) -> str:
     """요청 하나를 받아 적고 보낸 쪽에 줄 낱말(`connect_hooks.OUTCOMES`)을 돌려준다. 시각은 잠금 안에서 잰다 — `due` 가 이미 꺼내 간 것에 합치지 않게."""
+    from backend.automations.authoring import webhook_mark
+
     ident, trigger = routine['id'], routine['trigger']
+    mark = webhook_mark(routine)
     facts = {'method': request.method, 'query': request.query, 'headers': dict(request.headers), 'body': request.body.decode('utf-8', 'replace')}
     line = {'method': request.method, 'type': facts['headers'].get('content-type', '').partition(';')[0].strip()[:100], 'bytes': len(request.body)}
     with _lock(ident):
@@ -421,7 +419,8 @@ def receive(routine: dict[str, Any], request: connect_hooks.HookRequest, secret:
             return turned_away('duplicate')
         waiting, combine = _waiting(book), trigger.get('combine') or {}
         group = _key(combine.get('key'), values)
-        row = next((row for row in waiting if group and row.get('key') == group and schedule.instant(row['due']) > now), None)
+        row = next((row for row in waiting if group and row.get('key') == group
+                    and row.get('mark', mark) == mark and schedule.instant(row['due']) > now), None)
         if row is not None:
             row.update(line, count=row.get('count', 1) + 1)
         elif _daily(routine, now) + len(waiting) >= store.limits(routine['limits'])['daily_runs']:
@@ -432,6 +431,7 @@ def receive(routine: dict[str, Any], request: connect_hooks.HookRequest, secret:
             due = now + timedelta(seconds=combine['seconds'] if group else 0)
             row = {'id': uuid.uuid4().hex[:12], 'at': stamp, 'outcome': 'waiting', 'due': due.isoformat(), **line, **({'key': group} if group else {})}
             book['log'].append(row)
+        row['mark'] = mark
         if once:
             book['seen'][once] = [now.timestamp(), row['id']]
         _keep_request(ident, row['id'], facts, whole=True)
@@ -459,7 +459,7 @@ def due(ident: str, clock: Callable[[], datetime]) -> tuple[Optional[dict[str, A
 def _end(ident: str, book: dict[str, Any], row: dict[str, Any], outcome: str, facts: dict[str, Any]) -> None:
     """기다리던 요청의 끝. 돌지 못했으면 표지를 풀어 보내는 쪽이 다시 보낼 수 있게 한다."""
     row.update(outcome=outcome, **facts)
-    for name in ('due', 'key', 'tries'):
+    for name in ('due', 'key', 'tries', 'mark'):
         row.pop(name, None)
     if outcome != 'started':
         book['seen'] = {key: mark for key, mark in book['seen'].items() if mark[1] != row['id']}
@@ -482,13 +482,30 @@ def settle(ident: str, hook: str, outcome: str, **facts: Any) -> None:
         _write(ident, book)
 
 
-def drop_waiting(ident: str, reason: str) -> None:
-    """기다리던 요청을 모두 버린다 — 꺼진 Routine 이 다시 켜질 때 지난 요청으로 돌지 않게."""
+def waiting_request(ident: str, hook: str, mark: Optional[str]) -> Optional[dict[str, Any]]:
+    """run.lock 안에서 고른 요청을 다시 본다. 지문을 적기 전 판의 줄은 그대로 받는다."""
+    with _lock(ident):
+        book = _read(ident)
+        row = next((row for row in _waiting(book) if row['id'] == hook), None)
+        if row is None:
+            return None
+        if mark is not None and row.get('mark', mark) == mark:
+            request = read_request(ident, hook)
+            if request is None:
+                raise ValueError('The webhook request is gone')
+            return request
+        _end(ident, book, row, 'skipped', {'reason': 'changed'})
+        _write(ident, book)
+        return None
+
+
+def drop_waiting(ident: str, reason: str, *, keep_mark: Optional[str] = None) -> None:
+    """기다리던 요청을 버린다. 정의를 쓴 뒤 이 잠금을 잡기까지 새 설정으로 받은 것은 남긴다."""
     if not store.path('state', ident, 'hooks.json').is_file():
         return
     with _lock(ident):
         book = _read(ident)
-        waiting = _waiting(book)
+        waiting = [row for row in _waiting(book) if keep_mark is None or row.get('mark') != keep_mark]
         for row in waiting:
             _end(ident, book, row, 'skipped', {'reason': reason})
         if waiting:
@@ -509,7 +526,7 @@ def requests(ident: str) -> list[dict[str, Any]]:
     """화면에 보일 기록 — 새것부터. `kept` 는 요청의 내용이 남아 있는가이다."""
     folder = store.path('state', ident, 'hooks.json').parent
     kept = {file.name for file in folder.glob('hook-*.json')} if folder.is_dir() else set()
-    return [{**{key: value for key, value in row.items() if key not in ('key', 'tries')}, 'kept': f"hook-{row['id']}.json" in kept}
+    return [{**{key: value for key, value in row.items() if key not in ('key', 'tries', 'mark')}, 'kept': f"hook-{row['id']}.json" in kept}
             for row in reversed(_read(ident)['log'])]
 
 

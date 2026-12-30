@@ -34,6 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentOverlayResolver from "./NablaAgentOverlayResolver.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
+import * as NablaFolderTrust from "./NablaFolderTrust.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 import {
   type NablaThreadShellReader,
@@ -177,7 +178,10 @@ export class NablaAdmission extends Context.Reference<{
     runId: RunId,
     timeout: Duration.Input,
   ) => Effect.Effect<boolean | undefined>;
-  /** Admits a run's start, then resolves a specialized agent's overlay onto its policy. */
+  /**
+   * Admits a run's start, then puts what the person answered for the project's own settings and a
+   * specialized agent's overlay onto its policy.
+   */
   readonly admitTurnStart: (input: {
     readonly thread: OrchestrationV2AppThread;
     readonly run: OrchestrationV2Run;
@@ -302,6 +306,7 @@ const make = Effect.gen(function* () {
   const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const overlays = yield* NablaAgentOverlayResolver.NablaAgentOverlayResolver;
+  const folderTrust = yield* NablaFolderTrust.NablaFolderTrust;
   // The server always provides it; without it no launch is known, so a lineage reads unknown.
   const launches = Option.getOrUndefined(
     yield* Effect.serviceOption(NablaThreadLaunches.NablaThreadLaunches),
@@ -442,7 +447,7 @@ const make = Effect.gen(function* () {
             instanceId: run.modelSelection.instanceId,
             model: run.modelSelection.model,
             runtimeMode: thread.runtimeMode,
-            runtimePolicy,
+            runtimePolicy: yield* folderTrust.read(runtimePolicy, thread.id),
           })
           .pipe(Effect.tapError(() => Effect.sync(() => tickets.delete(ticketId(ticket)))));
       },

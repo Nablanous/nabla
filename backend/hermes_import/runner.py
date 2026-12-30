@@ -5,9 +5,11 @@ import asyncio
 import uuid
 from pathlib import Path
 
+from backend import folder_trust
 from backend.automations import store
-from backend.executor.adapters.base import Adapter, AdapterResult
+from backend.executor.adapters.base import Adapter, AdapterResult, tell_status
 from backend.executor.adapters.cli_common import clean_env, run_cli, preamble_prompt
+from backend.executor.adapters.external_cli import in_project
 from backend.hermes_import.discovery import is_named_profile
 from backend.hermes_import.probe import routine_toolsets, safe_text
 
@@ -51,6 +53,15 @@ class HermesRoutineAdapter(Adapter):
             args = ['wsl.exe', '-d', b['distro'], '--exec', 'python3', '-c', remote_source,
                     'run', marker, str(self.limits['runtime_seconds']), b['home'],
                     self.binding['execution'].get('workdir') or '', *args]
+        else:
+            # 루틴에는 물을 사람이 없다 - Chat 에서 믿는다고 답한 프로젝트가 아니면 그 플러그인 없이 띄운다(D890). WSL 은 `wsl_run.py` 가 제 안에서 뺀다
+            folder = Path(self.binding['execution'].get('workdir') or workspace_dir)
+            state = await asyncio.to_thread(folder_trust.state, folder, 'hermes')
+            try:
+                args, env = await asyncio.to_thread(in_project, state, 'hermes', args, env, folder)
+            except folder_trust.FolderTrustError as exc:
+                return AdapterResult(text='', duration=0.0, ok=False, error=exc.detail)
+            tell_status(on_progress, node_spec, folder_trust.LEFT_OUT.get(state))
         try:
             result = await run_cli(args, cwd=workspace_dir, env=env,
                 timeout=self.limits['runtime_seconds'] + (5 if remote else 0), process_group=True,

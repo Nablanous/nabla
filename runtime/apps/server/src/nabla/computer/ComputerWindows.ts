@@ -146,6 +146,8 @@ export interface ComputerWindowsOptions<E> {
   readonly hand: WindowHand;
   /** Keeps what the driver remembers for one agent apart from the others. */
   readonly session: string;
+  /** Settings can change between inputs of a plan. */
+  readonly accessRevision: () => number;
   /** Why the agent may not use a window, which can change with what it shows. */
   readonly refusal: (
     window: Pick<WindowView, "process" | "programFile" | "title">,
@@ -229,7 +231,9 @@ const MADE_OF_WINDOWS: ReadonlySet<WindowKind> = new Set(["forms", "other"]);
 const WATCH = { hand: "watch", args: { within: 0 } } as const;
 const CLOSING_KEYS: ReadonlySet<string> = new Set(["return", "escape", "space", "f4"]);
 /** Pickers Windows opens for an app, in a program of its own. */
-const PICKERS: ReadonlySet<string> = new Set(["pickerhost.exe"]);
+export const isPicker = (process: string) => process.toLowerCase() === "pickerhost.exe";
+export const UNKNOWN_PICKER =
+  "Cannot verify which app opened this file dialog. Use the app that opened it.";
 
 const now = Clock.currentTimeMillis;
 const isUseError = Schema.is(ComputerUseError);
@@ -269,6 +273,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
   let refs = 0;
   let current: WindowView | undefined;
   let known: ReadonlyArray<DriverWindow> = [];
+  const pickerOwners = new Map<number, DriverWindow>();
   let knownAt = 0;
   /** The windows that were there before the steps now running. */
   let before: ReadonlySet<number> = new Set();
@@ -322,6 +327,17 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
     const reply = yield* call("list_windows", {});
     const earlier = known;
     known = windowsOf(reply.structured).filter((window) => !isBackdrop(window));
+    pickerOwners.clear();
+    for (const { app_name, window_id, pid } of known) {
+      if (!isPicker(app_name)) continue;
+      const { ok, owner } = yield* options.hand.use(
+        { id: window_id, pid },
+        { hand: "owner", args: {} },
+      );
+      if (!ok || owner === undefined) continue;
+      const parent = known.find((w) => w.window_id === owner.id && w.pid === owner.pid);
+      if (parent !== undefined) pickerOwners.set(window_id, parent);
+    }
     knownAt = yield* now;
     // An app that a dialog held up answers again when that is closed.
     for (const { pid, window_id } of earlier) {
@@ -350,10 +366,34 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
   const front = (windows: ReadonlyArray<DriverWindow>) =>
     windows.toSorted((left, right) => (right.z_index ?? 0) - (left.z_index ?? 0))[0];
 
-  const belongsTo = (view: WindowView) => (window: DriverWindow) =>
-    window.pid === view.pid ||
-    window.app_name.toLowerCase() === view.process.toLowerCase() ||
-    PICKERS.has(window.app_name.toLowerCase());
+  const ownsPicker = (view: WindowView, id: number) => {
+    const parent = pickerOwners.get(id);
+    return parent?.window_id === view.id && parent.pid === view.pid;
+  };
+  const belongsTo = (view: WindowView) => (window: DriverWindow) => {
+    if (isPicker(window.app_name)) return ownsPicker(view, window.window_id);
+    return window.pid === view.pid || window.app_name.toLowerCase() === view.process.toLowerCase();
+  };
+
+  /** The window that says which app one is of. A file dialog can run in a program of its own. */
+  const appView = (view: WindowView) => {
+    let owner = view;
+    for (let hops = 0; isPicker(owner.process); hops += 1) {
+      if (
+        hops >= MAX_DIALOGS ||
+        !owner.from ||
+        !ownsPicker(owner.from, owner.id) ||
+        !known.some((window) => window.window_id === owner.id && window.pid === owner.pid)
+      )
+        return undefined;
+      owner = owner.from;
+    }
+    return owner;
+  };
+  const refusalOf = (view: WindowView) => {
+    const app = appView(view);
+    return app === undefined ? UNKNOWN_PICKER : options.refusal(app);
+  };
 
   /** The windows of the same app in front of one. */
   const above = (view: WindowView) => {
@@ -362,14 +402,16 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
   };
   /** What holds a window up: one that came up since it last took input, or a dialog of its own. */
   const holderOf = (view: WindowView) => {
-    const own = known.filter(({ window_id }) => view.owned.has(window_id));
+    const own = known.filter(belongsTo(view)).filter(({ window_id }) => view.owned.has(window_id));
     const isNew = ({ window_id }: DriverWindow) => !view.beside.has(window_id);
     const over = above(view);
     return front(own.filter(isNew)) ?? front(over.filter(isNew)) ?? front(own) ?? front(over);
   };
   /** The dialog that a window waits for, as far as is known. */
   const dialogOf = (view: WindowView) => {
-    const holder = known.find(({ window_id }) => window_id === view.heldBy);
+    const holder = known.find(
+      (window) => window.window_id === view.heldBy && belongsTo(view)(window),
+    );
     return holder !== undefined || !view.waits ? holder : holderOf(view);
   };
 
@@ -394,7 +436,11 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
   /** The view of a window, with how it takes input. */
   const open = Effect.fn("ComputerWindows.open")(function* (window: DriverWindow) {
     const seen = views.get(window.window_id);
-    if (seen !== undefined && seen.pid === window.pid) {
+    if (
+      seen !== undefined &&
+      seen.pid === window.pid &&
+      (!isPicker(seen.process) || appView(seen) !== undefined)
+    ) {
       seen.title = window.title;
       seen.bounds = window.bounds;
       return seen;
@@ -542,6 +588,9 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
       readonly settled?: boolean;
     },
   ) {
+    if (isPicker(view.process) && appView(view) === undefined) {
+      return yield* new ComputerUseError({ detail: UNKNOWN_PICKER });
+    }
     const startedAt = yield* now;
     // A dialog that came up with the step keeps it from saying anything until that is answered.
     const isWorthATry = view.busy
@@ -668,7 +717,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
       const dialog = dialogOf(below);
       const next = dialog && (yield* enter(dialog, below));
       if (next === undefined || next === view || over.includes(next)) break;
-      if (options.refusal(next) !== undefined) break;
+      if (refusalOf(next) !== undefined) break;
       if ((yield* lookIfOpen(next, { arrived: true, settled: true })) === undefined) break;
       over.unshift(next);
     }
@@ -996,7 +1045,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
     const found: Array<Aimed> = [];
     for (const id of view.owned) {
       const other = views.get(id);
-      if (other?.told === undefined || options.refusal(other) !== undefined) continue;
+      if (other?.told === undefined || refusalOf(other) !== undefined) continue;
       const seen = isOpen(other) && (yield* lookIfOpen(other, { asked: true }));
       const aimed = seen ? aimByName(other, action) : undefined;
       if (aimed === undefined || Result.isFailure(aimed)) continue;
@@ -1060,7 +1109,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
       } else if (!isOpen(view)) {
         return { view, problem: PROBLEMS.window_target_not_found, lost: false };
       }
-      const refusal = options.refusal(view);
+      const refusal = refusalOf(view);
       if (refusal !== undefined) return { view, problem: `did not run. ${refusal}`, lost: false };
       const dialog = looked ? dialogOf(view) : undefined;
       if (dialog !== undefined) {
@@ -1217,11 +1266,13 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
     while (index < actions.length) {
       view = windowOf(actions[index]!, view);
       current = view;
-      const oneByOne = options.changesPages(view.process);
+      const oneByOne = options.changesPages(view.process) || isPicker(view.process);
       if (oneByOne && !(yield* renew(view))) {
         return stopAt(index, PROBLEMS.window_target_not_found);
       }
-      const refusal = options.refusal(view);
+      const checkedAt = options.accessRevision();
+      const checkedTitle = view.title;
+      const refusal = refusalOf(view);
       if (refusal !== undefined) return stopAt(index, `did not run. ${refusal}`);
       if (isMinimized(view)) {
         const problem = yield* restore(view);
@@ -1346,7 +1397,13 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
           batch = { ...batch, steps, owners: batch.owners.toSpliced(at, 0, lastAt) };
         }
 
-        const { end, broken, isBusy, isInMenu } = yield* input.run(view, batch);
+        // Avoid searching installed apps at every keystroke while the same grant stands.
+        const { end, broken, isBusy, isInMenu, stopped } = yield* input.run(view, batch, () =>
+          !oneByOne && checkedAt === options.accessRevision() && checkedTitle === view.title
+            ? undefined
+            : refusalOf(view),
+        );
+        if (stopped !== undefined) return stopAt(end, `did not run. ${stopped}`);
         let done = end;
         if (isInMenu) view.menu = "listed";
         // While such a menu is open, its app is not done with the press that opened it.
@@ -1454,6 +1511,9 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
     { view, last, isWatched }: Performed,
     want: { readonly picture: boolean },
   ) {
+    const refused = refusalOf(view);
+    if (refused !== undefined)
+      return { view, picture: undefined, closed: undefined, refusal: refused };
     const startedAt = yield* now;
     const opens = opening(view, last);
     /**
@@ -1492,14 +1552,14 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
       arrived: boolean,
     ): Effect.fn.Return<Settled | undefined, ComputerUseError | ComputerDriverError | E> {
       const next = yield* arrived ? enter(window, view) : open(window);
-      const refusal = options.refusal(next);
+      const refusal = refusalOf(next);
       if (refusal !== undefined) return { view: next, picture: undefined, closed, refusal };
       const seen = yield* lookIfOpen(next, {
         picture: want.picture,
         arrived,
         settled: true,
       });
-      return seen && { view: next, picture: seen.image, closed, refusal: options.refusal(next) };
+      return seen && { view: next, picture: seen.image, closed, refusal: refusalOf(next) };
     });
     const first = yield* awaitOpened(view, opens === "dialog" ? DIALOG_WAIT_MS : 0);
     if (first === undefined && mayClose(view, last)) yield* awaitClosed(view, startedAt);
@@ -1522,7 +1582,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
         continue;
       }
       const seen = yield* lookIfOpen(view, { picture: want.picture, settled: true });
-      const refusal = options.refusal(view);
+      const refusal = refusalOf(view);
       if (refusal !== undefined) {
         return { view, picture: undefined, closed: undefined, refusal } satisfies Settled;
       }
@@ -1561,7 +1621,7 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
     const { from } = view;
     if (from === undefined || from === view || from.ran < 2 || !isOpen(from)) return undefined;
     // Of one that it never saw there is nothing to tell.
-    if (from.told === undefined || options.refusal(from) !== undefined) return undefined;
+    if (from.told === undefined || refusalOf(from) !== undefined) return undefined;
     return yield* look(from, {}).pipe(
       Effect.as(from),
       Effect.catchIf(isUseError, () => Effect.undefined),
@@ -1648,6 +1708,8 @@ export const makeComputerWindows = <E>(options: ComputerWindowsOptions<E>) => {
       told = new Set(known.map((window) => window.window_id));
     },
     /** The program a window runs, when this agent has used one of its windows. */
+    appView,
+    refusalOf,
     programFile: (window: DriverWindow) =>
       [...views.values()].find((view) => view.pid === window.pid)?.programFile,
   };

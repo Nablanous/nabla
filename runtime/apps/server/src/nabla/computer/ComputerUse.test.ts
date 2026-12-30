@@ -1,11 +1,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { type ComputerUseAnswer, type ComputerUseRequest, ThreadId } from "@nabla-engine/contracts";
+import {
+  type ComputerUseAnswer,
+  type ComputerUseRequest,
+  ServerSettings as Settings,
+  ThreadId,
+} from "@nabla-engine/contracts";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -24,6 +31,9 @@ import {
   windowState,
 } from "./ComputerUse.testkit.ts";
 
+const decodeSettings = Schema.decodeEffect(Settings);
+const encodeSettings = Schema.encodeEffect(Settings);
+const FULL = { fullAccess: true };
 const FIRST = ThreadId.make("thread-1");
 const SECOND = ThreadId.make("thread-2");
 /** What an agent is told once, which most of these tests are not about. */
@@ -72,7 +82,13 @@ const setUp = Effect.fn("test.computerUse")(function* (
   );
   const call = (input: ComputerUseInput, caller: Partial<ComputerUseCaller> = {}) =>
     service.use(
-      { threadId: FIRST, readOnly: false, isRunning: Effect.succeed(true), ...caller },
+      {
+        threadId: FIRST,
+        readOnly: false,
+        fullAccess: false,
+        isRunning: Effect.succeed(true),
+        ...caller,
+      },
       input,
     );
   return {
@@ -169,6 +185,268 @@ it.effect("asks the person once per app, and then tells only what an action chan
   }).pipe(withSettings()),
 );
 
+it.effect("uses an open app in Full access without a card or a lasting grant", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const { says, asked } = yield* setUp(computer);
+    assert.include(yield* says({ app: "editor", actions: [{ click: "Save" }] }, FULL), "Saved 1");
+    assert.deepStrictEqual(asked, []);
+    assert.notInclude(yield* says({}, FULL), "notes.txt");
+    const settings = yield* ServerSettings.ServerSettingsService;
+    assert.deepStrictEqual((yield* settings.getSettings).computerUseApps, []);
+    yield* says({ actions: [{ click: "Save" }] });
+    assert.deepStrictEqual(asked, ["editor"]);
+  }).pipe(withSettings()),
+);
+
+it.effect("does not keep the window of an app launched in Full access", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    computer.install({ name: "Paint", launch_path: "C:\\Paint\\paint.exe" }, () =>
+      computer.open("paint.exe", "Untitled - Paint", [button("Brush")]),
+    );
+    const { says, asked } = yield* setUp(computer);
+    assert.strictEqual(yield* says({ app: "paint" }, FULL), "Untitled - Paint\n1 Button Brush");
+    assert.deepStrictEqual(asked, []);
+    assert.notInclude(yield* says({}, FULL), "Untitled");
+    yield* says({ app: "paint" });
+    assert.deepStrictEqual(asked, ["Paint"]);
+  }).pipe(withSettings()),
+);
+
+it.effect("cannot use an old row from another app after leaving Full access", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    let sent = false;
+    computer.open("mail.exe", "Inbox", [
+      button("Send", () => {
+        sent = true;
+      }),
+    ]);
+    const { says, asked } = yield* setUp(computer);
+    assert.include(yield* says({ app: "mail" }, FULL), "1 Button Send");
+    yield* says({ app: "editor" });
+    const reply = yield* says({ actions: [{ click: 1 }] });
+    assert.isFalse(sent);
+    assert.include(reply, "did not run");
+    assert.deepStrictEqual(asked, ["editor"]);
+  }).pipe(withSettings()),
+);
+
+it.effect("goes on in the file dialog that Windows shows for an app", () =>
+  Effect.gen(function* () {
+    for (const [caller, cards] of [
+      [{}, ["notepad"]],
+      [FULL, []],
+    ] as const) {
+      const computer = makeFakeComputer();
+      const chosen: Array<string> = [];
+      const notepad = computer.open("notepad.exe", "Untitled - Notepad", [
+        button("Browse", () => {
+          const name = edit("File name");
+          const dialog = computer.open(
+            "PickerHost.exe",
+            "Pick a file",
+            [
+              name,
+              button("Choose", () => {
+                chosen.push(name.value ?? "");
+                computer.close(dialog);
+              }),
+            ],
+            { owner: notepad },
+          );
+        }),
+      ]);
+      const { says, asked } = yield* setUp(computer);
+      const opened = yield* says(
+        { app: "notepad", actions: [{ click: "Browse" }, { fill: "a.txt", into: "File name" }] },
+        caller,
+      );
+      assert.include(opened, "Edit File name = a.txt");
+      const closed = yield* says({ actions: [{ click: "Choose" }] }, caller);
+      assert.include(closed, "Untitled - Notepad");
+      assert.notInclude(closed, "Pass the app name");
+      assert.deepStrictEqual(chosen, ["a.txt"]);
+      assert.deepStrictEqual(asked, [...cards]);
+    }
+  }).pipe(withSettings()),
+);
+
+it.effect("never follows a foreign or unowned file dialog", () =>
+  Effect.gen(function* () {
+    for (const owned of [true, false]) {
+      const computer = makeFakeComputer();
+      const other = computer.open("other.exe", "Other");
+      let chosen = false;
+      computer.open("editor.exe", "Editor", [
+        button("Browse", () => {
+          computer.open(
+            "PickerHost.exe",
+            "Private picker",
+            [
+              text("Private path"),
+              button("Choose", () => {
+                chosen = true;
+              }),
+            ],
+            owned ? { owner: other, holds: other } : {},
+          );
+        }),
+      ]);
+      const { says, asked } = yield* setUp(computer, () => "deny");
+      const opened = yield* says({ app: "editor", actions: [{ click: "Browse" }] });
+      const next = yield* says({ actions: [{ click: "Choose" }] });
+      const direct = yield* says({ app: "PickerHost", screenshot: true }, FULL);
+      assert.isFalse(chosen);
+      for (const reply of [opened, next, direct]) assert.notInclude(reply, "Private");
+      const picker = computer.windows.at(-1)!;
+      assert.isFalse(
+        computer.calls.some(
+          ({ tool, args }) => tool === "get_window_state" && args.window_id === picker.id,
+        ),
+      );
+      assert.deepStrictEqual(asked, []);
+    }
+  }).pipe(withSettings({ computerUseApps: [{ id: "editor.exe", name: "Editor" }] })),
+);
+
+it.effect("keeps file dialogs of the same host separate and rechecks the owner", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    const other = computer.open("other.exe", "Other");
+    let chosen = false;
+    const editor = computer.open("editor.exe", "Editor", [
+      button("Browse", () => {
+        computer.open(
+          "PickerHost.exe",
+          "Editor picker",
+          [
+            button("Choose", () => {
+              chosen = true;
+            }),
+          ],
+          { owner: editor },
+        );
+        computer.open("PickerHost.exe", "Other picker", [text("Private")], { owner: other });
+      }),
+    ]);
+    const { says } = yield* setUp(computer);
+    const opened = yield* says({ app: "editor", actions: [{ click: "Browse" }] }, FULL);
+    assert.include(opened, "Editor picker");
+    assert.notInclude(opened, "Other picker");
+    assert.notInclude(opened, "Private");
+    computer.intercept((tool) =>
+      tool === "~owner"
+        ? { structured: { ok: true, owner: { id: other.id, pid: other.pid } } }
+        : undefined,
+    );
+    const next = yield* says({ actions: [{ click: "Choose" }] }, FULL);
+    assert.isFalse(chosen);
+    assert.include(next, "file dialog");
+  }).pipe(withSettings()),
+);
+
+it.effect("does not read a file dialog that changed owners during approval", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    const other = computer.open("other.exe", "Other");
+    const editor = computer.open("editor.exe", "Editor", [
+      button("Browse", () => {
+        computer.open("PickerHost.exe", "Choose", [text("File name")], { owner: editor });
+      }),
+    ]);
+    const { says, asked } = yield* setUp(computer, () => {
+      computer.intercept((tool) =>
+        tool === "~owner"
+          ? { structured: { ok: true, owner: { id: other.id, pid: other.pid } } }
+          : undefined,
+      );
+      return "allow";
+    });
+    assert.include(
+      yield* says({ app: "editor", actions: [{ click: "Browse" }] }, FULL),
+      "File name",
+    );
+    const reads = () => computer.calls.filter(({ tool }) => tool === "get_window_state").length;
+    const before = reads();
+    const reply = yield* says({ screenshot: true });
+    assert.deepStrictEqual(asked, ["editor"]);
+    assert.strictEqual(reads(), before);
+    assert.include(reply, "file dialog");
+  }).pipe(withSettings()),
+);
+
+it.effect("asks even in Full access after the person takes an app back", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const { says, asked } = yield* setUp(computer, () => "deny");
+    yield* says({ app: "editor" }, FULL);
+    assert.deepStrictEqual(asked, []);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ computerUseApps: [] });
+    yield* TestClock.adjust("1 second");
+    assert.include(yield* says({ actions: [{ click: "Save" }] }, FULL), "did not allow editor");
+    assert.deepStrictEqual(asked, ["editor"]);
+    assert.deepStrictEqual(computer.steps(), []);
+  }).pipe(withSettings({ computerUseApps: [{ id: "editor.exe", name: "editor" }] })),
+);
+
+it.effect("remembers a withdrawal across restarts until Always allow", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const editor = { id: "editor.exe", name: "editor" };
+    const legacy = yield* decodeSettings({ computerUseApps: [editor] });
+    yield* settings.updateSettings({ computerUseApps: legacy.computerUseApps });
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const first = yield* setUp(computer);
+        assert.include(yield* first.says({ app: "editor" }), "Saved 0");
+        assert.deepStrictEqual(first.asked, []);
+        yield* settings.updateSettings({ computerUseApps: [] });
+      }),
+    );
+    const saved = yield* encodeSettings(yield* settings.getSettings);
+    const restarted = yield* setUp(computer, () => "always");
+    assert.include(yield* restarted.says({ app: "editor" }, FULL), "Saved 0");
+    assert.deepStrictEqual(restarted.asked, ["editor"]);
+    assert.deepStrictEqual(saved.computerUseApps, []);
+    assert.deepStrictEqual((yield* decodeSettings(saved)).computerUseRevokedAppIds, [editor.id]);
+    assert.deepStrictEqual((yield* settings.getSettings).computerUseRevokedAppIds, []);
+    assert.deepStrictEqual((yield* settings.getSettings).computerUseApps, [editor]);
+  }).pipe(withSettings()),
+);
+
+it.effect("keeps protected windows and password fields out of reach in Full access", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    computer.open("Nabla.exe", "Chat - Nabla");
+    computer.open("Bitwarden.exe", "Bitwarden");
+    computer.open("CredentialUIBroker.exe", "Windows Security");
+    computer.open("WindowsTerminal.exe", "PowerShell");
+    computer.open("editor.exe", "Sign in", [edit("Pin", "hidden", { password: true })]);
+    const { says, asked } = yield* setUp(computer);
+    assert.include(yield* says({ app: "Nabla" }, FULL), "Nabla's own windows");
+    assert.include(yield* says({ app: "bitwarden" }, FULL), "password managers");
+    assert.include(yield* says({ app: "CredentialUIBroker" }, FULL), "security questions");
+    assert.include(yield* says({ app: "WindowsTerminal" }, FULL), "your own shell tool");
+    const login = yield* says({ app: "editor" }, FULL);
+    assert.include(login, "Pin (password)");
+    assert.notInclude(login, "hidden");
+    assert.include(
+      yield* says({ actions: [{ fill: "test", into: "Pin" }] }, FULL),
+      "Ask the person to type it themselves.",
+    );
+    assert.deepStrictEqual(computer.steps(), []);
+    assert.deepStrictEqual(asked, []);
+  }).pipe(withSettings()),
+);
+
 it.effect("keeps an app that is always allowed, for every thread", () =>
   Effect.gen(function* () {
     const computer = makeFakeComputer();
@@ -251,6 +529,96 @@ it.effect("does nothing more in the windows of an app the person took back", () 
   }).pipe(withSettings()),
 );
 
+it.effect("withholds a pending read and picture after withdrawal", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const read = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const { call } = yield* setUp({
+      ...computer,
+      driver: {
+        ...computer.driver,
+        call: (tool, args, limit) =>
+          computer.driver
+            .call(tool, args, limit)
+            .pipe(
+              Effect.tap(() =>
+                tool === "get_window_state"
+                  ? Deferred.succeed(read, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+                  : Effect.void,
+              ),
+            ),
+      },
+    });
+    const job = yield* Effect.forkChild(
+      Effect.flip(call({ app: "editor", screenshot: true }, FULL)),
+    );
+    yield* finish(Deferred.await(read));
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ computerUseApps: [] });
+    yield* TestClock.adjust(1);
+    yield* Deferred.succeed(resume, undefined);
+    assert.include((yield* finish(Fiber.join(job))).message, "took editor back");
+  }).pipe(withSettings({ computerUseApps: [{ id: "editor.exe", name: "Editor" }] })),
+);
+
+it.effect.each([
+  { via: "hand", stop: "withdrawal" },
+  { via: "hand", stop: "switch off" },
+  { via: "driver", stop: "withdrawal" },
+  { via: "driver", stop: "switch off" },
+])("stops a planned $via batch before the next input after $stop", ({ via, stop }) =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    computer.open("editor.exe", "Editor", [edit("Name")], {
+      classes: via === "driver" ? ["Chrome_WidgetWin_1"] : ["Window"],
+    });
+    const sent = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const pause = Deferred.succeed(sent, undefined).pipe(Effect.andThen(Deferred.await(resume)));
+    const { call } = yield* setUp({
+      ...computer,
+      hand: {
+        ...computer.hand,
+        use: (target, step) =>
+          computer.hand
+            .use(target, step)
+            .pipe(Effect.tap(() => (step.hand === "type" ? pause : Effect.void))),
+      },
+      driver: {
+        ...computer.driver,
+        call: (tool, args, limit) =>
+          computer.driver
+            .call(tool, args, limit)
+            .pipe(Effect.tap(() => (tool === "run_steps" ? pause : Effect.void))),
+      },
+    });
+    const job = yield* Effect.forkChild(
+      call(
+        {
+          app: "editor",
+          actions: [{ type: "one" }, { type: "two" }, { type: "three" }],
+          screenshot: true,
+        },
+        FULL,
+      ),
+    );
+    yield* finish(Deferred.await(sent));
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings(
+      stop === "withdrawal" ? { computerUseApps: [] } : { enableAgentComputerAccess: false },
+    );
+    yield* TestClock.adjust(1);
+    yield* Deferred.succeed(resume, undefined);
+    const result = yield* finish(Fiber.join(job));
+    assert.deepStrictEqual(computer.typed, ["one"]);
+    assert.include(result.text, "Action 2 did not run");
+    assert.include(result.text, stop === "withdrawal" ? "took editor back" : "Computer use is off");
+    assert.isUndefined(result.picture);
+  }).pipe(withSettings({ computerUseApps: [{ id: "editor.exe", name: "Editor" }] })),
+);
+
 it.effect("takes a no, and asks again only a minute later", () =>
   Effect.gen(function* () {
     const computer = makeFakeComputer();
@@ -258,11 +626,75 @@ it.effect("takes a no, and asks again only a minute later", () =>
     const { says, asked } = yield* setUp(computer, () => "deny");
     const denied = "! The person did not allow editor. Work without it, or ask them why.";
     assert.strictEqual(yield* says({ app: "editor" }), denied);
+    assert.strictEqual(yield* says({ app: "editor" }, FULL), denied);
     assert.strictEqual(yield* says({ app: "editor" }), denied);
     assert.deepStrictEqual(asked, ["editor"]);
     assert.isFalse(computer.calls.some(({ tool }) => tool === "get_window_state"));
     yield* TestClock.adjust("61 seconds");
     assert.strictEqual(yield* says({ app: "editor" }), denied);
+    assert.deepStrictEqual(asked, ["editor", "editor"]);
+  }).pipe(withSettings()),
+);
+
+it.effect("asks other Full access chats during a denial without asking the first chat again", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const { says, asked } = yield* setUp(computer, () => "deny");
+    const other = { ...FULL, threadId: SECOND };
+    assert.include(yield* says({ app: "editor" }), "did not allow");
+    yield* TestClock.adjust("30 seconds");
+    assert.include(yield* says({ app: "editor" }, other), "did not allow");
+    assert.include(yield* says({ app: "editor" }, FULL), "did not allow");
+    assert.deepStrictEqual(asked, ["editor", "editor"]);
+    assert.isFalse(computer.calls.some(({ tool }) => tool === "get_window_state"));
+    yield* TestClock.adjust("31 seconds");
+    // Only the second chat's own no still stands. The first may ask again.
+    assert.include(yield* says({ app: "editor" }, other), "did not allow");
+    assert.include(yield* says({ app: "editor" }, FULL), "did not allow");
+    assert.deepStrictEqual(asked, ["editor", "editor", "editor"]);
+    yield* TestClock.adjust("61 seconds");
+    assert.include(yield* says({ app: "editor" }, other), "Saved 0");
+    assert.strictEqual(asked.length, 3);
+  }).pipe(withSettings()),
+);
+
+it.effect.each(["always", "allow"] as const)(
+  "a later %s in another chat overrides a denial only for a lasting grant",
+  (answer) =>
+    Effect.gen(function* () {
+      const computer = makeFakeComputer();
+      openEditor(computer);
+      const { says, asked } = yield* setUp(computer, ({ threadId }) =>
+        threadId === FIRST ? "deny" : answer,
+      );
+      const input = { app: "editor" };
+      assert.include(yield* says(input), "did not allow");
+      let running = true;
+      const second = { ...FULL, threadId: SECOND, isRunning: Effect.sync(() => running) };
+      assert.include(yield* says(input, second), "Saved 0");
+      running = false;
+      assert.include(yield* says(input, FULL), answer === "always" ? "Saved 0" : "did not allow");
+      assert.deepStrictEqual(asked, ["editor", "editor"]);
+    }).pipe(withSettings()),
+);
+
+it.effect("keeps a denial across a switch off and allows a separate chat to ask", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    openEditor(computer);
+    const { says, asked } = yield* setUp(computer, ({ threadId }) =>
+      threadId === FIRST ? "deny" : "allow",
+    );
+    assert.include(yield* says({ app: "editor" }), "did not allow");
+    const settings = yield* ServerSettings.ServerSettingsService;
+    for (const enableAgentComputerAccess of [false, true]) {
+      yield* settings.updateSettings({ enableAgentComputerAccess });
+      yield* TestClock.adjust(1);
+    }
+    assert.include(yield* says({ app: "editor" }, FULL), "did not allow");
+    assert.deepStrictEqual(asked, ["editor"]);
+    assert.include(yield* says({ app: "editor" }, { ...FULL, threadId: SECOND }), "Saved 0");
     assert.deepStrictEqual(asked, ["editor", "editor"]);
   }).pipe(withSettings()),
 );
@@ -1792,6 +2224,10 @@ it.effect("only looks in Plan mode", () =>
     });
     const { says } = yield* setUp(computer);
     const readOnly = { readOnly: true };
+    const fullPlan = { ...FULL, ...readOnly };
+    assert.include(yield* says({ app: "editor" }, fullPlan), "2 Button Save");
+    assert.include(yield* says({ actions: [{ click: 2 }] }, fullPlan), "Plan mode only looks");
+    assert.include(yield* says({ app: "paint" }, fullPlan), "Plan mode only looks");
     assert.include(yield* says({ app: "editor" }, readOnly), "2 Button Save");
     assert.strictEqual(
       yield* says({ actions: [{ click: 2 }] }, readOnly),
@@ -1935,6 +2371,31 @@ it.effect("uses an app that comes up while it is looked for", () =>
       ["Untitled - Paint", "Report 7"],
     );
   }).pipe(withSettings()),
+);
+
+it.effect.each(["name", "path"] as const)(
+  "checks a withdrawal before starting the app by %s",
+  (by) => {
+    const file = "C:\\Apps\\Editor.exe";
+    const id = by === "path" ? "editor.exe" : file.toLowerCase();
+    return Effect.gen(function* () {
+      const computer = makeFakeComputer();
+      let starts = 0;
+      computer.install({ name: "Editor", launch_path: file }, () => {
+        starts++;
+        computer.open("Editor.exe", "Editor", [button("Save")], { programFile: file });
+      });
+      const { says, asked } = yield* setUp(computer, () => "deny");
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ computerUseApps: [] });
+      yield* TestClock.adjust(1);
+      const reply = yield* says({ app: by === "path" ? "C:/Apps/Editor.exe" : "Editor" }, FULL);
+      assert.strictEqual(starts, 0);
+      assert.include(reply, "did not allow");
+      assert.deepStrictEqual(asked, ["Editor"]);
+      assert.deepStrictEqual(computer.steps(), []);
+    }).pipe(withSettings({ computerUseApps: [{ id, name: "Editor" }] }));
+  },
 );
 
 it.effect("asks about the very file an agent starts by its path", () =>
@@ -2189,6 +2650,7 @@ it.effect("follows the setting at once, and forgets who was allowed when it goes
     const { says, asked, downloads } = yield* setUp(computer);
     const off = "! Computer use is off. The person can turn it on in Settings > Computer use.";
     assert.strictEqual(yield* says({}), off);
+    assert.strictEqual(yield* says({ app: "editor" }, FULL), off);
     assert.strictEqual(downloads(), 0);
     assert.deepStrictEqual(computer.calls, []);
 

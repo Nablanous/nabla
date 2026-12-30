@@ -35,7 +35,7 @@ async function setup(t) {
   globalThis.hosts = {
     getStatus: async () => ({ signed_in: true, account: { user_id: 'account' } }),
     listDevices: async () => ({ devices: [device] }),
-    connectDevice: () => connect('client'), resumeDevice: () => connect('resume'),
+    connectDevice: (_, options) => connect(options?.manual ? 'client' : 'unmarked'), resumeDevice: () => connect('resume'), pairDevice: () => connect('pair'),
     pairingNeed: async (id) => needs.get(id) || 'add',
     pair: async ({ environmentId }) => { pairs.push(environmentId); return { ok: true } },
   }
@@ -97,12 +97,71 @@ test('pairing waits for Chat, and another failure is tried again after five minu
   assert.deepEqual([requests.length, pairs.length], [3, 1])
 })
 
+test('Chat asks to pair an active proxy, while Connect is a manual request', async (t) => {
+  const { sync, requests, pairs, refreshConnectHosts, connectSiblingHost } = await setup(t)
+  await sync()
+  assert.deepEqual(requests, ['pair'])
+  assert.deepEqual(pairs, ['remote'])
+  await connectSiblingHost((await refreshConnectHosts()).hosts[0])
+  assert.deepEqual(requests, ['pair', 'client'])
+})
+
 test('an active proxy on an older computer can pair without resume support', async (t) => {
   const { sync, requests, pairs } = await setup(t)
   globalThis.hosts.resumeDevice = async () => { throw Object.assign(new Error(), { code: 'update_needed' }) }
   await sync()
-  assert.deepEqual(requests, ['client'])
+  assert.deepEqual(requests, ['pair'])
   assert.deepEqual(pairs, ['remote'])
+})
+
+test('Chat leaves a connected proxy alone when automatic connection is off', async (t) => {
+  const { sync, device, needs, requests } = await setup(t)
+  device.auto_connect = false
+  await sync()
+  needs.set('remote', 'renew')
+  await sync()
+  assert.deepEqual(requests, [])
+})
+
+for (const change of ['account', 'removed', 'disconnected', 'proxy', 'environment', 'disabled']) {
+  test(`Chat checks the list again after waiting for pairingNeed (${change})`, async (t) => {
+    const { device, refreshConnectHosts, sync, requests, pairs } = await setup(t)
+    const api = globalThis.hosts
+    api.pairingNeed = async () => {
+      if (change === 'account') api.getStatus = async () => ({ signed_in: true, account: { user_id: 'another' } })
+      if (change === 'removed') api.listDevices = async () => ({ devices: [] })
+      if (change === 'disconnected') device.connected = false
+      if (change === 'proxy') device.local_proxy_origin = 'http://127.0.0.1:45002'
+      if (change === 'environment') device.environment_id = 'new'
+      if (change === 'disabled') device.auto_connect = false
+      await refreshConnectHosts({ force: true })
+      return 'add'
+    }
+    await sync()
+    assert.deepEqual(requests, [])
+    assert.deepEqual(pairs, [])
+  })
+}
+
+test('Chat drops a queued pairing if automatic connection turns off before the runtime answers', async (t) => {
+  const { device, sync, requests, pairs, refreshConnectHosts } = await setup(t)
+  globalThis.hosts.pair = connectPairing({
+    runtime: async () => ({
+      pairingNeed: async () => {
+        device.auto_connect = false
+        await refreshConnectHosts({ force: true })
+        return 'add'
+      },
+      connectPair: async ({ environmentId }) => {
+        pairs.push(environmentId)
+        return { ok: true, environmentId }
+      },
+    }),
+  }).pair
+  await sync()
+  await sync()
+  assert.deepEqual(requests, ['pair'])
+  assert.deepEqual(pairs, [])
 })
 
 test('a server Chat finds while starting is not re-enabled by a queued pairing', async (t) => {

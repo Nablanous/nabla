@@ -1,7 +1,6 @@
-import * as Schema from "effect/Schema";
 import { useState } from "react";
 
-import { useLocalStorage } from "../hooks/useLocalStorage";
+export const NABLA_WORKING_OPEN_KEY = "nabla:sidebar:working-open";
 
 /** Settled rows an open list shows until the person asks for more, and how many each ask adds. */
 export const NABLA_SETTLED_ROWS = 10;
@@ -31,24 +30,6 @@ export function useNablaSettledTail(scopeKey: string | null): NablaSettledTail {
   };
 }
 
-/** A folded part of a list: what is put away, under a heading that opens and closes it. */
-export interface NablaShelf {
-  readonly expanded: boolean;
-  readonly toggle: () => void;
-}
-
-/** Whether that part of a list Nabla draws is open. It starts folded, and this device remembers. */
-export function useNablaShelf(
-  name: "organization-settled" | "organization-snoozed" | "personal-agents-settled",
-): NablaShelf {
-  const [expanded, setExpanded] = useLocalStorage(
-    `nabla:sidebar:${name}-open`,
-    false,
-    Schema.Boolean,
-  );
-  return { expanded, toggle: () => setExpanded((value) => !value) };
-}
-
 /**
  * The settled rows whose number decides whether older ones are read. Only an open list asks.
  * Together they only have to fill the first rows; a list the person took further is filled on
@@ -62,6 +43,11 @@ export function nablaSettledDemand<T>(
   }>,
 ): readonly T[] {
   const open = lists.filter((list) => list.open);
+  // A shared Show more moves both limits together. An empty organization must not
+  // make the engine fetch every older page while the personal side fills the request.
+  if (open.length > 1 && open.every((list) => list.count === open[0]!.count)) {
+    return open.flatMap((list) => list.rows);
+  }
   const further = open.filter((list) => list.count > NABLA_SETTLED_ROWS);
   if (further.length === 0) return open.flatMap((list) => list.rows);
   const short = further.find((list) => list.rows.length < list.count);

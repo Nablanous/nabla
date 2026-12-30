@@ -17,16 +17,17 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from backend import answer_source, api_errors
+from backend import answer_source, api_errors, folder_trust
 from backend.adapter_trace import InvocationTrace
 from backend.executor.adapters import progress
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, has_token_counts, human_cli_error, network_of)
+    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, has_token_counts, human_cli_error, network_of, tell_status)
 from backend.executor.adapters.cli_common import clean_env, memory_url, run_cli, strip_audit_fields
 from backend.executor.adapters.isolation import (
     INHERIT, harness_mode_of, home_name, isolated_codex_home, isolation_args, isolation_env,
@@ -210,8 +211,12 @@ def _error_of(item: dict[str, Any]) -> Optional[str]:
     return message if isinstance(message, str) and message else None
 
 
-def native_facts(stdout: str) -> dict[str, Any]:
-    """`--json` 스트림에서 codex 가 스스로 보고한 실행 사실(`AdapterResult.native`) — 자식 세션과 웹 검색.
+# codex 0.179.0의 event_processor_with_jsonl_output.rs가 만드는 오류 항목의 문장만 읽는다. 괄호 안은 사유의 이름이고 지금은 HighRiskCyberActivity 하나다.
+_REROUTED = re.compile(r"model rerouted: ([A-Za-z0-9._-]+) -> ([A-Za-z0-9._-]+) \(\w+\)")
+
+
+def native_facts(stdout: str, *, requested: Optional[str] = None, answered: bool = True) -> dict[str, Any]:
+    """`--json` 스트림에서 codex 가 스스로 보고한 실행 사실(`AdapterResult.native`) — 자식 세션, 웹 검색, 답한 모델.
 
     자식은 `collab_tool_call` 항목의 `tool: spawn_agent` 다. 같은 항목이 started·updated·completed 로 여러 번 오므로
     항목 id 로 한 번만 센다(id 가 없으면 completed 만 센다). 하나도 없으면 빈 dict — 0 으로 채우지 않는다.
@@ -220,14 +225,22 @@ def native_facts(stdout: str) -> dict[str, Any]:
     failed: set[str] = set()
     searches: set[str] = set()
     anon = 0
+    asked, actual = requested, None
     for ln in stdout.splitlines():
-        if '"collab_tool_call"' not in ln and '"web_search"' not in ln:
+        if '"collab_tool_call"' not in ln and '"web_search"' not in ln and "rerouted" not in ln:
             continue
         try:
             obj = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        item = obj.get("item") if isinstance(obj, dict) else None
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "model/rerouted":  # 스웜이 나눠 쓰는 app-server
+            old, new = obj.get("fromModel"), obj.get("toModel")
+            if all(isinstance(m, str) and m and m.isprintable() for m in (old, new)):
+                asked, actual = asked or old, new
+            continue
+        item = obj.get("item")
         if not isinstance(item, dict):
             continue
         done = obj.get("type") == "item.completed"
@@ -241,7 +254,14 @@ def native_facts(stdout: str) -> dict[str, Any]:
                 anon += 1
         elif item.get("type") == "web_search" and (key or done):
             searches.add(key or f"#{len(searches)}")
+        elif done and item.get("type") == "error" and not item.get("severity"):
+            if match := _REROUTED.fullmatch(str(item.get("message"))):
+                asked, actual = asked or match[1], match[2]
     facts: dict[str, Any] = {}
+    if answered and asked and actual and asked != actual:
+        facts["answered_by"] = actual
+        if not requested:
+            facts["requested_model"] = asked
     if spawned or anon:
         facts["subagents"] = {"spawned": len(spawned) + anon, "failed": len(failed)}
     if searches:
@@ -393,6 +413,62 @@ def _network_flags(permission: str, network: Optional[bool]) -> list[str]:
     return flags
 
 
+def _folder_names(folder: str) -> list[str]:
+    """Codex 의 `projects` 에 적는 폴더 이름. Windows 에서는 소문자로 적힌 것이 다른 표기를 이긴다(0.179.0 실측)."""
+    if not re.match(r"[A-Za-z]:|[\\/]{2}", folder):
+        return [folder]
+    return [folder, re.sub(r"[A-Z]+", lambda found: found[0].lower(), folder), folder.lower()]
+
+
+def left_out_args(folder: str | Path) -> list[str]:
+    """Codex 가 이 프로젝트를 믿지 않게 하는 인자(D890). 사람의 Codex 가 이 폴더를 믿어 두었으면 거기 적힌 서버가 시작된다.
+
+    작업 폴더만 적으면 위 폴더의 서버가 남고, worktree 는 본 저장소의 믿음을 물려받는다(0.179.0 실측). 그래서 저장소까지와 그 위의 폴더를 모두 적는다."""
+    place = folder_trust.where(folder)
+    names = dict.fromkeys(name for at in (Path(os.path.normpath(folder)), place.cwd, *place.roots) for up in (at, *at.parents) for name in _folder_names(str(up)))
+    # JSON 의 글은 TOML 의 글이기도 하다 - 번호로 적은 글자 가운데 둘을 이어 한 글자를 만드는 것만 다르므로 글자 그대로 적는다
+    return ["-c", "projects={" + ", ".join(f'{json.dumps(name, ensure_ascii=False)}={{trust_level="untrusted"}}' for name in names) + "}"]
+
+
+def _config(home: Path) -> dict[str, Any]:
+    """사람의 Codex 설정. 없거나 읽지 못하면 빈 표다."""
+    try:
+        return tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+
+
+def without_project(argv: list[str], env: dict[str, str], folder: str | Path, *, screen: bool = False) -> list[str]:
+    """프로젝트의 설정 없이 띄우는 명령 - 이 어댑터를 지나지 않는 Codex(터미널 걸음, Studio 와 사람이 더한 줄)의 것이다(D890). `screen` 은 하위 명령이 없는 창이다."""
+    words = argv[1:]
+    if (not screen and words[:1] not in (["exec"], ["e"])
+            or any(re.match(r"(-c|--config)?=?\s*projects\s*[.=]", word) for before, word in zip(["", *words], words) if before in ("-c", "--config") or word.startswith(("-c", "--config=")))):
+        raise folder_trust.FolderTrustError(folder_trust.NO_WAY)
+    mine = left_out_args(folder)
+    if screen and "approval_policy" not in _config(Path(env.get("CODEX_HOME") or Path.home() / ".codex")):
+        # 믿지 않는 폴더의 창은 명령마다 묻는다. 물을 사람이 없는 걸음이라 믿는 폴더의 기본과 같게 둔다 - 샌드박스의 기본은 둘이 같다
+        mine += ["-c", 'approval_policy="on-request"']
+    at = 1 if screen else 2
+    return [*argv[:at], *mine, *argv[at:]]
+
+
+def project_notes(folder: str | Path, home: Path, room: Optional[int] = None) -> str:
+    """믿지 않은 프로젝트의 AGENTS.md. Codex 가 그때는 읽지 않아 말 앞에 싣는다. 어느 파일을 얼마나 읽을지는 사람의 Codex 설정이 정한다. 없으면 빈 글이다.
+    `room` 은 명령줄에 싣는 자리에서 남은 글자 수다. 넘치면 글 대신 읽을 파일을 적는다."""
+    config = _config(home)
+    others, limit = config.get("project_doc_fallback_filenames"), config.get("project_doc_max_bytes")
+    names = ["AGENTS.override.md", "AGENTS.md", *(name for name in (others if isinstance(others, list) else []) if isinstance(name, str) and Path(name).name == name)]
+    found = folder_trust.instructions(folder, names, limit if type(limit) is int else folder_trust.MAX_INSTRUCTIONS)
+    if not found:
+        return ""
+    said = [text.strip() for _, text in found]
+    if room is not None and sum(map(len, said)) > room:
+        said = ["Read these files before you start, in this order:", *(str(path) for path, _ in found)]
+    return "\n\n".join([f"# AGENTS.md instructions for {folder}", "<INSTRUCTIONS>", *said, "</INSTRUCTIONS>",
+                        "Nabla passes these on, because Codex does not read this project's settings here. Follow them below what the system and the user say. "
+                        "An agent you start here does not see them, so tell it what it needs."])
+
+
 class CodexCLIAdapter(Adapter):
     # manifest `engine.resume`(M1 프로브 실측)를 argv 에 **실제로** 적용한다는 선언. 세션 층은 이것이
     # 있어야 재개 가능으로 내건다 — 토큰을 받기만 하고 버리는 어댑터가 재개를 광고하면 루프 노드가
@@ -449,6 +525,14 @@ class CodexCLIAdapter(Adapter):
         selected = accounts.selected(node_spec, "codex")
         if selected is not None and not selected.is_dir():
             return AdapterResult(text="", duration=0.0, ok=False, error=accounts.MISSING_FOLDER)
+        # 작업 폴더의 설정이 스스로 시작하는 것(D890). 격리 모드는 사람의 Codex 가 무엇을 믿는지 모르므로 본디 읽지 않는다
+        left_out, untrusted = None, []
+        if inherit:
+            try:
+                left_out = await asyncio.to_thread(folder_trust.left_out, workspace_dir, "codex")
+                untrusted = await asyncio.to_thread(left_out_args, workspace_dir) if left_out else []
+            except folder_trust.FolderTrustError as exc:
+                return AdapterResult(text="", duration=0.0, ok=False, error=exc.detail)
         if inherit:
             # D111 — 자기 하네스 그대로: 실 CODEX_HOME 을 쓰고 거기에 **아무것도 쓰지 않는다**. 역할은 아래
             # stdin 프리앰블로 그 호출에만 실린다(codex 는 지시 파일 플래그가 없다). rollout 폴백 수거는
@@ -504,6 +588,7 @@ class CodexCLIAdapter(Adapter):
         flags += ["--skip-git-repo-check"]
         if not inherit:
             flags += isolation_args("codex")
+        flags += untrusted              # 이어 하는 대화에도 싣는다 - 재개한 쪽도 설정을 다시 읽는다
         # stdout 을 JSONL 이벤트로 — token_count(실측 토큰·rate_limits) 수거용.
         # 답 추출은 -o 파일(아래)이고, 재개 경로는 JSONL 의 마지막 agent_message 다.
         flags += ["--json"]
@@ -590,7 +675,8 @@ class CodexCLIAdapter(Adapter):
         # codex 는 system 채널이 없어 Nabla 정체성을 stdin 앞에 프리앰블로 붙인다.
         # (graph_runner 가 기록하는 prompt_composed 는 불변 — verbatim 계약 유지)
         # 상속 모드에서는 역할(context_md)도 프리앰블이다 — 실 ~/.codex 에 AGENTS.md 를 쓰지 않는다(D111).
-        pre = [s for s in (system_prompt, context_md if inherit else None) if s]
+        notes = await asyncio.to_thread(project_notes, workspace_dir, home) if left_out and not resuming else None
+        pre = [s for s in (system_prompt, context_md if inherit else None, notes) if s]
         stdin_text = "\n\n".join([*pre, prompt]) if pre else prompt
         started = time.time()
         trace = InvocationTrace(node_spec, transport="headless", model=submodel)
@@ -611,6 +697,7 @@ class CodexCLIAdapter(Adapter):
                 marker = {"_trace_observed": True} if followed and ev.get("kind") in {"tool", "write"} else {}
                 on_progress({**ev, "node": node_spec.get("id"), **marker})
 
+        tell_status(on_progress, node_spec, left_out)
         if not resuming:
             # 같은 폴더의 옛 -o 파일(같은 노드 실행 안의 재시도·JSON 재요청)이 이번 답으로 읽히지 않게 먼저 지운다
             last_msg.unlink(missing_ok=True)
@@ -697,7 +784,8 @@ class CodexCLIAdapter(Adapter):
                     usage.update_codex_rate_limits(rl[0], rl[1])
             except Exception:
                 pass
-        native = native_facts(res.stdout)
+        native = native_facts(res.stdout, requested=submodel, answered=ok)
+        self._report_answering_model(on_progress, node_spec, native)
         # 자식 스레드의 사용량은 부모의 `turn.completed` 에 **없다** — 자식마다 자기 rollout 에만 남는다(2026-09-28 실측:
         # 부모 41,190 토큰에 자식 42,391 토큰이 따로였다). 이 호출의 스레드에서 갈라진 rollout 을 찾아 더한다(D130).
         if family:

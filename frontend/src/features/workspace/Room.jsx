@@ -36,6 +36,7 @@ import ProjectTitle from './ProjectTitle.jsx'
 import ProjectWorktrees from './ProjectWorktrees.jsx'
 import ReportPanel from './ReportPanel.jsx'
 import RoomComposer from './RoomComposer.jsx'
+import RoomWork from './RoomWork.jsx'
 import RoomHead from './RoomHead.jsx'
 import RoomPanel from './RoomPanel.jsx'
 import RoomTimeline from './RoomTimeline.jsx'
@@ -44,6 +45,7 @@ import SessionPanel from './SessionPanel.jsx'
 import { HomeComputer, HostApi, outOfReach, unreachedText, useHomeComputer } from './hostApi.js'
 import { wantsPromptTitle } from './managedProject.js'
 import { OLDER_MESSAGES, facesOf, roomFlow } from './roomModel.js'
+import { useFirstPrompts } from './drafts.js'
 import { useEntryFocus } from './useEntryFocus.js'
 import { useProjectManager } from './useManagers.js'
 import { useProjectSources } from './useProjectSources.js'
@@ -68,7 +70,10 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const { useTeamRoom, SharedSessionPanel, sessionTitle, RoomPeople, TaskBoard, ProjectShare } = extensionSlot('team')
   const openRun = useContext(RunNavigation)
   const home = useHomeComputer()
-  const projectId = project.project_id
+  const roomId = project.project_id
+  const projectId = project.parent_id || roomId
+  const child = !!project.parent_id
+  const tree = model.tree
   const [view, setView] = useState('channel')
   const [panel, setPanel] = useState(null)              // null | {kind: 'session', row, reply} | {kind: 'shared', sid} | {kind: 'report', row, reply} | {kind: 'people' | 'manager' | 'worktrees' | 'activity' | 'archived' | 'settings'}
   const [focus, setFocus] = useState(0)                 // 입력칸으로 포커스를 보낸 횟수
@@ -84,12 +89,13 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const main = home ? '' : clonePath(project)
   const orgId = home ? home.organization_id : model.projectPlace(projectId)?.id || null
   const treesShown = panel?.kind === 'worktrees'
-  const room = model.room(projectId, active)
-  const shared = useTeamRoom(orgId, projectId, active)
+  const scope = orgId && tree && { orgId, child: child ? roomId : null, key: `${orgId}/${roomId}/${tree.version || ''}` }
+  const room = model.room(projectId, active, scope)
+  const shared = useTeamRoom(orgId, roomId, active, undefined, tree)
   const you = home ? shared.people?.find((p) => p.isYou)?.id || '' : model.you          // 그 컴퓨터가 아는 나의 id 다
-  const sources = useProjectSources(project, active && !home, treesShown)
+  const sources = useProjectSources(project.folder || project, active && !home && !child, treesShown)
   // 개인 에이전트는 Nabla 의 원격 MCP 로 붙는다 - 그것이 없는 설치에는 맡기는 자리도 없다(Agent Hub 의 Personal Agents 와 같은 문)
-  const personalOn = useFeature('mcp') && !home
+  const personalOn = useFeature('mcp') && !home && !child
   const reports = home ? NONE : room.reports
   const managed = useProjectManager(projectId, active && personalOn, room.status === 'ok' ? reports.at(-1)?.id || '' : null)
   const engine = room.engine?.state || ''
@@ -104,7 +110,7 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   // 옛 대화의 상태는 그런 대화가 이 방에 있을 때만 읽는다(3초마다 묻는 읽기다)
   const [hasChats, setHasChats] = useState(false)
   const snapshot = useLiveSessionState(active && (hasChats || treesShown))
-  const chats = useMemo(() => (home ? NONE : projectChats({ chats: sources.chats.rows || [], checkouts, snapshot, projectId })), [home, sources.chats.rows, checkouts, snapshot, projectId])
+  const chats = useMemo(() => (home || child ? NONE : projectChats({ chats: sources.chats.rows || [], checkouts, snapshot, projectId })), [home, child, sources.chats.rows, checkouts, snapshot, projectId])
   useEffect(() => { setHasChats(chats.length > 0) }, [chats.length])
 
   const { roster } = useLiveRegistry()
@@ -112,9 +118,9 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const drawn = useRef([])
   const flow = useMemo(() => {
     const agentName = (id) => (DEL_IDS.has(id) ? 'Del' : agentDisplayName((roster || []).find((a) => a.id === id), id))
-    drawn.current = roomFlow({ engine: room.rows, shared: shared.sessions || [], said: shared.said, reports, chats, sharedTitle: sessionTitle, agentName, you }, drawn.current)
+    drawn.current = roomFlow({ roomId: roomId, projects: tree?.children, engine: room.rows, shared: shared.sessions || [], said: shared.said, reports, chats, sharedTitle: sessionTitle, agentName, you }, drawn.current)
     return drawn.current
-  }, [room.rows, reports, shared.sessions, shared.said, chats, roster, you])  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [room.rows, reports, shared.sessions, shared.said, chats, roster, you, roomId, tree?.children])  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (dropped.length) setDropped((keys) => { const left = keys.filter((key) => flow.some((row) => sessionKey(row) === key)); return left.length === keys.length ? keys : left })
@@ -164,14 +170,16 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
     return receipt
   }
   const on = {
-    select, open, stop, archive, reply: (row) => setPanel((p) => ({ kind: row.source === 'report' ? 'report' : 'session', row, reply: (p?.reply || 0) + 1 })),
+    select, open, stop, archive, move: tree?.move(project), reply: (row) => setPanel((p) => ({ kind: row.source === 'report' ? 'report' : 'session', row, reply: (p?.reply || 0) + 1 })),
     unsay: (row) => shared.unsay(row.id), resend: (row) => shared.resend(row.id), discard: (row) => shared.discard(row.id),
   }
 
   // 새 세션 - 열리는 화면 없이 흐름의 맨 아래에 선다. 포커스는 입력칸에 남아 다음 일을 이어 맡길 수 있다. 사람들에게 하는 말도 같다
+  const [prompts, rememberPrompt] = useFirstPrompts(flow)
   const sent = () => setJump((n) => n + 1)
-  const suggestTitle = (text) => {
-    if (text && !home && wantsPromptTitle(project)) api.suggestProjectName(projectId, text).then(() => refreshProjects(true)).catch(() => {})
+  const suggestTitle = (text, address) => {
+    rememberPrompt(text, address)
+    if (text && !child && !home && wantsPromptTitle(project)) api.suggestProjectName(projectId, text).then(() => refreshProjects(true)).catch(() => {})
   }
   const openShared = (sid, claim = null) => {
     if (!sid) return false
@@ -189,12 +197,12 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
     main && { id: 'copy', label: 'Copy path', icon: IconCopy, onSelect: copyPath, testId: 'project-copy-path' },
     main && { type: 'separator', id: 'views' },
     managed.known && { id: 'manager', label: 'Manager', icon: IconBot, onSelect: () => toggle('manager'), testId: 'project-open-manager' },
-    main && { id: 'worktrees', label: PANELS.worktrees, icon: IconGitBranch, onSelect: () => toggle('worktrees'), testId: 'project-open-worktrees' },
+    main && !child && { id: 'worktrees', label: PANELS.worktrees, icon: IconGitBranch, onSelect: () => toggle('worktrees'), testId: 'project-open-worktrees' },
     { id: 'activity', label: PANELS.activity, icon: IconActivity, onSelect: () => toggle('activity'), testId: 'project-open-activity' },
     { id: 'archived', label: PANELS.archived, icon: IconHistory, onSelect: () => toggle('archived'), testId: 'project-open-archived' },
-    !home && { id: 'settings', label: PANELS.settings, icon: IconSettings, onSelect: () => toggle('settings'), testId: 'project-open-settings' },
-    !home && { type: 'separator', id: 'leave' },
-    !home && { id: 'hide', label: hiding ? 'Hiding…' : 'Hide project', icon: IconEyeOff, disabled: hiding, title: 'Hide it from the list. It stays registered.', onSelect: hide, testId: 'project-hide' },
+    !home && !child && { id: 'settings', label: PANELS.settings, icon: IconSettings, onSelect: () => toggle('settings'), testId: 'project-open-settings' },
+    !home && !child && { type: 'separator', id: 'leave' },
+    !home && !child && { id: 'hide', label: hiding ? 'Hiding…' : 'Hide project', icon: IconEyeOff, disabled: hiding, title: 'Hide it from the list. It stays registered.', onSelect: hide, testId: 'project-hide' },
   ]
 
   // 그 컴퓨터에 닿지 못하는 동안은 읽기마다의 실패 대신 한 줄이다. 마지막 모습은 그대로 서되 누가 있는지는 모른다. 방의 읽기가 아직 답하지 않았어도 목록이 먼저 알면 그렇게 말하고, 방이
@@ -215,7 +223,7 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const outOnly = !!out && !flow.length && !shared.canShare && !shared.canSay
   const channel = (
     <>
-      <RoomTimeline label={`${orgId ? 'Messages and sessions' : 'Sessions'} in ${project.name}`} rows={flow} loading={room.status === 'loading'} still={away} older={room.truncated ? 'Older sessions are in Chat' : shared.truncated ? OLDER_MESSAGES : ''} faceOf={faceOf} busy={busy} dropped={dropped} orgId={orgId} projectId={projectId}
+      <RoomTimeline prompts={prompts} roomId={roomId} active={active && view === 'channel'} tree={tree} label={`${orgId ? 'Messages and sessions' : 'Sessions'} in ${project.name}`} rows={flow} loading={room.status === 'loading'} still={away} older={room.truncated ? 'Older sessions are in Chat' : shared.truncated ? OLDER_MESSAGES : ''} faceOf={faceOf} busy={busy} dropped={dropped} orgId={orgId} projectId={projectId}
         selectedKey={openRow ? sessionKey(openRow) : panel?.kind === 'shared' ? `shared:${panel.sid}` : panel?.kind === 'report' ? sessionKey(panel.row) : null} news={news} jumpKey={jump || null} on={on}>
         {room.status === 'ok' && (outOnly
           ? <EmptyState className="m-auto" icon={IconChat} title={out} testId="room-empty" action={onOpenChat && !home && <button type="button" className="btn-primary" onClick={() => onOpenChat()} data-testid="room-open-chat">Open Chat</button>} />
@@ -225,11 +233,13 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
         {out && !outOnly && <p role="status" className="room-line" data-testid="room-engine">{`${out}, so its sessions don't show here.`}</p>}
         {!main && !home && <p className="room-line" data-testid="room-no-folder">This project has no folder on this computer.</p>}
         {composes && (
-          <RoomComposer projectId={projectId} projectName={project.name} orgId={orgId} canShare={shared.canShare} warm={engine === 'ok'} focusKey={focus || null} offline={away}
-            onStart={canStart ? (body, key) => model.act.createSession(projectId, body, key) : null} onStarted={() => { sent(); room.refresh() }}
+          <RoomComposer projectId={roomId} folderId={projectId} teamAgent={child && project.team?.agent_id} projectName={project.name} orgId={orgId} canShare={shared.canShare} warm={engine === 'ok'} focusKey={focus || null} offline={away}
+            onStart={canStart ? (body, key) => model.act.createSession(projectId, body, key, scope) : null} onStarted={() => { sent(); room.refresh() }}
             onShared={(detail, { navigated }) => { shared.upsert(detail); if (!navigated) sent() }} onSay={shared.canSay ? (text) => { shared.say(text); sent() } : null} onFirstPrompt={suggestTitle}
             claims={orgId ? { onOpenThread: (tid) => Boolean(tid && openThread(tid)), canOpenThread: canOpenInChatThread, onOpenShared: openShared } : null} />
         )}
+        {/* 입력칸에서 Shift+Tab 은 이전처럼 흐름의 마지막 말로 간다. */}
+        {!away && <RoomWork rows={flow} faceOf={faceOf} onSelect={select} />}
       </div>
     </>
   )
@@ -247,18 +257,18 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const kind = panel?.kind
   const bodies = {
     worktrees: () => <ProjectWorktrees checkouts={checkouts} chatStates={chatStates} loading={sources.trees.rows === null && !sources.trees.error} error={sources.trees.error} onRetry={sources.retry} snapshot={snapshot} />,
-    activity: () => <ProjectActivity model={model} projectId={projectId} active={active} />,
-    archived: () => <ArchivedSessions model={model} projectId={projectId} active={active} busy={busy} faceOf={faceOf} onSelect={select} onOpen={open} onRestore={restore} />,
+    activity: () => <ProjectActivity model={model} scope={scope} projectId={projectId} active={active} />,
+    archived: () => <ArchivedSessions model={model} scope={scope} onMove={on.move} projectId={projectId} active={active} busy={busy} faceOf={faceOf} onSelect={select} onOpen={open} onRestore={restore} />,
     settings: () => <ProjectSettings project={project} hiding={hiding} onSaved={() => refreshProjects(true)} onOpenAutomations={onOpenAutomations} />,
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0" data-testid="project-view" data-project-id={projectId} data-computer={home?.deviceId}>
-      <RoomHead face={home ? <ProjectFace id={projectId} name={project.name} size={24} /> : <ProjectPicture project={project} onError={fail} />}
-        title={home ? <h1 ref={titleRef} tabIndex={-1} className="pane-title truncate min-w-0" aria-current="page">{project.name}</h1> : <ProjectTitle project={project} titleRef={titleRef} />} topic={typeof project.brief === 'string' ? project.brief.trim() : ''} paused={isPaused(project)}
+    <div className="flex flex-col h-full min-h-0" data-testid="project-view" data-project-id={roomId} data-computer={home?.deviceId}>
+      <RoomHead rows={flow} faceOf={faceOf} face={home || child ? <ProjectFace id={roomId} name={project.name} size={24} /> : <ProjectPicture project={project} onError={fail} />}
+        title={home || child ? <h1 ref={titleRef} tabIndex={-1} className="pane-title truncate min-w-0" aria-current="page">{child ? <span className="truncate" title={project.name}>{project.name}</span> : project.name}</h1> : <ProjectTitle project={project} titleRef={titleRef} />} topic={typeof project.brief === 'string' ? project.brief.trim() : ''} paused={isPaused(project)}
         people={orgId && RoomPeople ? people || (home ? null : model.peopleOf(projectId)) : null} onPeople={() => toggle('people')} view={view} onView={setView} menu={menu} onBack={onBack}>
         {managed.known && <ManagerButton manager={managed.manager} onOpen={() => toggle('manager')} />}
-        {ProjectShare && !home && <ProjectShare model={model} project={project} />}
+        {ProjectShare && !home && !child && <ProjectShare model={model} project={project} />}
       </RoomHead>
       {away && <p role="status" className="room-line px-5" data-testid="room-offline">{room.code === 'computer_offline' ? unreachedText({ ...home, off: true }) : lost || unreachedText(home)}</p>}
       {failed && <ErrorState className="px-5 pt-3" {...failed} testId="project-error" />}

@@ -21,9 +21,9 @@ function Filter({ label, value, options, onChange, testId }) {
 }
 
 /** `model` 은 Workspace 의 화면 모델이다 - 기록(`activity`)과 지난 7일의 쓰임(`overview`)을 이 칸이 읽는다 */
-export default function ProjectActivity({ model, projectId, active = true }) {
-  const activity = model.activity(projectId, active)
-  const overview = model.overview(projectId, active)
+export default function ProjectActivity({ model, projectId, scope, active = true }) {
+  const activity = model.activity(projectId, active, scope)
+  const overview = model.overview(projectId, active && !scope?.child)
   const rows = useMemo(() => (activity.rows === null ? null : activityRows(activity.rows, taskActivity(activity.tasks))), [activity.rows, activity.tasks])
   const [filters, setFilters] = useState({ person: 'any', agent: 'any', kind: 'any' })
   const choices = useMemo(() => activityChoices(rows || []), [rows])

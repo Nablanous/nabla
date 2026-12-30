@@ -204,6 +204,12 @@ it.effect("advertises both Studio save routes in the skill reader description", 
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
+it("tells Claude and Codex to pass user limits to subagents", () => {
+  const rule = "Repeat the user's limits in each child's task text.";
+  expect(claudeSystemAppend().includes(rule), "Claude system prompt").toBe(true);
+  expect(codexAdditionalContext().includes(rule), "Codex additional context").toBe(true);
+});
+
 // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
 // needs the agent-context-increase label. Lower the values when the text shrinks.
 it.effect("agent context matches the committed budget", () =>

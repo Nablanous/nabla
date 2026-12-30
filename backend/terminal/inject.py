@@ -21,11 +21,14 @@ TUI 는 개행을 **전송**으로 읽는 것이 보통이다. 여러 줄짜리 
 그 사이는 "붙여넣기"라 개행이 전송이 아니다.
 
 ⚠️ **모든 TUI 가 bracketed paste 를 켜는 것은 아니다.** 안 켠 터미널에서는 감싼 이스케이프가
-글자로 보인다. 그래서 **여러 줄일 때만** 감싼다 — 한 줄이면 감쌀 이유가 없고, 한 줄이
-압도적으로 흔하다.
+글자로 보인다. 그래서 한 줄은 프로그램이 붙여넣기를 따로 받는다고 말했을 때만 감싼다
+(`takes_paste`). Kimi 는 사람보다 빠르게 친 글을 붙여넣은 것으로 보고 바로 뒤의 Enter 를
+줄바꿈으로 받아, 감싸지 않은 한 줄은 보내지지 않는다(2.11.0 의 창으로 쟀다, 2026-12-29. 같은
+규칙이 2.0.2 부터 있다).
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Optional
 
 # 뜨고 나서 넣는 모드들. 나머지는 argv 를 만드는 쪽이다.
@@ -42,6 +45,9 @@ _FLAG_FOR_MODE = {
 CR = "\r"
 PASTE_START = "\x1b[200~"
 PASTE_END = "\x1b[201~"
+# 프로그램이 터미널에 하는 말 — 붙여넣기를 위의 두 표시로 감싸 달라 · 그만
+PASTE_ON = "\x1b[?2004h"
+PASTE_OFF = "\x1b[?2004l"
 
 
 def needs_typing(mode: Optional[str]) -> bool:
@@ -99,16 +105,27 @@ def launch_argv(row: dict[str, Any], prompt: Optional[str] = None, *,
     return argv
 
 
-def keystrokes(prompt: str, *, submit: bool = True) -> str:
-    """타이핑할 문자열 — 필요할 때만 bracketed paste 로 감싼다.
+def takes_paste(session) -> bool:
+    """이 창의 프로그램이 붙여넣기를 따로 받는가 — 마지막에 한 말이 켬이다."""
+    said = session.buffer()
+    return said.rfind(PASTE_ON) > said.rfind(PASTE_OFF)
+
+
+# 글 안의 제어 문자는 창에서 글이 아니라 키다. `ESC[201~` 는 붙여넣기를 끝내고, `ESC[13;28;13;1;0;1_` 는 Windows 콘솔에서 진짜 Enter 다(2026-12-29 실측) - 앞 단계의 답이나 파일의
+# 글이 스스로 보내지고 에이전트의 명령까지 칠 수 있었다. 탭과 줄바꿈만 남긴다
+_KEYS_IN_TEXT = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def keystrokes(prompt: str, *, submit: bool = True, paste: bool = False) -> str:
+    """타이핑할 문자열 — 여러 줄이거나 `paste` 일 때만 bracketed paste 로 감싼다. 제어 문자는 뺀다(`_KEYS_IN_TEXT`).
 
     ⚠️ 개행을 `\\n` 이 아니라 `\\r` 로 낸다. 터미널의 Enter 는 캐리지 리턴이다.
     `submit=False` 는 Enter 를 **사용자에게 남긴다**(S12 — 설치·로그인 명령은 셸 프롬프트에 놓기만 한다): `CR` 을 붙이지 않고,
     여러 줄이면 paste 괄호는 그대로다. 기본은 옛 동작 그대로라 러너·하네스 갈래는 바이트 단위로 무변경이다.
     """
-    body = (prompt or "").replace("\r\n", "\n").replace("\r", "\n")
+    body = _KEYS_IN_TEXT.sub("", (prompt or "").replace("\r\n", "\n").replace("\r", "\n"))
     tail = CR if submit else ""
-    if "\n" in body:
+    if paste or "\n" in body:
         return PASTE_START + body + PASTE_END + tail
     return body + tail
 
@@ -137,5 +154,5 @@ async def type_prompt(session, prompt: str, *, wait_boot: bool = True, submit: b
         reason = refuse()
         if reason:
             raise TypingRefused(reason)
-    session.write(keystrokes(prompt, submit=submit))
+    session.write(keystrokes(prompt, submit=submit, paste=submit and takes_paste(session)))
     return why

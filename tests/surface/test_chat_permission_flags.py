@@ -482,7 +482,7 @@ def test_claude_plan_also_turns_off_the_shell_classifier(monkeypatch, home, ws):
     """Claude 의 plan 모드는 auto 분류기가 셸 명령을 통과시킬 수 있다(공식 문서 `useAutoModeDuringPlan`, 기본 켜짐) — Plan 칸은 그것을 끈 채로 간다."""
     native, node = _turn("plan", "inherit")
     args = _argv(monkeypatch, claude_cli, ClaudeCLIAdapter(CLAUDE), node, ws, native, stdout="{}")["args"]
-    assert json.loads(_value(args, "--settings")) == {"useAutoModeDuringPlan": False}
+    assert json.loads(Path(_value(args, "--settings")).read_text(encoding="utf-8"))["useAutoModeDuringPlan"] is False
 
 
 @pytest.mark.parametrize("harness_mode", ["isolated", "inherit"])

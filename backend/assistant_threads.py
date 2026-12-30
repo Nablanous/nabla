@@ -36,6 +36,8 @@ from backend import (atomic_io, audit, chat_engine, chat_engine_leads, chat_engi
 from backend.chat_engine import EngineError
 from backend.chat_engine_leads import team_agent_id
 from backend.project_managers import rule as project_rule
+from backend.task_threads import problem_of
+from backend.textcut import cut_at_token
 from backend.thread_delivery import LATER
 
 T = TypeVar("T")
@@ -50,14 +52,18 @@ POLL_AFTER = {"queued": 5, "running": 10, "needs_owner": 30, "idle": 30}
 WAIT_MAX = chat_operate.WAIT_MAX
 WAIT_POLL = 0.7
 TURNS, PAGE = 3, 40                       # `thread_get` 한 번의 차례 수 · 말의 수
+READS_MAX = 3                             # 읽는 사이에 허락한 폴더가 바뀌어 다시 읽는 것까지
 REQUESTS_SHOWN = 5
 ASKS_KEPT = 100
 MINE_MAX = 200                            # 목록이 훑는 이 호출자의 기록(새것부터)
 TITLE_CHARS = 80
+PROBLEM_CHARS = 500
 QUEUED_TTL = timedelta(minutes=30)        # 채팅 엔진이 꺼져 있던 요청을 다시 넣어 보는 동안
 RUNNING_MAX = 5
 BURST, BURST_SECONDS = 30, 600.0
 
+# 긴 계정 이름은 _shown 이 이미 열쇠로 보고 가렸을 수 있다. 주소에 실린 메일은 글자마다 %XX 로 싸일 수 있어 이름은 64자의 세 배까지 본다. `/` 는 넘지 않는다: 꾸러미의 주소(`…/%40scope`)는 메일이 아니다.
+_PROBLEM_EMAIL = re.compile(r"""(?:<redacted>|[^\s@<>()\[\],;:"/]{1,192})(?:@|%40)(?:[\w.-]|%[0-9A-Fa-f]{2})*(?:\w|%[0-9A-Fa-f]{2})""")
 _FRAME = re.compile(r"^\[Nabla network\][^\n]*\n<<<(nm_[0-9A-HJKMNP-TV-Z]{26})>>>\n([\s\S]*)\n<<<end \1>>>\n[^\n]*$")
 NOTE = chat_operate.NOTE
 NOT_ENABLED = "This connection is not allowed to use coding threads. Turn on Coding threads for it in Nabla (Settings › Agent access)"
@@ -421,15 +427,25 @@ def _requests(entry: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [*[row for row in rows if row["status"] == "queued"], *[row for row in rows if row["status"] != "queued"][-REQUESTS_SHOWN:]]
 
 
+def _failure_reason(run: dict[str, Any], folder: Any) -> str:
+    """엔진이 알려 준 까닭에서 비밀과 경로, 계정 메일을 먼저 가리고 줄인다."""
+    shown = _PROBLEM_EMAIL.sub("<email>", _shown(problem_of(run), folder))
+    problem, cut = cut_at_token(shown.strip(), PROBLEM_CHARS)
+    if not problem:
+        return TURN_FAILED
+    return f"{problem.rstrip()}{'…' if cut else ''}\nTell the owner. Once the issue is resolved, use thread_send to continue."
+
+
 def _turns(doc: Mapping[str, Any], folder: Any) -> list[dict[str, Any]]:
-    """마지막 차례들, 먼저 돈 것부터 - 에이전트가 그 차례 끝에 한 답과 함께. 엔진은 실패의 까닭을 이 문서에 싣지 않는다 - 어디서 보고 무엇을 할지를 말한다."""
+    """최근 차례를 먼저 돈 것부터 싣는다. 실패한 차례에는 까닭과 다음에 할 일을 함께 보인다."""
     asked = {ask.get("runId") for ask in doc.get("pendingRequests") or [] if isinstance(ask, dict)}
-    unwell = {"failed": TURN_FAILED, "rolled_back": TURN_UNDONE}
     return [{"turn": run.get("ordinal"),
              "status": "needs_owner" if run.get("runId") in asked else engine_threads._TASK_ENDS.get(run.get("status"), "running"),
              "started_at": run.get("startedAt"), "finished_at": run.get("completedAt"), "answer": _shown(run.get("finalText"), folder),
              **({"truncated": True} if run.get("finalTextTruncated") else {}),
-             **({"reason": unwell[run["status"]]} if run.get("status") in unwell else {})} for run in reversed(doc["runs"]) if isinstance(run, dict)]
+             **({"reason": _failure_reason(run, folder)} if run.get("status") == "failed" else
+                {"reason": TURN_UNDONE} if run.get("status") == "rolled_back" else {})}
+            for run in reversed(doc["runs"]) if isinstance(run, dict)]
 
 
 def _said(items: list[Any], entry: Optional[Mapping[str, Any]], folder: Any) -> list[dict[str, Any]]:
@@ -938,6 +954,7 @@ def options(caller: Caller) -> dict[str, Any]:
             "note": "Start a thread with thread_start, or message one from thread_list with thread_send. Then follow it with thread_get."}
 
 
+@read_scope.scoped
 def _team_rows(caller: Caller) -> list[dict[str, Any]]:
     """스레드를 맡길 수 있는 팀들. 맡은 프로젝트가 있는 비서에게는 아직 더하지 않은 준비된 팀(D812)도 온다 - 처음 쓸 때 Nabla 가 더한다(`_ready_made`)."""
     from backend.ready_teams import shelf
@@ -948,10 +965,10 @@ def _team_rows(caller: Caller) -> list[dict[str, Any]]:
         if doc is None:
             continue
         meta, (target, refusal) = doc.get("meta") or {}, engine_threads.target_for(team_agent_id(team))
-        rows.append({"team_id": team, "name": str(meta.get("name") or team)[:120], "description": str(meta.get("description") or "")[:300],
+        rows.append({"team_id": team, "name": _shown(meta.get("name") or team)[:120], "description": _shown(meta.get("description"))[:300],
                      **({"unavailable": SIGN_IN_PENDING if _unchecked(refusal) else refusal["message"]} if target is None else {})})
     waiting = shelf.waiting() if caller.every_team and any(charge.works for charge in caller.charges) else []
-    return [*rows, *({"team_id": READY + team.id, "name": team.name, "description": team.line, "ready_made": True} for team in waiting)]
+    return [*rows, *({"team_id": READY + team.id, "name": _shown(team.name), "description": _shown(team.line), "ready_made": True} for team in waiting)]
 
 
 def listing(caller: Caller, *, status: Any = None, limit: Any = None) -> dict[str, Any]:
@@ -1045,7 +1062,7 @@ def _note(caller: Caller, kind: str, summary: str, thread_id: str) -> None:
                  connection=caller.id)
 
 
-def serve(caller: Caller, op: str, args: Mapping[str, Any]) -> dict[str, Any]:
+def serve(caller: Caller, op: str, args: Mapping[str, Any], *, recheck: Optional[Callable] = None) -> dict[str, Any]:
     """도구 하나 - 이 PC 의 라우트와 PC Home 으로 온 요청이 같은 문을 지난다. 기다리는 `thread_get` 은 `get_waiting` 이다."""
     thread_id = args.get("thread_id")
     if op == "thread_agents":
@@ -1061,7 +1078,7 @@ def serve(caller: Caller, op: str, args: Mapping[str, Any]) -> dict[str, Any]:
     if op.startswith("project_"):
         from backend.project_managers import desk
 
-        return desk.serve(caller, op, args)
+        return desk.serve(caller, op, args, recheck=recheck)
     raise tasks.Invalid("Unsupported thread operation")
 
 
@@ -1086,20 +1103,33 @@ def _pulse(caller: Caller, thread_id: str) -> Any:
     return asks, row.get("status"), row.get("latestRunId"), row.get("activeRunId"), row.get("pendingRequestCount")
 
 
+def _reach(caller: Caller) -> tuple[str, Any]:
+    """읽기의 허락 - 어느 연결이고 어느 폴더까지인가."""
+    return caller.since, (caller.conn.get("allow") or {}).get("workspace_roots")
+
+
 async def get_waiting(load: Callable[[], Caller], thread_id: Any, *, after: Optional[int], wait: float,
                       still_there: Callable[[], Awaitable[bool]]) -> dict[str, Any]:
-    """`thread_get` 의 기다림 — 일하는 중이면 상태가 바뀔 때까지 `wait` 초 안에서 기다린다. 볼 때마다 호출자의 허락을 다시 읽는다(`load`)."""
-    def look() -> tuple[dict[str, Any], Any]:
+    """`thread_get` 의 기다림 — 일하는 중이면 상태가 바뀔 때까지 `wait` 초 안에서 기다린다. 볼 때마다 호출자의 허락을 다시 읽는다(`load`).
+
+    엔진이 답하는 사이에 열쇠나 폴더를 거두었을 수 있다. 그래서 답을 내보내기 바로 앞에서 둘 다 다시 보고, 허락한 폴더가 달라졌으면 새 허락으로 다시 읽는다."""
+    def look(pulse: bool) -> tuple[Any, tuple[str, Any], dict[str, Any]]:
         caller = load()
-        before = _pulse(caller, _thread_id(thread_id)) if wait > 0 else None      # 읽기보다 먼저 - 그 사이의 변화를 놓치지 않는다
-        view = get(caller, thread_id, after=after)
-        return view, before if view["status"] in BUSY else None
+        before = _pulse(caller, _thread_id(thread_id)) if pulse else None        # 읽기보다 먼저 - 그 사이의 변화를 놓치지 않는다
+        return before, _reach(caller), get(caller, thread_id, after=after)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
-    view, before = await asyncio.to_thread(call, look)
-    while before is not None and loop.time() < deadline and await still_there():
+    before, reach, view = await asyncio.to_thread(call, look, wait > 0)
+    again = False
+    while not again and view["status"] in BUSY and loop.time() < deadline and await still_there():
         await asyncio.sleep(WAIT_POLL)
-        if await asyncio.to_thread(call, lambda: _pulse(load(), view["thread_id"])) != before:
-            return (await asyncio.to_thread(call, lambda: get(load(), thread_id, after=after)))
-    return view
+        again = await asyncio.to_thread(call, lambda: _pulse(load(), view["thread_id"])) != before
+    for _ in range(READS_MAX):
+        if again:
+            _, reach, view = await asyncio.to_thread(call, look, False)
+        await still_there()
+        if await asyncio.to_thread(call, lambda: _reach(load())) == reach:
+            return view
+        again = True
+    raise tasks.StartRefused(503, RECORDS_BUSY)

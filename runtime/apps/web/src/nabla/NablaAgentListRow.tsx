@@ -60,8 +60,8 @@ export const NablaAgentListRow = memo(function NablaAgentListRow(props: {
   const reason = props.disabledReason;
   const word = reason === null ? null : (listed.unavailableWord ?? OTHER_UNAVAILABLE_WORD);
   const team = isNablaTeam(listed.agent);
-  // The row's one fact (D764). A team's agents need not share a model, so a team tells its size.
-  const fact = team ? teamSize(listed.agent) : listed.modelLabel;
+  const size = teamSize(listed.agent);
+  const fact = listed.leadName ? `${listed.leadName} answers` : team ? size : listed.modelLabel;
   // By its own row: a refused agent can share its instance with another.
   const agent = nablaAgentIdentity(
     listed.agent.instanceId,
@@ -94,11 +94,16 @@ export const NablaAgentListRow = memo(function NablaAgentListRow(props: {
       {fact ? (
         <span
           className={cn(
-            "text-xs text-muted-foreground/70",
-            team ? "shrink-0" : "min-w-0 max-w-[45%] shrink truncate",
+            listed.leadName ? "text-xs text-muted-foreground" : "text-xs text-muted-foreground/70",
+            team
+              ? listed.leadName
+                ? "min-w-0 max-w-[55%] shrink truncate"
+                : "shrink-0"
+              : "min-w-0 max-w-[45%] shrink truncate",
           )}
         >
-          {fact}
+          <span>{fact}</span>
+          {listed.leadName && size ? <span className="sr-only">, {size}</span> : null}
           {word ? <span className="sr-only">,</span> : null}
         </span>
       ) : null}

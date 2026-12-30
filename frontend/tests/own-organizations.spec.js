@@ -92,7 +92,8 @@ test('an organization on my other computer opens here with everything in it, and
   await expect(room(page)).toHaveAttribute('data-computer', 'dev_laptop')
   await expect(room(page).getByTestId('room-said')).toContainText('The deck is in the shared folder')
   await expect(message(page, 'l-fix').getByTestId('room-state')).toHaveText('Working')
-  await expect(message(page, 'l-fix').getByTestId('room-message-person')).toHaveText(/You/)
+  await expect(message(page, 'l-fix').getByTestId('room-message-person')).toHaveCount(0)
+  await expect(message(page, 'l-fix')).not.toContainText('You')
   await expect(room(page).getByTestId('room-faces')).toHaveAttribute('aria-label', /Paul Kim \(here now\)/)
 
   // 사람들에게 말하고, 그 컴퓨터의 에이전트에게 새 일을 맡긴다
@@ -177,9 +178,15 @@ test('two organizations with one name, and one repository on both computers, sta
   })
   const here = await openWith(page, [laptop], withAcme({ storage: { [LAST]: ORG }, said: { [WEB]: [said('here', PAUL, 'Said on this one', { mine: false })] }, claims: [claimed('cl_here', 'thread:t-fix')] }))
   const words = room(page).getByTestId('room-said')
-  const claim = room(page).getByTestId('claim-chip')
+  const claim = room(page).getByTestId('session-panel').getByTestId('claim-chip')
+  const openClaim = async (id) => {
+    await message(page, id).locator('[data-room-title]').click()
+    await expect(room(page).getByTestId('session-panel')).toHaveAttribute('data-session-id', id)
+    await expect(room(page).getByTestId('room-list').getByTestId('claim-chip')).toHaveCount(0)
+  }
   await expect(message(page, 't-fix')).toBeVisible()
   await expect(words).toContainText(['Said on this one'])
+  await openClaim('t-fix')
   await expect(claim).toHaveCount(1)
   await expect(claim).toHaveAttribute('data-claim-id', 'cl_here')
   await expect(switcher(page)).toHaveText('Acme')
@@ -201,6 +208,7 @@ test('two organizations with one name, and one repository on both computers, sta
   await expect(message(page, 't-fix')).toHaveCount(0)
   await expect(words).toContainText(['Said on the laptop'])
   await expect(words).toHaveCount(1)
+  await openClaim('l-web')
   await expect(claim).toHaveAttribute('data-claim-id', 'cl_there', { timeout: 2_000 })                 // 방금 이 PC 에서 읽은 것으로 답하지 않는다
   await expect(input).toHaveValue('')                                                                  // 쓰던 글은 그 컴퓨터의 방으로 따라가지 않는다
   await input.fill('For the laptop')
@@ -211,6 +219,7 @@ test('two organizations with one name, and one repository on both computers, sta
   await expect(message(page, 'l-web')).toHaveCount(0)
   await expect(words).toHaveCount(1)
   await expect(words).toContainText(['Said on this one'])
+  await openClaim('t-fix')
   await expect(claim).toHaveAttribute('data-claim-id', 'cl_here')
   await expect(input).toHaveValue('For this computer')
   await switcher(page).click()

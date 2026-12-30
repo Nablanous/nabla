@@ -23,11 +23,14 @@ If the job needs a program that people in that field use, such as Blender or a C
 
 ### Fill in the form yourself
 
+A new agent can use **Claude**, **ChatGPT**, **Antigravity**, **DeepSeek**, or a model under **Local models** on this computer. If you only use OpenCode for Chat, open **Agent Hub** and select **Providers**, then **Add provider** to connect one of these.
+
 1. In **Agent Hub**, select **New agent**.
-2. Choose the **Provider** and the **Model**.
-3. Give it a name and write what it should do under **Instructions**.
-4. Add skills if you have some. **More options** has the effort, apps, the highest permission and *Let other agents hand work to this agent*.
-5. Select **Create**.
+2. Describe the job and select **Set up manually**.
+3. Choose the **Provider** and the **Model**.
+4. Give the agent a **Name** and review the text under **Instructions**.
+5. Add skills and apps as needed. Open **More options** to set the highest permission and choose whether other agents can hand work to this agent.
+6. Select **Create**.
 
 Not sure which model or setup is best for the job? [Test the agent](skills.md#test-an-agent) on your own tasks.
 
@@ -47,7 +50,7 @@ Select an agent in Agent Hub to open its page.
 
 Select its name to change the name and the description. Its chats, teams and routines stay. Select its face to pick another one or to upload a photo. **⋯** at the top right has **Test connection**, which sends one real message, **View memory**, **Routines** and **Remove agent**.
 
-**Change several agents at once.** Ask in Chat, for example *Give my agents English names* or *Remove the agents of my old team*. One card shows up to 20 changes, each before and after. Nothing changes until you press its button, and you press it on the computer that has the agents.
+**Change several agents at once.** Ask in Chat, for example *Give my agents English names* or *Remove the agents of my old team*. One card shows up to 20 changes, each before and after. Nothing changes until you press its button, and you press it on the computer that has the agents. The same card can also make up to eight new teams. You leave out the ones you don't want, and **Retry** tries a team again that couldn't be created.
 
 ## Connect a provider
 
@@ -92,7 +95,7 @@ In **Supervised** and **Auto-accept edits** it asks before it runs a command, op
 
 MCP servers from your own DeepSeek Harness settings start in an empty folder here. If one needs a folder, set its `cwd`.
 
-**Your own agent on DeepSeek.** Ask for it in Chat: *Make me an agent on DeepSeek that checks my English*. Or select **New agent** in Agent Hub and choose **DeepSeek** as the provider. If DeepSeek isn't connected yet, the card connects it first. An agent whose highest permission is **Plan** or **Read-only** can't edit files or run commands, even with your approval.
+**Your own agent on DeepSeek.** Ask for it in Chat: *Make me an agent on DeepSeek that checks my English*. Or select **New agent** in Agent Hub, select **Set up manually**, and choose **DeepSeek** as the provider. If DeepSeek isn't connected yet, the card connects it first. An agent whose highest permission is **Plan** or **Read-only** can't edit files or run commands, even with your approval.
 
 If DeepSeek can't answer, the chat says why and what to do, for example when your key was refused or your balance is used up. After you save a new key, send your message again in the same chat.
 

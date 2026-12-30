@@ -996,7 +996,8 @@
       "endpoint": "moonshot-subscription",
       "model": "kimi-code/kimi-for-coding",
       "label": "K2.8 Preview (1M ctx)",
-      "status": "active",
+      "status": "deprecated",
+      "retires_on": "2027-01-12",
       "efforts": [
         "low",
         "high",
@@ -1009,17 +1010,22 @@
       "sources": [
         "https://www.kimi.com/code/docs/en/kimi-code/models.html"
       ],
-      "verified": "2026-12-27"
+      "verified": "2026-12-29"
     },
     {
       "harness": "kimi-cli",
       "endpoint": "moonshot-subscription",
       "model": "kimi-code/kimi-for-coding-highspeed",
       "label": "K2.7 Code Highspeed",
-      "status": "active",
+      "status": "deprecated",
+      "retires_on": "2027-01-12",
       "efforts": [],
       "thinking": true,
-      "price": null
+      "price": null,
+      "sources": [
+        "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      ],
+      "verified": "2026-12-29"
     },
     {
       "harness": "kimi-cli",
@@ -1039,7 +1045,7 @@
       "sources": [
         "https://www.kimi.com/code/docs/en/kimi-code/models.html"
       ],
-      "verified": "2026-12-27"
+      "verified": "2026-12-29"
     },
     {
       "harness": "kimi-cli",
@@ -1055,7 +1061,11 @@
       "effort_default": "high",
       "thinking": true,
       "context": 262144,
-      "price": null
+      "price": null,
+      "sources": [
+        "https://www.kimi.com/code/docs/en/kimi-code/models.html"
+      ],
+      "verified": "2026-12-29"
     },
     {
       "harness": "kimi-cli",

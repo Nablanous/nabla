@@ -193,7 +193,7 @@ export async function connectSiblingHost(host, { select = true } = {}) {
   state.connectingId = host.deviceId
   emit()
   try {
-    const res = await connectApi.connectDevice(host.deviceId)
+    const res = await connectApi.connectDevice(host.deviceId, { manual: true })
     if (res?.status === 'connected') resumes.delete(host.deviceId)          // 앞서 거절한 답은 이제 옛 답이다
     if (res?.status === 'connected' && res.proxy_origin && res.credential && res.environment_id) {
       const proxy = rememberProxy(host.deviceId, res)
@@ -230,6 +230,7 @@ export async function connectSiblingHost(host, { select = true } = {}) {
 // 프록시는 같은 포트를 다시 쓸 수 있다. 목록에서 연결이 끊긴 때에도 짝지은 기록을 걷는다.
 const paired = new Map()
 const sameProxy = (host, proxy) => host.connected && host.localProxyOrigin === proxy.origin && host.environmentId === proxy.environmentId
+const canPair = (id, proxy) => state.hosts.some((h) => h.deviceId === id && h.autoConnect && sameProxy(h, proxy))
 const rememberProxy = (id, res) => {
   const proxy = { origin: res.proxy_origin, environmentId: res.environment_id }
   paired.set(id, proxy)
@@ -270,7 +271,7 @@ async function pairProxy(host, proxy, res) {
   const id = host.deviceId
   const current = () => paired.get(id) === proxy
   // 기다리는 사이 Chat 이 저장한 서버를 읽었거나 프록시가 바뀌었을 수 있다
-  const wanted = async (handle) => current() && (await pairingNeed(proxy, handle)) !== 'none' && current()
+  const wanted = async (handle) => current() && (await pairingNeed(proxy, handle)) !== 'none' && current() && canPair(id, proxy)
   let done = null
   try {
     if (res.credential && await wanted()) {
@@ -287,22 +288,24 @@ async function pairProxy(host, proxy, res) {
   if (!done && current()) paired.delete(id)
 }
 
-// D887: 이어진 컴퓨터를 프록시마다 한 번 Chat 에 짝짓는다. 처음 보는 서버는 0.7.7 도 아는 일반 연결로, 저장한 서버를 고칠 때는 이미 받은 승인으로만 한다
+// D887: Chat 은 이어진 프록시마다 한 번 짝짓는다. 처음 보는 서버도 자동 연결을 허용한 때만 묻는다.
 export async function syncConnectedHostsToRuntime(hosts) {
   if (!state.signedIn || hosts !== state.hosts || document.hidden) return
+  const account = state.devicesOf
   await Promise.all(hosts.map(async (host) => {
     const { deviceId, environmentId, localProxyOrigin: origin } = host
-    if (host.isSelf || !host.connected || !environmentId || !origin) return
+    if (host.isSelf || !host.connected || !host.autoConnect || !environmentId || !origin) return
     const free = () => {
       const last = paired.get(deviceId)
       return state.connectingId !== deviceId && (!last || last.retryAt <= Date.now())
     }
     const proxy = { origin, environmentId }
     const need = free() ? await pairingNeed(proxy) : 'none'
-    if (need === 'none' || !free()) return
+    if (need === 'none' || !free() || document.hidden || account !== state.devicesOf) return
+    if (!canPair(deviceId, proxy)) return
     paired.set(deviceId, proxy)
     try {
-      const res = await (need === 'add' ? connectApi.connectDevice(deviceId) : connectApi.resumeDevice(deviceId))
+      const res = await (need === 'add' ? connectApi.pairDevice(deviceId) : connectApi.resumeDevice(deviceId))
       if (paired.get(deviceId) !== proxy || res?.status !== 'connected') return
       if (res.environment_id !== environmentId || res.proxy_origin !== origin) return
       await pairProxy(host, proxy, res)

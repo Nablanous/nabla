@@ -4,8 +4,11 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ProjectId,
+  RunId,
+  ProviderInstanceId,
   ThreadId,
 } from "@nabla-engine/contracts";
+import { AsyncResult } from "effect/reactivity";
 import type { CSSProperties } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -17,6 +20,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
+import { useEnvironmentScope } from "../state/session";
 import { makeThreadFixture } from "../test-fixtures";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import type { Project } from "../types";
@@ -27,6 +31,19 @@ import { readNablaOrgsPayload, setNablaOrgs, type NablaOrgs } from "./nablaOrgs"
 import { setNablaViews } from "./nablaViews";
 import { setNablaHost } from "./native/host";
 
+vi.mock("../state/session", { spy: true });
+vi.mock("../hooks/useNowSecond", () => ({
+  useNowSecond: () => Date.parse("2026-01-01T00:03:05Z"),
+}));
+const actions = vi.hoisted(() => ({
+  settleThread: vi.fn(),
+  unsettleThread: vi.fn(),
+  unsnoozeThread: vi.fn(),
+}));
+vi.mock("../hooks/useThreadActions", async (load) => {
+  const original = await load<typeof import("../hooks/useThreadActions")>();
+  return { ...original, useThreadActions: () => ({ ...original.useThreadActions(), ...actions }) };
+});
 vi.mock("../state/entities", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
@@ -50,6 +67,9 @@ const PROJECT: Project = {
 
 interface FixtureOptions {
   personal?: number;
+  busy?: boolean;
+  snoozed?: boolean;
+  readOnly?: boolean;
   /** My Acme thread "Ship the billing page" waits on an approval. */
   pendingApproval?: boolean;
   /** Personal settled threads beyond the one, all settled before it. */
@@ -86,9 +106,31 @@ function threadsFixture(options: FixtureOptions) {
       "org-acme-1",
       "Ship the billing page",
       null,
-      options.pendingApproval ? { hasPendingApprovals: true } : {},
+      options.snoozed
+        ? { snoozedAt: settled, snoozedUntil: "2099-01-01T09:00:00Z" }
+        : options.pendingApproval
+          ? { hasPendingApprovals: true }
+          : {},
     ),
-    make("org-acme-2", "Review the API limits"),
+    make(
+      "org-acme-2",
+      "Review the API limits",
+      null,
+      options.busy
+        ? {
+            runtime: {
+              status: "running",
+              activeRunId: null,
+              lastError: null,
+              lastErrorClass: null,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerName: null,
+              updatedAt: settled,
+              activityStartedAt: settled,
+            },
+          }
+        : {},
+    ),
     make(
       "org-beta-1",
       "Tune the lab scheduler",
@@ -187,8 +229,7 @@ async function renderSidebar(
     NABLA_ORG_SCOPE_KEY,
     "nabla-engine:sidebar:settled-expanded",
     "nabla-engine:sidebar:snoozed-expanded",
-    "nabla:sidebar:organization-settled-open",
-    "nabla:sidebar:organization-snoozed-open",
+    "nabla:sidebar:working-open",
   ]) {
     localStorage.removeItem(key);
     stack.defer(() => localStorage.removeItem(key));
@@ -203,6 +244,17 @@ async function renderSidebar(
     setNablaHost(null);
     setNablaEmbedded(false);
   });
+  if (options.readOnly !== undefined) {
+    for (const action of Object.values(actions)) {
+      action.mockClear().mockResolvedValue(AsyncResult.success(undefined));
+    }
+    vi.mocked(useEnvironmentScope).mockImplementation(
+      (id) => id === ENVIRONMENT && !options.readOnly,
+    );
+    stack.defer(() => {
+      vi.mocked(useEnvironmentScope).mockReset();
+    });
+  }
   vi.mocked(useProjects).mockReturnValue([PROJECT]);
   vi.mocked(useQuietThreadShells).mockReturnValue(threadsFixture(options));
   vi.mocked(useThreadRouteTarget).mockReturnValue(
@@ -237,6 +289,11 @@ async function renderSidebar(
   );
   await page.viewport(1280, options.height ?? 900);
   const screen = stack.use(await render(<SidebarUnderTest />));
+  // The engine tracks a working row briefly across remounts. Release fixture ids before reuse.
+  stack.defer(async () => {
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    await act(() => setNablaOrgs({ ...EMPTY_ORGS }));
+  });
   return { stack, screen };
 }
 
@@ -284,14 +341,11 @@ const settledHeading = (place: Element) =>
     '[data-testid="sidebar-settled-shelf-toggle"], [data-nabla-shelf="settled"]',
   )!;
 
-/** Opens the settled threads of both lists. */
 async function openSettled() {
-  for (const place of [personalViewport(), region()!]) {
-    expect(settledHeading(place).getAttribute("aria-expanded")).toBe("false");
-    // By keyboard: the headings still travel to their places while the region opens.
-    settledHeading(place).focus();
-    await userEvent.keyboard("{Enter}");
-  }
+  const toggle = settledHeading(personalViewport());
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  toggle.focus();
+  await userEvent.keyboard("{Enter}");
 }
 
 /** Opens the organization menu by keyboard. */
@@ -349,23 +403,149 @@ describe("the organization region of the engine sidebar", () => {
     expect(screen.container.innerHTML).toBe(outside);
   });
 
+  it("moves a conversation once as work starts, needs input and finishes, keeping a pinned one in place", async () => {
+    const { stack, screen } = await renderSidebar({ personal: 2 });
+    await using _ = stack;
+    const orgs = orgsFixture({ sessions: 1 });
+    localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
+    const update = async (state: "running" | "answer" | "approval" | "finished") => {
+      const threads = threadsFixture({ personal: 2, busy: true });
+      const busy = threads.find((row) => row.id === "org-acme-2")!;
+      vi.mocked(useQuietThreadShells).mockReturnValue(
+        threads.map((row) => {
+          if (row.id === "personal-1")
+            return { ...row, runtime: busy.runtime, pinnedAt: row.createdAt };
+          if (row.id !== "personal-0" && row.id !== busy.id) return row;
+          return {
+            ...row,
+            runtime: state === "finished" ? null : busy.runtime,
+            hasPendingApprovals: state === "approval",
+            hasPendingUserInput: state === "answer",
+            ...(state === "finished"
+              ? {
+                  latestRun: {
+                    runId: RunId.make("completed"),
+                    requestedAt: row.createdAt,
+                    startedAt: row.createdAt,
+                    assistantMessageId: null,
+                    status: "completed" as const,
+                    completedAt: row.createdAt,
+                  },
+                }
+              : {}),
+          };
+        }),
+      );
+      await act(() => setNablaOrgs({ ...orgs }));
+    };
+    const list = personalViewport();
+    const heading = screen.getByTestId("sidebar-working-shelf-toggle");
+    const once = (title: string) => {
+      const rows = [...list.querySelectorAll("[data-thread-item], [data-nabla-org-row]")].filter(
+        (row) => !row.closest("[inert]") && row.textContent?.includes(title),
+      );
+      expect(rows, title).toHaveLength(1);
+      return rows[0]!;
+    };
+    await update("running");
+    await expect.element(heading).toHaveAttribute("aria-expanded", "true");
+    expect(heading.element().textContent).toBe("Working2");
+    expect(page.getByTestId("nabla-org-running").element().textContent).toBe("1");
+    const bar = screen.getByTestId("nabla-org-bar").element();
+    const inOrder = (a: Element, b: Element) =>
+      expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    inOrder(once("Personal 1"), bar);
+    inOrder(bar, heading.element());
+    inOrder(heading.element(), once("Personal 0"));
+    inOrder(once("Personal 0"), once("Review the API limits"));
+    inOrder(once("Review the API limits"), settledHeading(list));
+    expect(list.querySelectorAll('[data-nabla-org-shelf="working"] [role=separator]')).toHaveLength(
+      1,
+    );
+    heading.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    expect(localStorage.getItem("nabla:sidebar:working-open")).toBe("false");
+    expect(localStorage.getItem("nabla-engine:sidebar:working-expanded")).toBeNull();
+    expect(list.querySelector("[data-nabla-org-shelf]")).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    for (const state of ["approval", "answer", "finished"] as const) {
+      await update("running");
+      await expect.element(heading).toHaveAttribute("aria-expanded", "true");
+      await update(state);
+      await expect.element(heading).not.toBeInTheDocument();
+      inOrder(once("Personal 0"), bar);
+      expect(region()!.contains(once("Review the API limits"))).toBe(true);
+      if (state !== "finished") {
+        expect(once("Personal 0").textContent).toContain("Needs you");
+        expect(once("Review the API limits").textContent).toContain("Needs you");
+      }
+    }
+  });
+
+  it("uses one divider per shared shelf only while both halves show and scopes them even with the bar folded", async () => {
+    const { stack, screen } = await renderSidebar({ personal: 2 });
+    await using _ = stack;
+    const rows = threadsFixture({ personal: 2, busy: true });
+    const running = rows.find((row) => row.id === "org-acme-2")!.runtime;
+    vi.mocked(useQuietThreadShells).mockReturnValue(
+      rows.map((row) => {
+        if (row.id === "personal-0") return { ...row, runtime: running };
+        if (row.id !== "personal-1" && row.id !== "org-acme-1") return row;
+        return {
+          ...row,
+          hasPendingUserInput: true,
+          pendingUserInputAt: row.createdAt,
+          snoozedAt: row.createdAt,
+          snoozedUntil: "2099-01-01T09:00:00Z",
+        };
+      }),
+    );
+    await act(() => setNablaOrgs(orgsFixture({ sessions: 0 })));
+    const list = personalViewport();
+    const bar = screen.getByTestId("nabla-org-region-toggle");
+    await expect.element(bar).toHaveAttribute("aria-expanded", "false");
+    const snoozed = screen.getByTestId("sidebar-snoozed-shelf-toggle");
+    expect(snoozed.element().textContent).toBe("Snoozed2 need you");
+    snoozed.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await openSettled();
+    const headers = () =>
+      [...list.querySelectorAll("[data-testid$='-shelf-toggle']")].map((row) => row.textContent);
+    const dividers = () => [...list.querySelectorAll("[data-nabla-org-shelf] [role=separator]")];
+    await vi.waitFor(() => expect(headers()).toEqual(["Working2", "Snoozed2", "Settled2"]));
+    expect(dividers()).toHaveLength(3);
+    expect(list.querySelectorAll("[data-nabla-org-shelf]")).toHaveLength(3);
+    expect(screen.getByTestId("nabla-org-running").elements()).toHaveLength(0);
+    await openMenu("Organization: All organizations");
+    await userEvent.click(page.getByRole("menuitemradio", { name: "Beta Labs" }));
+    await vi.waitFor(() => expect(headers()).toEqual(["Working1", "Snoozed1", "Settled1"]));
+    await vi.waitFor(() => expect(dividers()).toHaveLength(0));
+    await act(() => setNablaOrgs(EMPTY_ORGS));
+    expect(region()).toBeNull();
+    expect(dividers()).toHaveLength(0);
+    expect(headers()).toEqual(["Working2", "Snoozed2", "Settled2"]);
+  });
+
   it("moves my organization threads out of the personal list into the region, folded at first", async () => {
     const { stack, screen } = await renderSidebar();
     await using _ = stack;
     await act(() => setNablaOrgs(orgsFixture()));
     const bar = page.getByTestId("nabla-org-bar");
     await expect.element(bar).toBeVisible();
-    // Folded by default: the bar alone, under the personal list and not in it.
+    // Folded by default, the bar follows the personal rows in the same viewport.
     expect(region()!.dataset.nablaOrgRegion).toBe("folded");
     const toggle = page.getByRole("button", { name: "Organization threads" });
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle.element().hasAttribute("aria-controls")).toBe(false);
     expect(region()!.querySelector("ul")).toBeNull();
-    expect(personalViewport().contains(region())).toBe(false);
-    expect(rect(region()!).top).toBeGreaterThanOrEqual(rect(personalViewport()).bottom - 1);
-    expect(rect(region()!).bottom).toBeCloseTo(
-      rect(screen.container.querySelector('[data-slot="sidebar-container"]')!).bottom,
-      0,
+    expect(personalViewport().contains(region())).toBe(true);
+    const last = screen.container.querySelectorAll("[data-thread-item]");
+    await vi.waitFor(() =>
+      expect(rect(bar.element()).top).toBeGreaterThanOrEqual(rect(last[last.length - 1]!).bottom),
+    );
+    expect(rect(bar.element()).bottom).toBeLessThanOrEqual(
+      rect(settledHeading(personalViewport())).top,
     );
     expect(personalTitles().some((title) => title.includes("Ship the billing page"))).toBe(false);
     expect(personalTitles().some((title) => title.includes("Personal 0"))).toBe(true);
@@ -503,6 +683,208 @@ describe("the organization region of the engine sidebar", () => {
     expect(document.activeElement).toBe(toggle.element());
   });
 
+  describe("organization row actions", () => {
+    async function mount(options: FixtureOptions = {}) {
+      const result = await renderSidebar({ readOnly: false, ...options, rowMenu: true });
+      localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
+      await act(() => setNablaOrgs(orgsFixture()));
+      await vi.waitFor(() => expect(region()?.dataset.nablaOrgRegion).toBe("open"));
+      return result;
+    }
+
+    // The host sends a fresh shell snapshot after the command succeeds.
+    async function updateShells(rows: ReturnType<typeof threadsFixture>) {
+      vi.mocked(useQuietThreadShells).mockReturnValue(rows);
+      await act(() => setNablaOrgs(orgsFixture()));
+    }
+
+    const billing = () => page.getByRole("button", { name: /^Ship the billing page,/ });
+    const ref = { environmentId: ENVIRONMENT, threadId: ThreadId.make("org-acme-1") };
+
+    it("settles on hover without opening the thread", async () => {
+      const { stack, screen } = await mount();
+      await using _ = stack;
+      const path = screen.router!.state.location.pathname;
+      const slot = billing().element().querySelector("[data-nabla-row-settle-slot]");
+      expect(slot).not.toBeNull();
+      expect(getComputedStyle(slot!).opacity).toBe("0");
+      await userEvent.hover(billing());
+      expect(getComputedStyle(slot!).opacity).toBe("1");
+      await userEvent.click(billing().getByRole("button", { name: "Settle thread" }));
+      expect(actions.settleThread).toHaveBeenCalledExactlyOnceWith(ref);
+      expect(screen.router!.state.location.pathname).toBe(path);
+      await updateShells(
+        threadsFixture({}).map((row) =>
+          row.id === ref.threadId
+            ? { ...row, settledOverride: "settled" as const, settledAt: row.updatedAt }
+            : row,
+        ),
+      );
+      await openSettled();
+      await vi.waitFor(() =>
+        expect(billing().element().closest('[data-nabla-org-shelf="settled"]')).not.toBeNull(),
+      );
+    });
+
+    it.each(["{Enter}", " "])(
+      "settles from keyboard focus with %s without opening",
+      async (key) => {
+        const { stack, screen } = await mount();
+        await using _ = stack;
+        const path = screen.router!.state.location.pathname;
+        billing().element().focus();
+        await userEvent.keyboard("{ArrowDown}{ArrowUp}");
+        expect(document.activeElement).toBe(billing().element());
+        const slot = billing().element().querySelector("[data-nabla-row-settle-slot]");
+        expect(slot).not.toBeNull();
+        expect(getComputedStyle(slot!).opacity).toBe("1");
+        await userEvent.keyboard("{Tab}");
+        expect(document.activeElement?.getAttribute("aria-label")).toBe("Settle thread");
+        await userEvent.keyboard(key);
+        expect(actions.settleThread).toHaveBeenCalledExactlyOnceWith(ref);
+        expect(screen.router!.state.location.pathname).toBe(path);
+      },
+    );
+
+    it("un-settles from Settled", async () => {
+      const { stack, screen } = await mount();
+      await using _ = stack;
+      const path = screen.router!.state.location.pathname;
+      await openSettled();
+      const row = page.getByRole("button", { name: /^Old Acme work,/ });
+      await userEvent.hover(row);
+      const undo = row.element().querySelector('button[aria-label="Un-settle thread"]');
+      expect(undo).not.toBeNull();
+      await userEvent.click(undo!);
+      expect(actions.unsettleThread).toHaveBeenCalledExactlyOnceWith({
+        ...ref,
+        threadId: ThreadId.make("org-acme-settled"),
+      });
+      expect(screen.router!.state.location.pathname).toBe(path);
+      await updateShells(
+        threadsFixture({}).map((item) =>
+          item.id === "org-acme-settled"
+            ? { ...item, settledOverride: "active" as const, settledAt: null }
+            : item,
+        ),
+      );
+      await vi.waitFor(() => expect(region()!.contains(row.element())).toBe(true));
+    });
+
+    it("wakes from Snoozed", async () => {
+      const { stack, screen } = await mount({ snoozed: true });
+      await using _ = stack;
+      const path = screen.router!.state.location.pathname;
+      await userEvent.click(page.getByTestId("sidebar-snoozed-shelf-toggle"));
+      await userEvent.hover(billing());
+      const wake = billing().element().querySelector('button[aria-label="Wake thread now"]');
+      expect(wake).not.toBeNull();
+      await userEvent.click(wake!);
+      expect(actions.unsnoozeThread).toHaveBeenCalledExactlyOnceWith(ref);
+      expect(screen.router!.state.location.pathname).toBe(path);
+      await updateShells(threadsFixture({}));
+      await vi.waitFor(() => expect(region()!.contains(billing().element())).toBe(true));
+    });
+
+    it("omits actions in a read-only environment", async () => {
+      const { stack } = await mount({ readOnly: true, snoozed: true });
+      await using _ = stack;
+      await openSettled();
+      await userEvent.click(page.getByTestId("sidebar-snoozed-shelf-toggle"));
+      await expect.element(billing()).toBeVisible();
+      await expect.element(page.getByText("Old Acme work")).toBeVisible();
+      expect(document.querySelector("[data-nabla-org-row] button")).toBeNull();
+    });
+
+    it("omits actions on a teammate session", async () => {
+      const { stack } = await mount();
+      await using _ = stack;
+      const row = page.getByRole("button", { name: /^Teammate task 0,/ });
+      await userEvent.hover(row);
+      expect(row.element().querySelector("button")).toBeNull();
+    });
+
+    it("shows who runs a thread on another computer once it is loaded", async () => {
+      const { stack, screen } = await mount();
+      await using _ = stack;
+      const remote = makeThreadFixture({
+        environmentId: EnvironmentId.make("desk"),
+        id: ThreadId.make("remote-thread"),
+        title: "Remote review",
+        hasPendingApprovals: true,
+      });
+      const listAway = () =>
+        act(() =>
+          setNablaOrgs({
+            ...orgsFixture(),
+            away: [
+              {
+                orgId: "acme",
+                computer: "Desk",
+                environmentId: "desk",
+                problem: "",
+                threads: [
+                  { threadId: "remote-thread", title: "Remote review", projectName: "api" },
+                ],
+              },
+            ],
+          }),
+        );
+      await listAway();
+      const row = page.getByRole("button", { name: /^Remote review,/ });
+      await userEvent.hover(row);
+      // The host's message names the thread only, so the row shows a computer and has no actions.
+      expect(row.element().querySelector("button")).toBeNull();
+      expect(row.element().querySelector(".lucide-monitor")).not.toBeNull();
+
+      vi.mocked(useQuietThreadShells).mockReturnValue([...threadsFixture({}), remote]);
+      await listAway();
+      await vi.waitFor(() =>
+        expect(row.element().querySelector("[data-nabla-crew-face] svg")).not.toBeNull(),
+      );
+      expect(row.element().querySelector(".lucide-monitor")).toBeNull();
+      expect(row.element().querySelector("[data-nabla-state-word]")?.textContent).toBe("Needs you");
+      expect(page.getByRole("button", { name: /^Remote review,/ }).elements()).toHaveLength(1);
+
+      // It still opens through the page that connects to its computer first.
+      await userEvent.click(row);
+      await vi.waitFor(() =>
+        expect(screen.router!.state.location).toMatchObject({
+          pathname: "/nabla/environment/desk",
+          search: { thread: "remote-thread" },
+        }),
+      );
+    });
+
+    it.each(["{Enter}", " "])("opens the focused row with %s", async (key) => {
+      const { stack, screen } = await mount();
+      await using _ = stack;
+      billing().element().focus();
+      await userEvent.keyboard(key);
+      await vi.waitFor(() =>
+        expect(screen.router!.state.location.pathname).toBe("/local/org-acme-1"),
+      );
+      expect(actions.settleThread).not.toHaveBeenCalled();
+    });
+
+    it("opens the row menu with Shift+F10", async () => {
+      const { stack } = await mount();
+      await using _ = stack;
+      billing().element().focus();
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+      await expect.element(page.getByRole("menuitem", { name: "Settle thread" })).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+    });
+
+    it("shows elapsed working time beside the arc", async () => {
+      const { stack } = await mount({ busy: true });
+      await using _ = stack;
+      const row = page.getByRole("button", { name: /^Review the API limits,.*Working$/ }).element();
+      expect(row.querySelector("[data-nabla-running-arc]")).not.toBeNull();
+      expect(row.querySelector("[data-nabla-row-time]")?.textContent).toBe("3m");
+    });
+  });
+
   it("keeps a thread that waits on me visible, folded and unfolded, with its row menu", async () => {
     const { stack } = await renderSidebar({ pendingApproval: true, rowMenu: true });
     await using _ = stack;
@@ -542,7 +924,7 @@ describe("the organization region of the engine sidebar", () => {
     ).toBeNull();
   });
 
-  it("folds each list's own settled threads under a heading at its end", async () => {
+  it("folds both kinds of settled thread under one heading after the organization", async () => {
     const { stack } = await renderSidebar();
     await using _ = stack;
     localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
@@ -557,24 +939,36 @@ describe("the organization region of the engine sidebar", () => {
       expect(settledRow(personalViewport())).toEqual([]);
       expect(settledRow(region()!)).toEqual([]);
     });
-    expect(settledHeading(personalViewport()).textContent).toBe("Settled1");
-    expect(settledHeading(region()!).textContent).toBe("Settled1");
+    expect(settledHeading(personalViewport()).textContent).toBe("Settled2");
+    expect(settledHeading(region()!)).toBeNull();
+    expect(
+      personalViewport().querySelectorAll('[data-testid="sidebar-settled-header"]'),
+    ).toHaveLength(1);
     expect(personalViewport().textContent).not.toMatch(/Working/);
 
     await openSettled();
     await vi.waitFor(() =>
       expect(settledRow(personalViewport())).toEqual([
         expect.stringMatching(/^Old personal work, Settled\b/),
+        "Old Acme work, Acme Engineering · web-app, Settled",
       ]),
     );
-    expect(settledRow(region()!)).toEqual(["Old Acme work, Acme Engineering · web-app, Settled"]);
+    expect(settledRow(region()!)).toEqual([]);
+    expect(
+      personalViewport().querySelectorAll('[data-nabla-org-shelf="settled"] [role=separator]'),
+    ).toHaveLength(1);
     // Each is the last row of its list, one line high.
     const personalRows = [...personalViewport().querySelectorAll("[data-thread-item]")];
     expect(personalRows.at(-1)!.textContent).toContain("Old personal work");
     expect(rect(personalRows.at(-1)!).height).toBe(36);
-    const regionRows = [...region()!.querySelectorAll("[data-nabla-org-row]")];
+    const regionRows = [
+      ...personalViewport().querySelectorAll("[data-nabla-org-shelf] [data-nabla-org-row]"),
+    ];
     expect(regionRows.at(-1)!.textContent).toContain("Old Acme work");
-    expect(rect(regionRows.at(-1)!).height).toBe(32);
+    expect(rect(regionRows.at(-1)!).height).toBe(36);
+    // On both sides of the line the titles start at one edge.
+    const title = (row: Element) => rect(row.querySelector("[data-nabla-quiet-title]")!);
+    expect(title(regionRows.at(-1)!).left).toBeCloseTo(title(personalRows.at(-1)!).left, 0);
   });
 
   it("shows the first settled threads of each list, more on request, and folds them back", async () => {
@@ -584,60 +978,54 @@ describe("the organization region of the engine sidebar", () => {
     await act(() => setNablaOrgs(orgsFixture({ organizations: 1, orgSettled: 14 })));
     await vi.waitFor(() => expect(region()?.dataset.nablaOrgRegion).toBe("open"));
     await openSettled();
-    const personal = () => quietTitles(personalViewport());
-    const organization = () => quietTitles(region()!);
+    const personal = () =>
+      quietTitles(personalViewport()).filter((title) => title.includes("personal"));
+    const organization = () =>
+      quietTitles(personalViewport().querySelector("[data-nabla-org-shelf]")!);
     await vi.waitFor(() => expect(personal()).toHaveLength(NABLA_SETTLED_ROWS));
     expect(personal()[0]).toBe("Old personal work");
     expect(organization()).toHaveLength(NABLA_SETTLED_ROWS);
     expect(organization()[0]).toBe("Old Acme work");
     const buttons = (name: string) => page.getByRole("button", { name, exact: true });
-    expect(buttons("Show more").elements()).toHaveLength(2);
-
-    // Each list opens on its own.
-    buttons("Show more").elements()[1]!.focus();
+    expect(buttons("Show more").elements()).toHaveLength(1);
+    buttons("Show more").elements()[0]!.focus();
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(organization()).toHaveLength(15));
-    await vi.waitFor(() => expect(personal()).toHaveLength(NABLA_SETTLED_ROWS));
-    // Nothing is left to show, so the same button, still in focus, folds it back.
+    expect(personal()).toHaveLength(21);
     expect(document.activeElement?.textContent).toBe("Show less");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(organization()).toHaveLength(NABLA_SETTLED_ROWS));
+    await vi.waitFor(() => expect(personal()).toHaveLength(NABLA_SETTLED_ROWS));
     expect(document.activeElement?.textContent).toBe("Show more");
-
-    buttons("Show more").elements()[0]!.focus();
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(personal()).toHaveLength(21));
-    expect(organization()).toHaveLength(NABLA_SETTLED_ROWS);
   });
 
   it.each([900, 640, 420])(
-    "keeps the personal list at least half of the thread area at %ipx",
+    "scrolls both lists together and keeps the bar and shelves visible at %ipx",
     async (height) => {
-      // Many threads on both sides, so each region wants more than it gets.
-      const { stack, screen } = await renderSidebar({ personal: 30, height });
+      const { stack } = await renderSidebar({ personal: 30, height, busy: true });
       await using _ = stack;
       localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
       await act(() => setNablaOrgs(orgsFixture({ organizations: 2, sessions: 40 })));
       await vi.waitFor(() => expect(region()?.dataset.nablaOrgRegion).toBe("open"));
-      const personal = personalViewport().parentElement!;
-      const area = { top: rect(personal).top, bottom: rect(region()!).bottom };
-      const areaHeight = area.bottom - area.top;
-      expect(rect(region()!).bottom).toBeCloseTo(
-        rect(screen.container.querySelector('[data-slot="sidebar-container"]')!).bottom,
-        0,
-      );
-      expect(rect(region()!).height).toBeLessThanOrEqual(areaHeight / 2 + 1);
-      expect(rect(personal).height).toBeGreaterThanOrEqual(areaHeight / 2 - 1);
-      // Each side scrolls on its own: scrolling one leaves the other where it was.
-      const list = region()!.querySelector("ul")!;
       const viewport = personalViewport();
+      const list = region()!.querySelector("ul")!;
       expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
-      expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
-      viewport.scrollTop = 200;
+      expect(list.scrollHeight).toBe(list.clientHeight);
+      const bar = page.getByTestId("nabla-org-bar").element();
+      const working = page.getByTestId("sidebar-working-header").element();
+      const settled = page.getByTestId("sidebar-settled-header").element();
+      const initial = rect(list).top;
+      for (const fraction of [0, 0.5, 1]) {
+        viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * fraction;
+        await vi.waitFor(() => {
+          expect(rect(bar).top).toBeGreaterThanOrEqual(rect(viewport).top - 1);
+          expect(rect(working).top).toBeGreaterThanOrEqual(rect(bar).bottom - 1);
+          expect(rect(settled).top).toBeGreaterThanOrEqual(rect(working).bottom - 1);
+          expect(rect(settled).bottom).toBeLessThanOrEqual(rect(viewport).bottom + 1);
+        });
+      }
+      expect(rect(list).top).toBeLessThan(initial);
       expect(list.scrollTop).toBe(0);
-      list.scrollTop = 120;
-      expect(viewport.scrollTop).toBe(200);
-      expect(rect(region()!).top).toBeGreaterThanOrEqual(area.top + areaHeight / 2 - 1);
     },
   );
 
@@ -893,12 +1281,13 @@ describe("the organization region of the engine sidebar", () => {
     const viewport = personalViewport();
     await vi.waitFor(() => expect(region()).not.toBeNull());
     expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
-    const top = rect(region()!).top;
-    expect(rect(region()!).bottom).toBeLessThanOrEqual(window.innerHeight);
+    const bar = page.getByTestId("nabla-org-bar").element();
+    expect(rect(bar).bottom).toBeLessThanOrEqual(window.innerHeight);
     await expect.element(page.getByRole("img", { name: "1 need you" })).toBeVisible();
     viewport.scrollTop = viewport.scrollHeight;
     await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
-    expect(rect(region()!).top).toBe(top);
+    expect(rect(bar).top).toBeGreaterThanOrEqual(rect(viewport).top);
+    expect(rect(bar).bottom).toBeLessThanOrEqual(rect(settledHeading(viewport)).top);
     expect(document.querySelectorAll('[data-testid="nabla-org-bar"]')).toHaveLength(1);
   });
 
@@ -947,19 +1336,18 @@ describe("the organization region of the engine sidebar", () => {
       .not.toBeInTheDocument();
   });
 
-  it("gives the personal list the rest when the organization side needs less than half", async () => {
+  it("keeps a short organization list at its natural height in the shared viewport", async () => {
     const { stack } = await renderSidebar({ personal: 30, height: 900 });
     await using _ = stack;
     localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
     await act(() => setNablaOrgs(orgsFixture({ organizations: 1, sessions: 1 })));
     await vi.waitFor(() => expect(region()?.dataset.nablaOrgRegion).toBe("open"));
     const list = region()!.querySelector("ul")!;
-    const personal = personalViewport().parentElement!;
-    const areaHeight = rect(region()!).bottom - rect(personal).top;
-    // The region is as tall as its rows, and the list does not scroll.
+    const viewport = personalViewport();
+    expect(viewport.contains(list)).toBe(true);
     expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight);
-    expect(rect(region()!).height).toBeLessThan(areaHeight / 2);
-    expect(rect(personal).height).toBeGreaterThan(areaHeight / 2);
+    expect(rect(list).height).toBeLessThan(rect(viewport).height / 2);
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
   });
 
   it("marks a settled thread that waits on me, in the personal list and in the region", async () => {
@@ -971,8 +1359,8 @@ describe("the organization region of the engine sidebar", () => {
       page.getByText(title).element().closest<HTMLElement>("[data-nabla-quiet-row]")!;
     // Folded, the heading says it.
     await vi.waitFor(() => {
-      expect(settledHeading(personalViewport()).textContent).toBe("Settled1 needs you");
-      expect(settledHeading(region()!).textContent).toBe("Settled1 needs you");
+      expect(settledHeading(personalViewport()).textContent).toBe("Settled2 need you");
+      expect(settledHeading(region()!)).toBeNull();
     });
     await openSettled();
     await vi.waitFor(() => {

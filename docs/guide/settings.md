@@ -13,6 +13,7 @@ To find a setting, type in the field above the sections or press **Ctrl+F**. It 
 | **Account** | Sign in to Nabla or out of it, your plan, people on this computer |
 | **Appearance** | A light or dark theme, or the one Windows uses |
 | **Notifications** | [What tells you that work is done](#notifications) |
+| **Privacy** | [Review and manage problem reports](#problem-reports) |
 
 **Chat**
 
@@ -47,6 +48,12 @@ To find a setting, type in the field above the sections or press **Ctrl+F**. It 
 | **Computers** | [Your other computers](computers.md) |
 | **Maintenance** | How often Nabla checks your usage, and cleaning up its own files |
 | **About** | The version, updates and the **Welcome** page |
+
+## Problem reports
+
+Open **About › Report a problem** to describe a problem, or review a report in Chat. **Details** shows the exact text. Recent messages stay out unless you include them. Choose **Send** or **Don't send** on the computer where the report was created.
+
+In **Privacy**, review waiting reports and check the status of sent reports. **Off** discards pending reports. **Delete all** removes your reports from this computer and Nabla after you confirm.
 
 ## Notifications
 

@@ -376,10 +376,11 @@ def admission(permission_mode: str) -> Callable[[dict[str, Any], dict[str, Any]]
     return admit
 
 
-def prompt_problem(target: str, prompt: str, *, bypass: bool) -> Optional[str]:
+def prompt_problem(target: str, prompt: str, *, bypass: bool, cwd: Optional[str] = None) -> Optional[str]:
     """첫 프롬프트가 그 CLI 의 명령줄에 들어가지 않으면 사람이 읽을 까닭, 들어가면 None. 대화형 터미널은 과제를 argv 로 받으므로 Windows 의
-    명령줄 한도가 상한이다 — 띄우기 전에 잰다(띄운 뒤의 막연한 실패 대신). 띄우는 문과 같은 인자를 터미널이 실제로 띄우는 꼴로 잰다(#386)."""
-    from backend import roster
+    명령줄 한도가 상한이다 — 띄우기 전에 잰다(띄운 뒤의 막연한 실패 대신). 띄우는 문과 같은 인자를 터미널이 실제로 띄우는 꼴로 잰다(#386).
+    작업 폴더(`cwd`)의 설정을 빼고 띄울 수 없는 에이전트도 여기서 걸러, 사람이 그 프로젝트를 믿은 뒤 같은 카드를 다시 누를 수 있다(D890)."""
+    from backend import agent_specs, folder_trust, roster
     from backend.terminal import api as terminal_api
     from backend.terminal import session as term
 
@@ -388,7 +389,12 @@ def prompt_problem(target: str, prompt: str, *, bypass: bool) -> Optional[str]:
         return problem
     try:
         # 터미널의 id 는 띄울 때 정해진다 - 여기서는 길이가 같은 자리 글이면 된다
-        argv = terminal_api.agent_argv(roster.get_agent(target) or {}, row, prompt, yolo=bypass, sid="0" * 12)
+        doc = roster.get_agent(target) or {}
+        argv = terminal_api.agent_argv(doc, row, prompt, yolo=bypass, sid="0" * 12, handoff=True)
+        env = terminal_api.agent_env(row, agent_specs.execution_base(doc)[0] or {})
+        argv, _ = terminal_api.asked_by_agent(doc, row, argv, env, Path(cwd) if cwd else None)
+    except folder_trust.FolderTrustError as exc:
+        return exc.detail
     except ValueError:
         return "This agent has no terminal to open on this computer"
     if term.command_line_problem(argv) is None:

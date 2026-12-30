@@ -180,12 +180,14 @@ ROUTES = (
     Route("POST", "/api/connections/{conn_id}/threads/{thread_id}/messages", "path", ("threads",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/threads/{thread_id}/archive", "path", ("threads",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/threads/{thread_id}/stop", "path", ("threads",), "conn_id"),
-    # 맡은 프로젝트(D813) — `threads` 묶음의 project_manage · project_status · project_report. 이 연결이 쓸 수 없는 프로젝트와 맡지 않은 프로젝트는 처리기가 없는 것과 같은 404 로
-    # 답한다(`project_managers`)
+    # 맡은 프로젝트(D813)와 조직의 할 일(D895). 할 일은 담당이 아니어도 쓸 수 있다.
+    # 허락받지 않은 폴더와 혼자 쓰지 않는 조직의 할 일은 없는 것과 같은 404다.
     Route("GET", "/api/connections/{conn_id}/managed-projects", "path", ("threads",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/managed-projects", "path", ("threads",), "conn_id"),
     Route("GET", "/api/connections/{conn_id}/managed-projects/{project_id}", "path", ("threads",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/managed-projects/{project_id}/reports", "path", ("threads",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/managed-projects/{project_id}/todos", "path", ("threads",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/managed-projects/{project_id}/todos", "path", ("threads",), "conn_id"),
     # dev loop(D629) — `dev_loop` 묶음(project_list · project_get · project_add · worktree_create). 경로의 연결 id 로 묶고, 다른 연결이 시작한 잡 · 다른 연결의 request_id 는
     # 처리기가 없는 것과 같은 404 로 답한다(`dev_loop`). GitHub 저장소 만들기 · 준비 명령 · worktree 뿌리 설정 · worktree 지우기는 표 밖이다(사람의 브라우저 세션만 - `projects_api`)
     Route("GET", "/api/connections/{conn_id}/projects", "path", ("dev_loop",), "conn_id"),
@@ -203,6 +205,11 @@ ROUTES = (
     # 오버레이 · 비용 문 · 기억 · 스킬 · Inbox. 경로의 연결 id 로 묶고, 처리기(`chat_engine_api._connection`)가 루프백 · 그 연결의 열쇠 · 능력을 다시 잰다.
     # 사람의 쪽(`/api/engine/*` - 켜기 · 위임 스위치 · 만들기 · embed)은 표 밖이다(열쇠는 그 문에 닿지 못한다)
     Route("GET", "/api/connections/{conn_id}/engine/agents", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/share", "path", ("chat_engine",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/engine/share/reports", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/service/reports", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/service/reports/{report_id}", "path", ("chat_engine",), "conn_id"),
+    Route("PATCH", "/api/connections/{conn_id}/engine/service/reports/{report_id}", "path", ("chat_engine",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/engine/overlay", "path", ("chat_engine",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/engine/admit", "path", ("chat_engine",), "conn_id"),
     # 턴 사용량 보고(계약 4.3b, D671) - 끝난 provider 턴의 토큰 수. 관측이지 입구가 아니다(비용 문을 지나지 않는다). 처리기가 같은 문(`_connection`)을 다시 잰다
@@ -252,6 +259,9 @@ ROUTES = (
     Route("GET", "/api/connections/{conn_id}/engine/org/claims", "path", ("chat_engine",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/engine/org/claims", "path", ("chat_engine",), "conn_id"),
     Route("DELETE", "/api/connections/{conn_id}/engine/org/claims/{claim_id}", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/org/todos", "path", ("chat_engine",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/engine/org/todos", "path", ("chat_engine",), "conn_id"),
+    Route("PATCH", "/api/connections/{conn_id}/engine/org/todos/{todo_id}", "path", ("chat_engine",), "conn_id"),
     # 채팅 엔진 플랫폼 읽기 전용 확장 - Core Memory · Evals · Routines · Tasks · Spend · Runs · Apps.
     # 처리기(`chat_engine_api._connection`)가 루프백 · 그 연결의 열쇠 · 능력을 다시 잰다. 쓰기 · 승인은 표 밖이다
     Route("GET", "/api/connections/{conn_id}/engine/memory-core", "path", ("chat_engine",), "conn_id"),
@@ -279,6 +289,8 @@ ROUTES = (
     Route("POST", "/api/connections/{conn_id}/engine/memory/start", "path", ("chat_engine",), "conn_id"),
     # 한도에 닿은 차례를 다음 구독으로 잇기(계약 4.14, D849)
     Route("POST", "/api/connections/{conn_id}/engine/next-plan", "path", ("chat_engine",), "conn_id"),
+    # 프로젝트가 스스로 시작하는 것에 대한 사람의 답 읽기(계약 4.15, D890)
+    Route("POST", "/api/connections/{conn_id}/engine/folder-trust", "path", ("chat_engine",), "conn_id"),
     # 외부 MCP Routine 읽기 · 만들기 · 고치기 — `routines` 묶음(list_routines · get_routine · create_routine · update_routine).
     # 새 Routine 은 언제나 꺼진 채(`enabled: false`) 저장되고 켜기 · 삭제(`/api/automations/routines/*`)는 표 밖이다(사람 확인 문)
     Route("GET", "/api/connections/{conn_id}/routines", "path", ("routines",), "conn_id"),
@@ -349,6 +361,14 @@ ROUTES = (
     Route("GET", "/api/web-tabs/{tab_id}", "query", ("browser",)),
     Route("POST", "/api/web-tabs/{tab_id}/act", "query", ("browser",)),
     Route("DELETE", "/api/web-tabs/{tab_id}", "query", ("browser",)),
+    # 조직의 아래 프로젝트(D898) - 엔진 연결 본인의 열쇠와 chat_engine 능력만 받는다.
+    Route("GET", "/api/connections/{conn_id}/engine/org/projects", "path", ("chat_engine",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/engine/org/projects", "path", ("chat_engine",), "conn_id"),
+    Route("PATCH", "/api/connections/{conn_id}/engine/org/projects/{project_id}", "path", ("chat_engine",), "conn_id"),
+    Route("DELETE", "/api/connections/{conn_id}/engine/org/projects/{project_id}", "path", ("chat_engine",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/org/projects/{project_id}/place", "path", ("chat_engine",), "conn_id"),
+    Route("PUT", "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}", "path", ("chat_engine",), "conn_id"),
 )
 
 

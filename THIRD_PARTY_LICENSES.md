@@ -760,6 +760,8 @@ SOFTWARE.
 
 - [Codex 0.179.0](https://github.com/openai/codex/tree/def35dcf1e9d26e96d542cbe87d9db15d088cb6b) is licensed under Apache-2.0.
 - Studied for behavior only, nothing copied. The login code in `codex-rs/login/src/auth/{manager,storage,storage_commit,storage_file,storage_file_windows}.rs` explains how Codex locks and replaces credentials on Windows. We also checked home and configuration selection in `codex-rs/{app-server,cli,config,core,utils/home-dir}`.
+- Studied for behavior only, nothing copied. We checked how `model/rerouted` reaches JSONL in `codex-rs/exec/src/{lib,exec_events,event_processor_with_jsonl_output}.rs` and the notification fields in `codex-rs/app-server-protocol/src/protocol/v2/{model,notification}.rs` (0.179.0 and [upstream](https://github.com/openai/codex/tree/cfbdbdcc4a6308425c91e70d30fca332f1bdd530)).
+- Studied for behavior only, nothing copied. We checked rollout persistence of model reroutes in [`codex-rs/rollout/src/policy.rs`](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/rollout/src/policy.rs) and the event fields in `codex-rs/protocol/src/protocol.rs`.
 
 ## Cua Driver (MIT) — downloaded by the engine, nothing copied
 

@@ -22,14 +22,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import tomllib
 from collections.abc import Iterable, MutableMapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from backend import folder_trust
 from backend.executor.adapters import grok_settings, progress
 from backend.executor.adapters.base import (
-    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, network_of)
+    DEFAULT_PERMISSION, Adapter, AdapterResult, engine_hint, fill_args, network_of, tell_status)
 from backend.executor.adapters.cli_common import (
     clean_env, grok_env, nonneg_int as _count, preamble_prompt, run_cli, strip_audit_fields)
 from backend.executor.adapters.isolation import (
@@ -112,6 +115,37 @@ def fence_models(env: MutableMapping[str, str], home: Path, model: Optional[str]
     from backend.model_catalog import GROK_PLAN_HEADS, GROK_PLAN_NAMES
 
     grok_settings.fence_models(env, home, heads=GROK_PLAN_HEADS, names=GROK_PLAN_NAMES, model=model)
+
+
+def _trusts(home: Path, folder: str | Path) -> bool:
+    """Grok 이 스스로 이 폴더를 믿는가. 드라이브는 통째로 믿고, 나머지는 제 홈에 적힌 폴더다. 환경으로는 되돌리지 못한다(1.0.121 · 2.0.25 실측)."""
+    def text(name: str) -> str:
+        try:
+            return (home / name).read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            return ""
+
+    try:
+        kept = tomllib.loads(text("trusted_folders.toml")).get("folders", {})
+        names = [name for name, said in kept.items() if not (isinstance(said, dict) and said.get("trusted") is False)]
+        names += text("trusted-hook-projects").splitlines()
+    except (OSError, ValueError, AttributeError):
+        raise folder_trust.FolderTrustError(folder_trust.UNREAD.format(what="Grok Build's trusted_folders.toml")) from None
+    cwd = folder_trust.where(folder).cwd
+    return cwd.parent == cwd or folder_trust.listed(folder, names)
+
+
+def without_project(argv: list[str], env: dict[str, str], folder: str | Path, *, screen: bool = False) -> tuple[list[str], dict[str, str]]:
+    """프로젝트의 설정 없이 띄우는 (명령, 환경)(D890). `screen` 은 창이다. 창과 `agent stdio` 는 사람이 띄워 둔 Grok 에 얹힐 수 있고 거기에는 이 환경이 닿지 않으므로 제 프로세스를 쓰게 한다."""
+    folder_trust.needs(argv[0], "Grok Build", "1.0")
+    if _trusts(Path(os.path.join(folder, env.get("GROK_HOME") or person_grok_home())), folder):
+        raise folder_trust.FolderTrustError(folder_trust.ITSELF.format(name="Grok Build"))
+    words = [word for word in argv[1:] if word not in ("--leader", "--no-leader", "--trust")]
+    if screen:
+        words.insert(0, "--no-leader")
+    elif words[-1:] == ["stdio"] and "agent" in words:
+        words.insert(words.index("agent") + 1, "--no-leader")
+    return [argv[0], *words], {**env, "GROK_FOLDER_TRUST": "1"}
 
 
 _PLAN_ARGS: list[str] = plan_args()
@@ -265,6 +299,15 @@ class GrokCLIAdapter(Adapter):
         def _line(ln: str) -> None:
             for ev in stream_events(ln, audit=True):
                 on_progress({**ev, "node": node_spec.get("id")})
+
+        # 작업 폴더의 설정이 스스로 시작하는 것(D890). 격리 홈에는 믿는 폴더가 없어 본디 읽지 않지만, 1.0 앞의 판은 묻지 않고 시작하고 드라이브는 늘 믿는다
+        left_out = await asyncio.to_thread(folder_trust.left_out, workspace_dir, "grok")
+        if left_out:
+            try:
+                args, env = await asyncio.to_thread(without_project, args, env, workspace_dir)
+            except folder_trust.FolderTrustError as exc:
+                return AdapterResult(text="", duration=0.0, ok=False, error=exc.detail)
+        tell_status(on_progress, node_spec, left_out if inherit else None)
 
         res = await run_cli(
             args, cwd=workspace_dir, env=env, input_text=None, timeout=timeout,

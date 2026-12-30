@@ -223,3 +223,14 @@ test('a lost answer is looked for, and nothing is made twice', async ({ page }) 
   expect(newAgents(away)).toEqual(sent)                                           // 확인하는 동안 다시 보내지 않았다
   expect(sent).toHaveLength(2)
 })
+
+test('a chat-only provider on the chosen computer names the bases and keeps sign-in there', async ({ page }) => {
+  const bases = [{ id: 'opencode', name: 'OpenCode', runtime: 'cli', harness_id: 'opencode' },
+    { id: 'codex', name: 'Codex', runtime: 'cli', harness_id: 'codex' }]
+  const statuses = { opencode: { installed: true, logged_in: true }, codex: { installed: true, logged_in: false } }
+  const { form } = await openWindow(page, { offered: { ...OFFERED, bases, statuses } })
+  await pickComputer(page, 'dev_laptop')
+  await expect(form.getByTestId('specialized-no-base')).toContainText(/OpenCode.*chat.*ChatGPT/i)
+  await form.getByTestId('specialized-connect').click()
+  await expect(page.getByTestId('other-account-codex-sign-in')).toBeFocused()
+})

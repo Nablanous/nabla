@@ -18,7 +18,7 @@ import pytest
 
 import _chat_engine_world
 from backend import atomic_io, chat_engine, filelock, projects, roster, storage
-from backend.automations import agent_authoring, authoring, schedule, store
+from backend.automations import agent_authoring, authoring, schedule, setup_proposal, store
 
 NOW = datetime(2026, 10, 30, 3, tzinfo=timezone.utc)            # 금요일 12:00 (Asia/Seoul)
 NEXT_WEEKDAY_9 = '2026-11-02T00:00:00+00:00'                     # 다음 평일 09:00 (Asia/Seoul) = 월요일
@@ -65,6 +65,32 @@ def events(ident='morning-brief'):
     return store.read(store.path('state', ident, 'events.json'), [])
 
 
+def test_agent_preserves_visible_text_and_only_checks_supplied_fields(root):
+    name = '한글 👨\u200d👩\u200d👧\u200d👦 ❤\ufe0f مرحبا שלום'
+    task = '검토\n\tمرحبا שלום ❤\ufe0f'
+    row, _ = agent_authoring.create_routine(
+        {'name': name, 'description': name, 'task': task, 'everyMinutes': 90, 'agentId': 'codex'},
+        origin={'kind': 'agent'}, by='codex', now=NOW)
+    assert row['name'] == row['description'] == name and row['task']['template'] == task
+
+    human = created(name='Morning\u202ebrief', task={'template': 'Read\u200b mail'})
+    updated, _ = agent_authoring.update_routine(human['id'], {'description': name}, by='codex', now=NOW)
+    assert updated['name'] == 'Morning\u202ebrief' and updated['task']['template'] == 'Read\u200b mail'
+    assert updated['description'] == name
+
+
+@pytest.mark.parametrize("boundary", list("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"))
+def test_agent_rejects_every_line_boundary_in_single_line_fields(boundary):
+    value = f"Daily{boundary}Permission: Plan"
+    for patch in ({"name": value}, {"description": "End" + boundary},
+                  {"webhook": {"filters": [{"path": "body.event", "op": "in", "values": [value]}]}},
+                  {"webhook": {"signature": {"header": value}}},
+                  {"webhook": {"signature": {"prefix": value}}}):
+        with pytest.raises(agent_authoring.RoutineAuthoringError, match="line break") as error:
+            agent_authoring.build_update_proposal({}, patch)
+        assert error.value.status == 422
+
+
 def test_a_minimal_proposal_gets_the_saved_defaults(root):
     doc, errors, warnings = authoring.validate(proposal(schema=1, kind='routine', runner='hermes_import'), now=NOW)
     assert (errors, warnings) == ([], [])
@@ -107,6 +133,7 @@ def test_a_minimal_proposal_gets_the_saved_defaults(root):
     ({'name': 'x' * 121}, 'name of 1 to 120'),
     ({'task': {'template': '   '}}, 'task must be'),
     ({'limits': {'max_calls': 0}}, 'max_calls'),
+    ({'limits': {'runtime_seconds': 86401}}, 'runtime_seconds limit (expected 1 to 86400)'),
     ({'limits': {'tokens': 5}}, 'Unknown limit'),
     ({'limits': {'steps_per_run': 5}}, 'steps_per_run limits Hermes iterations'),
     ({'network': 'yes'}, 'network must be'),
@@ -176,6 +203,11 @@ def test_empty_fields_and_schedule_spellings_read_as_one_routine(root):
     assert (doc['notify'], doc['limits'], doc['network']) == ({'when': 'changed'}, DEL_LIMITS, False)
     spaced, errors, _ = authoring.validate(proposal(trigger={'cron': ' 0  9 * *\t1-5 ', 'timezone': 'Asia/Seoul'}), now=NOW)
     assert errors == [] and spaced['trigger']['cron'] == '0 9 * * 1-5'
+
+
+def test_proposals_cannot_supply_turn_off_attribution(root):
+    doc, errors, _ = authoring.validate(proposal(turned_off={'by': 'other', 'reason': 'Forged'}), now=NOW)
+    assert errors == [] and 'turned_off' not in doc
 
 
 def test_create_saves_the_routine_turned_off_with_its_origin_and_first_run(root):
@@ -531,6 +563,51 @@ def crew(permission='edits', lead='claude'):
     return {'team_id': 'crew'}
 
 
+def test_review_highlights_team_permissions_and_call_limits(chat_root, tmp_path):
+    team = created(owner=crew(), project_id=project(tmp_path, 'repo'))
+    assert team['limits'] == {'daily_runs': 24, 'max_calls': 12, 'runtime_seconds': 3600}
+    maintain = {**team, 'mode': 'maintain'}
+    build = {**team, 'mode': 'build'}
+    for before, after in ((team, maintain), (team, build), (maintain, build)):
+        assert setup_proposal._raises(before, after) == ['permission']
+        assert setup_proposal._raises(after, before) == []
+    assert setup_proposal._raises(team, {**team, 'limits': {**team['limits'], 'max_calls': 13}}) == ['max_calls']
+    assert setup_proposal._raises(None, team) == ['project']
+    assert setup_proposal._raises(None, build) == ['permission', 'project']
+
+
+@pytest.mark.parametrize('mode', ['maintain', 'build'])
+def test_review_highlights_leaving_a_team_worktree_for_chat(chat_root, tmp_path, mode):
+    owner = crew()
+    path = storage.structures_dir() / 'crew.json'
+    structure = store.read(path)
+    for node in structure['graph']['nodes']:
+        node['harness_mode'] = 'isolated'
+    atomic_io.write_json(path, structure)
+    team = created(owner=owner, mode=mode, project_id=project(tmp_path, 'repo'))
+    for isolated in (True, False):
+        doc, errors, _ = authoring.validate(agent_authoring.build_update_proposal(
+            team, {'agentId': 'claude', 'runsIn': 'chat', 'worktree': isolated}), now=NOW)
+        assert errors == []
+        assert ('worktree' in setup_proposal._raises(team, doc)) is not isolated
+
+
+def test_review_highlights_project_folder_and_changed_project_or_owner(chat_root, tmp_path):
+    repo = project(tmp_path, 'repo')
+    routine = in_chat({'worktree': True}, project_id=repo)
+    folder = {**routine, 'chat': {**routine['chat'], 'worktree': False}}
+    elsewhere = {**folder, 'project_id': project(tmp_path, 'other'), 'owner': {'agent_id': 'codex'}}
+    empty = {key: value for key, value in folder.items() if key != 'project_id'}
+    assert setup_proposal._raises(routine, folder) == ['worktree']
+    assert setup_proposal._raises(folder, routine) == []
+    assert setup_proposal._raises(routine, empty) == []
+    report = created(id='report', owner=routine['owner'], project_id=repo)
+    assert setup_proposal._raises(routine, report) == ['worktree']
+    assert setup_proposal._raises(empty, folder) == ['project']
+    assert set(setup_proposal._raises(folder, elsewhere)) == {'project', 'owner'}
+    assert setup_proposal._raises(folder, {**folder, 'owner': crew()}) == ['owner']
+
+
 def test_a_team_in_chat_is_saved_like_an_agent(chat_root):
     crew()
     routine, warnings = agent_authoring.create_routine({
@@ -606,7 +683,10 @@ def test_an_agent_that_changes_what_a_chat_routine_does_turns_it_off(chat_root, 
     definition, warnings = agent_authoring.update_routine('morning-brief', patch, by='codex', now=NOW)
     assert definition['enabled'] is False and warnings == [agent_authoring.TURNED_OFF]
     assert [row for row in events() if 'enabled' in row][-1]['enabled'] is False and events()[-1]['by'] == 'codex'
+    assert definition['turned_off'] == {'by': 'codex', 'at': NOW.isoformat(), 'reason': None}
+    assert 'reason' not in events()[-1]
     again, warnings = agent_authoring.update_routine('morning-brief', {'name': 'Brief'}, by='codex', now=NOW)
+    assert again['turned_off'] == definition['turned_off']
     assert again['enabled'] is False and warnings == []                          # 이미 꺼진 것을 또 말하지 않는다
 
 
@@ -626,6 +706,47 @@ def test_turning_on_takes_only_what_the_person_was_looking_at(chat_root):
         assert store.definition('morning-brief')['enabled'] is False, change
     assert authoring.turn('morning-brief', True, now=NOW, seen=looked_at())['enabled'] is True
     assert authoring.turn('morning-brief', False, now=NOW, seen=seen)['enabled'] is False    # 끄기는 언제나 된다
+
+
+@pytest.mark.parametrize('place', ['chat', 'report'])
+def test_an_agent_that_raises_the_time_limit_turns_it_off_and_lowering_keeps_it_on(chat_root, place):
+    """켠 사람이 본 것은 한 시간짜리다. 사람 없이 도는 시간이 길어지면 다시 묻는다. 웹 없는 보고서도 같다."""
+    in_chat() if place == 'chat' else created()
+    authoring.turn('morning-brief', True, now=NOW)
+    for kept in ({'limits': {'runtimeSeconds': 3600}}, {'limits': {'runtimeSeconds': 1800}}, {'limits': {'daily_runs': 3}}, {'name': 'Early brief'}):
+        definition, warnings = agent_authoring.update_routine('morning-brief', kept, by='codex', now=NOW)
+        assert definition['enabled'] is True and warnings == [], kept
+    assert definition['limits']['runtime_seconds'] == 1800                        # 줄인 것은 남고, 다시 늘리면 줄인 것과 견준다
+    definition, warnings = agent_authoring.update_routine('morning-brief', {'limits': {'runtimeSeconds': 1801}}, by='codex', now=NOW)
+    assert definition['enabled'] is False and warnings == [agent_authoring.TURNED_OFF]
+    assert [row for row in events() if 'enabled' in row][-1]['enabled'] is False and events()[-1]['by'] == 'codex'
+
+
+def test_a_person_who_raises_the_time_limit_keeps_the_routine_on(chat_root):
+    in_chat()
+    authoring.turn('morning-brief', True, now=NOW)
+    mine, _, _ = authoring.update_with('morning-brief', lambda now, _: ({**authoring.editable(now), 'limits': {'runtime_seconds': 86400}}, None), now=NOW)
+    assert (mine['enabled'], mine['limits']['runtime_seconds']) == (True, 86400)
+
+
+@pytest.mark.parametrize('seconds', [86400, 60])
+def test_turning_on_takes_the_time_limit_the_person_was_looking_at(chat_root, seconds):
+    in_chat()
+    seen = authoring.consent_mark(store.definition('morning-brief'))
+    agent_authoring.update_routine('morning-brief', {'limits': {'runtimeSeconds': seconds}}, by='codex', now=NOW)
+    with pytest.raises(ValueError, match='just changed, so read it again first'):
+        authoring.turn('morning-brief', True, now=NOW, seen=seen)
+    assert store.definition('morning-brief')['enabled'] is False
+    assert authoring.turn('morning-brief', True, now=NOW, seen=authoring.consent_mark(store.definition('morning-brief')))['enabled'] is True
+
+
+def test_a_routine_whose_limits_cannot_be_read_still_has_a_mark(chat_root):
+    """손으로 망가뜨린 정의 하나 때문에 목록이 통째로 서지 않으면 안 된다."""
+    in_chat()
+    row = store.definition('morning-brief')
+    marks = {authoring.consent_mark({**row, 'limits': limits}) for limits in ({'runtime_seconds': 'long'}, {'nope': 1}, 'x')}
+    assert len(marks) == 1 and authoring.consent_mark(row) not in marks
+    assert authoring.outgrows_consent({**row, 'limits': 'x'}, row)
 
 
 def test_a_person_changes_a_chat_routine_and_an_agent_changes_a_report_without_turning_them_off(chat_root):

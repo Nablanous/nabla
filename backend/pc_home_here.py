@@ -153,7 +153,7 @@ def _granted(here: _Here, link: Any) -> bool:
     """게이트웨이가 말하는 연결에 이 컴퓨터의 허락이 지금 살아 있는가."""
     try:
         return isinstance(link, str) and bool(engine_grants.active_home(here.grants, link, here.owner))
-    except (ValueError, OSError, KeyError):
+    except (ValueError, TypeError, OSError, KeyError):
         return False
 
 

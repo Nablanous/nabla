@@ -22,8 +22,9 @@ from backend.chat_engine import EngineError
 #: 화면과 Chat 의 권한 다섯 → 엔진의 (런타임 모드, 대화 모드)
 PERMISSIONS = {'plan': ('approval-required', 'plan'), 'ask': ('approval-required', 'default'), 'edits': ('auto-accept-edits', 'default'),
                'auto': ('auto', 'default'), 'full': ('full-access', 'default')}
-#: 에이전트가 고를 수 있는 것 - 나머지는 사람이 Routines 에서만 준다
+#: 에이전트가 바로 저장할 수 있는 권한과 사람의 승인을 청할 수 있는 권한(D894)
 AGENT_PERMISSIONS = ('plan', 'ask', 'edits')
+SETUP_PERMISSIONS = (*AGENT_PERMISSIONS, 'auto')
 CONVERSATIONS = ('new', 'same', 'fresh')
 FIELDS = ('permission', 'conversation', 'worktree', 'model', 'effort')
 LIMITS = ('daily_runs', 'runtime_seconds')
@@ -87,6 +88,18 @@ def _chat_problem(agent_id: Any) -> tuple[Optional[str], Optional[str]]:
     return f"can't run in Chat: {refusal['message']}", None
 
 
+def _owner_and_ceiling(agent_id: Optional[str]) -> tuple[Optional[chat_engine.EngineAgent], Optional[str]]:
+    own = chat_engine.find(agent_id)
+    own = own and (own.own or own)  # 다른 계정으로 돌아도 본래 담당의 모델과 상한을 쓴다(D849).
+    return own, own.summary['runtimeModeCeiling'] if own is not None else None
+
+
+def permission_choices(owner: dict[str, str]) -> list[str]:
+    """설정 요청에서 사람이 고를 수 있는 권한. Full 은 Routines 에서만 준다."""
+    _, ceiling = _owner_and_ceiling(talks_to(owner))
+    return [permission for permission in SETUP_PERMISSIONS if not _above(permission, ceiling)]
+
+
 def validate(owner: dict[str, str], value: Any, *, folder: Optional[Path]) -> tuple[Optional[dict[str, Any]], list[str], list[str]]:
     """받은 `chat` 칸 → (저장할 칸, 오류, 경고). 특화 에이전트와 팀은 제 상한 안에서 제 모델과 강도로만 돈다."""
     if not isinstance(value, dict):
@@ -115,9 +128,7 @@ def validate(owner: dict[str, str], value: Any, *, folder: Optional[Path]) -> tu
     if for_now:
         warnings.append(f'{who} {for_now}')
 
-    own = chat_engine.find(agent_id)                     # 특화 에이전트나 팀이면 그 줄 - 지금 쓸 수 없어도 상한과 모델은 읽힌다
-    own = own and (own.own or own)                       # 한도가 풀릴 때까지 다른 계정으로 돌아도 제 모델은 그대로다(D849)
-    ceiling = own.summary['runtimeModeCeiling'] if own is not None else None
+    own, ceiling = _owner_and_ceiling(agent_id)
     permission = given.get('permission') or ('ask' if _above('edits', ceiling) else 'edits')
     if _above(permission, ceiling):
         errors.append(f'{who} may not run with {permission} access')

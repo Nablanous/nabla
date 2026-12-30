@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 import { BrowserDocumentFrame, HtmlRenderDocument } from "./BrowserDocumentFrame";
 
@@ -14,6 +14,47 @@ const sizeChanged = (height: number) => ({
 });
 
 describe("HtmlRenderDocument", () => {
+  it.each(["early", "reported", "legacy", "remote", "offline"])(
+    "checks a silent frame only after load (%s)",
+    async (mode) => {
+      const onFailure = vi.fn();
+      // Keep the lazy frame out of view until we dispatch load ourselves.
+      const container = document.createElement("div");
+      container.style.marginTop = "100000px";
+      const src = mode === "remote" ? "https://environment.test/page" : "/report.html";
+      await using screen = await render(
+        <HtmlRenderDocument src={src} title="Report" onFailure={onFailure} />,
+        { container },
+      );
+      const frame = screen.getByTitle("Report").element() as HTMLIFrameElement;
+      const originalFetch = window.fetch;
+      const fetchPage = vi.fn<() => Promise<Response>>();
+      using _fetch = vi
+        .spyOn(window, "fetch")
+        .mockImplementation((input, init) =>
+          input === src ? fetchPage() : originalFetch(input, init),
+        );
+      if (mode === "remote" || mode === "offline") fetchPage.mockRejectedValue(new TypeError());
+      else fetchPage.mockResolvedValue(new Response("Report"));
+      using _timers = fakeTimers();
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        expect(fetchPage).not.toHaveBeenCalled();
+        const report = () =>
+          window.dispatchEvent(
+            new MessageEvent("message", { source: frame.contentWindow, data: sizeChanged(250) }),
+          );
+        if (mode === "early") report();
+        frame.dispatchEvent(new Event("load"));
+        if (mode === "reported") report();
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(fetchPage).toHaveBeenCalledTimes(mode === "early" || mode === "reported" ? 0 : 1);
+      expect(onFailure).toHaveBeenCalledTimes(mode === "offline" ? 1 : 0);
+      if (mode !== "offline") await expect.element(screen.getByTitle("Report")).toBeVisible();
+    },
+  );
+
   it("reports the page's first height and ignores messages from other windows", async () => {
     using pageUrl = (() => {
       const page = `<script>parent.postMessage(${JSON.stringify(sizeChanged(321))}, "*");</script>`;

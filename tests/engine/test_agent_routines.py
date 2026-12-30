@@ -169,11 +169,12 @@ async def test_a_person_can_try_a_routine_before_turning_it_on(app, hermes):
     assert len([e for e in events(ident) if e['event'] == 'automation.fired']) == 1
 
 
-async def test_run_now_starts_only_what_the_person_was_looking_at(app, hermes):
+@pytest.mark.parametrize('change', [{'task': {'template': 'Something else.'}}, {'limits': {'daily_runs': 1, 'runtime_seconds': 86400, 'max_calls': 1}}])
+async def test_run_now_starts_only_what_the_person_was_looking_at(app, hermes, change):
     ident = agent_routine()
     scheduler = Scheduler(app.state.manager, now=lambda: DUE)
     seen = authoring.consent_mark(store.definition(ident))
-    atomic_io.write_json(store.path('definition', ident), {**store.definition(ident), 'task': {'template': 'Something else.'}})
+    atomic_io.write_json(store.path('definition', ident), {**store.definition(ident), **change})
     with pytest.raises(ValueError, match='just changed, so read it again first'):
         await scheduler.fire(ident, seen=seen)
     assert 'automation.fired' not in [e['event'] for e in events(ident)]

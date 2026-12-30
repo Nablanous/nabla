@@ -34,7 +34,7 @@ def hook_base() -> Optional[str]:
     return self_address.own_base()
 
 
-def agent_argv(doc: dict[str, Any], row: dict[str, Any], prompt: Optional[str], *, yolo: bool, sid: str) -> list[str]:
+def agent_argv(doc: dict[str, Any], row: dict[str, Any], prompt: Optional[str], *, yolo: bool, sid: str, handoff: bool = False) -> list[str]:
     """에이전트 터미널을 띄우는 인자. 띄우는 문(`launch_terminal`)과 그 길이를 미리 재는 handoff(`agent_handoffs.prompt_problem`)가 함께 쓴다 - 따로 만들면
     한쪽에만 더한 인자만큼 판정이 어긋난다(#386). 띄울 수 없으면 `ValueError` 다. 프로그램을 부를 수 있어(WSL 의 경로, OpenCode 의 판) 이벤트 루프 밖에서 부른다.
 
@@ -47,7 +47,33 @@ def agent_argv(doc: dict[str, Any], row: dict[str, Any], prompt: Optional[str], 
     wsl = bool((doc.get("engine") or {}).get("wsl_distro"))
     turn = [] if wsl else hooks.turn_args(row, sid, api_base=hook_base())
     argv = wsl_argv(doc, inject.launch_argv(row, prompt, yolo=yolo, extra=turn))
-    return argv if wsl else opencode_cli.launch(argv)[0]
+    # 부탁받은 창은 팀처럼 폴더의 답을 적용한 뒤에 인자와 환경을 함께 옮긴다.
+    return argv if wsl or handoff else opencode_cli.launch(argv)[0]
+
+
+def agent_env(row: dict[str, Any], base_doc: Optional[dict[str, Any]]) -> Optional[dict[str, str]]:
+    """에이전트 터미널의 환경. 카탈로그 행으로만 열고 그 행이 더하는 것도 없으면 None(그 터미널의 기본)이다."""
+    from backend.accounts import store as accounts
+    from backend.executor.adapters.cli_common import clean_env
+
+    added = {str(k): str(v) for k, v in (row.get("env") or {}).items()}
+    if base_doc is None:
+        return {**clean_env(), **added} if added else None
+    return {**clean_env(), **added, **accounts.launch_env(base_doc)}
+
+
+def asked_by_agent(doc: dict[str, Any], row: dict[str, Any], argv: list[str], env: dict[str, str], folder: Optional[Path]) -> tuple[list[str], dict[str, str]]:
+    """에이전트가 청해 여는 창(handoff)의 (명령, 환경). 사람은 그 카드에서 일만 보았고 OpenCode 는 제 창에서 묻지도 않으므로, 프로젝트가 스스로 시작하는 것은 그 프로젝트에
+    대한 사람의 답을 따른다(D890). 믿는다고 답하지 않았고 뺄 길도 없으면 `FolderTrustError` 다. 사람이 스스로 여는 창은 그 프로그램이 묻는 대로다. 블로킹이다."""
+    from backend import folder_trust, opencode_cli
+    from backend.executor.adapters import external_cli
+
+    wsl = bool((doc.get("engine") or {}).get("wsl_distro"))
+    if folder is not None:
+        agent = "other" if wsl else external_cli.project_agent(row["launch"][0])
+        state = folder_trust.state(folder, agent)
+        argv, env = external_cli.in_project(state, agent, argv, env, folder, screen=True)
+    return (argv, env) if wsl else opencode_cli.launch(argv, env)
 
 
 def finished_grace() -> float:
@@ -360,8 +386,16 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
     if prompt is not None and (not isinstance(prompt, str) or "\0" in prompt):
         raise HTTPException(400, "Terminal prompt must be text without NUL characters")
     sid = uuid.uuid4().hex[:12]
+    from backend.folder_trust import FolderTrustError
+
     try:
-        argv = await asyncio.to_thread(agent_argv, doc if agent_id else {}, row, prompt, yolo=bool((body or {}).get("yolo", True)), sid=sid)
+        argv = await asyncio.to_thread(agent_argv, doc if agent_id else {}, row, prompt, yolo=bool((body or {}).get("yolo", True)),
+                                       sid=sid, handoff=admit is not None)
+        env = agent_env(row, base_doc if agent_id else None)
+        if admit is not None:
+            argv, env = await asyncio.to_thread(asked_by_agent, doc, row, argv, env, Path(cwd) if cwd else None)
+    except FolderTrustError as exc:
+        raise HTTPException(409, exc.detail) from None
     except ValueError as e:
         raise HTTPException(
             400,
@@ -371,15 +405,6 @@ async def launch_terminal(request: Request, body: dict[str, Any], *,
             ),
         )
 
-    env = None
-    if row.get("env"):
-        from backend.executor.adapters.cli_common import clean_env
-
-        env = {**clean_env(), **{str(k): str(v) for k, v in row["env"].items()}}
-    if agent_id:
-        from backend.accounts import store as accounts
-        from backend.executor.adapters.cli_common import clean_env
-        env = {**(env if env is not None else clean_env()), **accounts.launch_env(base_doc)}
     try:
         s = term.open_session(
             argv, cwd=Path(cwd) if cwd else None, env=env,

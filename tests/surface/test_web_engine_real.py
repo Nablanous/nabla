@@ -5,15 +5,22 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.server
 import json
+import select
+import signal
 import socketserver
 import struct
+import subprocess
+import sys
 import threading
 import time
 
+import psutil
 import pytest
 
+from _paths import REPO_ROOT
 from backend.web_engine import agent, chromium, stream
 from backend.web_engine.engine import WebEngine
 
@@ -81,6 +88,58 @@ async def until(check, label, timeout=20.0):
             return value
         await asyncio.sleep(0.02)
     raise AssertionError(f"timed out: {label}")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses a Job Object")
+def test_browser_exits_when_its_pipe_owner_is_killed(tmp_path):
+    """서버가 Browser.close 를 보낼 기회 없이 죽어도 시험 프로필을 쓰던 브라우저가 남지 않는다(#367)."""
+    from backend.executor.adapters.cli_common import clean_env
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    code = """
+import asyncio
+import sys
+from pathlib import Path
+from backend.web_engine import chromium
+
+async def serve():
+    browser = await chromium.launch(asyncio.get_running_loop(), Path(sys.argv[1]), lambda *_: None, lambda: None)
+    await browser.cdp.call("Target.createTarget", {"url": "data:text/html,<title>Ready</title>"})
+    print(browser.pid, flush=True)
+    await asyncio.to_thread(sys.stdin.readline)
+    await browser.close()
+
+asyncio.run(serve())
+"""
+    env = {**clean_env(), chromium.BINARY_ENV: chromium.find_browser()}
+    with subprocess.Popen([sys.executable, "-c", code, str(profile)], env=env, cwd=REPO_ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as owner:
+        try:
+            assert select.select([owner.stdout], [], [], 30)[0], "browser did not open a page"
+            line = owner.stdout.readline()
+            assert line, "browser exited before opening a page"
+            browser = psutil.Process(int(line))
+            assert browser.ppid() == owner.pid and f"--user-data-dir={profile}" in browser.cmdline()
+            tracked = [browser]
+            for child in browser.children(recursive=True):
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    if f"--user-data-dir={profile}" in child.cmdline():
+                        tracked.append(child)
+        finally:
+            owner.kill()
+            result = owner.wait(timeout=5)
+        assert result == -signal.SIGKILL
+
+    _, alive = psutil.wait_procs(tracked, timeout=5)
+    # PID 1 이 아직 거두지 않은 좀비는 프로필을 더는 쥐지 않는다. 살아 있는 시험 프로세스만 정리한다.
+    left = []
+    for process in alive:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            if process.status() != psutil.STATUS_ZOMBIE:
+                left.append(process.pid)
+                process.kill()
+    assert not left, f"browser processes left after SIGKILL: {left}"
 
 
 def test_a_real_browser_opens_streams_takes_input_and_refuses_the_app(tmp_path, monkeypatch, servers):

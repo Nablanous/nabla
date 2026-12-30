@@ -6,13 +6,14 @@ import { hasProviderLogo, ProviderInstanceIcon } from "../components/chat/Provid
 import { EngineWordmark } from "../components/EngineWordmark";
 import { cn } from "../lib/utils";
 import type { NablaAgentIdentity, NablaAgentLook } from "./agentNames";
-import { readNablaHost } from "./native/host";
+import { type AgentPicture, readNablaHost } from "./native/host";
 
 /** What a face is drawn from. An agent on a card may not be saved yet, so it has no instance. */
 type FacedAgent = Pick<NablaAgentIdentity, "agentId" | "name" | "driverKind"> &
   Partial<Pick<NablaAgentIdentity, "kind" | "teamId" | "harness" | keyof NablaAgentLook>> & {
     /** On another computer: Nabla draws it as given, and never as its own agent of that id. */
     readonly away?: boolean;
+    readonly picture?: AgentPicture | undefined;
   };
 
 /** The coding agent that a face's shared driver stands for: DeepSeek, not the driver's own logo. */
@@ -85,6 +86,7 @@ function Face(props: {
     <HostPicture>
       <HostFace
         agentId={agent.agentId}
+        picture={agent.picture}
         driver={harnessOf(agent) ?? agent.driverKind}
         name={agent.name}
         profileIcon={agent.profileIcon ?? null}

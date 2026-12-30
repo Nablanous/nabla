@@ -10,6 +10,8 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { type ClaudeSettings, TextGenerationError } from "@nabla-engine/contracts";
 import { resolveSpawnCommand } from "@nabla-engine/shared/shell";
 
+import { folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { NablaFolderTrust } from "@nabla-engine/provider-core/server/ProviderHost";
 import * as TextGenerationOperations from "@nabla-engine/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
@@ -35,6 +37,11 @@ import {
   makeClaudeEnvironment,
 } from "../provider/Drivers/ClaudeHome.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import {
+  claudeProjectSettingsFiles,
+  readClaudeProjectLimits,
+  withClaudeProjectLimits,
+} from "../nabla/claudeAgentOverlay.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
@@ -102,9 +109,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   modelCatalog: Effect.Effect<ClaudeModelCatalog> = Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG),
   routeModelCatalog: (
     catalog: ClaudeModelCatalog,
-    cwd: string,
+    cwd: string | null,
   ) => Effect.Effect<ClaudeModelCatalog> = Effect.succeed,
 ) {
+  const folderTrust = yield* NablaFolderTrust;
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -166,7 +174,14 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
               ),
             )
         : cwd;
-    const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, workingDirectory);
+    // Nabla: without the project's own settings until the person trusts them (interface 4.15).
+    const leaveProjectOut =
+      workingDirectory === cwd &&
+      folderStart(yield* folderTrust.answerFor(cwd), "claude") === "without";
+    const catalog = yield* routeModelCatalog(
+      yield* scopedModelCatalog,
+      leaveProjectOut ? null : workingDirectory,
+    );
     const resolvedModelSelection = {
       ...modelSelection,
       model: resolveClaudeModelSlug(catalog, modelSelection.model),
@@ -213,13 +228,28 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
     );
-    const settings = {
-      ...launchArgSettings,
-      disableAllHooks: true,
-      ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
-      ...(fastMode ? { fastMode: true } : {}),
-      ...(typeof ultracode === "boolean" ? { ultracode } : {}),
-    };
+    // Nabla: an agent that looks through the folder keeps to what its project refuses all the same.
+    const projectLimits =
+      leaveProjectOut && investigate
+        ? yield* claudeProjectSettingsFiles(cwd).pipe(
+            Effect.flatMap((files) => readClaudeProjectLimits(files, cwd)),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.mapError(
+              (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
+            ),
+          )
+        : {};
+    const settings = withClaudeProjectLimits(
+      {
+        ...launchArgSettings,
+        disableAllHooks: true,
+        ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
+        ...(fastMode ? { fastMode: true } : {}),
+        ...(typeof ultracode === "boolean" ? { ultracode } : {}),
+      },
+      projectLimits,
+    );
     const settingsJson = yield* encodeJsonForOperation(
       operation,
       settings,
@@ -253,6 +283,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
+          ...(leaveProjectOut ? ["--setting-sources", "user", "--add-dir", cwd] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
@@ -263,7 +294,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         { env: claudeEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env: {
+          ...claudeEnvironment,
+          ...(leaveProjectOut ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" } : {}),
+        },
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {

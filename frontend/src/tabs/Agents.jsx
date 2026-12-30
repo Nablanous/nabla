@@ -19,7 +19,7 @@ import StateWord from '../components/StateWord.jsx'
 import AgentAvatar from '../components/AgentAvatar.jsx'
 import AgentHubDetail from '../features/agent-hub/AgentHubDetail.jsx'
 import EngineAgentDetail from '../features/agent-hub/EngineAgentDetail.jsx'
-import { HUB_FACE, HubCard } from '../features/agent-hub/HubCards.jsx'
+import { HUB_FACE, HubCard, cardState } from '../features/agent-hub/HubCards.jsx'
 import { useAsk } from '../components/AskBox.jsx'
 import { useAutoRegisterState } from '../features/first-run/useAutoRegister.js'
 import CreateWithAgentDialog, { useAssistedCreateAvailable } from '../components/CreateWithAgentDialog.jsx'
@@ -31,7 +31,7 @@ import { mergeAgentStatuses, useAgentStatuses } from '../lib/useAgentStatus.js'
 import { duplicateSignInNotice } from '../lib/signInCard.js'
 import { useAgentActivity, activityOf } from '../lib/useAgentActivity.js'
 import { canProbe } from '../components/AgentStatus.jsx'
-import { agentOuterName, cardTip, cardUsage, dedupeHermesBaseAgents, isHermesRosterAgent, readinessDot } from '../lib/agentCard.js'
+import { agentOuterName, cardTip, cardUsage, dedupeHermesBaseAgents, isHermesRosterAgent } from '../lib/agentCard.js'
 import { FALLBACK_NAME } from '../lib/personalAgent.js'
 import { refreshPersonalAgents, refreshRegistry as refreshShared, useLiveRegistry, useLivePersonalAgents, useLiveUsage, useRegistry } from '../lib/liveData.js'
 import { extensionSlot } from '../lib/extensions.js'
@@ -57,7 +57,8 @@ import { isConfigured } from '../features/engine-chat/engineChat.js'
 import { refreshEngineAgents, setChatEngines, useChatEngines, useEngineAgents, useEngineStatus } from '../features/engine-chat/engineStatus.js'
 import EngineSetupDialog from '../features/agent-hub/EngineSetupDialog.jsx'
 import { chatEngineOf, engineOnlyAgents, enginesOf, isBaseProvider } from '../features/agent-hub/chatEngines.js'
-import { BASE_HARNESSES, chatEntry, engineRowOf } from '../features/agent-hub/engineAgent.js'
+import { ADD } from '../features/agent-hub/connect/ProviderPanes.jsx'
+import { BASE_HARNESSES, SOUL_LIMIT, chatEntry, engineRowOf } from '../features/agent-hub/engineAgent.js'
 import { useJustAdded } from '../lib/useJustAdded.js'
 import { clearAgentFocus, isFreshFocus, requestAgentFocus } from '../lib/agentFocus.js'
 import { useAgentFocus } from '../lib/useAgentFocus.js'
@@ -83,16 +84,6 @@ const AGENTS_EMPTY = {
   create: { text: 'No custom agents yet', title: 'Connected providers are ready in Chat. A custom agent gives one a role, instructions and skills.' },
   noChat: { text: 'No custom agents yet', title: 'Set up Chat to make custom agents.' },
   connect: { text: 'No providers connected', title: 'Connect a provider to chat with it, then make custom agents here.' },
-}
-
-// 카드의 상태 `{ label, el }` - 준비됐으면 없다(null). 도는 중 · 사람을 기다림이 먼저이고, 그다음이 막힌 까닭이다. `label` 은 카드의 툴팁에도 선다.
-// 아직 모르는 것(`Checking…` · `Not checked yet`)은 툴팁에만 있다 - 카드의 한 줄은 그대로 모델이다
-function cardState(id, status, act, readiness = undefined) {
-  if (act === 'busy') return { label: 'Working', el: <StateWord tone="live">Working</StateWord> }
-  if (act === 'waiting') return { label: 'Needs approval', el: <StateWord tone="waiting">Needs approval</StateWord> }
-  const { state, label } = readinessDot(readiness !== undefined ? { readiness } : status)
-  if (state === 'ready') return null
-  return { label, el: state === 'unknown' ? null : <StateWord tone={state === 'failing' ? 'err' : 'warn'} data-testid={`agent-state-${id}`} data-state={state}>{label}</StateWord> }
 }
 
 /**
@@ -611,13 +602,14 @@ export default function Agents({ active = true, visible = active, selection = nu
           kind="agent"
           context={assistedAgent.baseAgent ? { baseAgentName: cardName((roster || []).find((a) => a.id === assistedAgent.baseAgent)) } : null}
           onClose={() => setAssistedAgent(null)}
-          onManual={() => setCreating({ baseAgent: assistedAgent.baseAgent })}
+          manualLimit={SOUL_LIMIT}
+          onManual={(instructions) => setCreating({ baseAgent: assistedAgent.baseAgent, words: instructions ? { instructions } : undefined })}
         />
       )}
       {creating && (engineOn || creating.localModel) && (
         <NewAgentDialog roster={roster || []} models={registry?.models || []} statuses={statuses}
-          initialBaseAgent={creating.baseAgent || null} initialLocalModel={creating.localModel || null}
-          onClose={() => setCreating(null)} onConnectProviders={(dialogDirty, computer) => select({ kind: 'providers', id: null, computer }, { extraDirty: dialogDirty })}
+          initialWords={creating.words} initialBaseAgent={creating.baseAgent || null} initialLocalModel={creating.localModel || null}
+          onClose={() => setCreating(null)} onConnectProviders={(dialogDirty, computer, pane) => select({ kind: 'providers', id: computer ? null : pane || ADD, computer }, { extraDirty: dialogDirty })}
           onCreatedThere={({ id, name, host }) => {
             // 다른 컴퓨터의 에이전트는 이 목록에 없다 - 어디에 생겼는지 말하고, 그 컴퓨터의 대화로 가는 길을 둔다
             setCreating(null)

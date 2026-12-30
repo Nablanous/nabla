@@ -211,3 +211,55 @@
     transition: none;
   }
 }
+
+/* The bar and the shelves share one viewport. Each sticky line reserves its own 2rem
+   above and below the rows, even before its natural position scrolls into view. */
+[data-nabla-chat-list] {
+  --org: 0px;
+  --working: 0px;
+  --snoozed: 0px;
+  --settled: 0px;
+}
+
+[data-nabla-chat-list]:has([data-nabla-org-bar]) {
+  --org: 2rem;
+}
+[data-nabla-chat-list]:has(> li:not(.hidden) > [data-sidebar-row="shelf:working"]) {
+  --working: 2rem;
+}
+[data-nabla-chat-list]:has(> li:not(.hidden) > [data-sidebar-row="shelf:snoozed"]) {
+  --snoozed: 2rem;
+}
+[data-nabla-chat-list]:has(> li:not(.hidden) > [data-sidebar-row="shelf:settled"]) {
+  --settled: 2rem;
+}
+
+[data-nabla-chat-list] :is([data-nabla-org-bar], li:has(> [data-sidebar-row^="shelf:"])) {
+  position: sticky;
+  z-index: 5;
+  background-color: var(--sidebar);
+}
+
+[data-nabla-chat-list] [data-nabla-org-bar] {
+  top: 0;
+  bottom: calc(var(--working) + var(--snoozed) + var(--settled));
+}
+
+[data-nabla-chat-list] > li:has(> [data-sidebar-row="shelf:working"]) {
+  top: var(--org);
+  bottom: calc(var(--snoozed) + var(--settled));
+}
+
+[data-nabla-chat-list] > li:has(> [data-sidebar-row="shelf:snoozed"]) {
+  top: calc(var(--org) + var(--working));
+  bottom: var(--settled);
+}
+
+[data-nabla-chat-list] > li:has(> [data-sidebar-row="shelf:settled"]) {
+  top: calc(var(--org) + var(--working) + var(--snoozed));
+  bottom: 0;
+}
+
+[data-nabla-chat-list] :is([data-thread-item], [data-nabla-org-row], [data-session-id]) {
+  scroll-margin-block: calc(var(--org) + var(--working) + var(--snoozed) + var(--settled));
+}

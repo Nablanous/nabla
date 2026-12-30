@@ -209,6 +209,9 @@ class RelayConfig:
     bind_host: str = "127.0.0.1"
     bind_port: int = 8787
 
+    # 신고와 하루 요약을 받는 릴레이만 켠다(D897).
+    insights: bool = False
+
     def __post_init__(self) -> None:
         if self.auth_mode not in VALID_AUTH_MODES:
             raise ValueError(f"NABLA_CONNECT_AUTH_MODE must be one of {sorted(VALID_AUTH_MODES)}")
@@ -302,6 +305,7 @@ class RelayConfig:
             trusted_google_client_ids=_parse_csv_google_client_ids(source.get("NABLA_CONNECT_GOOGLE_CLIENT_IDS")),
             trusted_mcp_keys=_parse_mcp_key_pins(source.get("NABLA_CONNECT_TRUSTED_MCP_KEYS")),
             selection=_parse_bool(source.get("NABLA_CONNECT_SELECTION")),
+            insights=_parse_bool(source.get("NABLA_CONNECT_INSIGHTS")),
             bind_host=source.get("NABLA_CONNECT_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1",
             bind_port=int(raw_port),
         )

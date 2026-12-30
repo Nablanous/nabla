@@ -43,6 +43,7 @@ import secrets
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -157,7 +158,7 @@ REDACTED = "<redacted>"
 ENGINE_ADMISSION = "engine.admission"
 ENGINE_CALL = "engine.call"
 #: 엔진이 몇 초마다 스스로 다시 읽는 목록(D797). 상태가 그대로면 한 시간에 한 줄로 모은다 - 켜 둔 PC 의 원장이 이 줄로 가득 차지 않게
-POLLED_ROUTES = frozenset({"agents", "engines", "org.threads"})
+POLLED_ROUTES = frozenset({"agents", "engines", "org.threads", "folder_trust", "share"})
 POLL_ROW_EVERY = 3600.0
 _poll_rows: dict[tuple[str, str, str], tuple[float, int]] = {}      # (뿌리, 연결, 길) -> (마지막 줄의 시각, 그 뒤로 모은 수)
 _poll_guard = threading.Lock()
@@ -2787,9 +2788,8 @@ def _place_routine(payload: dict[str, Any], thread: str, *, new: bool) -> list[s
     return []
 
 
-def routine_create(conn: dict[str, Any], body: Any) -> dict[str, Any]:
-    """채팅 에이전트 또는 외부 MCP 클라이언트가 Nabla Routine 을 만들어 Routines 탭에 등록한다(언제나 꺼진 채 저장)."""
-    from backend.automations import agent_authoring
+def _routine_write_input(body: Any, *, update: bool = False) -> tuple[dict[str, Any], dict[str, str], bool]:
+    """직접 저장과 설정 요청이 같은 호출자 권한, 담당 이름, 출처를 쓴다."""
     from backend.memory import keys as memory_keys
 
     body = _object(body)
@@ -2798,8 +2798,66 @@ def routine_create(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     if item is not None and memory_keys.access_for_permission(item.ceiling) == "read":
         raise EngineError(403, "denied", "Read-only agents cannot create or edit routines")
     payload = _routine_author_payload(body)
-    placed = _place_routine(payload, thread, new=True)
+    turn_on = payload.pop("turnOn", False)
+    if type(turn_on) is not bool:
+        raise _invalid("turnOn must be a boolean")
+    if "turnOff" in payload:
+        from backend.automations import agent_authoring
+
+        reason = payload["turnOff"]
+        if not update or turn_on or len(payload) != 1:
+            raise EngineError(422, "invalid_request", agent_authoring.TURN_OFF_SEPARATELY)
+        if isinstance(reason, str):
+            # 전각 공백과 줄바꿈 없는 공백은 보통 공백으로 읽는다. 글자와 이모지를 잇는 ZWNJ 와 ZWJ 는 보통 글에도 있다.
+            reason = "".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in reason)
+        if (not isinstance(reason, str) or len(reason) > 200 or not roster.visible_name(reason)
+                or not reason.replace("\u200c", "").replace("\u200d", "").isprintable()):
+            raise EngineError(422, "invalid_request", "Give the user one line of up to 200 characters with visible text for turnOff.")
+        try:
+            agent_authoring._check_agent_text({"turnOff": reason})
+        except agent_authoring.RoutineAuthoringError as exc:
+            raise _routine_error(exc) from None
+        payload["turnOff"] = _redacted_text(reason, 200)
+    elif payload.get("permission") == "full":
+        raise EngineError(422, "invalid_request", "The user gives auto or full access in Nabla Routines. Only auto can be requested.")
     origin = {"kind": "agent", "source": "chat_engine", "agent_id": who, "thread_id": thread}
+    return payload, origin, turn_on
+
+
+def _routine_request(payload: dict[str, Any], origin: dict[str, str], *, routine_id: str | None = None,
+                     turn_on: bool = True) -> dict[str, Any]:
+    """D894. 카드가 따라갈 요청과 대상만 돌려준다. 검토할 설정과 승인 지문은 사람 세션에서 읽는다."""
+    from backend import setup_requests
+
+    try:
+        if routine_id is None:
+            ident = setup_requests.ask_create(payload, origin=origin, by=origin["agent_id"], turn_on=turn_on)
+        else:
+            ident = setup_requests.ask_update(routine_id, payload, origin=origin, by=origin["agent_id"], turn_on=turn_on)
+        row = setup_requests.get(ident)
+    except setup_requests.RequestError as exc:
+        code = {403: "denied", 404: "not_found", 409: "conflict", 429: "rate_limited"}.get(exc.status, "invalid_request")
+        raise EngineError(exc.status, code, str(exc)) from None
+    except (OSError, ValueError):
+        raise EngineError(503, "unavailable", "Nabla could not prepare this setup request right now") from None
+    return {
+        "request": {"id": row["id"], "kind": row["kind"], "routineId": row["after"]["id"],
+                    "change": row["change"], "state": row["state"], "turnsOn": row["turns_on"],
+                    "expiresAt": row["expires_at"]},
+        "warnings": ["Nothing has been saved or turned on yet, and the user must approve the request on the card in this chat.",
+                     *row["warnings"]],
+    }
+
+
+def routine_create(conn: dict[str, Any], body: Any) -> dict[str, Any]:
+    """켜기나 Auto 는 사람에게 청하고, 나머지는 꺼진 채 저장한다."""
+    from backend.automations import agent_authoring
+
+    payload, origin, turn_on = _routine_write_input(body)
+    placed = _place_routine(payload, origin["thread_id"], new=True)
+    if turn_on or payload.get("permission") == "auto":
+        return _routine_request(payload, origin)
+    who = origin["agent_id"]
     try:
         saved, warnings = agent_authoring.create_routine(payload, origin=origin, by=who, caller_agent=who)
     except agent_authoring.RoutineAuthoringError as exc:
@@ -2811,19 +2869,23 @@ def routine_create(conn: dict[str, Any], body: Any) -> dict[str, Any]:
 
 
 def routine_update(conn: dict[str, Any], routine_id: Any, body: Any) -> dict[str, Any]:
-    """채팅 에이전트 또는 외부 MCP 클라이언트가 기존 Nabla Routine 을 부분 수정한다. 출처와 켜짐은 그대로이고, 하는 일을 바꾼 것은 꺼진다(D823, 웹도 없는 읽기 전용 보고서만 켜 둔 채다)."""
-    from backend.automations import agent_authoring
-    from backend.memory import keys as memory_keys
+    """켜기나 새 Auto 를 청하면 원본을 그대로 둔다. 바로 저장할 때는 D823 의 동의 범위를 다시 본다."""
+    from backend.automations import agent_authoring, chat_runs
 
-    body = _object(body)
-    thread = _required_thread(body)
-    item, who, _ = _caller_agent(body)
-    if item is not None and memory_keys.access_for_permission(item.ceiling) == "read":
-        raise EngineError(403, "denied", "Read-only agents cannot create or edit routines")
-    patch = _routine_author_payload(body)
-    _place_routine(patch, thread, new=False)
+    patch, origin, turn_on = _routine_write_input(body, update=True)
+    turn_off = patch.pop("turnOff", None)
+    _place_routine(patch, origin["thread_id"], new=False)
     try:
-        saved, state, warnings = agent_authoring.update_routine_with_state(routine_id, patch, by=who)
+        if turn_on:
+            if not isinstance(routine_id, str):
+                raise _invalid("Invalid routine ID")
+            return _routine_request(patch, origin, routine_id=routine_id)
+        if turn_off is None and patch.get("permission") == "auto":
+            current = agent_authoring.read_routine_definition(routine_id)
+            if (chat_runs.chat_of(current) or {}).get("permission") != "auto":
+                return _routine_request(patch, origin, routine_id=routine_id, turn_on=current.get("enabled") is True)
+        saved, state, warnings = agent_authoring.update_routine_with_state(
+            routine_id, patch, by=origin["agent_id"], turn_off=turn_off)
     except agent_authoring.RoutineAuthoringError as exc:
         raise _routine_error(exc) from None
     return {

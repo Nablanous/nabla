@@ -1,6 +1,6 @@
 # Nabla Routine Authoring Guide
 
-Any conversation agent in Nabla (and authorized external MCP clients) can create and update Nabla Routines directly so the user does not have to build them manually in the UI. Every created routine is saved to Nabla's routine registry and appears immediately in the **Routines** tab.
+Agents with write access can prepare a routine for approval in Nabla Chat or save it directly in **Routines**. Check the result before telling the user what changed.
 
 ## Routines vs thread-bound `schedule_task`
 
@@ -21,7 +21,7 @@ Any conversation agent in Nabla (and authorized external MCP clients) can create
    - `report` (default): it reads and searches, changes nothing, and saves a report.
    - `chat`: it works in a Nabla Chat conversation that the user can open, answer and continue. Use this for work that edits files or runs commands. Its settings:
      - `projectId` / `project_id`: it works in that project's folder. Without one it starts in an empty folder.
-     - `permission`: `plan` changes nothing, `ask` asks the user before edits and commands, `edits` (default) edits files and asks about the rest. What it asks waits in the user's Inbox. Only the user can give a routine more than that, in **Routines**.
+     - `permission`: `plan` changes nothing, `ask` asks the user before edits and commands, `edits` (default) edits files and asks about the rest. What it asks waits in the user's Inbox. In Nabla Chat, request `auto` when the work needs it. Only the user can grant it. Leave `full` to the user in **Routines**.
      - `conversation`: `new` (default) opens a chat for each run, `same` goes on in one chat and remembers, `fresh` stays in one chat but starts each run without the earlier ones.
      - `worktree: true`: a new Git worktree instead of the project folder.
      - `model` and `effort`: leave them out for the agent's defaults. A specialized agent or a team always uses its own.
@@ -32,7 +32,17 @@ Any conversation agent in Nabla (and authorized external MCP clients) can create
 
 ## Activation safety
 
-- Newly created routines are always saved **paused (`enabled: false`)** and appear immediately in Nabla's **Routines** tab.
+### Request approval in Nabla Chat
+
+- Use `turnOn: true` when the user wants a routine to run or wants to change a running routine without interrupting it. For example, set `runsIn: "chat"`, `permission: "auto"`, `limits: { "runtimeSeconds": 14400 }` and `turnOn: true` to request Auto and four hours per run.
+- A new `auto` grant also requires approval. Without `turnOn: true`, approval enables a new routine and keeps an existing routine on or off as it was. Sending `turnOn: false` has the same effect as omitting it. Repeating an existing `auto` grant alone saves directly.
+- A `request` result means the routine has not changed. Ask the user to review the card in this chat on the computer that runs the routine. Never say the routine was saved or turned on before approval. A decline or expiry after seven days leaves the routine untouched.
+- In a child thread, return the proposed settings to the parent so it can request approval where the user sees the card. Requests stay in the calling thread. Only a local human session can approve or decline.
+
+### Direct saves
+
+- A `routine` result confirms a save. Newly saved routines are **paused (`enabled: false`)** and appear immediately in **Routines**. The `create_routine` and `update_routine` tools over `nabla mcp` only support direct saves.
 - Tell the user the routine's name, schedule, owner, and that they can review it, try it with **Run now** and turn it on in **Routines**.
-- Updating a routine preserves its origin. Changing what it does (its task, owner, project, mode, `network` or any Chat setting) or which webhook requests run it turns it off. Say so, and ask the user to review it and turn it on again.
-- Its `enabled` state stays when you change only its name, description, schedule, `notify` or limits, and when it is a read-only report without `network` both before and after the change.
+- Updating a routine preserves its origin. Changing what it does (its task, owner, project, mode, `network` or any Chat setting), which webhook requests run it, or raising its time limit turns it off. Say so, and ask the user to review it and turn it on again.
+- In Chat, use `nabla_routine_update` with `turnOff` to stop future runs immediately without approval. Give the user a visible reason in one line of 1 to 200 characters. A current run continues. Send `turnOff` alone and make edits in a separate call.
+- Without `turnOff`, its `enabled` state stays when you change only its name, description, schedule, `notify` or daily runs or shorten its time limit, and when it is a read-only report without `network` both before and after the change. Raising the time limit turns such a report off too.

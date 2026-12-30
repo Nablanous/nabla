@@ -185,7 +185,11 @@ class Line:
         except _Refused:
             raise ConnectError(409, UPDATE, "Update Nabla on that computer to reconnect automatically") from None
         if found.status != 200:
-            raise _error_in(found)
+            error = _error_in(found)
+            # 인사에서 거절해도 자동 연결에는 자격을 청할 때와 같은 답을 준다.
+            if found.status == 403 and error.code == REMOTE_ACCESS:
+                raise ConnectError(403, "approval_denied", "Connect to that computer first")
+            raise error
         if _json(found.body).get("approved_only") is not True:
             raise ConnectError(409, UPDATE, "Update Nabla on that computer to reconnect automatically")
 

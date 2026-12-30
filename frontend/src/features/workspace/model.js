@@ -104,16 +104,16 @@ export function usePolled(key, read, active, every, accessLost = isAccessLostErr
 }
 
 /** 방 하나의 엔진 세션(D766) - 줄은 Session 이다. 아래의 읽기들은 그 방이 사는 컴퓨터에 묻는다(`useHostApi`) */
-export function useProjectRoom(projectId, active = true) {
-  const { status, doc, error, code, refresh } = useRoom(projectId, active)
+export function useProjectRoom(projectId, active = true, scope) {
+  const { status, doc, error, code, refresh } = useRoom(projectId, active, scope)
   return useMemo(() => ({ status, engine: doc?.engine || null, rows: engineSessions(doc?.sessions), reports: doc?.reports || NO_ROWS, truncated: doc?.engine?.truncated === true, error, code, refresh }),
     [status, doc, error, code, refresh])
 }
 
 /** 한 프로젝트의 엔진 세션 - 보이는 동안 5초마다. 줄은 Session 이다(동작은 코어의 판정). 보관한 세션과 쓰임까지 읽으므로 그것을 보일 때만 부른다(방은 `useProjectRoom`) */
-export function useProjectSessions(projectId, active = true) {
+export function useProjectSessions(projectId, active = true, scope) {
   const host = useHostApi()
-  const [state, retry] = usePolled(hostKey(host, projectId), () => host.projectSessions(projectId), active, SESSIONS_POLL_MS, isScopedAccessLost)
+  const [state, retry] = usePolled(hostKey(host, scope?.key || projectId), () => host.projectSessions(projectId, scope), active, SESSIONS_POLL_MS, isScopedAccessLost)
   const doc = state.doc
   const status = state.accessLost ? 'access_lost' : doc ? 'ok' : state.error ? 'error' : 'loading'
   const rows = useMemo(() => (Array.isArray(doc?.rows) ? engineSessions(doc.rows) : NO_ROWS), [doc])
@@ -140,10 +140,10 @@ export function useProjectOverview(projectId, active = true) {
 
 /** Activity - 이 프로젝트의 기록과 공통 Tasks 계약의 이 프로젝트 일(본인의 다른 컴퓨터는 그 계약을 열지 않아 기록만이다). 보이는 동안 15초마다.
  *  실패를 빈 배열로 삼키지 않고 `error` · `tasksError` · `refreshError` 로 그대로 드러낸다. */
-export function useProjectActivity(projectId, active = true) {
+export function useProjectActivity(projectId, active = true, scope) {
   const host = useHostApi()
-  const [log, retryLog] = usePolled(hostKey(host, projectId), () => host.projectActivity(projectId), active, SLOW_POLL_MS)
-  const [tasks, retryTasks] = usePolled(hostKey(host, projectId), () => host.taskBoard({ project: projectId, limit: 100 }), active && !!host.taskBoard, SLOW_POLL_MS)
+  const [log, retryLog] = usePolled(hostKey(host, scope?.key || projectId), () => host.projectActivity(projectId, scope), active, SLOW_POLL_MS)
+  const [tasks, retryTasks] = usePolled(hostKey(host, projectId), () => host.taskBoard({ project: projectId, limit: 100 }), active && !scope?.child && !!host.taskBoard, SLOW_POLL_MS)
   const retry = useCallback(() => { retryLog(); retryTasks() }, [retryLog, retryTasks])
   const accessLost = log.accessLost === true || tasks.accessLost === true
   const combinedError = log.error || tasks.error || ''
@@ -168,7 +168,7 @@ export const sessionActs = (host) => ({
   archive: (projectId, threadId) => host.archiveProjectSession(projectId, threadId, true, requestKey()),
   restore: (projectId, threadId) => host.archiveProjectSession(projectId, threadId, false, requestKey()),
   message: (projectId, threadId, text, key) => host.messageProjectSession(projectId, threadId, text, key),
-  createSession: (projectId, body, key) => host.createProjectSession(projectId, { ...body, requestKey: key }),
+  createSession: (projectId, body, key, scope) => host.createProjectSession(projectId, { ...body, requestKey: key }, scope),
 })
 const act = Object.freeze(sessionActs(api))
 

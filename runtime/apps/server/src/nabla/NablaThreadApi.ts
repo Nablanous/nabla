@@ -83,6 +83,7 @@ import { isAllowedAgentModel } from "@nabla-engine/shared/model";
 import { nablaCapabilityTurnOf } from "@nabla-engine/shared/nablaCapabilityCards";
 import { backgroundWorkHoldsCompletion } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@nabla-engine/shared/projectSettings";
+import { visibleThreadPullRequests } from "@nabla-engine/shared/threadPullRequests";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1874,6 +1875,12 @@ const make = Effect.gen(function* () {
         activeRunId: shell.activeRunId,
         pendingRequest: shell.pendingRuntimeRequest !== null,
         archived: shell.archivedAt !== null,
+        mergedPullRequests: visibleThreadPullRequests(shell.pullRequests ?? []).flatMap(
+          ({ host, repository, number, snapshot }) =>
+            snapshot?.state === "merged" && snapshot.mergedAt
+              ? [{ host, repository, number, mergedAt: snapshot.mergedAt }]
+              : [],
+        ),
         createdBy: shell.createdBy,
         creationSource: shell.creationSource,
         createdAt: DateTime.formatIso(shell.createdAt),

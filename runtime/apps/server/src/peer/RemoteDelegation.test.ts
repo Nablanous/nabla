@@ -101,6 +101,7 @@ interface BoxThread {
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
+  readonly errorCode: Ref.Ref<string | null>;
   readonly laterError: Ref.Ref<string | null>;
   /** A later run's reply, after the task's own, as a follow-up message would leave. */
   readonly laterReply: Ref.Ref<string | null>;
@@ -155,6 +156,7 @@ const makeBoxThread = Effect.gen(function* () {
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
+    errorCode: yield* Ref.make<string | null>(null),
     laterError: yield* Ref.make<string | null>(null),
     laterReply: yield* Ref.make<string | null>(null),
     queuedReply: yield* Ref.make<string | null>(null),
@@ -367,6 +369,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
         const later = yield* Ref.get(thread.laterReply);
         const queued = yield* Ref.get(thread.queuedReply);
         const error = yield* Ref.get(thread.error);
+        const errorCode = yield* Ref.get(thread.errorCode);
         const laterError = yield* Ref.get(thread.laterError);
         const restart = yield* Ref.get(thread.restart);
         // One item per page, with errors available only in the activity view.
@@ -456,7 +459,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
               completedAt: DateTime.makeUnsafe(0),
               updatedAt: DateTime.makeUnsafe(0),
               ...(type === "error"
-                ? { type, failure: { message: text } }
+                ? { type, failure: { message: text, code: itemRunId === runId ? errorCode : null } }
                 : {
                     type: "assistant_message" as const,
                     messageId: MessageId.make(`message:${id}`),
@@ -1527,6 +1530,40 @@ it.effect("the same key from another provider session is another task", () =>
       expect(second.taskId).not.toBe(first.taskId);
       expect(second.remoteChild.threadId).not.toBe(first.remoteChild.threadId);
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("reports a remote safety stop without an assistant result", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.reply, null);
+      yield* Ref.set(thread.error, "Private details");
+      yield* Ref.set(thread.errorCode, "bioPolicy");
+      yield* Ref.set(thread.status, "failed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const message = "OpenAI stopped this reply for safety. Another agent can continue.";
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+        status: "failed",
+        result: message,
+        safetyStop: { code: "bioPolicy", message },
+      });
+      const status = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(status.structuredContent).toMatchObject({
+        status: "failed",
+        summary: message,
+        code: "bioPolicy",
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

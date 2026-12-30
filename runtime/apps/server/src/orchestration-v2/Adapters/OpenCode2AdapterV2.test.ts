@@ -1,4 +1,5 @@
 import * as NodeURL from "node:url";
+import { GUARDED_FILE_WILDCARDS } from "@nabla-engine/shared/nablaGuardedFiles";
 import { toolOutputImages } from "@nabla-engine/shared/toolOutput";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -36,12 +37,17 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 
+import {
+  NablaHarnessStartError,
+  knownProviderFailureMessage,
+} from "@nabla-engine/provider-core/server/failure";
 import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@nabla-engine/provider-core/server/runtimeInstructions";
@@ -52,7 +58,11 @@ import * as ProviderContinuationRequests from "@nabla-engine/provider-core/serve
 import {
   OPENCODE_2_STILL_STOPPING,
   OPENCODE_PROVIDER,
+  STAYS_IN_FOLDER,
   engineMcpServerName,
+  projectInstructions,
+  type Enter,
+  type Entry,
 } from "@nabla-engine/provider-opencode/testing";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { classifyTurnItemEvidence } from "../../nabla/NablaMemoryLifecycle.ts";
@@ -391,6 +401,7 @@ const resumed = (
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
     readonly borrowers?: { current: number };
+    readonly enter?: Enter;
     readonly replayGate?: ProviderReplayGate;
     readonly attachmentsDir?: string;
     readonly resolveExtractedTextPath?: (path: string) => Effect.Effect<string | undefined>;
@@ -434,6 +445,7 @@ const resumed = (
       {
         ...(options?.version === undefined ? {} : { version: options.version }),
         ...(options?.borrowers === undefined ? {} : { borrowers: options.borrowers }),
+        ...(options?.enter === undefined ? {} : { enter: options.enter }),
         ...(options?.fileSystem === undefined ? {} : { fileSystem: options.fileSystem }),
         ...(options?.onPrompt === undefined ? {} : { onPrompt: options.onPrompt }),
         ...(options?.external === undefined ? {} : { external: options.external }),
@@ -3608,6 +3620,488 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  /** A folder as OpenCode enters it: on the usual server, unless `found` says otherwise. */
+  const entering =
+    (found: Partial<Entry> = {}): Enter =>
+    ({ chat, directory = WORK }) =>
+      Effect.succeed({
+        directory,
+        chat,
+        side: "usual",
+        key: "",
+        limits: { rules: [], held: [], providers: [] },
+        ...found,
+      });
+  /** Nobody may have answered for the folder that these take a chat to, or load later. */
+  const otherFolders = [
+    ...["create", "resume", "update"].map((tool) => `automation_${tool}`),
+    ...["create", "move", "prompt"].map((tool) => `opencode_session_${tool}`),
+    "opencode_api",
+  ].map((action) => ({ action, resource: "*", effect: "deny" }));
+  const oneTurn: ReadonlyArray<ProviderReplayEntry> = [
+    out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+    promptAccepted,
+    event("session.execution.succeeded", { sessionID: SESSION }),
+  ];
+
+  for (const runtimeMode of ["approval-required", "auto", "auto-accept-edits"] as const) {
+    it.effect(`refuses the OpenCode API last in ${runtimeMode}`, () =>
+      Effect.gen(function* () {
+        const rules =
+          runtimeMode === "auto-accept-edits"
+            ? supervisedRules.flatMap((entry) =>
+                entry.action === "edit"
+                  ? [
+                      standing("edit"),
+                      ...GUARDED_FILE_WILDCARDS.map((resource) => ({ ...entry, resource })),
+                    ]
+                  : [entry],
+              )
+            : supervisedRules;
+        const permissions = [...rules, ...otherFolders];
+        const runtime = yield* openCode2ReplayRuntime(
+          [
+            ...opening,
+            out("agent.list", "<any>"),
+            reply("agent.list", agentList),
+            out("session.create", {
+              location: { directory: WORK },
+              model: { providerID: "opencode", id: "big-pickle" },
+              permissions,
+            }),
+            replyData("session.create", sessionInfo({ permissions })),
+          ],
+          { enter: entering() },
+        );
+        yield* runtime.ensureThread({
+          threadId,
+          modelSelection: bigPickle,
+          runtimePolicy: { ...policy(), runtimeMode },
+        });
+      }),
+    );
+  }
+
+  it.effect("keeps a chat's model from taking it to another folder", () =>
+    Effect.gen(function* () {
+      const permissions = [...engineRules, ...otherFolders];
+      const runtime = yield* openCode2ReplayRuntime(
+        [
+          ...opening,
+          out("session.create", {
+            location: { directory: WORK },
+            model: { providerID: "opencode", id: "big-pickle" },
+            permissions,
+          }),
+          replyData("session.create", sessionInfo({ permissions })),
+          out("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "nabla-engine",
+            value: [
+              buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+              NABLA_CAPABILITY_INSTRUCTIONS,
+              STAYS_IN_FOLDER,
+            ].join("\n\n"),
+          }),
+          reply("session.instructions.entry.put", null),
+          ...oneTurn,
+        ],
+        { enter: entering() },
+      );
+      const thread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect("gives a chat the instructions and limits of a project whose settings stay out", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const project = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "nabla-engine-opencode2-project-",
+      });
+      yield* fileSystem.writeFileString(paths.join(project, "AGENTS.md"), "Say PINEAPPLE.");
+      const noKeys = { action: "read", resource: "*.pem", effect: "deny" } as const;
+      const noPages = { action: "webfetch", resource: "*", effect: "deny" } as const;
+      const askNotes = { action: "read", resource: "notes/*", effect: "ask" } as const;
+      const theirs = yield* projectInstructions(project);
+      assert.include(theirs, "Say PINEAPPLE.");
+      const runtime = yield* openCode2ReplayRuntime(
+        [
+          ...opening,
+          out("session.get", { sessionID: SESSION }),
+          replyData("session.get", sessionInfo()),
+          ...noOpenRequests,
+          out("agent.list", "<any>"),
+          reply("agent.list", agentsWith("build", [standing("*"), noKeys])),
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [
+              // The project's question about its notes never opens what the person refuses.
+              noPages,
+              askNotes,
+              noKeys,
+              noPages,
+              ...webAndToolAsks,
+              noPages,
+              noPages,
+              ...supervisedAsks.slice(webAndToolAsks.length),
+              ...askedMcpRules,
+              ...otherFolders,
+            ],
+          }),
+          reply("session.update", null),
+          out("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "nabla-engine",
+            value: [
+              buildRuntimeInstructions({ harness: "OpenCode", model: bigPickle.model }),
+              NABLA_CAPABILITY_INSTRUCTIONS,
+              STAYS_IN_FOLDER,
+              theirs,
+            ].join("\n\n"),
+          }),
+          reply("session.instructions.entry.put", null),
+          ...oneTurn,
+        ],
+        {
+          enter: entering({
+            directory: project,
+            side: "without",
+            key: "without",
+            limits: {
+              rules: [
+                { ...noPages, agent: undefined },
+                { ...askNotes, agent: "build" },
+                { agent: "plan", action: "shell", resource: "*", effect: "deny" },
+              ],
+              held: [],
+              providers: [{ action: "provider.use", resource: "openai", effect: "deny" }],
+            },
+          }),
+        },
+      );
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy("approval-required"),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("opens nothing with a project's question where the person's agent refuses all", () =>
+    Effect.gen(function* () {
+      const nothing = { action: "*", resource: "*", effect: "deny" } as const;
+      const askToRead = { action: "read", resource: "*", effect: "ask" } as const;
+      const noPages = webAndToolAsks.map((entry) => ({ ...entry, effect: "deny" }));
+      const { runtime, thread } = yield* resumed(oneTurn, {
+        supervised: true,
+        agents: {
+          list: agentsWith("build", [nothing]),
+          rules: [
+            askToRead,
+            nothing,
+            ...noPages,
+            ...noPages,
+            ...supervisedAsks.slice(webAndToolAsks.length),
+            ...askedMcpRules,
+            ...otherFolders,
+          ],
+        },
+        enter: entering({
+          side: "without",
+          limits: { rules: [{ ...askToRead, agent: undefined }], held: [], providers: [] },
+        }),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  /** A left-out project's policies: one tool asks every time, and the person's `docs` stays off. */
+  const askShell = { action: "shell", resource: "*", effect: "ask" } as const;
+  const noDocs = { action: "docs_*", resource: "*", effect: "deny" } as const;
+  const noTools = { action: "*_*", resource: "*", effect: "deny" } as const;
+  const policed = entering({
+    side: "without",
+    limits: { rules: [], held: [askShell, noDocs, noTools], providers: [] },
+  });
+
+  it.effect("keeps to a left-out project's policies in a chat with full access", () =>
+    Effect.gen(function* () {
+      const [, ofOurServer] = mcpRules;
+      const permissions = [
+        ...engineRules,
+        askShell,
+        // Every other chat's Nabla server is refused, before and after the question.
+        ...mcpRules,
+        noDocs,
+        noTools,
+        ofOurServer,
+        ...otherFolders,
+      ];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.update", { sessionID: SESSION, permissions }),
+          reply("session.update", null),
+          ...oneTurn,
+        ],
+        { enter: policed },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect("lets no policy of a left-out project open what the person refuses", () =>
+    Effect.gen(function* () {
+      const noDeletes = { action: "shell", resource: "rm *", effect: "deny" } as const;
+      const own = [standing("*"), noDeletes, ...buildPaths];
+      const rules = [...supervisedAsks, ...buildPaths, ...askedMcpRules];
+      const { runtime, thread } = yield* resumed(oneTurn, {
+        supervised: true,
+        agents: {
+          list: agentsWith("build", own),
+          rules: [
+            ...rules,
+            askShell,
+            ...own.slice(1),
+            ...rules,
+            noDocs,
+            noTools,
+            ...askedMcpRules.slice(1),
+            ...otherFolders,
+          ],
+        },
+        enter: policed,
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect("keeps a subagent to what a left-out project refuses it", () =>
+    Effect.gen(function* () {
+      const rules = [...supervisedAsks, ...askedMcpRules, ...otherFolders];
+      const secrets = { action: "read", resource: "secret/*", effect: "deny" } as const;
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.created", {
+            ...childCreated(CHILD),
+            agent: "explore",
+            permissions: rules,
+          }),
+          out("session.update", { sessionID: CHILD, permissions: [secrets, ...rules] }),
+          reply("session.update", null),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        {
+          supervised: true,
+          agents: {
+            list: agentsWith("explore", [standing("*")]),
+            rules: [...supervisedAsks, ...buildPaths, ...askedMcpRules, ...otherFolders],
+          },
+          enter: entering({
+            side: "without",
+            limits: { rules: [{ ...secrets, agent: "explore" }], held: [], providers: [] },
+          }),
+        },
+      );
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect("sends nothing to a provider that a left-out project rules out", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([], {
+        supervised: true,
+        agents: {
+          list: agentsWith("explore", [standing("*")]),
+          rules: [...supervisedAsks, ...buildPaths, ...askedMcpRules, ...otherFolders],
+        },
+        enter: entering({
+          side: "without",
+          limits: {
+            rules: [],
+            held: [],
+            providers: [{ action: "provider.use", resource: "opencode", effect: "deny" }],
+          },
+        }),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
+      const ended = yield* Fiber.join(terminal);
+      assert.equal(ended?.status, "failed");
+      assert.equal(
+        ended?.status === "failed" ? ended.failure.message : undefined,
+        "This project's settings rule out opencode. Choose another model, or trust the project.",
+      );
+    }),
+  );
+
+  it.effect("says why no chat starts in a folder, and stays open for the others", () =>
+    Effect.gen(function* () {
+      const reason = "This project starts programs by itself.";
+      const elsewhere = "/work/elsewhere";
+      const runtime = yield* openCode2ReplayRuntime(
+        [
+          out("event.subscribe"),
+          ...directoryModels(elsewhere),
+          out("session.create", "<any>"),
+          replyData("session.create", sessionInfo({ location: { directory: elsewhere } })),
+        ],
+        {
+          enter: (input) =>
+            input.directory === elsewhere
+              ? entering()(input)
+              : Effect.fail(new NablaHarnessStartError({ reason, retryable: false })),
+        },
+      );
+      const thread = providerThread(yield* DateTime.now);
+      const failures = yield* Effect.all([
+        runtime
+          .ensureThread({ threadId, modelSelection: bigPickle, runtimePolicy: policy() })
+          .pipe(Effect.flip),
+        runtime
+          .resumeThread({
+            providerThread: thread,
+            threadId,
+            modelSelection: bigPickle,
+            runtimePolicy: policy(),
+          })
+          .pipe(Effect.flip),
+        runtime.startTurn(turnInput(thread)).pipe(Effect.flip),
+      ]);
+      assert.deepEqual(failures.map(knownProviderFailureMessage), [reason, reason, reason]);
+      yield* runtime.ensureThread({
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: { ...policy(), cwd: elsewhere },
+      });
+    }),
+  );
+
+  it.effect("tells a folder's settings that work of the chat still runs there", () =>
+    Effect.gen(function* () {
+      const entered: Array<Parameters<Enter>[0]> = [];
+      const writes = (sessionID: string) => [
+        out("session.update", { sessionID, permissions: [...engineRules, ...otherFolders] }),
+        reply("session.update", null),
+      ];
+      const { runtime, thread } = yield* resumed(
+        [
+          ...writes(SESSION),
+          ...backgroundLaunch(CHILD),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          ...writes(CHILD),
+          ...oneTurn,
+        ],
+        {
+          enter: (input) => {
+            entered.push(input);
+            return entering()(input);
+          },
+        },
+      );
+      for (const turn of [1, 2]) {
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn({
+          ...withLineage(thread),
+          runId: RunId.make(`run:opencode2-adapter:${turn}`),
+          runOrdinal: turn,
+          providerTurnOrdinal: turn,
+          attemptId: RunAttemptId.make(`attempt:opencode2-adapter:${turn}`),
+        });
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }
+      assert.deepEqual(entered, [
+        { directory: WORK, chat: undefined, busy: false },
+        { directory: WORK, chat: SESSION, busy: false },
+        { directory: WORK, chat: SESSION, busy: false },
+        { directory: WORK, chat: SESSION, busy: true },
+      ]);
+    }),
+  );
+
+  it.effect("adds Nabla's tools to a folder again, and lists it again, once it was read anew", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcpSessions.set({
+        environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer synthetic-thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+      const added = [out("mcp.add", "<any>"), reply("mcp.add", null)];
+      const prompts: Array<unknown> = [];
+      let key = "first";
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [...engineRules, ...otherFolders],
+          }),
+          reply("session.update", null),
+          ...added,
+          ...oneTurn,
+          ...added,
+          ...oneTurn,
+          ...directoryModels(WORK),
+          ...added,
+          ...oneTurn,
+          out("mcp.remove", "<any>"),
+          reply("mcp.remove", null),
+        ],
+        {
+          enter: (input) => entering({ key })(input),
+          onPrompt: (input) => prompts.push(input),
+        },
+      );
+      for (const turn of [1, 2, 3]) {
+        if (turn === 3) key = "second";
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        const started = yield* runtime
+          .startTurn({
+            ...turnInput(thread),
+            runId: RunId.make(`run:opencode2-adapter:${turn}`),
+            runOrdinal: turn,
+            providerTurnOrdinal: turn,
+            attemptId: RunAttemptId.make(`attempt:opencode2-adapter:${turn}`),
+          })
+          .pipe(Effect.forkScoped);
+        // OpenCode loads the tools a moment after they come to a folder that it has just read.
+        if (turn !== 2) {
+          yield* TestClock.adjust("249 millis");
+          assert.lengthOf(prompts, turn - 1);
+          yield* TestClock.adjust("1 millis");
+        }
+        yield* Fiber.join(started);
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }
+    }),
+  );
+
   it.effect("reads the agents again while a fresh server still lists none", () =>
     Effect.gen(function* () {
       // OpenCode 2.0.18 briefly returns no agents on startup; using that response drops agent paths.
@@ -5455,6 +5949,124 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("shows only answered Code Mode cards, once across reconnect", () =>
+    Effect.gen(function* () {
+      yield* enableLifecycleHistory;
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const caller = { threadId, providerSessionId: "mcp:lifecycle-history" };
+      const server = "nabla-engine-thread_opencode2-adapter";
+      const calls = [
+        {
+          name: "nabla_routine_create",
+          input: { name: "Daily", task: "Review", turnOn: true },
+          output: { request: { id: "sur_" + "a".repeat(32), routineId: "daily" } },
+        },
+        {
+          name: "nabla_routine_update",
+          input: { routineId: "weekly", turnOn: true },
+          output: { request: { id: "sur_" + "b".repeat(32), routineId: "weekly" } },
+        },
+        {
+          name: "nabla_org_message_send",
+          input: { to: "thread:quality", text: "Ready?", requestId: "r1" },
+          output: { id: "om_1", state: "delivered", note: "Delivered." },
+        },
+      ];
+      const metadata = {
+        toolCalls: [
+          ...calls.map(({ name, input }) => ({
+            tool: server + "." + name,
+            status: "completed",
+            input,
+          })),
+          { tool: server + ".nabla_report_problem", status: "completed", input: {} },
+        ],
+        truncated: false,
+      };
+      const tool = {
+        sessionID: SESSION,
+        assistantMessageID: "msg_assistant_gap",
+        id: "call-cards",
+      };
+      const input = { code: "<script>" };
+      const content = [{ type: "text", text: "done" }];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("mcp.add", "<any>"),
+          reply("mcp.add", null),
+          out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
+          promptAccepted,
+          event("session.tool.input.started", { ...tool, name: "execute" }),
+          event("session.tool.called", { ...tool, input, executed: true }),
+          event(
+            "session.tool.success",
+            { ...tool, content, metadata, executed: true },
+            undefined,
+            2,
+          ),
+          ...reconnected({ [SESSION]: { type: "running" } }, undefined, {
+            content: [
+              {
+                type: "tool",
+                id: tool.id,
+                name: "execute",
+                executed: true,
+                state: { status: "completed", input, content, metadata },
+                time: { created: 2, ran: 2, completed: 2 },
+              },
+            ],
+          }),
+          ...openRequests([]),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          ...lifecycleHistory(PROMPT_ID, []),
+        ],
+        {
+          beforeResponse: (path) =>
+            path.endsWith("/instructions/entries/nabla-engine")
+              ? Effect.forEach(
+                  [...calls, calls[0]!],
+                  (call) => sessions.recordCardResult(caller, call.name, call.input, call.output),
+                  { discard: true },
+                )
+              : Effect.void,
+        },
+      );
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      const started = yield* runtime.startTurn(turnInput(thread)).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("250 millis");
+      yield* Fiber.join(started);
+      const shown = (yield* Fiber.join(events)).flatMap((event) => {
+        if (
+          event.type !== "turn_item.updated" ||
+          event.turnItem.type !== "dynamic_tool" ||
+          !event.turnItem.toolName?.startsWith("nabla-engine.")
+        )
+          return [];
+        assert.deepEqual(event.lifecycle, { classification: "unknown", unprovenOrigin: true });
+        const { toolName, input, output, status } = event.turnItem;
+        return [{ toolName, input, output, status }];
+      });
+      assert.deepEqual(
+        shown,
+        calls.map(({ name, input, output }) => ({
+          toolName: "nabla-engine." + name,
+          input,
+          output,
+          status: "completed",
+        })),
+      );
+      const first = calls[0]!;
+      assert.deepEqual(
+        yield* sessions.takeCardResult(threadId, first.name, first.input),
+        first.output,
+      );
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("keeps a script replayed after a reconnect from taking a later script's page", () =>
     Effect.gen(function* () {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -5646,6 +6258,40 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         yield* Fiber.join(started);
         assert.equal((yield* Fiber.join(terminal))?.status, "completed");
       }
+    }),
+  );
+
+  it.effect("says it can use the tools it adds before the first prompt of a new chat", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcpSessions.set({
+        environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+      const { runtime, thread } = yield* resumed(
+        [
+          out("mcp.add", "<any>"),
+          reply("mcp.add", null),
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          out("mcp.remove", "<any>"),
+          reply("mcp.remove", null),
+        ],
+        { version: "2.2.6" },
+      );
+      // OpenCode lists a server's tools once, as it adds it. Whether this chat may see `nabla_org_*`
+      // must be settled by then, and Nabla looks that up only for a session that says it has tools.
+      assert.isTrue(runtime.providerSession.capabilities.tools.supportsMcpTools);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }),
   );
 
@@ -7296,11 +7942,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  const continued = (after: ReadonlyArray<ProviderReplayEntry>, external?: string) =>
+  const continued = (
+    after: ReadonlyArray<ProviderReplayEntry>,
+    external?: string,
+    folder?: { readonly before: ReadonlyArray<ProviderReplayEntry>; readonly enter: Enter },
+  ) =>
     Effect.gen(function* () {
       const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
       const offered = yield* Deferred.make<void>();
-      const { runtime, thread } = yield* resumed([
+      const entries = [
+        ...(folder?.before ?? []),
         ...backgroundLaunch(CHILD),
         event("session.execution.succeeded", { sessionID: SESSION }),
         event("session.execution.succeeded", { sessionID: CHILD }),
@@ -7344,7 +7995,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         }),
         event("session.execution.succeeded", { sessionID: SESSION }),
         ...after,
-      ]).pipe(
+      ];
+      const { runtime, thread } = yield* resumed(
+        entries,
+        folder === undefined ? undefined : { enter: folder.enter },
+      ).pipe(
         Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
           offer: (request) =>
             Effect.sync(() => void offers.push(request)).pipe(
@@ -7384,6 +8039,26 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     ],
     cursor: {},
   };
+
+  it.effect("does not go to the folder again to show what a background reply did", () =>
+    Effect.gen(function* () {
+      const entered: Array<string | undefined> = [];
+      yield* continued([], undefined, {
+        before: [
+          out("session.update", {
+            sessionID: SESSION,
+            permissions: [...engineRules, ...otherFolders],
+          }),
+          reply("session.update", null),
+        ],
+        enter: (input) => {
+          entered.push(input.chat);
+          return entering()(input);
+        },
+      });
+      assert.deepEqual(entered, [undefined, SESSION, SESSION]);
+    }),
+  );
 
   it.effect("forks before a continuation's report, so the fork leaves out its answer", () =>
     Effect.gen(function* () {

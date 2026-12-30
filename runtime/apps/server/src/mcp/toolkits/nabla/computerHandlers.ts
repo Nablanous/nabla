@@ -16,9 +16,9 @@ const handlers = {
         ),
       );
       const computer = yield* ComputerUse;
-      const turn = yield* callingTurn(scope);
+      const { fullAccessForPerson, ...turn } = yield* callingTurn(scope);
       const { text, picture } = yield* computer.use(
-        { ...turn, threadId: scope.thread.threadId },
+        { ...turn, threadId: scope.thread.threadId, fullAccess: yield* fullAccessForPerson },
         input,
       );
       return { text, ...(picture === undefined ? {} : { picture }) };

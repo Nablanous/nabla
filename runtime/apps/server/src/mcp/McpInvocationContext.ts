@@ -16,6 +16,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { formatThreadLink, hostedThreadLink } from "@nabla-engine/shared/threadLinks";
 
+import type { NablaReports } from "../nabla/reports/NablaReports.ts";
+
 const ALL_MCP_CAPABILITIES = [
   "preview",
   "orchestration",
@@ -166,6 +168,7 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   /** 이 HTTP 요청에서만 공유하는 목록 권한이다. 실행 전에는 스레드를 다시 조회한다. */
   readonly canListActions?: Effect.Effect<boolean>;
+  readonly reports?: NablaReports["Service"];
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /**
@@ -207,6 +210,12 @@ export const hiddenFromSubagents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.thread?.subagent !== true;
+};
+
+export const canReportProblem = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread !== undefined && scope.reports?.enabled() === true;
 };
 
 /**

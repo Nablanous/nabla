@@ -16,6 +16,7 @@ import { ChildProcessSpawner } from "effect/process";
 
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as ProviderLatestVersions from "@nabla-engine/provider-core/server/ProviderLatestVersions";
+import { folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as ServerConfig from "../../config.ts";
 import { expandHomePath } from "@nabla-engine/provider-core/server/pathExpansion";
@@ -158,6 +159,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
 
     const isolateUserConfig = isNablaInstanceId(instanceId);
+    const folderTrust = yield* ProviderHost.NablaFolderTrust;
     const scopedLimitNames = yield* makeClaudeScopedLimitNames;
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
     const customHome =
@@ -438,14 +440,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
       workspaceRescans: Stream.fromQueue(workspaceRescans),
       snapshotForCwd: (cwd: string) =>
-        snapshot.getSnapshot.pipe(
-          Effect.flatMap((machineSnapshot) =>
+        Effect.all([snapshot.getSnapshot, folderTrust.answerFor(cwd)]).pipe(
+          Effect.flatMap(([machineSnapshot, answer]) =>
             probeClaudeWorkspaceSnapshot(
               effectiveConfig,
               machineSnapshot,
               cwd,
               processEnv,
               isolateUserConfig,
+              // Nabla: opening a folder must not run its own programs unasked either.
+              folderStart(answer, isolateUserConfig ? "claude-built" : "claude") === "without",
             ),
           ),
           Effect.provideService(FileSystem.FileSystem, fileSystem),

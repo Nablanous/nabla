@@ -80,11 +80,14 @@ export function engineSession(row) {
   const archived = row.archived === true
   const live = state === 'working' || state === 'waiting'
   const task = row.madeBy === 'task'
+  const lead = text(row.teamId) && text(row.lead?.id) && text(row.lead?.name)
+    ? { id: text(row.lead.id), name: text(row.lead.name) } : null
   const actions = archived ? ['open', ...(task ? [] : ['restore'])] : ['open', ...(live ? ['stop'] : []), ...(task ? [] : ['message', 'archive'])]
   return {
     id: row.threadId, title: text(row.title) || 'New conversation', source: row.madeBy === 'task' ? 'task' : 'chat', person: null,
     agent: { id: text(row.agentId) || text(row.instanceId) || '', name: text(row.agentName) || 'An agent', base: text(row.driver) || null, logo: text(row.driver) || null,
       ...(text(row.teamId) ? { teamId: text(row.teamId) } : {}) },
+    ...(lead ? { lead } : {}),
     state, lastActivityAt: text(row.lastActivityAt) || text(row.createdAt) || null, startedAt: text(row.createdAt) || null,
     cost: isObj(row.usage) ? { tokens: row.usage.tokens ?? null, usd: row.usage.usd ?? null, billing: row.usage.billing ?? null } : null,
     // 방(D766)의 줄에는 폴더 경로가 없다 - 프로젝트 폴더가 아니면 그 worktree 의 폴더 이름만 온다. 마지막 답(`reply`)도 방만 싣는다
@@ -126,7 +129,7 @@ export function sharedSession(s, title = 'Untitled session', you = '') {
       id: text(s.agent_id) || text(s.agent?.id) || '', name: text(s.agent_name) || text(s.agent?.name) || text(s.agent_id) || text(s.agent?.id) || 'An agent', base: null, logo: null,
     },
     state: running ? 'working' : s.status === 'failed' || s.reply?.status === 'failed' ? 'failed' : 'idle', lastActivityAt: text(s.updated_at) || text(s.created_at) || null,
-    startedAt: text(s.created_at) || null, cost: null, worktree: null, workspacePath: null, reply: running ? null : replyOf(s.reply), archived: false, actions: ['open'],
+    startedAt: text(s.running?.since) || text(s.created_at) || null, cost: null, worktree: null, workspacePath: null, reply: replyOf(s.reply), archived: false, actions: ['open'],
   }
 }
 

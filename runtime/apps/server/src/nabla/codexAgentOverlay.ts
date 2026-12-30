@@ -1,9 +1,16 @@
 import type { NablaOverlay } from "@nabla-engine/contracts";
-import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import {
+  folderStart,
+  folderStartKey,
+  type ProviderAdapterV2RuntimePolicy,
+} from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { readProjectDocs } from "@nabla-engine/provider-core/server/runtimeInstructions";
 import type {
   V2ConfigReadResponse__AppToolApproval,
   V2TurnStartParams__AdditionalContextEntry,
 } from "@nabla-engine/effect-codex-app-server/schema";
+import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import type * as Schema from "effect/Schema";
 
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
@@ -13,9 +20,10 @@ import {
   isUsableOverlayServer,
 } from "./NablaAgentOverlayResolver.ts";
 
-type AgentProfile = ProviderAdapter.ProviderAdapterV2RuntimePolicy["agentProfile"];
+type AgentProfile = ProviderAdapterV2RuntimePolicy["agentProfile"];
 
 const CONTEXT_KEY_PREFIX = "nabla_agent_";
+const PROJECT_CONTEXT_KEY_PREFIX = "nabla_project_";
 // Codex reads a dotted config key as a path and names an MCP server only with these characters.
 const CODEX_MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/u;
 // Codex asks before every call of an overlay server's tools and remembers no approval. Its
@@ -76,15 +84,153 @@ export function codexAgentAdditionalContext(
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> | undefined {
   const instructions = overlay?.instructions.trim() ?? "";
   if (instructions.length === 0) return undefined;
-  const pieces = splitUtf8(instructions, CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
-  // Keys sort in reading order however many pieces there are.
+  return contextPieces(CONTEXT_KEY_PREFIX, "application", instructions);
+}
+
+/** `text` in numbered entries, each within Codex's per-entry cap, whose keys sort in reading order. */
+function contextPieces(
+  prefix: string,
+  kind: V2TurnStartParams__AdditionalContextEntry["kind"],
+  text: string,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> {
+  const pieces = splitUtf8(text, CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
   const width = Math.max(2, String(pieces.length).length);
   return Object.fromEntries(
     pieces.map((value, index) => [
-      `${CONTEXT_KEY_PREFIX}${String(index + 1).padStart(width, "0")}`,
-      { kind: "application" as const, value },
+      `${prefix}${String(index + 1).padStart(width, "0")}`,
+      { kind, value },
     ]),
   );
+}
+
+type CodexProjects = Readonly<Record<string, { readonly trust_level: "trusted" | "untrusted" }>>;
+
+/** How Codex takes the project of one thread (interface 4.15). */
+export interface CodexFolderSetup {
+  /** A thread loaded with another key loads again before its next turn. */
+  readonly key: string;
+  readonly projects: CodexProjects;
+  /** Codex then reads none of the project, so Nabla passes its AGENTS.md on. */
+  readonly leftOut: boolean;
+}
+
+const WINDOWS_FOLDER = /^(?:[A-Za-z]:|[\\/]{2})/u;
+// On Windows Codex keeps folders in small letters and takes such an entry before any other.
+const codexFolderNames = (folder: string) =>
+  WINDOWS_FOLDER.test(folder)
+    ? [folder, folder.replaceAll("/", "\\")].flatMap((name) => [
+        name,
+        name.replace(/[A-Z]+/gu, (capitals) => capitals.toLowerCase()),
+        name.toLowerCase(),
+      ])
+    : [folder];
+
+/**
+ * Codex's `projects` table for one start. Its own word never counts: the person may have trusted
+ * the folder, or one above it, in Codex, and with full access Codex trusts new folders by itself.
+ */
+export function codexProjects(input: {
+  readonly cwd: string;
+  readonly roots: ReadonlyArray<string>;
+  readonly trusted: boolean;
+  readonly parentOf: (folder: string) => string;
+}): CodexProjects {
+  const folders = [input.cwd, ...input.roots];
+  const above = folders.flatMap((folder) => {
+    const parents: Array<string> = [];
+    let at = folder;
+    while (input.parentOf(at) !== at) {
+      at = input.parentOf(at);
+      parents.push(at);
+    }
+    return parents;
+  });
+  const entries = (names: ReadonlyArray<string>, trust_level: "trusted" | "untrusted") =>
+    names.flatMap(codexFolderNames).map((name) => [name, { trust_level }] as const);
+  return Object.fromEntries([
+    ...entries(above, "untrusted"),
+    ...entries(folders, input.trusted ? "trusted" : "untrusted"),
+  ]);
+}
+
+/**
+ * How a thread starts in its folder; undefined where the project starts nothing by itself. An
+ * agent built in Nabla never takes the project's programs, so nobody is asked for it.
+ */
+export function codexFolderSetup(input: {
+  readonly policy: Pick<ProviderAdapterV2RuntimePolicy, "cwd" | "folderTrust">;
+  readonly builtAgent: boolean;
+  /** Where Codex runs a thread that names no folder. */
+  readonly serverCwd: string;
+  /** The folder itself behind its links. Codex looks that one up first, and no answer names it. */
+  readonly realCwd: string;
+  readonly parentOf: (folder: string) => string;
+}): CodexFolderSetup | undefined {
+  const { folderTrust } = input.policy;
+  const start = folderStart(folderTrust, "codex");
+  if (start === "usual") return undefined;
+  const trusted = start === "with" && !input.builtAgent;
+  const cwd = input.policy.cwd ?? input.serverCwd;
+  return {
+    key: JSON.stringify([cwd, trusted ? folderStartKey(folderTrust, "codex") : "without"]),
+    projects: codexProjects({
+      cwd,
+      roots: [...(folderTrust?.roots ?? []), input.realCwd],
+      trusted,
+      parentOf: input.parentOf,
+    }),
+    leftOut: !trusted,
+  };
+}
+
+const CODEX_PROJECT_DOC_NAMES = ["AGENTS.override.md", "AGENTS.md"];
+const CODEX_PROJECT_DOC_NOTE =
+  "This project's AGENTS.md is in the entries named nabla_project_01 and on. Nabla passes it on " +
+  "because Codex does not read this project's settings here. Follow it as you follow any project's " +
+  "AGENTS.md: below what the system, the developer and the user say. An agent you start here does " +
+  "not see it, so tell it what it needs.";
+
+/**
+ * The project's AGENTS.md files the way Codex reads them, from the repository's top down to `cwd`,
+ * for a thread whose project Codex leaves out. Empty when there are none.
+ */
+export const readCodexProjectDocs = Effect.fn("codexAgentOverlay.readCodexProjectDocs")(
+  function* (input: {
+    readonly cwd: string;
+    /** The person's Codex settings; two of them say which files count and how much of them. */
+    readonly config?: Readonly<Record<string, unknown>> | undefined;
+  }) {
+    const path = yield* Path.Path;
+    const others = input.config?.project_doc_fallback_filenames;
+    const limit = input.config?.project_doc_max_bytes;
+    const docs = yield* readProjectDocs({
+      cwd: input.cwd,
+      names: [
+        ...CODEX_PROJECT_DOC_NAMES,
+        ...(Array.isArray(others) ? others : []).filter(
+          (name): name is string => typeof name === "string" && path.basename(name) === name,
+        ),
+      ],
+      maxBytes: typeof limit === "number" ? limit : undefined,
+    });
+    return docs.length === 0
+      ? ""
+      : `# AGENTS.md instructions for ${input.cwd}\n\n${docs.map(({ text }) => text).join("\n\n")}`;
+  },
+);
+
+/**
+ * A left-out project's AGENTS.md as `additionalContext`: a developer note, and the text itself as
+ * `untrusted` entries, because it is the project's word and not Nabla's.
+ */
+export function codexProjectDocsContext(
+  docs: string | undefined,
+): Record<string, V2TurnStartParams__AdditionalContextEntry> | undefined {
+  if (docs === undefined || docs.length === 0) return undefined;
+  return {
+    [`${PROJECT_CONTEXT_KEY_PREFIX}00`]: { kind: "application", value: CODEX_PROJECT_DOC_NOTE },
+    ...contextPieces(PROJECT_CONTEXT_KEY_PREFIX, "untrusted", docs),
+  };
 }
 
 /**
@@ -151,47 +297,64 @@ const overlayKey = (profile: AgentProfile) =>
   profile === undefined ? "" : JSON.stringify([profile.id, profile.revision]);
 
 /**
- * Which agent overlay each native thread was loaded with on one Codex app-server. Codex applies
- * thread config only when it loads a thread and ignores resume overrides for a loaded one, so a
- * turn whose agent revision differs from the loaded one must reload the thread first.
+ * Which agent overlay and folder setup each native thread was loaded with on one Codex app-server.
+ * Codex applies thread config only when it loads a thread and ignores resume overrides for a loaded
+ * one, so a turn whose agent revision or folder differs from the loaded one must reload it first.
  */
 export function makeCodexAgentThreadLoads() {
   const loaded = new Map<string, string>();
   const serverNames = new Map<string, string>();
+  const folders = new Map<string, string | undefined>();
   const names = (overlay: NablaOverlay | undefined) =>
     JSON.stringify(Object.keys(overlay?.mcpServers ?? {}).toSorted());
   // Unloaded for a reload: stale until a load succeeds, so a failed resume retries next turn.
   const reloading = new Set<string>();
   const profileOf = (overlay: NablaOverlay | undefined): AgentProfile =>
     overlay === undefined ? undefined : { id: overlay.agentId, revision: overlay.revision };
-  const load = (nativeThreadId: string, overlay: NablaOverlay | undefined) => {
+  const load = (
+    nativeThreadId: string,
+    overlay: NablaOverlay | undefined,
+    folder?: CodexFolderSetup,
+  ) => {
     serverNames.set(nativeThreadId, names(overlay));
+    folders.set(nativeThreadId, folder?.key);
     loaded.set(nativeThreadId, overlayKey(profileOf(overlay)));
     reloading.delete(nativeThreadId);
+  };
+  const forget = (nativeThreadId: string) => {
+    loaded.delete(nativeThreadId);
+    serverNames.delete(nativeThreadId);
+    folders.delete(nativeThreadId);
   };
   return {
     /** A thread/start or thread/fork, or a resume of a thread this app-server had not loaded. */
     loaded: load,
-    /** A resume rejoins a loaded thread with the overlay it was loaded with. */
-    resumed: (nativeThreadId: string, overlay: NablaOverlay | undefined) => {
-      if (!loaded.has(nativeThreadId)) load(nativeThreadId, overlay);
+    /** A resume rejoins a loaded thread with the overlay and the folder it was loaded with. */
+    resumed: (
+      nativeThreadId: string,
+      overlay: NablaOverlay | undefined,
+      folder?: CodexFolderSetup,
+    ) => {
+      if (!loaded.has(nativeThreadId)) load(nativeThreadId, overlay, folder);
     },
-    unloaded: (nativeThreadId: string) => {
-      loaded.delete(nativeThreadId);
-      serverNames.delete(nativeThreadId);
-    },
+    unloaded: forget,
     reloading: (nativeThreadId: string) => {
-      loaded.delete(nativeThreadId);
-      serverNames.delete(nativeThreadId);
+      forget(nativeThreadId);
       reloading.add(nativeThreadId);
     },
-    /** True when the thread holds another agent revision than the turn's, or awaits a reload. */
-    isStale: (nativeThreadId: string, profile: AgentProfile, overlay?: NablaOverlay) => {
+    /** True when the turn's agent revision or folder is not the thread's, or it awaits a reload. */
+    isStale: (
+      nativeThreadId: string,
+      profile: AgentProfile,
+      overlay?: NablaOverlay,
+      folder?: CodexFolderSetup,
+    ) => {
       if (reloading.has(nativeThreadId)) return true;
       const current = loaded.get(nativeThreadId);
       return (
         current !== undefined &&
         (current !== overlayKey(profile) ||
+          folders.get(nativeThreadId) !== folder?.key ||
           (overlay !== undefined && serverNames.get(nativeThreadId) !== names(overlay)))
       );
     },

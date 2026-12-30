@@ -62,18 +62,24 @@ const agentsChanged = () => Promise.allSettled([refreshEngineAgents(), refreshRe
 
 const providerLook = answersTo(async (name) => (await import('../agent-hub/connect/readProvider.jsx')).readProvider(name))
 
-const creating = ({ plan, send, exists }, refresh, verb = 'create') => saving(verb, async (docs, ...args) => {
+const creating = ({ plan, send, exists, conflict }, refresh, verb = 'create') => saving(verb, async (docs, ...args) => {
   const planned = plan(docs, ...args)
   try {
     await send(planned)
   } catch (error) {
-    if (error.status !== 409 || !await exists(planned, docs).catch(() => false)) throw error
+    if (error.status !== 409) throw error
+    // 저장소 잠금도 409다. 다른 문서를 실제로 읽었을 때만 ID 충돌로 바꾼다.
+    const match = await exists(planned, docs).catch(() => undefined)
+    if (match) return
+    if (match === false && conflict) throw Object.assign(new Error(conflict), { status: 409 })
+    throw error
   }
 }, refresh)
 
 const matchesDocument = async (doc, { holds }) => holds(await api.structure(doc.meta.id), doc)
 
-const creatingStructure = (plan) => creating({
+const creatingStructure = (kind, plan) => creating({
+  conflict: `A ${kind} with this ID already exists`,
   plan,
   send: api.saveStructure,
   exists: matchesDocument,
@@ -84,7 +90,7 @@ const creatingStructure = (plan) => creating({
 
 const agents = agentSaves({ api, models: async () => (await refreshRegistry().catch(() => null))?.models ?? [] })
 
-const storeTeam = creatingStructure((docs, team) => docs.teamDocument(team))
+const storeTeam = creatingStructure('team', (docs, team) => docs.teamDocument(team))
 // 팀이 서기 전에 켠다 - 사람이 곧바로 말을 걸어도 리더가 모두에게 일을 넘길 수 있다. 다시 눌러도 같은 자리다
 const openMembers = saving('create', async (_docs, _team, agents) => {
   for (const id of agents) await api.engine.setAgent(id, { delegatable: true })
@@ -140,7 +146,7 @@ export const chatBuilder = {
       throw error
     }
   },
-  saveWorkflow: creatingStructure((docs, workflow) => docs.workflowDocument(workflow)),
+  saveWorkflow: creatingStructure('workflow', (docs, workflow) => docs.workflowDocument(workflow)),
   saveEval: creating({
     plan: (docs, item) => docs.evalDefinition(item),
     send: (definition) => api.createEval({ definition }),

@@ -92,11 +92,14 @@ PY_OPTIONAL = (
     (re.compile(r"backend\.swarm_(?:ledger|plan|launch|git|room)"), "swarm_engine"),
     (re.compile(r"backend\.executor\.swarm_(?:codex|engine|folders|record|resume|seats)"), "swarm_engine"),
     (re.compile(r"backend\.agent_(?:kit|practices)"), "agent_kit"),
+    # 관리자 앱은 공식 설치본에만, 관리자 서버는 우리 릴레이에만 있다(D897).
+    (re.compile(r"backend\.(?:insights_api|report_triage)"), "insights"),
+    (re.compile(r"backend\.connect_relay\.insights_admin"), "insights"),
     # Nabla Labs(D810) - 계약을 읽는 `backend.labs_descriptor` 는 코어의 것이라 들지 않는다
     (re.compile(r"backend\.labs(?:_api|_service)?"), "labs"),
 )
 # 위 모듈을 정적으로 import 하는 파일이면 (NFKC 로 접은 뒤) 반드시 든 글자 — 하나도 없는 파일은 파싱하지 않는다(대부분이 그렇다)
-_PY_PRIVATE_WORDS = ("people", "tenancy", "shared", "presence", "google_oidc", "mcp", "pc_home_door", "platform_", "del_", "delegation", "selection", "expertise", "toolsmith", "evaluation", "swarm_", "agent_kit", "agent_practices", "labs")
+_PY_PRIVATE_WORDS = ("people", "tenancy", "shared", "presence", "google_oidc", "mcp", "pc_home_door", "platform_", "del_", "delegation", "selection", "expertise", "toolsmith", "evaluation", "swarm_", "agent_kit", "agent_practices", "labs", "insights", "report_triage")
 # 비공개 프런트 폴더 — (레포 기준 폴더, 그 폴더의 시험 파일 이름에 드는 낱말)
 JS_PRIVATE = (
     ("frontend/src/features/people", "people"),
@@ -105,6 +108,7 @@ JS_PRIVATE = (
     ("frontend/src/features/del", "del"),
     ("frontend/src/features/design-plan", "design_plan"),
     ("frontend/src/features/labs", "labs"),
+    ("frontend/src/features/admin", "admin"),
 )
 JS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 # 비공개 폴더 안을 가리키는 값은 그 폴더 이름을 글자로 적는다(퍼센트 인코딩이면 `%` 가 있다) — 둘 다 없는 값(거의 전부다)은 풀어 보지 않는다

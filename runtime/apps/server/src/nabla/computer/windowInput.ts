@@ -34,6 +34,8 @@ export interface Sent {
   readonly broken:
     | { readonly owner: number; readonly code: string; readonly text: string }
     | undefined;
+  /** Permission changed between inputs. Do not retry this action. */
+  readonly stopped?: string;
   /** The app was not done with a step after seconds. */
   readonly isBusy: boolean;
   /** A step of the driver opened a menu that Windows draws. */
@@ -113,6 +115,7 @@ export const makeWindowInput = <E>(options: WindowInputOptions<E>) => {
   const run = Effect.fn("WindowInput.run")(function* (
     view: Target,
     batch: Pick<StepBatch, "steps" | "owners" | "end">,
+    refusal?: () => string | undefined,
   ) {
     const steps = [...batch.steps];
     const owners = [...batch.owners];
@@ -133,6 +136,8 @@ export const makeWindowInput = <E>(options: WindowInputOptions<E>) => {
     while (at < steps.length) {
       const step = steps[at]!;
       const owner = owners[at]!;
+      const reason = refusal?.();
+      if (reason !== undefined) return { ...sent(), end: owner, stopped: reason };
       if (isByHand(step)) {
         const { ok, code = "nothing", names = [] }: HandResult = yield* hand.use(view, step);
         if (ok) at += 1;
@@ -151,7 +156,11 @@ export const makeWindowInput = <E>(options: WindowInputOptions<E>) => {
         continue;
       }
 
-      const next = steps.findIndex((other, index) => index > at && isByHand(other));
+      // The driver cannot recall a request. Keep the steps of one action together.
+      const next = steps.findIndex(
+        (other, index) =>
+          index > at && (isByHand(other) || (refusal !== undefined && owners[index] !== owner)),
+      );
       const part = steps.slice(at, next < 0 ? undefined : next);
       const reply = yield* call(
         "run_steps",

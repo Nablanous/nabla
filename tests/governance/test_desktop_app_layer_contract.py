@@ -48,7 +48,8 @@ COMPILED_ONLY: list[str] = HYGIENE["compiled_only"]
 LEFT_OUT: list[str] = HYGIENE["left_out"]
 # 그 표의 일곱: 고르는 기준과 셈 · 전문 도구의 표 · 도구를 짓는 작업대 · 에이전트를 시험하고 견주는 셈 · 나누고 배분하고 합치는 엔진 · 전문가를 짓는 방법 · Labs. 파일을 옮기면 `compiled_only` 의 꼴도 같은 PR 에서 옮긴다
 OWN_METHODS = ("backend/selection/", "backend/expertise/", "backend/toolsmith/", "backend/evaluation/", "backend/swarm", "backend/executor/swarm_", "backend/agent_kit", "backend/agent_practices",
-               "backend/labs/", "backend/labs_api", "backend/labs_service")
+               "backend/labs/", "backend/labs_api", "backend/labs_service", "backend/insights_api",
+               "backend/report_triage")
 # 그 가운데 소스가 아니어서 그대로 실리는 파일 - 받는 것의 이름 · 주소 · 크기 · 해시와, 컴퓨터를 빌려주는 회사의 이름 · 공식 주소뿐이다
 OWN_DATA = {"backend/labs/hosts/providers.json", "backend/labs/library/suggestions.json", "backend/labs/runtimes/engine.json", "backend/labs/training/bases.json",
             "backend/labs/training/requirements.txt", "backend/labs/training/tools.json"}
@@ -368,12 +369,15 @@ def test_what_only_macos_uses_never_reaches_the_windows_installer():
 
 
 def test_what_only_our_server_runs_never_reaches_the_installer():
-    """선택 표를 계산하는 셈(D774)은 앱 층 아래에 있지만 싣지 않는다. 실리는 코드가 그것을 import 하면 설치본에서만 깨진다."""
-    assert LEFT_OUT == ["backend/selection_build"]
+    """선택 표를 계산하는 셈(D774)과 우리 릴레이의 관리자 자리(D897)는 앱 층 아래에 있지만 싣지 않는다. 실리는 코드가 그것을 import 하면 설치본에서만 깨진다."""
+    assert LEFT_OUT == ["backend/connect_relay/insights_admin.py", "backend/selection_build"]
     assert all((_present(entry) or withheld(entry)) and _under(entry, APP_LAYER) for entry in LEFT_OUT)
-    names = re.compile(r"^\s*(?:from|import)\s+(?:backend\.selection_build|backend\s+import\s.*\bselection_build)\b", re.M)
+    names = re.compile(r"^\s*(?:from|import)\s+(?:backend\.selection_build|backend\.connect_relay\.insights_admin|"
+                       r"backend\s+import\s.*\bselection_build|backend\.connect_relay\s+import\s.*\binsights_admin)\b", re.M)
     users = [rel for rel in _tracked() if rel.endswith(".py") and _in_app_layer(rel) and names.search((REPO_ROOT / rel).read_text(encoding="utf-8"))]
-    assert users == []
+    # 릴레이의 앱은 그 파일이 있을 때만 붙인다(`test_absent_admin_module_or_disabled_flag_keeps_old_routes`)
+    assert users == ["backend/connect_relay/app.py"]
+    assert 'if util.find_spec("backend.connect_relay.insights_admin") is not None:' in (REPO_ROOT / users[0]).read_text(encoding="utf-8")
 
 
 def test_the_staged_app_files_before_pack_requires_come_from_the_app_layer():

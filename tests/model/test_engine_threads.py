@@ -610,6 +610,7 @@ def test_a_team_is_its_leads_instance_and_never_a_roster_agent(world):
     assert refusal is None and target.body == {"agentId": aid} and target.kind == "team"
     assert (target.driver, target.roster_agent, target.agent_id) == ("claudeAgent", None, aid)
     row = next(r for r in engine_threads.candidates() if r["id"] == aid)
+    assert row["teamId"] == "team" and row["leadName"] == "Reviewer"
     assert row["kind"] == "team" and row["rosterAgent"] is None and row["_target"] == {"agentId": aid}
 
 

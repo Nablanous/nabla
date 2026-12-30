@@ -15,7 +15,8 @@ export function Checked({ problem = '', children }) {
 }
 
 /** 머리의 이름 · 설명 칸 */
-export function HeadFields({ name, about, onName, onAbout, problems = {}, aboutPlaceholder, aboutMax, aboutLabel = 'Description', nameLabel, nameMax = 64, autoFocus = false }) {
+export function HeadFields({ name, about, onName, onAbout, problems = {}, aboutPlaceholder, aboutMax, multiline = false, aboutLabel = 'Description', nameLabel, nameMax = 64, autoFocus = false }) {
+  const About = multiline ? 'textarea' : 'input'
   return (
     <div className="flex flex-col gap-2">
       <Checked problem={problems.name}>
@@ -23,7 +24,7 @@ export function HeadFields({ name, about, onName, onAbout, problems = {}, aboutP
           value={name} onChange={(event) => onName(event.target.value)} />
       </Checked>
       <Checked problem={problems.description}>
-        <input className="input input-lg" placeholder={aboutPlaceholder} aria-label={aboutLabel} maxLength={aboutMax} autoComplete="off"
+        <About className="input input-lg" placeholder={aboutPlaceholder} aria-label={aboutLabel} maxLength={aboutMax} autoComplete="off"
           value={about} onChange={(event) => onAbout(event.target.value)} />
       </Checked>
     </div>

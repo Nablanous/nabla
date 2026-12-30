@@ -25,7 +25,7 @@ from backend import chat_engine
 SECTIONS = REPO_ROOT / "frontend" / "src" / "components" / "settings" / "sections.js"
 CHAT = REPO_ROOT / "frontend" / "src" / "features" / "engine-chat" / "engineChat.js"
 
-CONTRACT_SECTIONS = ["account", "appearance", "notifications", "chat", "voice", "new-threads", "diffs", "projects-git", "scheduled-prompts", "shortcuts",
+CONTRACT_SECTIONS = ["account", "appearance", "notifications", "privacy", "chat", "voice", "new-threads", "diffs", "projects-git", "scheduled-prompts", "shortcuts",
                      "connect-apps", "approvals", "spend", "api-keys", "agent-access", "memory", "power", "browser", "computer-use", "connect", "maintenance", "about"]
 
 SCENARIO = r"""
@@ -133,7 +133,7 @@ def test_the_engine_pages_match_the_backend_list_and_each_section_frames_its_pag
 
 def test_the_groups_and_the_chat_group_only_with_an_engine(result):
     assert result["groups"] == [
-        [None, ["account", "appearance", "notifications"]],
+        [None, ["account", "appearance", "notifications", "privacy"]],
         ["Chat", ["chat", "voice", "new-threads", "diffs", "projects-git", "scheduled-prompts", "shortcuts"]],
         ["Agents and safety", ["connect-apps", "approvals", "spend", "api-keys", "agent-access", "memory"]],
         ["This computer", ["power", "browser", "computer-use", "connect", "maintenance", "about"]],
@@ -145,13 +145,13 @@ def test_the_groups_and_the_chat_group_only_with_an_engine(result):
 
 def test_without_an_engine_shortcuts_joins_the_first_group_and_no_chat_label_shows(result):
     """플랫폼 N7 - 엔진이 없는 판(공개판 · 엔진을 갖추지 않은 설치)에는 Chat 묶음에 Shortcuts 하나만 남는다. 그때 `Chat` 이름표가 서지 않고 Shortcuts 는
-    이름표 없는 첫 묶음의 Notifications 바로 뒤다. 엔진이 있으면 Shortcuts 는 Chat 묶음의 끝 그대로다(위 시험)."""
+    이름표 없는 첫 묶음의 Privacy 바로 뒤다. 엔진이 있으면 Shortcuts 는 Chat 묶음의 끝 그대로다(위 시험)."""
     assert result["groupsNoEngine"] == [
-        [None, ["account", "appearance", "notifications", "shortcuts"]],
+        [None, ["account", "appearance", "notifications", "privacy", "shortcuts"]],
         ["Agents and safety", ["connect-apps", "approvals", "spend", "api-keys", "agent-access", "memory"]],
         ["This computer", ["power", "browser", "connect", "maintenance", "about"]],
     ]
-    assert result["groupsNoEngineNoMcp"][0] == [None, ["account", "appearance", "notifications", "shortcuts"]]
+    assert result["groupsNoEngineNoMcp"][0] == [None, ["account", "appearance", "notifications", "privacy", "shortcuts"]]
     assert all(label != "Chat" for label, _ in result["groupsNoEngine"] + result["groupsNoEngineNoMcp"])
     assert result["groupsMember"] == [[None, ["account", "appearance"]], ["Agents and safety", ["memory"]], ["This computer", ["about"]]]
 

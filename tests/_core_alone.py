@@ -28,6 +28,7 @@ BLOCKED = ("backend.people", "backend.people_api", "backend.presence", "backend.
            "backend.swarm_ledger", "backend.swarm_plan", "backend.swarm_launch", "backend.swarm_git", "backend.swarm_room", "backend.executor.swarm_codex",
            "backend.executor.swarm_engine", "backend.executor.swarm_folders", "backend.executor.swarm_record", "backend.executor.swarm_resume", "backend.executor.swarm_seats", "backend.agent_kit",
            "backend.agent_practices",
+           "backend.insights_api", "backend.report_triage", "backend.connect_relay.insights_admin",
            "backend.labs", "backend.labs_api", "backend.labs_service")
 
 _loaded = sorted(name for name in BLOCKED if sys.modules.get(name) is not None)

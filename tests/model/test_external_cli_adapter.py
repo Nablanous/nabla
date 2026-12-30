@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -51,8 +52,12 @@ def _capture(monkeypatch, stdout="답", returncode=0):
     return seen
 
 
+#: 있는 폴더 - 볼 수 없는 폴더의 프로젝트는 믿지 않은 것으로 보고 다르게 띄운다(D890)
+HERE = Path(tempfile.gettempdir())
+
+
 def _run(entry, node, **kw):
-    return asyncio.run(build_adapter(entry).call("PROMPT", node, Path("/tmp"), **kw))
+    return asyncio.run(build_adapter(entry).call("PROMPT", node, HERE, **kw))
 
 
 def test_factory_selects_generic_adapter():
@@ -164,7 +169,7 @@ def test_preview_command_is_shell_quoted():
     {"id": "x", "interface": "cli", "adapter": "external", "command": "c"},  # cli.args 없음
 ])
 def test_missing_declaration_is_a_clean_error(bad):
-    r = asyncio.run(build_adapter(bad).call("P", {"id": "n", "role_prompt": "r"}, Path("/tmp")))
+    r = asyncio.run(build_adapter(bad).call("P", {"id": "n", "role_prompt": "r"}, HERE))
     assert not r.ok and "external_cli" in (r.error or "")
 
 
@@ -212,7 +217,7 @@ def test_both_streams_are_heard_because_external_agents_talk_on_stderr(monkeypat
     monkeypatch.setattr("backend.executor.adapters.external_cli.run_cli", fake)
     got = []
     a = ExternalCLIAdapter(HERMES)
-    asyncio.run(a.call("q", {"id": "n1"}, Path("."), on_progress=got.append))
+    asyncio.run(a.call("q", {"id": "n1"}, HERE, on_progress=got.append))
 
     assert seen["on_line"] is not None and seen["on_stderr_line"] is not None
     assert [e["text"] for e in got] == ["from stdout\n", "from stderr\n"]
@@ -231,7 +236,7 @@ def test_without_a_progress_callback_streaming_stays_off(monkeypatch):
 
     monkeypatch.setattr("backend.executor.adapters.external_cli.run_cli", fake)
     a = ExternalCLIAdapter(HERMES)
-    asyncio.run(a.call("q", {"id": "n1"}, Path(".")))
+    asyncio.run(a.call("q", {"id": "n1"}, HERE))
     assert seen["on_line"] is None and seen["on_stderr_line"] is None
 
 def test_ansi_escapes_are_stripped_from_progress_but_not_from_the_answer():

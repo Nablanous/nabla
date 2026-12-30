@@ -19,7 +19,7 @@ import { EngineWordmark } from "../components/EngineWordmark";
 import { useQuietThreadShell } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { AgentFace, HarnessMark } from "./AgentFace";
-import { nablaAgentIdentity, nablaFormerProvider, type NablaAgentIdentity } from "./agentNames";
+import { nablaChatAgent, nablaFormerProvider, type NablaAgentIdentity } from "./agentNames";
 import { useNablaAgents } from "./nablaAgents";
 import "./nablaTimeline.css";
 import { formatNablaProviderName, isNablaDelAgent, turnModelLabel } from "./nablaTimeline.logic";
@@ -120,7 +120,7 @@ export function useNablaTurnAuthor(
   );
   const currentIdentity =
     isNablaAgent && instanceId !== null
-      ? nablaAgentIdentity(instanceId, registeredEntry, agents)
+      ? nablaChatAgent(instanceId, registeredEntry, agents)
       : null;
   const agentIdentity =
     currentIdentity !== null && former !== undefined
@@ -190,17 +190,26 @@ export function useNablaTurnAuthor(
   };
 }
 
-function NablaTurnAuthorAvatar({ author }: { readonly author: NablaTurnAuthor }) {
+export function NablaTurnAuthorAvatar(props: {
+  readonly author: Pick<
+    NablaTurnAuthor,
+    "name" | "agent" | "driverKind" | "accentColor" | "iconUrl"
+  >;
+  readonly size?: number;
+}) {
+  const { author, size = 24 } = props;
+  const logo = size >= 24 ? "size-5" : "size-4";
   return (
     <span
       aria-hidden="true"
       data-nabla-turn-avatar=""
-      className="inline-flex size-6 shrink-0 items-center justify-center text-foreground"
+      className="inline-flex shrink-0 items-center justify-center text-foreground"
+      style={{ width: size, height: size }}
     >
       {author.agent !== null ? (
-        <AgentFace agent={author.agent} size={24} />
+        <AgentFace agent={author.agent} size={size} harness={size >= 24} />
       ) : author.driverKind === null ? (
-        <EngineWordmark className="size-5" />
+        <EngineWordmark className={logo} />
       ) : (
         <ProviderInstanceIcon
           driverKind={author.driverKind}
@@ -208,7 +217,7 @@ function NablaTurnAuthorAvatar({ author }: { readonly author: NablaTurnAuthor })
           accentColor={author.accentColor}
           acpRegistryIconUrl={author.iconUrl}
           className="z-auto"
-          iconClassName="size-5"
+          iconClassName={logo}
         />
       )}
     </span>
@@ -230,6 +239,7 @@ export function NablaTurnAuthorHeader(props: {
   const author = useNablaTurnAuthor(props.threadRef, props.runs, props.runId, props.fallbackName);
   const showModelLabel =
     author.modelLabel !== null && author.modelLabel.toLowerCase() !== author.name.toLowerCase();
+  const team = author.agent?.teamName;
   const heading = props.heading ?? true;
 
   return (
@@ -245,6 +255,9 @@ export function NablaTurnAuthorHeader(props: {
         </span>
       )}
       <HarnessMark agent={author.agent} />
+      {team && !author.name.toLowerCase().includes(team.toLowerCase()) ? (
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{team}</span>
+      ) : null}
       {showModelLabel ? (
         <span className="min-w-0 truncate text-2xs font-normal text-muted-foreground">
           {author.modelLabel}

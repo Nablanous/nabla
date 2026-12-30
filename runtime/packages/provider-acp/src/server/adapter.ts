@@ -3,6 +3,7 @@
 import {
   type ChatAttachment,
   type ModelSelection,
+  type NablaFolderAgent,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
@@ -131,6 +132,7 @@ import {
   type BackgroundWorkReport,
   backgroundWorkNotification,
 } from "@nabla-engine/provider-core/server/notification";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
@@ -397,6 +399,8 @@ export interface AcpAdapterV2Flavor {
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
   readonly driver: ProviderDriverKind;
+  /** Nabla: see `ProviderAdapterV2.folderAgent`. `makeRuntime` starts the agent by that word. */
+  readonly folderAgent?: NablaFolderAgent | undefined;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
   readonly clientCapabilitiesMeta?: NonNullable<
@@ -1096,7 +1100,7 @@ export function acpUnfinishedStopMessage(
 ): string | undefined {
   switch (stopReason) {
     case "refusal":
-      return "The agent refused this request. The agent's next turn won't include this message or its reply.";
+      return providerSafetyStop(stopReason)?.message;
     case "max_tokens":
       return "The agent stopped because its reply reached the output token limit.";
     case "max_turn_requests":
@@ -1936,6 +1940,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: options.instanceId,
     driver,
+    ...(flavor.folderAgent === undefined ? {} : { folderAgent: flavor.folderAgent }),
     getCapabilities: Effect.fn("AcpAdapter.getCapabilities")(function* () {
       return yield* readCapabilities;
     }),
@@ -2693,7 +2698,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ): AcpAdapterV2RuntimeInput => {
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
-            runtimePolicy: runtimeBuildPolicy,
+            // Nabla: a process that starts again follows the newest answer about its folder.
+            runtimePolicy: { ...runtimeBuildPolicy, folderTrust: latestRuntimePolicy.folderTrust },
             mcpServers: mcpContext.servers,
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
@@ -5487,6 +5493,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           error: EffectAcpSchema.PromptResponse["error"],
         ) => {
           if (stopReason === "error") return idleErrorFailure(error);
+          const safety = providerSafetyStop(stopReason, { agent: flavor.folderAgent ?? driver });
+          if (safety !== undefined) return safety;
           const message = acpUnfinishedStopMessage(stopReason);
           return message === undefined
             ? undefined
@@ -9432,6 +9440,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       checkPromptOutcome === undefined ||
                       context.interrupted ||
                       result.stopReason === "error" ||
+                      result.stopReason === "refusal" ||
                       result.stopReason === "cancelled"
                         ? undefined
                         : yield* checkPromptOutcome(result);
@@ -10336,6 +10345,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     });
                   }
                   yield* awaitRuntimeTeardown();
+                  latestRuntimePolicy = rollbackInput.runtimePolicy ?? latestRuntimePolicy;
                   itemIdentityVersion = 2;
                   prepareTerminalEnvironment(
                     yield* readMcpContext(rollbackInput.providerThread.appThreadId),

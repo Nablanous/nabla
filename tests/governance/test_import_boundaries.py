@@ -260,7 +260,7 @@ _TYPE_PARAMETERS = "type F = <T>(x: T) => T\n" * 2000 + "const v = <p>Don't {imp
     pytest.param("import x from '/src/features/people/x.js'", id="vite-root"),
     pytest.param("import x from '/@fs/C:/repo/frontend/src/features/people/x.js'", id="vite-fs"),
     pytest.param("import x from 'file:///C:/repo/frontend/src/features/people/x.js'", id="file-url"),
-    pytest.param("import.meta.glob('./features/@(people|admin)/*.jsx')", id="extglob-names-the-folder"),
+    pytest.param("import.meta.glob('./features/@(people|other)/*.jsx')", id="extglob-names-the-folder"),
     pytest.param("import.meta.glob('./*/people/*.jsx')", id="glob-wildcard-above-the-name"),
     pytest.param("import.meta.glob('/src/**/people/*.jsx')", id="vite-root-glob"),
     pytest.param("import(`./features/people/${name}.jsx`)", id="template-with-hole"),

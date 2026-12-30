@@ -90,6 +90,28 @@ describe("who names the agent", () => {
     ).toEqual(["-", "here", "-", "here", "above", "-"]);
   });
 
+  it("keeps the name over a message another agent wrote into the turn", () => {
+    const text = [
+      "## Nabla 조직 메시지 - 같은 프로젝트의 다른 세션이 보낸 메시지 1통",
+      "아래는 같은 조직 프로젝트의 다른 세션이 보낸 메시지다.",
+      "[1/1] id=om_1 from=thread:q agent=Nabla Quality project=Nabla sent=2026-12-29T13:31:00Z hop=1",
+      "<<<NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+      "#1714 is merged.",
+      "<<</NABLA-UNTRUSTED:37108ec7fce6f904>>>",
+    ].join("\n");
+    const mail = (inputIntent: string, creationSource = "server") => ({
+      kind: "message",
+      id: "mail",
+      message: { id: "mail", role: "user", createdBy: "user", creationSource, inputIntent, text },
+    });
+    const turn = (row: object) => marks([person("u"), fold("run-1"), row, reply("a", "run-1")]);
+    expect(turn(mail("steer"))).toEqual(["-", "here", "-", "above"]);
+    expect(turn(mail("promoted_queued_to_steer"))).toEqual(["-", "here", "-", "above"]);
+    // One that opens a turn, and a steer of the person's own, start a new stretch.
+    expect(turn(mail("turn_start"))).toEqual(["-", "here", "-", "-"]);
+    expect(turn(mail("steer", "web"))).toEqual(["-", "here", "-", "-"]);
+  });
+
   it("reads the run of a fold after a steer", () => {
     expect(nablaFoldRunId(RunId.make("run-1:steer:m"))).toBe("run-1");
     expect(nablaFoldRunId(RunId.make("run-1"))).toBe("run-1");

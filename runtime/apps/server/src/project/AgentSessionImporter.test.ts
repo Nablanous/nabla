@@ -18,6 +18,7 @@ import {
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as AcpRegistryRuntimeCoordinator from "@nabla-engine/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { NablaFolderTrust, NO_FOLDER_TRUST } from "@nabla-engine/provider-core/server/ProviderHost";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -681,6 +682,12 @@ it.effect(
           resolved.push(instanceId);
           return adapter;
         }),
+      ).pipe(
+        Effect.provideService(NablaFolderTrust, {
+          ...NO_FOLDER_TRUST,
+          read: (policy, thread) =>
+            Effect.succeed({ ...policy, folderTrust: { agents: {}, roots: [`${thread}`] } }),
+        }),
       );
 
       const importHistory = importer.importNativeHistory({
@@ -705,7 +712,8 @@ it.effect(
       expect(opened[1]).toMatchObject({
         threadId,
         initialNativeThreadId: source.source.providerSessionId,
-        runtimePolicy: { cwd: "/workspace/project" },
+        // The agent starts in that folder by the person's answer.
+        runtimePolicy: { cwd: "/workspace/project", folderTrust: { roots: [threadId] } },
       });
       // Forks keep run-less history only for this origin.
       expect((yield* projections.getThreadRecords(threadId, [])).thread.historyOrigin).toBe(

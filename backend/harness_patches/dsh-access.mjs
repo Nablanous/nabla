@@ -60,9 +60,9 @@ const NABLA_SERVER = "nabla-engine";
 const GUARDED_FOLDERS = [
   ".git", ".config/git", ".githooks", ".git-hooks", ".hg", ".jj", ".husky", ".vscode", ".vs", ".idea", ".run", ".zed", ".helix", ".vim",
   ".devcontainer", ".cargo", ".mvn", ".yarn", ".mise", ".config/mise", ".agent", ".agents", "_agent", "_agents", ".amp", ".augment",
-  ".claude", ".clinerules", ".codex", ".continue", ".cursor", ".dsh", ".factory", ".gemini", ".github/hooks", ".grok", ".hermes",
-  ".kilocode", ".kimi", ".kimi-code", ".kiro", ".opencode", ".pi", ".qwen", ".roo", ".trae", ".vibe", ".windsurf", ".nabla-engine",
-  ".nabla-runtime", "nabla/data", "nabla/engine/userdata",
+  ".claude", ".cline", ".clinerules", ".codex", ".continue", ".cursor", ".devin", ".dsh", ".factory", ".gemini", ".github/agents",
+  ".github/copilot", ".github/hooks", ".grok", ".hermes", ".kilo", ".kilocode", ".kimi", ".kimi-code", ".kiro", ".omp", ".opencode", ".pi",
+  ".qwen", ".roo", ".trae", ".vibe", ".windsurf", ".nabla-engine", ".nabla-runtime", "nabla/data", "nabla/engine/userdata",
 ];
 const GUARDED_FILES = [
   "head", "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
@@ -76,7 +76,7 @@ const GUARDED_FILES = [
   "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc", "gradle-wrapper.properties", "maven-wrapper.properties",
   ".devcontainer.json", ".ripgreprc", ".exrc", "_exrc", ".vimrc", "_vimrc", ".nvimrc", ".nvim.lua", ".Rprofile", ".pdbrc", ".gdbinit",
   ".lldbinit", ".irbrc", ".pryrc", ".ghci", ".octaverc", "pyrightconfig.json", ".mcp.json", ".claude.json", "opencode.json",
-  "opencode.jsonc", "crush.json", ".crush.json", ".aider.conf.yml",
+  "opencode.jsonc", "tui.json", "tui.jsonc", "kilo.json", "kilo.jsonc", "crush.json", ".crush.json", ".aider.conf.yml",
 ];
 /** Names with every ending: a hook manager's commands, and what cmd.exe runs for a tool's name. */
 const GUARDED_FAMILIES = [
@@ -102,7 +102,8 @@ function startsPrograms(path) {
   const name = names.at(-1) ?? "";
   const opened = `/${names.join("/")}/`;
   // A repository without a work folder is named like `app.git`.
-  return opened.includes(".git/") || GUARDED_FOLDERS.some((folder) => opened.includes(`/${folder}/`)) || GUARDED_NAMES.has(name) || name.endsWith(".code-workspace");
+  return opened.includes(".git/") || GUARDED_FOLDERS.some((folder) => opened.includes(`/${folder}/`)) || opened.endsWith("/.github/mcp.json/")
+    || GUARDED_NAMES.has(name) || name.endsWith(".code-workspace");
 }
 
 /** Whether git reads a file as the settings of a repository with any other name: a `HEAD` lies beside it. */

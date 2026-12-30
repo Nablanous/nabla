@@ -81,6 +81,46 @@ describe("compactDynamicToolOutput", () => {
     expect(compactDynamicToolOutput(compact)).toEqual(compact);
   });
 
+  it("keeps only the report reference through repeated compaction", () => {
+    const id = "rep_" + "0".repeat(26);
+    const report = { id, status: "sent", title: "Untrusted title" };
+    const compact = compactDynamicToolOutput({ structuredContent: { report, next: "ignored" } });
+    expect(compact).toEqual({ report: { id } });
+    expect(compactDynamicToolOutput(compact)).toEqual(compact);
+  });
+
+  it("keeps only the request and Routine ids through repeated compaction", () => {
+    const request = { id: "sur_" + "a".repeat(32), routineId: "monday-check" };
+    const answer = {
+      request: { ...request, kind: "routine", state: "applied", turnsOn: true, mark: "ignored" },
+      warnings: ["Private details"],
+    };
+    const compact = compactDynamicToolOutput([{ type: "text", text: JSON.stringify(answer) }]);
+    expect(compact).toEqual({ request });
+    expect(compactDynamicToolOutput(compact)).toEqual(compact);
+    expect(compactDynamicToolOutput({ request: { id: request.id } })).toBeUndefined();
+    expect(compactDynamicToolOutput({ request: { ...request, id: "" } })).toBeUndefined();
+  });
+
+  it("keeps what became of an organization message, which its line in the chat says", () => {
+    const answers = [
+      { id: "om_1", to: "thread:app", state: "delivered", note: "Delivered." },
+      { id: "om_2", to: "shared:s1", state: "held", note: "Held until its owner allows it." },
+      { state: "refused", code: "loop_limit", note: "Wait for a person to step in." },
+    ];
+    for (const answer of answers) {
+      const compact = compactDynamicToolOutput({
+        content: JSON.stringify(answer),
+        structuredContent: answer,
+      });
+      expect(compact).toEqual({ orgMessage: { state: answer.state, note: answer.note } });
+      expect(compactDynamicToolOutput(compact)).toEqual(compact);
+    }
+    // The same words in the answer of another tool.
+    expect(compactDynamicToolOutput({ state: "delivered", note: "Private" })).toBeUndefined();
+    expect(compactDynamicToolOutput({ id: "run_1", state: "held" })).toBeUndefined();
+  });
+
   it("keeps the name of the Studio tool that ran, which the row of the call shows", () => {
     const answer = { id: "tag", version: "a".repeat(64), output: "#issue", studioTool: "Tagger" };
     const compact = compactDynamicToolOutput([{ type: "text", text: JSON.stringify(answer) }]);

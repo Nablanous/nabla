@@ -966,9 +966,10 @@ class ApiAuth:
         *,
         refused: str | None = None,
         headers: dict[str, str] | None = None,
+        error_code: str | None = None,
     ) -> None:
         """HTTP 는 JSON 오류로, WS 는 accept 전에 닫아 handshake 를 거절한다. `refused` 는 자격은 있으나 이 설치가 세션 자체를 닫은 까닭(D548)이다 - 상태(`/api/auth/status`)의
-        `refused` 와 같은 낱말로 본문에 실어 열린 화면이 그 답을 로그인 다시 확인의 길로 보낸다. 다른 거절의 본문은 `detail` 뿐이다."""
+        `refused` 와 같은 낱말로 본문에 실어 열린 화면이 그 답을 로그인 다시 확인의 길로 보낸다. `error_code` 를 주면 조직의 `error` 도 싣는다(D898)."""
         if kind == "websocket":
             msg = await receive()
             if msg.get("type") == "websocket.connect":
@@ -976,7 +977,9 @@ class ApiAuth:
             return
         from starlette.responses import JSONResponse
 
-        body = {"detail": detail}
+        body: dict[str, Any] = {"detail": detail}
+        if error_code:
+            body["error"] = {"code": error_code, "message": detail}
         if refused:
             body["refused"] = refused
         await JSONResponse(body, status_code=status, headers=headers or None)(scope, receive, send)
@@ -1207,7 +1210,10 @@ class ApiAuth:
                             ver = await run_in_threadpool(_access_ver)
                             lost_hdrs = {"X-Nabla-Access-Lost": "1", "X-Nabla-Access-Lost-Code": "role_reduced",
                                          **({"X-Nabla-Access-Version": ver} if ver else {})}
-                        await self._refuse(kind, scope, receive, send, route_capabilities.refusal(found, auth.get("access_role")), headers=lost_hdrs)
+                        # 이미 거절한 Viewer 에게만 새 조직 프로젝트의 오류 꼴을 싣는다(D898).
+                        code = "viewer_only" if lost_hdrs and (found[0], found[1]) in route_capabilities.ORG_PROJECT_WRITES else None
+                        await self._refuse(kind, scope, receive, send, route_capabilities.refusal(found, auth.get("access_role")),
+                                           headers=lost_hdrs, error_code=code)
                         return
                     row = route_capabilities.lookup(found)
                     if row is not None and row.local_runner:

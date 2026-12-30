@@ -107,7 +107,7 @@ def test_claude_plan_and_ultracode_share_one_settings_flag(monkeypatch, ws):
 def test_claude_inherit_nodes_get_the_same_ceiling(monkeypatch, ws):
     cap = _call(monkeypatch, claude_cli, ClaudeCLIAdapter(CLAUDE), _CLAUDE_JSON,
                 {"id": "n", "harness_mode": "inherit"}, ws, permission="plan")
-    assert json.loads(_value(cap["args"], "--settings")) == {"useAutoModeDuringPlan": False}
+    assert json.loads(Path(_value(cap["args"], "--settings")).read_text(encoding="utf-8"))["useAutoModeDuringPlan"] is False
 
 
 # ── grok ───────────────────────────────────────────────────────────────

@@ -20,6 +20,7 @@ import {
   SettingsSecretValue,
   type SecretReference,
 } from "@nabla-engine/contracts";
+import { NablaFolderTrust } from "@nabla-engine/provider-core/server/ProviderHost";
 import * as ProviderLatestVersions from "@nabla-engine/provider-core/server/ProviderLatestVersions";
 import { OpenCodeSettings } from "@nabla-engine/provider-opencode/settings";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
@@ -374,6 +375,42 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("names whose answer about a project counts for Claude and Codex", () =>
+    Effect.gen(function* () {
+      const [claude, codex, builtClaude, builtCodex] = [
+        ProviderInstanceId.make("claude_work"),
+        ProviderInstanceId.make("codex_work"),
+        ProviderInstanceId.make("nabla-reviewer"),
+        ProviderInstanceId.make("nabla-coder"),
+      ];
+      const onClaude = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        config: makeClaudeConfig({}),
+      };
+      const onCodex = { driver: ProviderDriverKind.make("codex"), config: makeCodexConfig({}) };
+      const { registry } = yield* makeProviderInstanceRegistry<CodexDriverEnv | ClaudeDriverEnv>({
+        drivers: [CodexDriver, ClaudeDriver],
+        configMap: {
+          [claude]: onClaude,
+          [codex]: onCodex,
+          [builtClaude]: onClaude,
+          [builtCodex]: onCodex,
+        },
+      });
+      const named = Effect.fnUntraced(function* (instanceId: ProviderInstanceId) {
+        const { orchestrationAdapter } = (yield* registry.getInstance(instanceId))!;
+        // An open session of either follows a new answer without a new start.
+        expect(orchestrationAdapter.followsFolderAnswer).toBe(true);
+        return orchestrationAdapter.folderAgent;
+      });
+      expect(yield* named(claude)).toBe("claude");
+      expect(yield* named(codex)).toBe("codex");
+      expect(yield* named(builtClaude)).toBe("claude-built");
+      // One built on Codex never reads a project's settings.
+      expect(yield* named(builtCodex)).toBeUndefined();
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("lists a blocked driver's instances as unavailable without running them", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("codex");
@@ -704,6 +741,65 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(probeCount).toBeGreaterThan(sameAccountFailureProbeCount);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("opens a folder without its project's settings until the person trusts them", () => {
+    let agents = {};
+    const folderTrust = Layer.succeed(NablaFolderTrust, {
+      answerFor: (folder) => Effect.succeed({ agents: folder === null ? {} : agents, roots: [] }),
+      read: Effect.succeed,
+      unread: (policy) => policy,
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const folder = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${folder}/.claude/skills/ship`, { recursive: true });
+      yield* fs.writeFileString(
+        `${folder}/.claude/skills/ship/SKILL.md`,
+        "---\nname: ship\ndescription: Ship it\n---\n",
+      );
+      const read: Array<unknown> = [];
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
+        if (options?.cwd === folder) read.push(options.settingSources);
+        return {
+          initializationResult: () => Promise.resolve({ commands: [], account: {} }),
+        } as unknown as ReturnType<typeof ClaudeSdk.query>;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+      const [person, built] = [
+        ProviderInstanceId.make("claude_work"),
+        ProviderInstanceId.make("nabla-reviewer"),
+      ];
+      const claude = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        config: makeClaudeConfig({ enabled: true, homePath: `${folder}/home` }),
+      };
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: { [person]: claude, [built]: claude },
+      });
+      const look = Effect.fn(function* (id: ProviderInstanceId, answer: string) {
+        // The other of the two starts otherwise, and its word must not count here.
+        const other = answer === "none" || answer === "trusted" ? "ask" : "none";
+        const [claude, own] = id === built ? [other, answer] : [answer, other];
+        agents = { claude, "claude-built": own };
+        read.length = 0;
+        const seen = yield* (yield* registry.getInstance(id))!.snapshotForCwd!(folder);
+        return { read: [...read], skills: seen.skills.map((skill) => skill.name) };
+      });
+      for (const answer of ["none", "trusted"]) {
+        expect(yield* look(person, answer)).toEqual({
+          read: [["user", "project", "local"]],
+          skills: ["ship"],
+        });
+        expect(yield* look(built, answer)).toEqual({ read: [["project"]], skills: [] });
+      }
+      for (const answer of ["ask", "without", "a word of a newer Nabla"]) {
+        expect(yield* look(person, answer)).toEqual({ read: [["user"]], skills: [] });
+        expect(yield* look(built, answer)).toEqual({ read: [[]], skills: [] });
+      }
+    }).pipe(Effect.provide(Layer.merge(layerTest, folderTrust)));
+  });
 
   const redeemClaudeReset = (claim: { result: string; usageFailsAfterClaim: boolean }) =>
     Effect.gen(function* () {

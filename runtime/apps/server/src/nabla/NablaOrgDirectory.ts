@@ -1,11 +1,13 @@
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as NablaConfig from "./NablaConfig.ts";
@@ -15,25 +17,42 @@ import * as NablaTaskThreads from "./NablaTaskThreads.ts";
 /** Interface 4.9 / 10: poll `/org/threads` every 30 s and hold the last set for 5 min on error. */
 const ORG_THREADS_POLL_INTERVAL = Duration.seconds(30);
 const ORG_THREADS_ERROR_TTL_MS = 5 * 60 * 1_000;
+/**
+ * Nabla answers from this engine's own threads, so a read while the engine starts fails. Read
+ * every second until the first answer, for up to a minute, then every 30 s.
+ */
+const ORG_THREADS_FIRST_READ_INTERVAL = Duration.seconds(1);
+const ORG_THREADS_FIRST_READS = 60;
+/** One wait, shared by all callers. Some providers give up on their tools after 5 s. */
+const ORG_THREADS_FIRST_WAIT_MS = 3_000;
+
+export interface Discovery {
+  readonly refresh: Effect.Effect<void>;
+  readonly duringOpen: <A, E, R>(open: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+}
 
 /**
  * Thread ids Nabla reports as organization sessions (interface 4.9). Only those non-subagent
- * threads (holding more than `nabla` alone) see or call the five `nabla_org_*` MCP tools.
+ * threads (holding more than `nabla` alone) see or call the `nabla_org_*` MCP tools.
  */
 export class NablaOrgDirectory extends Context.Service<
   NablaOrgDirectory,
   {
     readonly replace: (threads: ReadonlyArray<string>) => Effect.Effect<void>;
     readonly snapshot: Effect.Effect<ReadonlySet<string>>;
+    /** Waits up to 3 s for Nabla's first answer after a start, once. */
     readonly has: (threadId: string) => Effect.Effect<boolean>;
+    readonly holdPlacement: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
+    readonly awaitPlacement: (threadId: string) => Effect.Effect<void>;
     /** Synchronous check for `McpSchema.EnabledWhen`, which runs outside Effect. */
     readonly hasSync: (threadId: string) => boolean;
     readonly sync: Effect.Effect<void>;
+    readonly discover?: (threadId: string, refresh: Effect.Effect<void>) => Discovery;
   }
 >()("@nabla-engine/server/nabla/NablaOrgDirectory") {}
 
 /**
- * `McpSchema.EnabledWhen` for the five `nabla_org_*` tools (interface 10). True only for a
+ * `McpSchema.EnabledWhen` for the `nabla_org_*` tools (interface 10). True only for a
  * non-subagent thread caller in `NablaOrgDirectory` whose credential holds more than `nabla`.
  */
 export const hiddenOutsideOrganizations = (): boolean => {
@@ -48,11 +67,59 @@ export const hiddenOutsideOrganizations = (): boolean => {
   return directory !== undefined && directory.hasSync(scope.thread.threadId);
 };
 
-export const make = Effect.gen(function* () {
+// A first turn can read the parent board between the launch commit and the placement PUT.
+const placements = () => {
+  const pending = new Map<string, Set<Deferred.Deferred<void>>>();
+  return {
+    holdPlacement: Effect.fn("NablaOrgDirectory.holdPlacement")(function* (id: string) {
+      const done = yield* Deferred.make<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const group = pending.get(id) ?? new Set<Deferred.Deferred<void>>();
+          group.add(done);
+          pending.set(id, group);
+          return group;
+        }),
+        (group) =>
+          Effect.gen(function* () {
+            group.delete(done);
+            if (!group.size) pending.delete(id);
+            yield* Deferred.succeed(done, undefined);
+          }),
+      );
+    }),
+    awaitPlacement: Effect.fn("NablaOrgDirectory.awaitPlacement")(function* (id: string) {
+      for (const done of pending.get(id) ?? []) yield* Deferred.await(done);
+    }),
+  };
+};
+
+const makePolled = Effect.gen(function* () {
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
+  const firstAnswer = yield* Deferred.make<void>();
   let threads: ReadonlySet<string> = new Set();
   let failedSinceMs: number | null = null;
   let lastFailure: string | undefined;
+  let polling = false;
+  let waitUntilMs: number | undefined;
+  // Some providers read tools/list during openSession, before the first prompt is assembled.
+  const opening = new Map<string, Effect.Effect<void>>();
+
+  const hold = (next: ReadonlyArray<string>) => {
+    threads = new Set(next);
+    failedSinceMs = null;
+    lastFailure = undefined;
+    Deferred.doneUnsafe(firstAnswer, Effect.void);
+  };
+
+  // A chat that goes on by itself after a restart opens its tools within seconds and keeps them.
+  const awaitFirstAnswer = Effect.gen(function* () {
+    if (!polling || Deferred.isDoneUnsafe(firstAnswer)) return;
+    const now = yield* Clock.currentTimeMillis;
+    waitUntilMs ??= now + ORG_THREADS_FIRST_WAIT_MS;
+    if (now >= waitUntilMs) return;
+    yield* Deferred.await(firstAnswer).pipe(Effect.timeoutOption(waitUntilMs - now));
+  });
 
   const expireIfNeeded = Effect.gen(function* () {
     if (failedSinceMs === null) return;
@@ -90,35 +157,62 @@ export const make = Effect.gen(function* () {
         }),
       ),
     );
-    if (Option.isNone(listed)) return;
-    threads = new Set(listed.value);
-    failedSinceMs = null;
-    lastFailure = undefined;
+    if (Option.isSome(listed)) hold(listed.value);
   });
 
-  return NablaOrgDirectory.of({
+  const directory = NablaOrgDirectory.of({
+    ...placements(),
     replace: Effect.fn("NablaOrgDirectory.replace")((next: ReadonlyArray<string>) =>
-      Effect.sync(() => {
-        threads = new Set(next);
-        failedSinceMs = null;
-        lastFailure = undefined;
-      }),
+      Effect.sync(() => hold(next)),
     ),
     snapshot: expireIfNeeded.pipe(Effect.map(() => threads)),
     has: Effect.fn("NablaOrgDirectory.has")(function* (threadId) {
+      yield* awaitFirstAnswer;
       yield* expireIfNeeded;
+      const refresh = opening.get(threadId);
+      if (refresh && !threads.has(threadId)) yield* refresh;
       return threads.has(threadId);
     }),
     hasSync: (threadId) => threads.has(threadId),
     sync: sync(),
+    discover: (threadId, refresh) => ({
+      refresh,
+      duringOpen: (open) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => opening.set(threadId, refresh)),
+          () => open,
+          () =>
+            Effect.sync(() => {
+              if (opening.get(threadId) === refresh) opening.delete(threadId);
+            }),
+        ),
+    }),
   });
+
+  const poll = Effect.gen(function* () {
+    polling = true;
+    yield* sync().pipe(
+      Effect.repeat({
+        until: () => Deferred.isDoneUnsafe(firstAnswer),
+        schedule: Schedule.spaced(ORG_THREADS_FIRST_READ_INTERVAL),
+        times: ORG_THREADS_FIRST_READS,
+      }),
+      Effect.andThen(sync().pipe(Effect.delay(ORG_THREADS_POLL_INTERVAL), Effect.forever)),
+      Effect.forkScoped,
+    );
+  });
+
+  return { directory, poll };
 });
+
+export const make = makePolled.pipe(Effect.map(({ directory }) => directory));
 
 /** Static in-memory directory for tests that do not run the polling loop. */
 export const layerStatic = (initial: ReadonlyArray<string> = []) =>
   Layer.sync(NablaOrgDirectory, () => {
     let threads: ReadonlySet<string> = new Set(initial);
     return NablaOrgDirectory.of({
+      ...placements(),
       replace: Effect.fn("NablaOrgDirectory.replace")((next: ReadonlyArray<string>) =>
         Effect.sync(() => {
           threads = new Set(next);
@@ -133,18 +227,13 @@ export const layerStatic = (initial: ReadonlyArray<string> = []) =>
     });
   });
 
-/** Polls `/org/threads` every 30 s while the control plane is configured; stays empty standalone. */
+/** Polls `/org/threads` while the control plane is configured; stays empty standalone. */
 export const layer = Layer.effect(
   NablaOrgDirectory,
   Effect.gen(function* () {
     const config = yield* NablaConfig.NablaConfig;
-    const directory = yield* make;
-    if (config.configured) {
-      yield* directory.sync.pipe(
-        Effect.repeat(Schedule.spaced(ORG_THREADS_POLL_INTERVAL)),
-        Effect.forkScoped,
-      );
-    }
+    const { directory, poll } = yield* makePolled;
+    if (config.configured) yield* poll;
     return directory;
   }),
 );

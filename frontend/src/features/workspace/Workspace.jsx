@@ -72,7 +72,7 @@ export default function Workspace({ person, guest = person, request = null, ...p
 }
 
 function WorkspaceBody({ person, active = true, request = null, onOpenChat = null, onOpenSettings = null, onOpenAutomations = null, onPlace = null }) {
-  const { MemberRoom, PlaceView, PlaceGate, TeamDialogs, forget } = extensionSlot('team')
+  const { MemberRoom, PlaceView, PlaceGate, TeamDialogs, ProjectDialog, forget } = extensionSlot('team')
   const wide = useWideSplit()
   const [front, setFront] = useState('list')          // 좁은 창에 서는 칸 - 'list' | 'detail'
   const onCanvas = wide || front === 'detail'
@@ -92,9 +92,9 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const navRef = useRef(null)
 
   const model = useWorkspaceModel({
-    active, listing: wide || front === 'list', onPlaceGone: (name) => setToast({ message: `${name} is no longer available` }), onChoosePlace: () => setProblem(null),
+    active, rooms: true, listing: wide || front === 'list', onPlaceGone: (name) => setToast({ message: `${name} is no longer available` }), onChoosePlace: () => setProblem(null),
   })
-  const { projects: live, switcher, can } = model
+  const { projects: live, switcher, can, tree } = model
   const { place } = switcher
   const jobs = useProjectJobs()
   const assisted = useAssistedCreateAvailable()
@@ -120,16 +120,21 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const row = (opened && !moving && (registry ? all : rooms).find((p) => p.project_id === opened.id)) || null
   if (row) listed.current = row
   const known = opened && listed.current?.project_id === opened.id ? listed.current : null
-  const record = member ? row && { ...row, org_id: away ? away.organization_id : place.id } : row || known || opened?.record || null
+  const folder = member ? row && { ...row, org_id: away ? away.organization_id : place.id } : row || known || opened?.record || null
+  const child = tree?.children.find((p) => p.id === opened?.child && p.parent_id === folder?.project_id)
+  const record = child ? { ...folder, ...child, project_id: child.id, brief: child.goal, folder } : folder
+  useEffect(() => {
+    if (opened?.child && !tree?.loading && !child) setOpened((p) => p && { ...p, child: null })
+  }, [opened?.child, tree?.loading, child])
   const lost = registry && !!opened && !row && (!!known || !opened.record) && settling !== opened.id && !hiding.includes(opened.id)
   const sharedLost = !!opened && (away ? opened.id !== follow : live.available === false && switcher.settled) && (!switcher.shared || (Array.isArray(switcher.shared.rows) && !row))
 
   const latest = useRef({})
   latest.current = { opened, rooms, activity: live.sessions?.projects, wide }
   const say = (message, action = null) => setToast({ message, action })
-  const show = (id, { given = null, to = wide ? 'composer' : 'title' } = {}) => {
+  const show = (id, { given = null, child = null, to = wide ? 'composer' : 'title' } = {}) => {
     if (given) listed.current = null
-    setOpened((now) => (now?.id === id && !given ? now : { id, record: given }))
+    setOpened((now) => (now?.id === id && now.child === child && !given ? now : { id, child, record: given }))
     setEnter((e) => ({ n: e.n + 1, to })); setFront('detail'); setProblem(null)
     model.ui?.setView('')
   }
@@ -159,8 +164,10 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
 
   // 저절로 여는 방 - 이 자리에서 마지막에 보던 방, 없으면 가장 최근에 일이 있던 방(그때만 세션 수의 첫 답을 잠깐 기다린다). 목록만 보이는 좁은 창에서는 열지 않는다
   const memory = lastRoomKey(person, place.id)
-  const free = active && !opened && !loading && onCanvas
-  const last = free ? readStored(memory, '') : ''
+  const free = active && !opened && !loading && !tree?.loading && onCanvas
+  const saved = free ? readStored(memory, '') : ''
+  const remembered = tree?.children.find((p) => p.id === saved)
+  const last = remembered?.parent_id || saved
   const unsure = free && registry && !live.sessions && rooms.length > 1 && !rooms.some((p) => p.project_id === last)
   const [waited, setWaited] = useState(false)
   useEffect(() => {
@@ -169,9 +176,9 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     return () => clearTimeout(timer)
   }, [unsure])
   const auto = free && (!unsure || waited) ? firstRoom(rooms.filter((p) => !hiding.includes(p.project_id)), { last, activity: live.sessions?.projects }) : null
-  useEffect(() => { if (auto) setOpened({ id: auto, record: null }) }, [auto])
+  useEffect(() => { if (auto) setOpened({ id: auto, child: auto === last ? remembered?.id : null, record: null }) }, [auto, last, remembered?.id])
   const inPlace = !!opened && !moving && rooms.some((p) => p.project_id === opened.id)
-  useEffect(() => { if (inPlace) writeStored(memory, opened.id) }, [inPlace, memory, opened?.id])
+  useEffect(() => { if (inPlace && !tree?.loading) writeStored(memory, child?.id || opened.id) }, [inPlace, memory, opened?.id, child?.id, tree?.loading])
   useEffect(() => { if (sharedLost) moveOn(opened.id) }, [sharedLost])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // 바깥에서 온 요청 - 만드는 창이 먼저, 아니면 그 프로젝트. 등록부가 없는 판(404) · 못 읽는 자격(403)이면 열 길이 없다
@@ -314,13 +321,13 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const roomProps = { project: record, active: watching, enter, news, onBack: wide ? null : back }
   const canvas = view ? <PlaceView key={view} model={model} view={view} enter={enter} />
     : record && place.own ? <Room key={`${place.id}/${record.project_id}`} home={place.own} lost={place.lost} {...roomProps} model={model} />
-    : record && member ? MemberRoom && <MemberRoom key={`${place.id}/${record.project_id}`} joined={away} {...roomProps} />
+    : record && member ? MemberRoom && <MemberRoom key={`${place.id}/${record.project_id}`} joined={away} tree={tree} {...roomProps} />
       : record ? <Room key={record.project_id} {...roomProps} model={model} hiding={hiding.includes(record.project_id)} onHide={() => hide(record)} onOpenChat={onOpenChat} onOpenAutomations={onOpenAutomations} />
         : opened ? <div className="flex-1 flex items-center justify-center"><ActivityIndicator label="Opening project" className="text-sm text-dim" live /></div>
           : <>{atBlank && problem && <ErrorState className="px-5 pt-4" {...problem} testId="workspace-notice" />}{wide && blank}</>
   const nav = (
-    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={loading && !rooms.length} current={view || moving ? '' : opened?.id || ''} isNew={(id, at) => isNew(seenId(id), at)} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
-      showing={showing} creating={creating} problem={atBlank ? null : problem} lost={wide || place.gate ? '' : place.lost} blank={wide ? null : blank} onOpen={(p) => show(p.project_id)} onCreate={create} onAddFrom={setAdding} onShow={reveal}
+    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={loading && !rooms.length} current={view || moving ? '' : child?.id || opened?.id || ''} parent={opened?.id} isNew={(id, at) => isNew(seenId(id), at)} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
+      showing={showing} creating={creating} problem={atBlank ? null : problem} lost={wide || place.gate ? '' : place.lost} blank={wide ? null : blank} onOpen={(p) => p.parent_id ? show(p.parent_id, { child: p.id }) : show(p.project_id)} onCreate={create} onAddFrom={setAdding} onShow={reveal}
       onView={(id) => { model.ui.setView(id); setFront('detail'); setEnter((e) => ({ n: e.n + 1, to: wide ? null : 'title' })) }}
       onRetry={() => refreshProjects(true)} onRetryHidden={() => setHiddenReload((n) => n + 1)} />
   )
@@ -335,6 +342,9 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
         <AddProjectDialog listAvailable={registry} initialSource={typeof adding === 'string' ? adding : null} placeName={model.place?.kind === 'organization' ? model.place.name : ''} onClose={() => setAdding(false)}
           onAdded={onAdded} onStarted={onStarted} />
       )}
+      {tree?.askEl}
+      {tree?.dialog && ProjectDialog && <ProjectDialog key={place.id} tree={tree} folders={rooms}
+        onShow={(id, child) => show(id, { child, to: 'composer' })} />}
       {TeamDialogs && <TeamDialogs model={model} onOpenSettings={onOpenSettings} />}
       <Toast message={toast?.message} action={toast?.action} onClose={() => setToast(null)} />
     </div>

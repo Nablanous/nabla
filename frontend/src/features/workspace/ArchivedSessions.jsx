@@ -8,8 +8,8 @@ import { byActivity } from '../../lib/projectSessions.js'
 import AgentFace from './AgentFace.jsx'
 
 /** `model.sessions` 는 훅이다. `onRestore(row)` 는 끝나면 이행하는 약속이고 그 뒤 목록을 다시 읽는다 */
-export default function ArchivedSessions({ model, projectId, active, busy, faceOf, onSelect, onOpen, onRestore }) {
-  const read = model.sessions(projectId, active)
+export default function ArchivedSessions({ model, projectId, scope, onMove, active, busy, faceOf, onSelect, onOpen, onRestore }) {
+  const read = model.sessions(projectId, active, scope)
   const rows = byActivity(read.archived)
   if (read.status === 'loading') return <SkeletonLines rows={4} label="Loading archived sessions" testId="archived-loading" />
   return (
@@ -24,6 +24,7 @@ export default function ArchivedSessions({ model, projectId, active, busy, faceO
                 meta={`${row.agent.name} · ${activityLabel(row.lastActivityAt)}`} onClick={() => onSelect(row)}
                 menuItems={[
                   { id: 'open', label: 'Open in Chat', icon: IconChat, onSelect: () => onOpen(row) },
+                  onMove && row.source === 'chat' && { id: 'move', label: 'Move to', onSelect: () => onMove(row) },
                   row.actions.includes('restore') && { id: 'restore', label: 'Restore', icon: IconHistory, disabled: busy.includes(row.id), onSelect: () => onRestore(row).then(read.refresh) },
                 ].filter(Boolean)} />
             </li>

@@ -125,6 +125,8 @@ export class OpenCode2Client extends Context.Service<
     readonly connect: (input: {
       readonly baseUrl: string;
       readonly password: string | Redacted.Redacted;
+      /** Nabla: put over the client for every request but the event stream's (interface 4.15). */
+      readonly through?: (client: HttpClient.HttpClient) => HttpClient.HttpClient;
     }) => Effect.Effect<OpenCode2Api>;
   }
 >()("@nabla-engine/provider-opencode/server/v2/OpenCode2Client") {}
@@ -265,11 +267,12 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const paths = yield* Path.Path.pipe(Effect.provide(Path.layer));
   return OpenCode2Client.of({
-    connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl, password }) {
-      const authenticated = HttpClient.mapRequest(
+    connect: Effect.fn("OpenCode2Client.connect")(function ({ baseUrl, password, through }) {
+      const direct = HttpClient.mapRequest(
         httpClient,
         HttpClientRequest.setHeader("Authorization", basicAuthorization(password)),
       );
+      const authenticated = through === undefined ? direct : through(direct);
       return OpenCode.make({ baseUrl }).pipe(
         Effect.provideService(HttpClient.HttpClient, fillCompactionRecents(authenticated)),
         Effect.map((client) => ({
@@ -339,7 +342,7 @@ export const make = Effect.gen(function* () {
           events: readEvents.pipe(
             Effect.provideService(
               HttpClient.HttpClient,
-              HttpClient.mapRequest(authenticated, HttpClientRequest.prependUrl(baseUrl)).pipe(
+              HttpClient.mapRequest(direct, HttpClientRequest.prependUrl(baseUrl)).pipe(
                 HttpClient.timeout(SUBSCRIPTION_TIMEOUT),
               ),
             ),

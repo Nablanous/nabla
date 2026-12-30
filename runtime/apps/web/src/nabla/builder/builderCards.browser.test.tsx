@@ -68,6 +68,7 @@ import type {
   TestPlan,
   TestRun,
 } from "./builderHost";
+import { cardProgressAtom } from "./useBuildCard";
 
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock(
@@ -514,7 +515,7 @@ it("keeps the decision locked from the first write until the reply is accepted",
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await page.getByRole("button", { name: "Cancel Publish" }).click();
   await vi.waitFor(() => expect(statusOf("publish")).toBe("declined"));
-  await structureButton("team", "Create").click();
+  await structureButton("team", "Create team").click();
   await vi.waitFor(() => expect(builder.saveTeam).toHaveBeenCalledTimes(1));
   const other = document.body.appendChild(document.createElement("iframe"));
   stack.defer(() => other.remove());
@@ -603,9 +604,10 @@ it("opens a chat with a new team from its card, in the project of the chat that 
     input: team,
   });
   await using _app = await render(<AppRoot router={router} />, { router: false });
-  await expect.element(create).toBeVisible();
+  const createTeam = structureButton("team", "Create team");
+  await expect.element(createTeam).toBeVisible();
   expect(page.getByRole("button", { name: "Try it" }).query()).toBeNull();
-  await create.click();
+  await createTeam.click();
   await page.getByRole("button", { name: "Try it" }).click();
   expect(openCreatedAgent).toHaveBeenLastCalledWith("team--editors");
   expect(makeOpener).toHaveBeenLastCalledWith(
@@ -772,10 +774,10 @@ it("keeps the other row actionable after a failure and retries only the failed s
   });
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByRole("button", { name: "Cancel Editors" })).toBeVisible();
-  await structureButton("team", "Create").click();
+  await structureButton("team", "Create team").click();
   await expect.element(retry).toBeVisible();
-  expect(capabilityCard("publish")?.textContent).toContain("Create");
-  await structureButton("workflow", "Create").click();
+  expect(capabilityCard("publish")?.textContent).toContain("Create workflow");
+  await structureButton("workflow", "Create workflow").click();
   await vi.waitFor(() => expect(statusOf("publish")).toBe("succeeded"));
   expect(statusOf("editors")).toBe("failed");
   expect(replies()).toEqual([]);
@@ -802,7 +804,7 @@ it.each(["live", "history"])(
     await using _app = await render(<AppRoot router={router} />, { router: false });
     if (source === "live") {
       await page.getByRole("button", { name: "Cancel Research", exact: true }).click();
-      await structureButton("workflow", "Create").click();
+      await structureButton("workflow", "Create workflow").click();
       await vi.waitFor(() => expect(replies()).toEqual([reply]));
     }
     await vi.waitFor(() => expect(statusOf("publish")).toBe("succeeded"));
@@ -822,11 +824,14 @@ it("distinguishes a team and workflow of the same name for review and decisions"
   for (const kind of ["Team", "Workflow"]) {
     const target = `Editors (${kind})`;
     const group = page.getByRole("group", { name: target });
+    const label = `Create ${kind.toLowerCase()}`;
+    const decision = group.getByRole("button", { name: `${label} ${target}`, exact: true });
+    expect(decision.element().textContent).toBe(label);
     expect(group.getByRole("button", { name: `${target} · Details` }).query()).not.toBeNull();
     expect(group.getByRole("button", { name: `Cancel ${target}` }).query()).not.toBeNull();
   }
   await page.getByRole("button", { name: "Cancel Editors (Workflow)" }).click();
-  await page.getByRole("button", { name: "Create Editors (Team)" }).click();
+  await page.getByRole("button", { name: "Create team Editors (Team)", exact: true }).click();
   await vi.waitFor(() => expect(replies()).toEqual(["✓ Editors (editors)  ✕ Editors (publish)"]));
   expect(builder.saveWorkflow).not.toHaveBeenCalled();
 });
@@ -840,7 +845,7 @@ it("creates only the approved team and waits for a separate workflow decision", 
   });
   await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByRole("button", { name: "Editors · Details" })).toBeVisible();
-  await structureButton("team", "Create").click();
+  await structureButton("team", "Create team").click();
   await vi.waitFor(() => expect(builder.saveTeam).toHaveBeenCalledTimes(1));
   expect(builder.saveTeam.mock.calls[0]![0]).not.toHaveProperty("workflow");
   expect(JSON.parse(localStorage.getItem(structureKey("team-only")) ?? "null")).toEqual({
@@ -872,7 +877,7 @@ it("reviews resolved dependencies and retries only the independently approved wo
   expect(dialog.element().textContent).toContain("After Draft, Facts");
   expect(dialog.element().textContent).toContain("After Edit");
   await userEvent.keyboard("{Escape}");
-  await structureButton("workflow", "Create").click();
+  await structureButton("workflow", "Create workflow").click();
   await retry.click();
   await vi.waitFor(() => expect(builder.saveWorkflow).toHaveBeenCalledTimes(2));
   expect(builder.saveWorkflow.mock.calls[1]![0].steps.at(-1)?.after).toEqual(["edit"]);
@@ -912,6 +917,21 @@ it("draws the team and its checked workflow, and lists the steps where they do n
   await expect.element(steps.getByRole("img", { name: "Asks you first" })).toBeVisible();
   expect(steps.element().querySelectorAll("path[stroke-dasharray]")).toHaveLength(1);
 
+  await page.viewport(390, 720);
+  for (const [kind, name] of [
+    ["team", "Editors"],
+    ["workflow", "Publish"],
+  ] as const) {
+    const primary = structureButton(kind, `Create ${kind}`).element();
+    const cancel = structureButton(kind, `Cancel ${name}`).element();
+    const bounds = primary.getBoundingClientRect();
+    expect(bounds.top).toBe(cancel.getBoundingClientRect().top);
+    expect(cancel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
+    for (const button of [primary, cancel]) {
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+    }
+  }
   await page.viewport(400, 720);
   await expect.element(steps.getByText("Back to Draft, up to 3×")).toBeVisible();
   expect(steps.element().querySelector("path[stroke-dasharray]")).toBeNull();
@@ -950,7 +970,7 @@ it("says which member will work for other agents too, and lets it with the team"
   const role = page.getByText("First-time customer of the shop").element();
   expect(role.scrollWidth).toBeLessThanOrEqual(role.clientWidth);
   expect(role.scrollHeight).toBeLessThanOrEqual(role.clientHeight);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create team", exact: true }).click();
   await vi.waitFor(() => expect(replies()).toEqual(["✓ Editors"]));
   expect(builder.saveTeam.mock.calls[0]![1]).toEqual(["writer"]);
   await expect.element(next).not.toBeInTheDocument();
@@ -1606,6 +1626,512 @@ it("reviews the full proposal and opens the registered agent without posting a p
     }),
   );
   expect(replies()).toEqual(["✓ Product Designer, Fusion"]);
+});
+
+const newTeams = ["Editors", "Reviewers", "Publishers"].map((name) => ({
+  id: name.toLowerCase(),
+  name,
+  goal: "Review a draft for " + name,
+  lead: "editor",
+  members: [
+    { agent: "editor", role: "Coordinator" },
+    { agent: "writer", role: "Copy writer", task: "Check every headline for " + name },
+  ],
+}));
+
+const teamChanges = {
+  tool: "nabla_change_agents",
+  input: { changes: [], teams: newTeams },
+} as const;
+const changeButton = (name: string) => page.getByRole("button", { name, exact: true });
+const teamCheck = (name: string) => page.getByRole("checkbox", { name, exact: true });
+
+it("reviews the teams and creates just the two picked ones with one answer", async () => {
+  using stack = new DisposableStack();
+  const builder = { ...makeTestBuilder(), agentChanges: { preview: vi.fn(), decide: vi.fn() } };
+  const router = await openCard(stack, "change-teams", builder, {
+    ...teamChanges,
+    nablaAgents: {
+      revision: "team-agents",
+      installed: [],
+      agents: ["editor", "writer"].map((agentId) => ({
+        ...SAVED_AGENT,
+        agentId,
+        instanceId: NablaInstanceId.make("nabla-" + agentId),
+        name: agentId === "editor" ? "News editor" : "Staff writer",
+      })),
+    },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(changeButton("Show Editors")).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("Review a draft for Editors")).toBeVisible();
+  await expect.element(page.getByText("Copy writer", { exact: true })).toBeVisible();
+  await expect.element(changeButton("Show Publishers")).toHaveAttribute("aria-expanded", "false");
+  await expect.element(page.getByText("Led by News editor").first()).toBeVisible();
+  await vi.waitFor(() =>
+    expect(page.getByText("Staff writer will also work for other agents").elements()).toHaveLength(
+      3,
+    ),
+  );
+  await page
+    .getByRole("group", { name: "New teams" })
+    .getByRole("button", { name: "Details" })
+    .click();
+  await expect.element(page.getByText("Check every headline for Editors")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await changeButton("Show Publishers").click();
+  await expect.element(page.getByText("Review a draft for Publishers")).toBeVisible();
+  await teamCheck("Reviewers").click();
+  await changeButton("Create 2 teams").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual(["✓ created editors, created publishers  ✕ reviewers"]),
+  );
+  expect(builder.saveTeam.mock.calls.map(([team, opens]) => [team.id, team.mode, opens])).toEqual([
+    ["editors", "dynamic", ["writer"]],
+    ["publishers", "dynamic", ["writer"]],
+  ]);
+  expect(builder.agentChanges.preview).not.toHaveBeenCalled();
+  expect(builder.agentChanges.decide).not.toHaveBeenCalled();
+});
+
+it.each(["Retry", "Skip"])(
+  "continues past a failed team and waits for %s before answering",
+  async (action) => {
+    using stack = new DisposableStack();
+    const builder = makeTestBuilder();
+    builder.saveTeam
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Name taken"));
+    const router = await openCard(stack, "team-" + action, builder, teamChanges);
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await changeButton("Create 3 teams").click();
+    await expect.element(changeButton("Retry")).toBeVisible();
+    await expect.element(changeButton("Skip")).toBeVisible();
+    expect(replies()).toEqual([]);
+    const ids = () => builder.saveTeam.mock.calls.map(([team]) => team.id);
+    expect(ids()).toEqual(["editors", "reviewers", "publishers"]);
+    expect(page.getByText("Created", { exact: true }).elements()).toHaveLength(2);
+    const failed = teamCheck("Reviewers").element().closest("li")!;
+    expect(failed.textContent).toContain("Name taken");
+    expect(failed.contains(changeButton("Retry").element())).toBe(true);
+    await changeButton(action).click();
+    await vi.waitFor(() =>
+      expect(replies()).toEqual([
+        action === "Retry"
+          ? "✓ created editors, created reviewers, created publishers"
+          : "✓ created editors, created publishers  ✕ reviewers\nreviewers: Name taken",
+      ]),
+    );
+    expect(ids()).toEqual([
+      "editors",
+      "reviewers",
+      "publishers",
+      ...(action === "Retry" ? ["reviewers"] : []),
+    ]);
+  },
+);
+
+async function reloadTeamCard(stack: DisposableStack, name: string, builder: NablaBuilder) {
+  const router = await openCard(stack, name, builder, teamChanges);
+  const progress = cardProgressAtom(
+    JSON.stringify([ENVIRONMENT_ID, `thread-build-${name}`, `card-${name}`]),
+  );
+  const empty = appAtomRegistry.get(progress);
+  {
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await changeButton("Create 3 teams").click();
+    await vi.waitFor(() => expect(builder.saveTeam).toHaveBeenCalledTimes(3));
+  }
+  appAtomRegistry.set(progress, empty);
+  return router;
+}
+
+it.each(["Cancel", "Create 1 team"])(
+  "restores created teams after a reload before %s",
+  async (action) => {
+    using stack = new DisposableStack();
+    const builder = { ...makeTestBuilder(), matchesStructure: vi.fn() };
+    builder.saveTeam
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Name taken"));
+    const name = "partial-" + action.replaceAll(" ", "-");
+    const router = await reloadTeamCard(stack, name, builder);
+    const key =
+      "nabla:inline-card:teams:v1:" +
+      JSON.stringify([ENVIRONMENT_ID, `thread-build-${name}`, `card-${name}`]);
+    expect(localStorage.getItem(key)).not.toBeNull();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(changeButton("Cancel")).toBeVisible();
+    expect(page.getByText("Created", { exact: true }).elements()).toHaveLength(2);
+    await expect.element(changeButton("Create 1 team")).toBeVisible();
+    await changeButton(action).click();
+    await vi.waitFor(() =>
+      expect(replies()).toEqual([
+        action === "Cancel"
+          ? "✓ created editors, created publishers  ✕ reviewers"
+          : "✓ created editors, created reviewers, created publishers",
+      ]),
+    );
+    expect(builder.saveTeam.mock.calls.slice(3).map(([team]) => team.id)).toEqual(
+      action === "Cancel" ? [] : ["reviewers"],
+    );
+    expect(builder.matchesStructure).not.toHaveBeenCalled();
+    const reply = dispatchedCommands().find((command) => command.type === "message.dispatch")!;
+    await say(name, 11, { messageId: reply.messageId, text: reply.text });
+    await vi.waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+  },
+);
+
+it("skips only the team that failed again after reload", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  builder.saveTeam.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Name taken"));
+  const router = await reloadTeamCard(stack, "skip-reloaded", builder);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  builder.saveTeam.mockRejectedValueOnce(new Error("Still taken"));
+  await changeButton("Create 1 team").click();
+  await changeButton("Skip").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual([
+      "✓ created editors, created publishers  ✕ reviewers\nreviewers: Still taken",
+    ]),
+  );
+});
+
+it.each([true, false])(
+  "restores an interrupted team after reload when the saved plan matches: %s",
+  async (matches) => {
+    using stack = new DisposableStack();
+    const builder = { ...makeTestBuilder(), matchesStructure: vi.fn(async () => matches) };
+    builder.saveTeam
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const router = await reloadTeamCard(stack, "verify-" + matches, builder);
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await vi.waitFor(() => expect(builder.matchesStructure).toHaveBeenCalledTimes(1));
+    await expect.element(changeButton("Cancel")).toBeVisible();
+    expect(page.getByText("Created", { exact: true }).elements()).toHaveLength(matches ? 3 : 2);
+    await changeButton("Cancel").click();
+    await vi.waitFor(() =>
+      expect(replies()).toEqual([
+        matches
+          ? "✓ created editors, created reviewers, created publishers"
+          : "✓ created editors, created reviewers  ✕ publishers",
+      ]),
+    );
+    expect(builder.saveTeam).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("checks an interrupted team after reload and keeps a failed check open", async () => {
+  using stack = new DisposableStack();
+  const offline = new Error("Offline", { cause: "Cannot connect" });
+  const matchesStructure = vi
+    .fn(async () => true)
+    .mockRejectedValueOnce(offline)
+    .mockRejectedValueOnce(offline);
+  const builder = { ...makeTestBuilder(), matchesStructure };
+  builder.saveTeam
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(() => new Promise(() => {}));
+  const router = await reloadTeamCard(stack, "interrupted-teams", builder);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("Offline", { exact: true })).toBeVisible();
+  expect(replies()).toEqual([]);
+  await changeButton("Cancel").click();
+  await vi.waitFor(() => expect(matchesStructure).toHaveBeenCalledTimes(2));
+  await expect.element(page.getByText("Offline", { exact: true })).toBeVisible();
+  expect(replies()).toEqual([]);
+  await changeButton("Cancel").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual(["✓ created editors, created reviewers, created publishers"]),
+  );
+  expect(matchesStructure.mock.calls).toHaveLength(3);
+  expect(matchesStructure).toHaveBeenCalledWith(expect.objectContaining({ id: "publishers" }));
+  expect(builder.saveTeam).toHaveBeenCalledTimes(3);
+});
+
+it("keeps partial team results in memory when storage rejects writes", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  builder.saveTeam.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Name taken"));
+  const router = await openCard(stack, "no-team-storage", builder, teamChanges);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const write = Storage.prototype.setItem;
+  using _blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key.startsWith("nabla:inline-card:teams:"))
+      throw new DOMException("Full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  await changeButton("Create 3 teams").click();
+  await changeButton("Skip").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual([
+      "✓ created editors, created publishers  ✕ reviewers\nreviewers: Name taken",
+    ]),
+  );
+});
+
+it("cancels an untouched team card without checking the server", async () => {
+  using stack = new DisposableStack();
+  const builder = { ...makeTestBuilder(), matchesStructure: vi.fn() };
+  const router = await openCard(stack, "untouched-teams", builder, teamChanges);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await changeButton("Cancel").click();
+  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+  expect(builder.matchesStructure).not.toHaveBeenCalled();
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+});
+
+it("sends only agent changes to the host and waits for them before creating teams", async () => {
+  using stack = new DisposableStack();
+  const changes = [
+    { id: "editor", action: "edit", name: "News editor" },
+    { id: "artist", action: "remove" },
+  ] as const;
+  const rows = changes.map((change) => ({
+    ...change,
+    status: "ready" as const,
+    version: change.id,
+  }));
+  const source = hostRead({ status: "preview", rows } as const);
+  const preview = vi.fn(() => source);
+  const decide = vi
+    .fn<NonNullable<NablaBuilder["agentChanges"]>["decide"]>()
+    .mockResolvedValueOnce({ retryable: true, status: "failed", rows: [] })
+    .mockResolvedValueOnce({
+      status: "applied",
+      rows: rows.map((row) => ({
+        ...row,
+        status: row.action === "remove" ? "removed" : "saved",
+      })),
+    });
+  const builder = { ...makeTestBuilder(), agentChanges: { preview, decide } };
+  const router = await openCard(stack, "mixed-changes", builder, {
+    tool: "nabla_change_agents",
+    input: { changes, teams: newTeams.slice(0, 2) },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const save = changeButton("Save 3 and remove 1 agent");
+  await expect.element(page.getByText("4 changes", { exact: true })).toBeVisible();
+  await save.click();
+  await expect.element(page.getByText("Couldn't save changes. Try again.")).toBeVisible();
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+  expect(replies()).toEqual([]);
+  await save.click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual([
+      "✓ saved editor, removed artist, created editors, created reviewers",
+    ]),
+  );
+  const plan = {
+    changes,
+    threadId: expect.any(String),
+    messageId: expect.any(String),
+    proposedAt: expect.any(String),
+  };
+  expect(preview).toHaveBeenCalled();
+  for (const args of preview.mock.calls) expect(args).toEqual([plan]);
+  expect(decide.mock.calls).toEqual([
+    [plan, { editor: "editor", artist: "artist" }],
+    [plan, { editor: "editor", artist: "artist" }],
+  ]);
+  expect(decide.mock.invocationCallOrder[1]).toBeLessThan(
+    builder.saveTeam.mock.invocationCallOrder[0]!,
+  );
+  expect(builder.saveTeam.mock.calls.map(([team]) => team.id)).toEqual(["editors", "reviewers"]);
+});
+
+it("creates the team when no agent has an approvable version", async () => {
+  using stack = new DisposableStack();
+  const change = { id: "artist", action: "remove" } as const;
+  const source = hostRead({
+    status: "preview",
+    rows: [{ ...change, status: "failed", reason: "Agent not found" }],
+  } as const);
+  const builder = {
+    ...makeTestBuilder(),
+    agentChanges: { preview: () => source, decide: vi.fn() },
+  };
+  const router = await openCard(stack, "missing-agent", builder, {
+    tool: "nabla_change_agents",
+    input: { changes: [change], teams: newTeams.slice(0, 1) },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await changeButton("Save 1 change").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual(["✓ created editors  ✕ artist\nartist: Agent not found"]),
+  );
+  expect(builder.agentChanges.decide).not.toHaveBeenCalled();
+  expect(builder.saveTeam).toHaveBeenCalledTimes(1);
+});
+
+it("removes the agent alone when every team is left out", async () => {
+  using stack = new DisposableStack();
+  const change = { id: "artist", action: "remove" } as const;
+  const source = hostRead({
+    status: "preview",
+    rows: [{ ...change, status: "ready", version: "artist" }],
+  } as const);
+  const builder: NablaBuilder = {
+    ...makeTestBuilder(),
+    agentChanges: {
+      preview: () => source,
+      decide: async () => ({ status: "applied", rows: [{ ...change, status: "removed" }] }),
+    },
+  };
+  const router = await openCard(stack, "teams-left-out", builder, {
+    tool: "nabla_change_agents",
+    input: { changes: [change], teams: newTeams.slice(0, 1) },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(changeButton("Save 1 and remove 1 agent")).toBeVisible();
+  await teamCheck("Editors").click();
+  await changeButton("Remove 1 agent").click();
+  await vi.waitFor(() => expect(replies()).toEqual(["✓ removed artist  ✕ editors"]));
+});
+
+it("answers with what was already saved when the rest is cancelled after a reload", async () => {
+  using stack = new DisposableStack();
+  const source = hostRead({
+    status: "reviewed",
+    rows: [{ id: "editor", action: "edit", status: "saved" }],
+  } as const);
+  const builder = {
+    ...makeTestBuilder(),
+    agentChanges: { preview: () => source, decide: vi.fn() },
+    matchesStructure: async ({ id }: { readonly id: string }) => id === "publishers",
+  };
+  const router = await openCard(stack, "cancel-after-reload", builder, {
+    tool: "nabla_change_agents",
+    input: { changes: [{ id: "editor", action: "edit", name: "News editor" }], teams: newTeams },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await changeButton("Cancel").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual(["✓ saved editor, created publishers  ✕ editors, reviewers"]),
+  );
+  expect(builder.agentChanges.decide).not.toHaveBeenCalled();
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+});
+
+it("reads created teams and failure reasons from a mixed receipt", async () => {
+  using stack = new DisposableStack();
+  const builder = {
+    ...makeTestBuilder(),
+    agentChanges: {
+      preview: () =>
+        hostRead({
+          status: "applied",
+          rows: [{ id: "editor", action: "edit", status: "saved" }],
+        } as const),
+      decide: vi.fn(),
+    },
+  };
+  const router = await openCard(stack, "team-receipt", builder, {
+    tool: "nabla_change_agents",
+    input: { changes: [{ id: "editor", action: "edit", name: "News editor" }], teams: newTeams },
+    recordedReply:
+      "✓ saved editor, created publishers  ✕ editors, reviewers\nreviewers: Name taken",
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(teamCheck("Publishers")).toHaveAttribute("aria-checked", "true");
+  expect(teamCheck("Publishers").element().closest("li")?.textContent).toContain("Created");
+  expect(teamCheck("Reviewers").element().closest("li")?.textContent).toContain("Name taken");
+  await expect.element(teamCheck("Editors")).toHaveAttribute("aria-checked", "false");
+  await expect.element(changeButton("Retry")).not.toBeInTheDocument();
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+});
+
+it("blocks hidden proposals and cancels a team-only card without writing", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const router = await openCard(stack, "hidden-team", builder, {
+    tool: "nabla_change_agents",
+    input: {
+      changes: [],
+      teams: [{ ...newTeams[0], goal: "Open https://example.org" }, newTeams[1]],
+    },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(teamCheck("Editors")).toBeDisabled();
+  await expect.element(page.getByText("Contains hidden text")).toBeVisible();
+  await expect.element(changeButton("Create 1 team")).toBeVisible();
+  await teamCheck("Reviewers").click();
+  await expect.element(changeButton("Create 0 teams")).toBeDisabled();
+  await changeButton("Cancel").click();
+  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+});
+
+it("keeps agent faces on a removal receipt and sends only the outcome", async () => {
+  using stack = new DisposableStack();
+  const changes = [
+    { id: "editor", action: "edit", name: "News editor" },
+    { id: "writer", action: "remove" },
+    { id: "artist", action: "remove" },
+  ] as const;
+  const image = "data:image/webp;base64,UklGRg==";
+  const rows = [
+    { id: "editor", action: "edit", status: "ready", version: "e" },
+    {
+      id: "writer",
+      action: "remove",
+      status: "ready",
+      version: "w",
+      picture: { icon: "bot", color: "pink", head: "antenna" },
+    },
+    { id: "artist", action: "remove", status: "ready", version: "a", picture: { image } },
+  ] as const;
+  const preview = hostRead({ status: "preview", rows } as const);
+  const builder: NablaBuilder = {
+    ...makeTestBuilder(),
+    agentChanges: {
+      preview: () => preview,
+      decide: async () => ({
+        status: "applied",
+        rows: rows.map((row) => ({
+          ...row,
+          status: row.action === "edit" ? "saved" : "removed",
+        })),
+      }),
+    },
+  };
+  const router = await openCard(stack, "change-faces", builder, {
+    tool: "nabla_change_agents",
+    input: { changes },
+  });
+  setNablaHost(
+    makeTestNablaHost({
+      builder,
+      views: {
+        ...makeTestNablaHost().views,
+        agentIcon: ({ picture, fallback }) =>
+          picture ? <span data-picture={"image" in picture ? "photo" : picture.head} /> : fallback,
+      },
+    }),
+  );
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const save = page.getByRole("button", { name: "Save and remove 2 agents" });
+  await expect.element(save).toBeVisible();
+  const faces = () => {
+    const card = document.querySelector('[data-nabla-build="nabla_change_agents"]')!;
+    expect(card.querySelectorAll("li [data-nabla-face]")).toHaveLength(3);
+    expect(card.querySelector('[data-picture="antenna"]')).not.toBeNull();
+    expect(card.querySelector('[data-picture="photo"]')).not.toBeNull();
+  };
+  faces();
+  await save.click();
+  await vi.waitFor(() => expect(replies()).toHaveLength(1));
+  expect(replies()[0]).not.toContain("base64");
+  await expect.element(page.getByText("Removed", { exact: true }).first()).toBeVisible();
+  faces();
 });
 
 it("keeps the face a proposal names where Nabla picks none", async () => {
@@ -4579,7 +5105,7 @@ it("follows a test on its card until the person has what did best", async () => 
 
 it.each([
   ["nabla_build_agent", { agents: [PLAIN_AGENT] }, "Create"],
-  ["nabla_build_workflow", teamPlan.workflow, "Create"],
+  ["nabla_build_workflow", teamPlan.workflow, "Create workflow"],
   ["nabla_build_tools", toolsInput, "Create"],
   ["nabla_build_evals", EVALS, "Create"],
   ["nabla_build_swarm", swarmPlan, "Start"],

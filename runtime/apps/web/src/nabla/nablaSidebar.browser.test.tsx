@@ -315,6 +315,7 @@ async function mountSidebar(options: {
   }>;
   activeThreadId?: string | null;
   withViews?: boolean;
+  agents?: ReadonlyArray<NablaEngineAgent>;
   teamIcon?: NablaHostViews["teamIcon"];
   pullRequestsSupported?: boolean;
   canOperateEnvironment?: (environmentId: EnvironmentId | null) => boolean;
@@ -343,7 +344,7 @@ async function mountSidebar(options: {
   localStorage.removeItem("nabla-engine:sidebar:settled-expanded");
   localStorage.removeItem("nabla-engine:sidebar:working-expanded");
   localStorage.removeItem("nabla-engine:sidebar:snoozed-expanded");
-  localStorage.removeItem("nabla:sidebar:personal-agents-settled-open");
+  localStorage.removeItem("nabla:sidebar:working-open");
   stack.defer(() => {
     setNablaOrgs(null);
     setNablaViews(null);
@@ -353,7 +354,7 @@ async function mountSidebar(options: {
     localStorage.removeItem("nabla-engine:sidebar:settled-expanded");
     localStorage.removeItem("nabla-engine:sidebar:working-expanded");
     localStorage.removeItem("nabla-engine:sidebar:snoozed-expanded");
-    localStorage.removeItem("nabla:sidebar:personal-agents-settled-open");
+    localStorage.removeItem("nabla:sidebar:working-open");
   });
 
   const host = makeTestNablaHost({
@@ -402,7 +403,7 @@ async function mountSidebar(options: {
     canOperateEnv(environmentId),
   );
   vi.mocked(useNablaAgentsByEnvironment).mockReturnValue(
-    new Map([[ENVIRONMENT, [DEL_AGENT, REVIEWER_AGENT, TEAM_AGENT]]]),
+    new Map([[ENVIRONMENT, options.agents ?? [DEL_AGENT, REVIEWER_AGENT, TEAM_AGENT]]]),
   );
   vi.mocked(useHandleNewThread).mockReturnValue({
     activeDraftThread: null,
@@ -500,9 +501,20 @@ async function mountSidebar(options: {
     path: "/pull-requests",
     component: () => null,
   });
+  const botRoute = createRoute({
+    getParentRoute: () => chatLayoutRoute,
+    path: "/nabla/bot-chat/$sessionId",
+    component: () => null,
+  });
   const router = createRouter({
     routeTree: rootRoute.addChildren([
-      chatLayoutRoute.addChildren([indexRoute, inboxRoute, tasksRoute, pullRequestsRoute]),
+      chatLayoutRoute.addChildren([
+        indexRoute,
+        inboxRoute,
+        tasksRoute,
+        pullRequestsRoute,
+        botRoute,
+      ]),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
     disableGlobalCatchBoundary: true,
@@ -1167,6 +1179,50 @@ describe("Nabla sidebar restoration (DE2)", () => {
     expect(meta.textContent).not.toContain("·");
   });
 
+  it("inserts personal agents by time below pins and opens a matching chat from search", async () => {
+    const [working, recent, , , older] = makeSampleThreads();
+    const { stack, screen, router } = await mountSidebar({
+      insideNabla: true,
+      threads: [{ ...working!, pinnedAt: working!.createdAt }, recent!, older!],
+    });
+    await using _ = stack;
+    stack.defer(() => setNablaBotChats([]));
+    await act(() =>
+      setNablaBotChats(
+        readNablaBotChatsPayload([
+          {
+            id: "bot-middle",
+            botName: "Orbit",
+            title: "Review plans",
+            updatedAt: "2026-01-02T00:01:30Z",
+          },
+          {
+            id: "bot-new",
+            botName: "Scout",
+            title: "Read notes",
+            updatedAt: "2026-01-03T00:00:00Z",
+          },
+        ]),
+      ),
+    );
+    const rows = [...screen.container.querySelectorAll("[data-nabla-thread-row]")];
+    expect(rows.map((row) => row.querySelector("[data-nabla-row-title]")?.textContent)).toEqual([
+      "Restore Nabla sidebar rows",
+      "Read notes",
+      "Tighten API rate limits",
+      "Review plans",
+      "Archive old notes",
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: "Search chats" }));
+    await userEvent.type(screen.getByRole("combobox", { name: "Search threads" }), "orbit");
+    await expect.element(screen.getByText("Read notes")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("No threads found")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText("Review plans"));
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe("/nabla/bot-chat/bot-middle"),
+    );
+  });
+
   it("lists a personal agent's conversations by that agent's name and nobody else's", async () => {
     const { stack, screen } = await mountSidebar({ insideNabla: true });
     await using _ = stack;
@@ -1196,10 +1252,10 @@ describe("Nabla sidebar restoration (DE2)", () => {
       ),
     );
 
-    const section = screen.getByTestId("nabla-bot-threads");
-    await expect.element(section).toBeVisible();
+    await expect.element(screen.getByTestId("nabla-bot-threads")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Sort this week's test results")).toBeVisible();
     const rows = [
-      ...section.element().querySelectorAll<HTMLElement>('[data-testid="nabla-bot-thread-row"]'),
+      ...screen.container.querySelectorAll<HTMLElement>('[data-testid="nabla-bot-thread-row"]'),
     ];
     const said = (row: HTMLElement) =>
       [
@@ -1213,7 +1269,10 @@ describe("Nabla sidebar restoration (DE2)", () => {
     ]);
     expect(rows[0]?.querySelector("[data-nabla-state-word]")?.textContent).toBe("Needs you");
     expect(rows[1]?.querySelector("[data-nabla-running-arc]")).not.toBeNull();
-    expect(section.element().textContent).not.toMatch(/Claude Code|Codex/);
+    for (const row of rows) expect(row.textContent).not.toMatch(/Claude Code|Codex/);
+    const working = screen.getByTestId("sidebar-working-header").element();
+    expect(rect(rows[0]!).bottom).toBeLessThanOrEqual(rect(working).top);
+    expect(rect(rows[1]!).top).toBeGreaterThanOrEqual(rect(working).bottom);
     expect(rows.map((row) => rect(row).height)).toEqual([52, 52]);
   });
 
@@ -1234,15 +1293,19 @@ describe("Nabla sidebar restoration (DE2)", () => {
         expect(heading("settled")).toContain("Settled");
         return;
       }
-      expect(["working", "snoozed", "settled"].map(heading)).toEqual(["", "Snoozed1", "Settled1"]);
+      expect(["working", "snoozed", "settled"].map(heading)).toEqual([
+        "Working1",
+        "Snoozed1",
+        "Settled1",
+      ]);
 
-      // The one at work is a row like the others, in its place by time, and only open threads show.
+      // Working starts open. Its thread has left the rows above it.
       const items = () => [...screen.container.querySelectorAll<HTMLElement>("[data-thread-item]")];
       const place = (title: string) =>
         items().findIndex((item) => item.textContent.includes(title));
-      expect(place("Restore Nabla sidebar rows")).toBe(0);
-      expect(place("Tighten API rate limits")).toBe(1);
-      expect(items()[0]!.querySelector("[data-nabla-running-arc]")).not.toBeNull();
+      expect(place("Restore Nabla sidebar rows")).toBe(items().length - 1);
+      expect(place("Tighten API rate limits")).toBe(0);
+      expect(items().at(-1)!.querySelector("[data-nabla-running-arc]")).not.toBeNull();
       expect(place("Look at the budget again")).toBe(-1);
       expect(place("Old settled task")).toBe(-1);
 
@@ -1252,6 +1315,8 @@ describe("Nabla sidebar restoration (DE2)", () => {
       const list = screen.container.querySelector(
         '[data-testid="sidebar-settled-header"]',
       )!.parentElement!;
+      expect(box("working").top).toBeGreaterThanOrEqual(rect(items().at(-2)!).bottom);
+      expect(box("working").bottom).toBeLessThanOrEqual(rect(items().at(-1)!).top);
       expect(box("settled").bottom).toBeCloseTo(rect(list).bottom, 0);
       expect(box("snoozed").bottom).toBeCloseTo(box("settled").top - 1, 0);
       expect(box("snoozed").top - rect(items().at(-1)!).bottom).toBeGreaterThan(24);
@@ -1274,6 +1339,56 @@ describe("Nabla sidebar restoration (DE2)", () => {
     await expect.element(screen.getByText("Tighten API rate limits")).toBeVisible();
     await expect.element(screen.getByTestId("sidebar-settled-shelf-toggle")).not.toBeVisible();
     expect(screen.container.querySelector('[data-testid="sidebar-snoozed-header"]')).toBeNull();
+  });
+
+  it("keeps the lead, task and wait visible in both lists without growing the row", async () => {
+    const lead = {
+      ...REVIEWER_AGENT,
+      name: "출시를 준비하는 앱 팀의 아주 긴 이름을 가진 검토 에이전트",
+      profile_icon: "review",
+    };
+    const team = { ...TEAM_AGENT, leadName: lead.name };
+    const thread = makeThreadFixture({
+      environmentId: ENVIRONMENT,
+      projectId: PROJECT.id,
+      id: ThreadId.make("thread-team"),
+      title: "Make the launch film",
+      settledOverride: "active",
+      providerInstanceId: team.instanceId,
+      modelSelection: { instanceId: team.instanceId, model: "gpt-5.4" },
+      hasPendingApprovals: true,
+    });
+    const { stack, screen } = await mountSidebar({
+      insideNabla: true,
+      agents: [lead, team],
+      threads: [thread, { ...thread, id: ThreadId.make("routine"), title: team.name }],
+    });
+    await using _ = stack;
+    const card = screen.getByRole("button", { name: /^Make the launch film, Approval/ });
+    await expect.element(card).toBeVisible();
+    const row = card.element();
+    expect(row.getAttribute("aria-label")).toContain(`${lead.name}, leads ${team.name}`);
+    expect(row.querySelector("[data-nabla-row-agent]")?.textContent).toBe(lead.name);
+    expect(row.querySelector("[data-nabla-state-word]")?.textContent).toBe("Needs you");
+    expect(row.querySelector("[data-nabla-row-meta]")?.textContent).toBe(team.name);
+    expect(rect(row.querySelector('[data-profile-icon="review"]')!).width).toBe(32);
+    expect(rect(row).height).toBe(66);
+    expect(screen.container.querySelector("time")?.dateTime).toBe(thread.createdAt);
+    await act(() =>
+      setNablaOrgs({
+        organizations: [{ id: "studio", name: "Studio" }],
+        threads: [{ threadId: thread.id, orgId: "studio", projectName: "Launch" }],
+        sessions: [],
+      }),
+    );
+    await userEvent.click(screen.getByTestId("nabla-org-region-toggle"));
+    const org = screen.getByRole("button", {
+      name: /^Make the launch film, .*Launch crew, Launch, Needs you/,
+    });
+    await expect.element(org).toBeVisible();
+    expect(org.element().textContent).toContain(lead.name);
+    expect(org.element().querySelector('[data-profile-icon="review"]')).not.toBeNull();
+    expect(org.element().scrollWidth).toBeLessThanOrEqual(org.element().clientWidth);
   });
 
   it("shows a team by its picture, in the middle of the column of faces", async () => {
@@ -1357,7 +1472,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
     );
   });
 
-  it("names the thread list only while the personal agents stand above it", async () => {
+  it("mixes personal agents into the list without either heading and shares Settled", async () => {
     const { stack, screen } = await mountSidebar({ insideNabla: true });
     await using _ = stack;
     stack.defer(() => setNablaBotChats([]));
@@ -1385,13 +1500,13 @@ describe("Nabla sidebar restoration (DE2)", () => {
         ]),
       ),
     );
-    await expect.element(heading).toBeVisible();
-    expect(heading.element().textContent).toBe("Threads");
-
-    // The settled conversations are folded at the end of the same section, and one that waits says so.
-    const section = screen.getByTestId("nabla-bot-threads").element();
+    await expect.element(heading).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Personal agents")).not.toBeInTheDocument();
+    const section = screen.container;
     const quiet = () => [...section.querySelectorAll<HTMLElement>("[data-nabla-quiet-row]")];
-    const settled = section.querySelector<HTMLElement>('[data-nabla-shelf="settled"]')!;
+    const settled = section.querySelector<HTMLElement>(
+      '[data-testid="sidebar-settled-shelf-toggle"]',
+    )!;
     expect(quiet()).toHaveLength(0);
     expect(settled.textContent).toBe("Settled1 needs you");
     expect(settled.getAttribute("aria-expanded")).toBe("false");
@@ -1440,12 +1555,18 @@ describe("Nabla sidebar restoration (DE2)", () => {
 
     const orgToggle = screen.getByTestId("nabla-org-region-toggle");
     await expect.element(orgToggle).toBeVisible();
-    // My own settled threads end my list, above the organizations.
+    // The organization bar precedes both shared shelves.
     const settled = screen.getByTestId("sidebar-settled-header").element();
     await vi.waitFor(() =>
-      expect(rect(orgToggle.element()).top).toBeGreaterThanOrEqual(rect(settled).bottom),
+      expect(rect(orgToggle.element()).bottom).toBeLessThanOrEqual(
+        rect(screen.getByTestId("sidebar-working-header").element()).top,
+      ),
+    );
+    expect(rect(screen.getByTestId("sidebar-working-header").element()).bottom).toBeLessThanOrEqual(
+      rect(settled).top,
     );
     await userEvent.click(orgToggle);
+    expect(localStorage.getItem(NABLA_ORG_REGION_OPEN_KEY)).toBe("true");
 
     const teammateRow = screen.getByRole("button", {
       name: /^Review billing rollout, Mina Kim · Claude Code · web-app, Working$/,

@@ -199,10 +199,16 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
-import { withClaudeAgentOverlay } from "../../nabla/claudeAgentOverlay.ts";
+import {
+  readClaudeProjectLimits,
+  withClaudeAgentOverlay,
+  withoutClaudeProject,
+} from "../../nabla/claudeAgentOverlay.ts";
 import { claudeSearchPrompt } from "../../nabla/claudeSearches.ts";
+import { claudeSteerPriority, unreadSteerNotice } from "../../nabla/claudeSteer.ts";
 import { claudeWebRequest, isClaudeWebTool } from "../../nabla/claudeWebPages.ts";
 import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolver.ts";
+import * as NablaFolderTrust from "../../nabla/NablaFolderTrust.ts";
 import * as NablaTaskThreads from "../../nabla/NablaTaskThreads.ts";
 import { claudeNablaAppToolRequest, withoutRawToolReason } from "../../nabla/nablaAppsApproval.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -259,6 +265,7 @@ import {
   makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
 } from "@nabla-engine/provider-core/server/failure";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import { turnScopedSelectionTransition } from "@nabla-engine/provider-core/server/selectionTransition";
 import { providerMessageTextWithAttachmentPaths } from "@nabla-engine/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
@@ -2228,6 +2235,10 @@ export function makeClaudeQueryOptions(input: {
   readonly toolSearchOverride?: "true";
   /** Nabla: a specialized agent's overlay; absent for a basic instance. */
   readonly agentOverlay?: NablaOverlay;
+  /** Nabla: set where the project's settings stay out, with what they refuse or ask about. */
+  readonly projectLimits?: ClaudeSdkSettings;
+  /** Nabla: asked before a running session takes a changed settings file over. */
+  readonly onConfigChange?: HookCallback;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const {
@@ -2388,13 +2399,16 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || input.onStop !== undefined
+    ...(deviceInstructions || input.onStop !== undefined || input.onConfigChange !== undefined
       ? {
           hooks: {
             ...(deviceInstructions
               ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onConfigChange === undefined
+              ? {}
+              : { ConfigChange: [{ hooks: [input.onConfigChange] }] }),
           },
         }
       : {}),
@@ -2408,9 +2422,11 @@ export function makeClaudeQueryOptions(input: {
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
   const result = input.cwd === null ? withDirectories : { ...withDirectories, cwd: input.cwd };
-  return input.agentOverlay === undefined
-    ? result
-    : withClaudeAgentOverlay(result, input.agentOverlay);
+  const withOverlay =
+    input.agentOverlay === undefined ? result : withClaudeAgentOverlay(result, input.agentOverlay);
+  return input.projectLimits === undefined
+    ? withOverlay
+    : withoutClaudeProject(withOverlay, input.projectLimits);
 }
 
 /**
@@ -2533,6 +2549,7 @@ export const CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = 
   "mcp__nabla-engine__nabla_routine_proposals",
   "mcp__nabla-engine__nabla_tasks_list",
   "mcp__nabla-engine__nabla_spend_status",
+  "mcp__nabla-engine__nabla_report_problem",
   "mcp__nabla-engine__nabla_teams_list",
   "mcp__nabla-engine__nabla_squads_list",
   "mcp__nabla-engine__nabla_runs_list",
@@ -2553,6 +2570,8 @@ export const CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = 
   "mcp__nabla-engine__nabla_build_provider",
   "mcp__nabla-engine__nabla_org_sessions",
   "mcp__nabla-engine__nabla_org_claims",
+  "mcp__nabla-engine__nabla_org_projects",
+  "mcp__nabla-engine__nabla_org_todos",
   "mcp__nabla-engine__nabla_network_team",
   "mcp__nabla-engine__nabla_network_status",
 ];
@@ -3650,6 +3669,8 @@ export function claudeEffectiveQueryPolicyKey(
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   },
   agentProfile?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["agentProfile"],
+  folderStart?: string,
+  projectLimits?: ClaudeSdkSettings,
 ): string {
   return JSON.stringify({
     runtimePolicy: claudeRuntimeQueryPolicyKey({
@@ -3664,6 +3685,9 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Nabla: a new agent revision reopens the query; stringify drops it for basic instances.
     agentProfile,
+    // Nabla: so does another answer for the project's own settings, and another limit in them.
+    folderStart,
+    projectLimits,
   });
 }
 
@@ -4804,6 +4828,19 @@ function isClaudeTaskNotificationOriginResult(message: SDKMessage): message is S
   return message.type === "result" && message.origin?.kind === "task-notification";
 }
 
+// The refusal event names no scope, and a subagent's refusal may send it too, so the result has
+// to agree before it ends the turn. CLIs older than the event only give the stop reason.
+function safetyStopFromResult(
+  message: SDKResultMessage,
+  refused: boolean,
+): OrchestrationV2ProviderFailure | undefined {
+  const status = terminalStatusFromResult(message);
+  if (status === "interrupted" || status === "cancelled") return undefined;
+  return message.stop_reason === "refusal" || (refused && (status === "failed" || message.is_error))
+    ? providerSafetyStop("model_refusal_no_fallback")
+    : undefined;
+}
+
 // A session-task lifecycle result: it can precede a wake's real turn and ends no turn.
 function isClaudeEmptyTaskNotificationSuccess(message: SDKMessage): boolean {
   return (
@@ -5176,6 +5213,8 @@ interface ActiveClaudeTurnContext {
   compaction: Extract<OrchestrationV2TurnItem, { type: "compaction" }> | null;
   readonly ignoredTaskIds: Set<string>;
   readonly announcedUsageLimits: Set<string>;
+  // A refusal came and the main conversation has not gone on since.
+  refused?: boolean;
   authenticationFailureMessage: string | undefined;
   readonly rejectedRateLimitTypes: Set<string>;
   readonly rateLimitResetTimes: Map<string, string | null>;
@@ -5210,9 +5249,10 @@ interface ActiveClaudeTurnContext {
   readonly pendingSteers: Map<
     string,
     {
-      readonly messageId: MessageId;
-      readonly text: string;
+      readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
       readonly liveQuery: ClaudeLiveQueryContext;
+      // Claude said it holds this steer, so it starts it once the step or the answer it is on ends.
+      readonly held: boolean;
     }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
@@ -5716,6 +5756,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const nablaOverlays = yield* NablaAgentOverlayResolver.NablaAgentOverlayResolver;
+  const folderTrust = yield* NablaFolderTrust.NablaFolderTrust;
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
@@ -5800,7 +5841,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         try: () =>
           resolveClaudeSettings({
             ...(cwd === null ? {} : { cwd }),
-            settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+            settingSources: [
+              ...(customHome ? [] : (["user"] as const)),
+              ...(cwd === null ? [] : (["project", "local"] as const)),
+            ],
           }),
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));
@@ -5848,6 +5892,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       ];
     },
   );
+  const folderAgent = isolateUserConfig ? "claude-built" : "claude";
+  const folderStartOf = ({ folderTrust }: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+    ProviderAdapter.folderStart(folderTrust, folderAgent);
+  /** Nabla: the folder whose settings Claude Code reads, or null where the project's stay out. */
+  const settingsCwdOf = (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+    folderStartOf(policy) === "without" ? null : policy.cwd;
+  const projectLimitsOf = Effect.fn("ClaudeAdapterV2.projectLimitsOf")(function* (
+    cwd: string | null,
+  ) {
+    if (cwd === null) return {};
+    const ofPerson = yield* settingsFilesByPrecedence(null);
+    const files = yield* settingsFilesByPrecedence(cwd);
+    return yield* readClaudeProjectLimits(
+      files.filter((file) => !ofPerson.includes(file)),
+      cwd,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+  });
   // Settings env beats the process env, --settings over local over project over user, and a local
   // file an older Claude Code left in cwd applies under the root one. resolveSettings reads local
   // from cwd only.
@@ -5961,6 +6025,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    folderAgent,
+    followsFolderAnswer: true,
     getCapabilities: Effect.fn("ClaudeAdapterV2.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilitiesV2);
     }),
@@ -9376,17 +9442,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // Completed alone is not proof of acceptance: Claude also completes
           // prompts it never started.
           const lifecycle = claudePromptLifecycle(message);
-          const accepted =
-            lifecycle === null
-              ? claudeEchoedPromptUuids(message)
-              : lifecycle.state === "started"
-                ? [lifecycle.uuid]
-                : [];
+          if (lifecycle !== null && lifecycle.state !== "started") {
+            const steer = context.pendingSteers.get(lifecycle.uuid);
+            if (steer !== undefined) {
+              const held = lifecycle.state === "queued";
+              context.pendingSteers.set(lifecycle.uuid, { ...steer, held });
+            }
+            return;
+          }
+          const accepted = lifecycle === null ? claudeEchoedPromptUuids(message) : [lifecycle.uuid];
           for (const uuid of accepted) {
             const steer = context.pendingSteers.get(uuid);
             if (steer === undefined) continue;
             context.pendingSteers.delete(uuid);
-            yield* emitSteerStatus(context, steer.messageId, "completed");
+            yield* emitSteerStatus(context, steer.message.messageId, "completed");
           }
         });
 
@@ -9417,10 +9486,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // A turn that completes has taken in every steer; one that stops drops them unread.
           const droppedSteers = [...input.context.pendingSteers];
           input.context.pendingSteers.clear();
-          for (const [, { messageId }] of droppedSteers) {
+          for (const [, { message }] of droppedSteers) {
             yield* emitSteerStatus(
               input.context,
-              messageId,
+              message.messageId,
               input.status === "completed" ? "completed" : "cancelled",
             );
           }
@@ -9563,7 +9632,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (input.status === "interrupted") {
-            for (const [uuid, { text, liveQuery }] of droppedSteers) {
+            for (const [uuid, { message, liveQuery }] of droppedSteers) {
               // Only a CLI proven to echo prompt uuids can leave a steer unconfirmed.
               if (
                 liveQuery.promptEchoMode !== "early" &&
@@ -9572,7 +9641,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 continue;
               }
               const nativeItemId = `unread-steer:${uuid}`;
-              const notice = `Claude did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${text}"`;
+              const notice = unreadSteerNotice(message);
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CLAUDE_PROVIDER,
@@ -9595,8 +9664,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   ordinal: yield* resolveItemOrdinal(input.context, nativeItemId),
                   type: "system_notice",
                   status: "completed",
-                  title: "Steer delivery not confirmed",
-                  message: notice,
+                  ...notice,
                   startedAt: input.completedAt,
                   completedAt: input.completedAt,
                   updatedAt: input.completedAt,
@@ -10793,6 +10861,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return;
           }
+          if (message.type === "system" && message.subtype === "model_refusal_no_fallback") {
+            // The following result still settles the turn and accounts for usage.
+            context.refused = true;
+            return;
+          }
+          if (message.type === "assistant" && message.parent_tool_use_id === null) {
+            // Any other reply or error means the main conversation went on after a subagent's refusal.
+            context.refused =
+              message.message.stop_reason === "refusal" ||
+              (context.refused === true &&
+                (message.error === "invalid_request" || message.error === "unknown"));
+            if (context.refused) return;
+          }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
           if (focusedPlugin !== null && context === (yield* Ref.get(activeTurn))) {
             yield* Effect.logWarning("orchestration-v2.claude-mod-pane-focus-unsupported", {
@@ -11930,9 +12011,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           }
 
+          const safetyStop =
+            message.type === "result"
+              ? safetyStopFromResult(message, context.refused === true)
+              : undefined;
           const resultText =
             message.type === "result" &&
-            ((message.subtype === "success" && message.is_error) ||
+            (safetyStop !== undefined ||
+              (message.subtype === "success" && message.is_error) ||
               terminalStatusFromResult(message) === "failed")
               ? null
               : resultTextFromSdkMessage(message);
@@ -11963,7 +12049,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const completedAt = yield* DateTime.now;
             const interrupted = (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
             const wasSteered = (yield* Ref.get(steeredTurns)).has(context.providerTurnId);
-            if (!interrupted && wasSteered && isClaudeActiveSteeringAbortResult(message)) {
+            // A steer Claude reads at its next step can come while it writes its last words. It then
+            // ends this answer as usual and starts the held steer by itself, still in this turn.
+            const startsHeldSteer =
+              safetyStop === undefined &&
+              terminalStatusFromResult(message) === "completed" &&
+              [...context.pendingSteers.values()].some((steer) => steer.held);
+            if (
+              !interrupted &&
+              wasSteered &&
+              (isClaudeActiveSteeringAbortResult(message) || startsHeldSteer)
+            ) {
               const cutOffReply = context.assistant.lastReply;
               context.assistant.lastReply = null;
               if (message.terminal_reason === "aborted_streaming") {
@@ -12046,18 +12142,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : null;
             const resultFailure = interrupted
               ? null
-              : limitedCompaction !== null
-                ? makeProviderFailure({
-                    class: "usage_limit",
-                    message: limitedCompaction.message ?? failureHint,
-                    code: "compaction_failed",
-                  })
-                : providerFailureFromResult(
-                    message,
-                    bufferedResultArrivals.get(message) ?? completedAt,
-                    failureHint,
-                    usageLimited,
-                  );
+              : (safetyStop ??
+                (limitedCompaction !== null
+                  ? makeProviderFailure({
+                      class: "usage_limit",
+                      message: limitedCompaction.message ?? failureHint,
+                      code: "compaction_failed",
+                    })
+                  : providerFailureFromResult(
+                      message,
+                      bufferedResultArrivals.get(message) ?? completedAt,
+                      failureHint,
+                      usageLimited,
+                    )));
             const resetTimes = Array.from(context.rateLimitResetTimes.values());
             const assistantLimit = context.latestAssistantRateLimit;
             if (
@@ -12081,7 +12178,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context,
               status: interrupted
                 ? "interrupted"
-                : limitedCompaction !== null
+                : safetyStop !== undefined || limitedCompaction !== null
                   ? "failed"
                   : terminalStatusFromResult(message, failureHint),
               completedAt,
@@ -12890,6 +12987,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
+          projectLimits: ClaudeSdkSettings | undefined,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           // Nabla: the specialized agent's overlay its admitted start resolved, if any.
@@ -12916,7 +13014,26 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.agentProfile,
+            ProviderAdapter.folderStartKey(turnInput.runtimePolicy.folderTrust, folderAgent),
+            projectLimits,
           );
+          const settingsCwd = settingsCwdOf(turnInput.runtimePolicy);
+          // Nabla: Claude Code takes a changed settings file over at once, with what it starts, so
+          // a change the person has not seen stays out until they answer (interface 4.15). Their own
+          // settings wait too: taking any file over reads the project's again.
+          const onConfigChange: HookCallback = () =>
+            runPromise(
+              Effect.gen(function* () {
+                const answer = yield* folderTrust.answerFor(
+                  turnInput.runtimePolicy.cwd,
+                  turnInput.threadId,
+                );
+                return answer === undefined ||
+                  ProviderAdapter.folderStart(answer, folderAgent) === "without"
+                  ? { decision: "block" as const, reason: "Nabla asks the person about it first." }
+                  : {};
+              }),
+            );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations drain existing output without prompting; retain the live process regardless of selection.
@@ -12942,11 +13059,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           let launchArgSettings = reuseLaunchSettings
             ? existing.launchArgSettings
             : yield* readLaunchSettings;
-          let catalog = yield* routeModelCatalog(
-            modelCatalog,
-            turnInput.runtimePolicy.cwd,
-            launchArgSettings,
-          );
+          let catalog = yield* routeModelCatalog(modelCatalog, settingsCwd, launchArgSettings);
           let compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           // Once an update replaces the running CLI, a model other than the one
           // it started with moves to the new CLI unless background work is active.
@@ -13015,11 +13128,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (reuseLaunchSettings) {
             launchArgSettings = yield* readLaunchSettings;
-            catalog = yield* routeModelCatalog(
-              modelCatalog,
-              turnInput.runtimePolicy.cwd,
-              launchArgSettings,
-            );
+            catalog = yield* routeModelCatalog(modelCatalog, settingsCwd, launchArgSettings);
             compiledSelection = compileClaudeModelSelection(turnInput.modelSelection, catalog);
           }
 
@@ -13032,7 +13141,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 fileSystem,
                 path,
               }),
-              resolveToolSearchOverride(turnInput.runtimePolicy.cwd, launchArgSettings),
+              resolveToolSearchOverride(settingsCwd, launchArgSettings),
             ],
             { concurrency: "unbounded" },
           );
@@ -13074,7 +13183,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               adapterOptions.environment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+                ? yield* resolveSubagentPromptCacheTtl(settingsCwd)
                 : undefined,
               shouldResume,
             ),
@@ -13105,6 +13214,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             ...(agentOverlay === undefined ? {} : { agentOverlay }),
+            ...(turnInput.runtimePolicy.folderTrust === undefined
+              ? {}
+              : projectLimits === undefined
+                ? { onConfigChange }
+                : { projectLimits }),
           });
           const resolvedTurnCwd = yield* fileSystem
             .realPath(turnInput.runtimePolicy.cwd ?? ".")
@@ -13160,7 +13274,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const context: ClaudeLiveQueryContext = {
             queryPolicy,
             nativeThreadId,
-            settingsCwd: turnInput.runtimePolicy.cwd,
+            settingsCwd,
             launchArgSettings,
             query: querySession,
             queryPolicyKey,
@@ -13375,11 +13489,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 appliedSessionTitles.set(nativeThreadId, recordedTitle);
               }
             }
+            // Nabla: check before the SDK reads files for Full access. The same limits decide
+            // whether this turn needs a fresh process and what that process starts with.
+            const projectLimits =
+              folderStartOf(turnInput.runtimePolicy) === "without"
+                ? yield* projectLimitsOf(turnInput.runtimePolicy.cwd)
+                : undefined;
             const [skills, queryPolicy] = yield* Effect.all(
               [
                 promptUuid === null
                   ? Effect.undefined
-                  : userInvocableSkills(turnInput.runtimePolicy.cwd),
+                  : userInvocableSkills(settingsCwdOf(turnInput.runtimePolicy)),
                 queryPolicyForTurn(turnInput),
               ],
               { concurrency: "unbounded" },
@@ -13423,7 +13543,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const querySession = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
+            const querySession = yield* openQuery(
+              turnInput,
+              nativeThreadId,
+              queryPolicy,
+              projectLimits,
+            );
             yield* applySessionTitle(querySession.query, nativeThreadId, turnInput.appThread.title);
             const autoCompactWindow = yield* resolveAutoCompactWindow(
               querySession.settingsCwd,
@@ -13929,6 +14054,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }),
               persistAttachmentBudget(existing.nativeThreadId),
             );
+            const priority = claudeSteerPriority(turnInput.message);
             // A selection sent with the steer applies to the running turn when the live process can switch to it.
             const steerSelection =
               turnInput.modelSelection === undefined
@@ -13954,17 +14080,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ).promptEffort,
               ),
               attachments: turnInput.message.attachments,
-              priority: "now",
+              priority,
               uuid: steerUuid,
               attachmentsDir,
               fileSystem,
               pdfReservation,
-              skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
+              skills: yield* userInvocableSkills(existing.settingsCwd),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),
             );
-            yield* backgroundForegroundSubagents(existing, backgroundDeadline);
+            if (priority === "now") {
+              yield* backgroundForegroundSubagents(existing, backgroundDeadline);
+            }
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
             }
@@ -13986,9 +14114,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const messageId = turnInput.message.messageId;
             currentTurn.steerUuids.add(steerUuid);
             currentTurn.pendingSteers.set(steerUuid, {
-              messageId,
-              text: turnInput.message.text,
+              message: turnInput.message,
               liveQuery: existing,
+              held: false,
             });
             yield* Ref.update(steeredTurns, (current) => {
               const next = new Set(current);

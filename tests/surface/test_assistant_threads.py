@@ -287,7 +287,7 @@ def test_a_turn_that_is_wrapping_up_does_not_call_for_the_owner(world):
 
 
 def test_a_turn_that_did_not_end_well_says_why_and_what_to_do(world):
-    """엔진은 실패의 까닭을 이 답에 싣지 않는다 - `failed` 와 빈 답만 읽은 비서는 무슨 일인지도, 다음에 무엇을 할지도 모른다."""
+    """엔진이 실패한 까닭을 주지 않아도 비서에게 어디서 보고 무엇을 할지 알려 준다."""
     bot = world.connect()
     thread = world.thread(running=True)
     world.fake.finish(thread, status="failed")["finalText"] = None
@@ -300,6 +300,60 @@ def test_a_turn_that_did_not_end_well_says_why_and_what_to_do(world):
     world.fake.threads[thread]["runs"][-1]["status"] = "rolled_back"                 # 주인이 엔진의 화면에서 그 차례를 되돌렸다
     turn = bot.read(thread)["turns"][-1]
     assert (turn["status"], turn["answer"], turn["reason"]) == ("failed", "Fixed it.", assistant_threads.TURN_UNDONE)
+
+
+def test_thread_get_explains_each_failure(world):
+    bot = world.connect()
+    thread = bot.yes(bot.start, workspace="work/repo")["thread_id"]
+    problems = ["Usage limit reached.", "Your sign-in has expired.", "This model is disabled."]
+    for i, problem in enumerate(problems):
+        if i:
+            world.fake.inject(thread, "Try again")
+        world.fake.finish(thread, "", status="failed", problem=problem)
+    turns = bot.read(thread)["turns"]
+    assert [turn["reason"] for turn in turns] == [
+        f"{problem}\nTell the owner. Once the issue is resolved, use thread_send to continue." for problem in problems]
+
+
+@pytest.mark.parametrize("at", ["@", "%40"], ids=["plain", "encoded"])
+@pytest.mark.parametrize("account", ["Ada+bot", "Q7x" * 12], ids=["alias", "key-like"])
+def test_thread_get_redacts_the_failure_before_shortening_it(world, account, at):
+    bot = world.connect()
+    thread = world.thread(running=True)
+    secret = "sk-" + "Q7x" * 24
+    problem = (f"Sign-in expired for {account}{at}accounts.example.invalid\n"
+               "C:\\Users\\Fiction\\secret.txt\n/home/fiction/private.txt\n" + "word " * 80 + secret + " retry " + "extra" * 200)
+    world.fake.finish(thread, "", status="failed", problem=problem)
+    reason = bot.read(thread)["turns"][0]["reason"]
+    assert reason.startswith("Sign-in expired") and "retry" in reason and "thread_send" in reason
+    hidden = ("Ada", "accounts.example", "@", "%40", "Users", "Fiction", "secret.txt", "/home", "fiction", "private.txt", "Q7x", "extra")
+    assert not any(part in reason for part in hidden)
+    assert len(reason) < 600
+
+
+@pytest.mark.parametrize(("said", "shown"), [
+    ("Sign-in expired for pat%40%65xample.invalid", "Sign-in expired for <email>"),
+    ("Sign-in expired for " + "%ED%99%8D" * 8 + "%40example.invalid", "Sign-in expired for <email>"),
+    ("GET https://registry.npmjs.org/%40scope%2Fpackage failed", "GET https://registry.npmjs.org/%40scope%2Fpackage failed"),
+], ids=["encoded domain", "long encoded name", "package"])
+def test_an_address_in_a_link_is_hidden_and_a_package_is_not_one(said, shown):
+    assert assistant_threads._failure_reason({"problem": said}, None).splitlines()[0] == shown
+
+
+def test_turns_without_a_usable_problem_keep_the_old_reason():
+    for fields in ({}, {"problem": None}, {"problem": ""}, {"problem": "  \n"}, {"problem": {"message": "bad"}}):
+        [turn] = assistant_threads._turns({"runs": [{"status": "failed", **fields}]}, None)
+        assert turn["reason"] == assistant_threads.TURN_FAILED
+    [undone] = assistant_threads._turns({"runs": [{"status": "rolled_back", "problem": "Old error"}]}, None)
+    assert undone["reason"] == assistant_threads.TURN_UNDONE
+
+
+def test_a_failure_outside_the_allowed_folders_stays_private(world):
+    bot, other = world.connect(), world.connect("muse", name="Muse")
+    thread = bot.yes(bot.start, workspace="work/repo")["thread_id"]
+    world.fake.finish(thread, "", status="failed", problem="Private model disabled.")
+    allow(other, workspace_roots=[])
+    assert other.read(thread, expect=404) == assistant_threads.NOT_FOUND
 
 
 @pytest.mark.parametrize("body, status, says", [
@@ -790,6 +844,74 @@ def test_waiting_ends_when_the_agent_finishes(world):
     timer.join()
     assert (seen["status"], seen["turns"][-1]["answer"]) == ("idle", "Done.") and time.monotonic() - began < 10
     assert bot.read(thread, wait_secs=20)["status"] == "idle"                              # 쉬는 스레드는 기다리지 않는다
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own", "owners"])
+def test_a_wait_does_not_answer_for_a_folder_closed_meanwhile(world, own):
+    bot = world.connect(**DONT_ASK)
+    thread = bot.start(workspace="work/repo")["thread_id"] if own else world.thread(running=True)
+    assert bot.read(thread)["status"] == "running"
+    timer = threading.Timer(0.3, lambda: allow(bot, workspace_roots=[]))
+    timer.start()
+    assert bot.read(thread, wait_secs=1, expect=404) == assistant_threads.NOT_FOUND
+    timer.join()
+
+
+def test_a_wait_does_not_answer_a_key_taken_back_meanwhile(world):
+    bot = world.connect()
+    thread = world.thread(running=True)
+    assert bot.read(thread)["status"] == "running"
+
+    def take_back() -> None:
+        connection_keys.revoke(bot.id)
+        world.fake.finish(thread, "Fixed it.")
+
+    timer = threading.Timer(0.3, take_back)
+    timer.start()
+    bot.read(thread, wait_secs=5, expect=401)
+    timer.join()
+
+
+def _while_reading(monkeypatch, act, *, nth: int = 1) -> None:
+    """`nth` 번째로 엔진이 스레드를 읽어 주고 나서, 그 답이 나가기 전에 한 번 한다."""
+    peek, reads = engine_threads.peek, []
+
+    def read(thread_id, **more):
+        doc = peek(thread_id, **more)
+        reads.append(thread_id)
+        if len(reads) == nth:
+            act()
+        return doc
+
+    monkeypatch.setattr(engine_threads, "peek", read)
+
+
+def test_a_read_does_not_answer_a_key_taken_back_meanwhile(world, monkeypatch):
+    bot = world.connect()
+    thread = world.thread()
+    _while_reading(monkeypatch, lambda: connection_keys.revoke(bot.id))
+    bot.read(thread, expect=401)
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["first read", "read after a wait"])
+def test_a_read_does_not_answer_for_a_folder_closed_meanwhile(world, monkeypatch, waits):
+    bot = world.connect()
+    thread = world.thread(running=waits)
+    _while_reading(monkeypatch, lambda: allow(bot, workspace_roots=[]), nth=2 if waits else 1)
+    timer = threading.Timer(0.3, lambda: world.fake.finish(thread, "Fixed it.") if waits else None)
+    timer.start()
+    assert bot.read(thread, wait_secs=5, expect=404) == assistant_threads.NOT_FOUND
+    timer.join()
+
+
+def test_a_wait_names_the_folder_as_it_is_allowed_now(world):
+    bot = world.connect()
+    thread = world.thread(running=True)
+    assert bot.read(thread)["workspace"] == "work/repo"
+    timer = threading.Timer(0.3, lambda: allow(bot, workspace_roots=[{"name": "site", "path": str(world.work / "repo")}]))
+    timer.start()
+    assert bot.read(thread, wait_secs=1)["workspace"] == "site"
+    timer.join()
 
 
 def test_the_tools_are_closed_until_the_owner_turns_them_on(world):

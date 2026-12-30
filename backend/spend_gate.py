@@ -1488,6 +1488,7 @@ ENTRANCES: dict[str, Entrance] = {
     "routine.tick": Entrance("", "seam", (("backend/automations/scheduler.py", "fire"),), ("app.state", "run_admission"),
                              "루틴 · 자동화의 분 틱 - `_launch` 를 거치지 않으므로 `RunManager.start` 안의 문이 마지막 방어선"),
     "node.chat": Entrance("", "direct", (("backend/node_chat.py", "_node_turn"),), ("backend.node_chat", "COST_DOOR"), "노드 대화 - 같은 판정을 직접 부른다"),
+    "report.triage": Entrance("", "direct", (("backend/report_triage.py", "triage"),), ("backend.report_triage", "COST_DOOR"), "신고 거르기 - 구독만 허용한다"),
     "diagnostic.model": Entrance("", "diagnostic", (("backend/registry_api.py", "probe_model"), ("backend/spend_diagnostic.py", "run")), ("backend.registry_api", "COST_DOOR"),
                                  "모델 연결 시험 - 종량이면 브라우저 세션의 누름만"),
     "diagnostic.agent": Entrance("", "diagnostic", (("backend/harness_probe.py", "_probe_acp"),),

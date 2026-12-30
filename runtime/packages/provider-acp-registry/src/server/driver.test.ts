@@ -10,6 +10,7 @@ import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import { NablaHarnessStartError } from "@nabla-engine/provider-core/server/failure";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
+import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as ProviderEventLoggers from "@nabla-engine/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@nabla-engine/provider-testing/TestProviderHost";
 import { AcpRegistrySettings } from "../settings.ts";
@@ -1124,6 +1125,110 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         );
       expect(yield* unstarted("gemini")).toBeUndefined();
       expect(yield* unstarted("my-agent")).toBe(false);
+    }),
+  );
+
+  it.effect("starts an agent by the person's answer also for its saved chats and accounts", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(cwd, "agent.mjs");
+      const startsPath = path.join(cwd, "starts.txt");
+      yield* fileSystem.writeFileString(startsPath, "");
+      // Writes down how it was started, and knows every call but its own version.
+      yield* fileSystem.writeFileString(
+        agentPath,
+        `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const [, , starts, ...args] = process.argv;
+appendFileSync(starts, args.concat(process.env.GEMINI_CLI_TRUST_WORKSPACE).join(" ") + "\\n");
+if (args.includes("--version")) process.exit();
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const agentCapabilities = {
+    auth: { logout: {} },
+    providers: {},
+    sessionCapabilities: { list: {}, delete: {} },
+  };
+  const result = method === "initialize"
+    ? { protocolVersion: 1, authMethods: [], agentCapabilities }
+    : method === "session/list" ? { sessions: [] }
+    : method === "providers/list" ? { providers: [] }
+    : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});
+`,
+      );
+      const asked: Array<string | null> = [];
+      let word = "trusted";
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: ProviderInstanceId.make("added-gemini"),
+        displayName: "Gemini CLI",
+        // It starts only for these calls.
+        enabled: false,
+        environment: [],
+        config: decodeSettings({ source: "local", commandPath: "gemini" }),
+      }).pipe(
+        Effect.provideService(ProviderHost.NablaFolderTrust, {
+          ...ProviderHost.NO_FOLDER_TRUST,
+          answerFor: (folder) =>
+            Effect.sync(() => {
+              asked.push(folder);
+              return { agents: { gemini: word }, roots: [] };
+            }),
+        }),
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({
+            status: "ready",
+            agentId: "gemini",
+            version: null,
+            distribution: "local",
+          }),
+          // What it offers for signing in is asked in the engine's own folder, nobody's project.
+          resolve: (_settings, folder) =>
+            Effect.succeed({
+              distribution: "local" as const,
+              spawn: {
+                command: process.execPath,
+                args: [agentPath, folder === cwd ? startsPath : path.join(cwd, "own.txt")],
+              },
+            }),
+        }),
+      );
+      expect(instance.orchestrationAdapter.folderAgent).toBe("gemini");
+      const calls = instance.acpSessionManagement!;
+      const provider = { cwd, providerId: "main" };
+      const baseUrl = "https://example.com/v1";
+      const every = [
+        calls.listSessions({ cwd }),
+        calls.deleteSession({ cwd, sessionId: "one" }),
+        calls.listProviders(cwd),
+        calls.setProvider({ ...provider, apiType: "openai", baseUrl }),
+        calls.disableProvider(provider),
+        calls.logout(cwd),
+      ];
+      const says = Effect.forEach(every, (call) =>
+        Effect.match(call as Effect.Effect<unknown, { readonly message: string }>, {
+          onFailure: ({ message }) => message,
+          onSuccess: () => "started",
+        }),
+      );
+      const starts = Effect.gen(function* () {
+        const written = yield* fileSystem.readFileString(startsPath);
+        yield* fileSystem.writeFileString(startsPath, "");
+        return written.trim().split("\n");
+      });
+      expect(yield* says).toEqual(every.map(() => "started"));
+      expect(yield* starts).toEqual(every.map(() => "true"));
+      word = "without";
+      const unread = "Nabla could not read Gemini CLI's version. Try again, or trust this project.";
+      expect(yield* says).toEqual(every.map(() => unread));
+      // Only the question for its version, which starts no project.
+      expect(yield* starts).toEqual(every.map(() => "--version false"));
+      expect(asked).toEqual([...every, ...every].map(() => cwd));
     }),
   );
 

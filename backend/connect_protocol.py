@@ -1124,6 +1124,8 @@ class ClientMintProofClaims:
     client_label: str = ""
     pairing_proof: str = ""
     approved_only: bool = False
+    manual_connect: bool = False
+    approval_id: str = ""
 
 
 def _canonical_client_label(raw: str | None) -> str:
@@ -1143,6 +1145,8 @@ def sign_client_mint_proof(
     client_label: str = "",
     pairing_proof: str = "",
     approved_only: bool = False,
+    manual_connect: bool = False,
+    approval_id: str = "",
     jti: str | None = None,
     iat: int | None = None,
     now: float | None = None,
@@ -1176,6 +1180,10 @@ def sign_client_mint_proof(
         "iat": issued_at,
         "exp": issued_at + int(ttl_s),
     }
+    if approval_id:
+        payload["approval_id"] = approval_id
+    if manual_connect is True:
+        payload["manual_connect"] = True
     if approved_only:
         payload["approved_only"] = True
     if pairing_proof:
@@ -1296,6 +1304,16 @@ def verify_client_mint_proof(
     if not isinstance(approved_only, bool) or (approved_only and (pairing_proof or role != "client")):
         raise ClientMintProofError("invalid approved_only request", code="invalid_claims")
 
+    manual_connect = claims.get("manual_connect", False)
+    if not isinstance(manual_connect, bool) or (manual_connect and (approved_only or pairing_proof or role != "client")):
+        raise ClientMintProofError("invalid manual_connect request", code="invalid_claims")
+
+    approval_id = claims.get("approval_id", "")
+    if not isinstance(approval_id, str) or (approval_id and (
+        manual_connect or approved_only or pairing_proof or not re.fullmatch(r"apr_[0-9a-f]{24}", approval_id)
+    )):
+        raise ClientMintProofError("invalid approval_id request", code="invalid_claims")
+
     return ClientMintProofClaims(
         host_device_id=expected_host_device_id,
         client_jkt=jkt,
@@ -1308,6 +1326,8 @@ def verify_client_mint_proof(
         client_label=raw_label,
         pairing_proof=pairing_proof,
         approved_only=approved_only,
+        manual_connect=manual_connect,
+        approval_id=approval_id,
     )
 
 

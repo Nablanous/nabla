@@ -71,6 +71,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { BUILD_TOOLS } from "./buildTools.ts";
 import { NETWORK_TOOLS } from "./networkTools.ts";
 import { ORG_TOOLS } from "./orgTools.ts";
+import { ReportProblemTool } from "./reportTools.ts";
 
 const shared = {
   failure: Schema.Union([OrchestratorMcpFailure, McpCapabilityUnavailableError, NablaMcpFailure]),
@@ -385,7 +386,7 @@ const RoutineReadTool = Tool.make("nabla_routine_read", {
 const RoutineCreateTool = Tool.make("nabla_routine_create", {
   ...shared,
   description:
-    "Create and register a new Nabla routine so it appears immediately in Nabla's Routines tab. Give `name`, `task`, and `cron` (5-field), `everyMinutes`, `onceAt` (ISO with offset) or `triggerKind` `webhook`. For work that edits files or runs commands, set `runsIn` to `chat`. Omit `id`, `timezone`, or `agentId`/`teamId` for safe defaults. Saved paused (`enabled:false`) until the user turns it on in Nabla Routines.",
+    "Create a Nabla routine with `cron`, `everyMinutes`, `onceAt` or `triggerKind: webhook`. Use `runsIn: chat` for edits or commands. Set `turnOn: true` when the user wants it to run or needs `auto`. Either `turnOn: true` or `auto` requests approval on this chat's card. Never say it's on before approval. Otherwise it saves paused in Routines. In a child thread, ask the parent to submit the request instead.",
   parameters: NablaMcpRoutineCreateInput,
   success: NablaMcpRoutineMutationResult,
 })
@@ -398,14 +399,14 @@ const RoutineCreateTool = Tool.make("nabla_routine_create", {
 const RoutineUpdateTool = Tool.make("nabla_routine_update", {
   ...shared,
   description:
-    "Update an existing Nabla-managed routine (partial update of name, description, task, schedule, timezone, owner, where it runs, notify, network, or limits). Changing what it does (task, owner, project, mode, network or a Chat setting) or which webhook requests run it turns it off until the user turns it on again. A read-only report without network stays on when its task or owner changes. Other changes keep its enabled state.",
+    "Partially edit a Nabla routine. Use `turnOn: true` to start it or keep it running through changes. This or a new `auto` grant requests approval on this chat's card. Never say it's on before approval. New `auto` alone keeps its on/off state. Use `turnOff` alone to stop future runs immediately without approval. Give the user a visible reason on a single line (1-200 characters). Send other edits in a separate call. All other edits save immediately and may pause it if you change its work, webhook, or raise `runtimeSeconds`. In a child thread, ask the parent to submit the request instead.",
   parameters: NablaMcpRoutineUpdateInput,
   success: NablaMcpRoutineMutationResult,
 })
   .annotate(Tool.Title, "Update a Nabla routine")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
 const RoutineProposalsTool = Tool.make("nabla_routine_proposals", {
@@ -512,6 +513,7 @@ export const NablaToolkit = Toolkit.make(
   TasksListTool,
   SpendStatusTool,
   InboxSubmitTool,
+  ReportProblemTool,
   TeamsListTool,
   teamRunTool("nabla_team_run"),
   teamRunTool("nabla_squad_run"),

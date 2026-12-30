@@ -109,7 +109,7 @@ export function useConnecting({ api, account, now, pairInChat, onConnected }) {
       const { signal } = controller
       const result = await (
         deviceId && !direct
-          ? api.connectDevice(deviceId, { signal })
+          ? api.connectDevice(deviceId, { signal, manual: true })
           : direct
             ? api.redeemDirectPairing(text, { signal })
             : api.redeemPairingCode(text, { signal })

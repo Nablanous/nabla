@@ -14,7 +14,9 @@ import { extractDroidElicitationForm } from "./droidAcp.ts";
 import {
   askingAgent,
   carryNablaAgent,
+  folderAgentOf,
   harnessExitCause,
+  holdBackCommands,
   isGrok,
   isNablaHarness,
   loadNablaAgent,
@@ -23,6 +25,7 @@ import {
   nablaHarnessFlavor,
   offeredModes,
   startAsking,
+  startInProject,
   withNablaAgentTools,
 } from "./nablaHarness.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
@@ -213,12 +216,20 @@ const makeAcpRegistryRuntime = Effect.fnUntraced(function* (
         processEnvironment === undefined
           ? spawn
           : { ...spawn, env: { ...spawn.env, ...processEnvironment } };
+      // Nabla: a project's own settings start programs only where the person trusts them (D890).
+      const inProject = yield* startInProject(
+        options.settings,
+        { ...resolved, spawn: launch },
+        input.runtimePolicy.folderTrust,
+        host.paths.stateDir,
+        files,
+      );
       // Nabla: below full access Gemini CLI, Grok Build and Kimi Code start so that they ask (D881).
       const asking = acpPolicyAsks(input.runtimePolicy) ? askingAgent(options.settings) : undefined;
       const { withSessions, ...start } =
         asking === undefined
-          ? { spawn: launch, withSessions: undefined }
-          : yield* startAsking(asking, launch, host.paths.stateDir, files);
+          ? { ...inProject.start, withSessions: undefined }
+          : yield* startAsking(asking, inProject, host.paths.stateDir, files);
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           sessionMeta: grokSessionMeta(input.runtimePolicy),
@@ -236,7 +247,11 @@ const makeAcpRegistryRuntime = Effect.fnUntraced(function* (
       );
       return isDeepSeekHarness(options.settings)
         ? withNablaAgentTools(runtime, agentServers, host.connectedTools)
-        : (withSessions?.(runtime) ?? runtime);
+        : holdBackCommands(
+            withSessions?.(runtime) ?? runtime,
+            options.settings,
+            input.runtimePolicy,
+          );
     });
 });
 
@@ -292,6 +307,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
+    folderAgent: folderAgentOf(options.settings),
+    ...nablaHarnessFlavor,
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {
@@ -351,7 +368,6 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           alwaysSetModel: true,
         }),
     ...(asking === undefined ? {} : makeAskingFlavor(asking, host.connectedTools)),
-    ...(isNablaHarness(options.settings) ? nablaHarnessFlavor : {}),
     ...(isDeepSeekHarness(options.settings) ? makeDeepSeekFlavor(host.connectedTools) : {}),
     mcpOverHttp: useHttpMcpServers,
     makeRuntime:

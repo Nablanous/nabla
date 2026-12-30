@@ -145,17 +145,43 @@ ROUTES = {
     ("PUT", "/api/engine/squads/{squad_id}"),
     ("PUT", "/api/engine/team-limits"),
     ("PUT", "/api/engine/squad-limits"),
-    # Nabla Connect (D684) - 원격 기기 접속 승인 · 거절은 사람 확인 문이다
-    ("POST", "/api/connect/approvals/{approval_id}/approve"),
+    # Nabla Connect (D684) - 거절은 좁히는 일이라 승인 정책을 따른다.
     ("POST", "/api/connect/approvals/{approval_id}/deny"),
     # Task 관리 책임 변경 — PC 주인의 관리 책임 지정 · 변경 · 해제는 사람 확인 문이다
     ("POST", "/api/task-board/{ref}/manager"),
     # 개인 비서 봇 신원(이름 · 아이콘 · 계정 라벨) 변경 — 사람 확인 문이다
     ("PUT", "/api/connections/{conn_id}/identity"),
+    ("POST", "/api/organizations/{org_id}/projects"),
+    ("PATCH", "/api/organizations/{org_id}/projects/{project_id}"),
+    ("POST", "/api/organizations/{org_id}/projects/{project_id}/restore"),
+    ("PUT", "/api/organizations/{org_id}/projects/{project_id}/threads/{thread_id}"),
 }
 # 종량 비용 문의 쓰기(Nebula N1 design §6.4) - 승인 정책이 Off 여도 **브라우저 세션만**이다(`require_session`). 전역 토큰 · tailnet 신원 · 연결 열쇠는 어느 정책에서도 못 지난다 -
 # 개인 에이전트가 자기 요청의 비용을 스스로 승인하거나 하루 상한을 올리는 길이 없어야 한다. `ROUTES` 는 정책이 Off 일 때 토큰도 지나는 문이라 따로 둔다
 SESSION_ROUTES = {
+    ("PUT", "/api/share"),
+    ("DELETE", "/api/share"),
+    ("DELETE", "/api/service/people/{person_id}"),
+    ("PATCH", "/api/share/reports/{report_id}"),
+    ("POST", "/api/share/reports/{report_id}/send"),
+    ("POST", "/api/share/reports/{report_id}/dismiss"),
+    # 접속 승인과 페어링 코드·링크 발급은 로컬·원격 주인의 세션만 받는다.
+    ("POST", "/api/connect/approvals/{approval_id}/approve"),
+    ("POST", "/api/connect/pairing-codes"),
+    ("POST", "/api/connect/pairing-link"),
+    ("POST", "/api/connect/direct-pairing/create"),
+    # 다른 컴퓨터에 잇거나 일을 맡기는 것은 이 컴퓨터 앞의 화면에서만 시작한다.
+    ("POST", "/api/connect/devices/{device_id}/connect"),
+    ("POST", "/api/connect/peer-links"),
+    ("PUT", "/api/share"),
+    ("DELETE", "/api/share"),
+    ("PATCH", "/api/share/reports/{report_id}"),
+    ("POST", "/api/share/reports/{report_id}/send"),
+    ("POST", "/api/share/reports/{report_id}/dismiss"),
+    ("POST", "/api/engine/folder-trust"),
+    ("PUT", "/api/engine/folder-trust"),
+    ("POST", "/api/setup-requests/{id}/approve"),
+    ("POST", "/api/setup-requests/{id}/decline"),
     ("POST", "/api/automations/routines"),
     ("PUT", "/api/automations/routines/{ident}"),
     ("POST", "/api/automations/routines/{ident}/proposals/{proposal_id}/decide"),
@@ -222,6 +248,7 @@ KEY_ONLY_ROUTES = {
     ("POST", "/api/connections/{conn_id}/engine/admit"),
     ("POST", "/api/connections/{conn_id}/engine/usage"),       # 턴 사용량 보고(계약 4.3b, D671) - 열쇠 쪽은 `test_engine_usage_api.py` 가 잰다
     ("POST", "/api/connections/{conn_id}/engine/next-plan"),   # 구독의 한도에 닿은 차례가 이어서 돌 자리(계약 4.14, D849) - 열쇠 쪽은 `test_chat_engine_api.py` 가 잰다
+    ("POST", "/api/connections/{conn_id}/engine/folder-trust"),    # 프로젝트가 스스로 시작하는 것에 대한 사람의 답 읽기(계약 4.15, D890) - 답하는 길은 `/api/engine/folder-trust` 다
     ("POST", "/api/connections/{conn_id}/engine/memory/search"),
     ("POST", "/api/connections/{conn_id}/engine/memory"),
     ("DELETE", "/api/connections/{conn_id}/engine/memory/{memory_id}"),
@@ -242,12 +269,19 @@ KEY_ONLY_ROUTES = {
     ("POST", "/api/connections/{conn_id}/engine/org/messages"),
     ("POST", "/api/connections/{conn_id}/engine/org/claims"),
     ("DELETE", "/api/connections/{conn_id}/engine/org/claims/{claim_id}"),
+    ("POST", "/api/connections/{conn_id}/engine/org/todos"),
+    ("PATCH", "/api/connections/{conn_id}/engine/org/todos/{todo_id}"),
     # 채팅 엔진의 Routine 만들기 · 고치기(계약 4.10 확장) - 엔진 연결 열쇠만 받는다(새 Routine 은 꺼진 채 저장되고 켜기는 사람의 Routines 화면이다)
     ("POST", "/api/connections/{conn_id}/engine/routines"),
     ("PUT", "/api/connections/{conn_id}/engine/routines/{routine_id}"),
     # 외부 MCP 연결의 Routine 만들기 · 고치기(`routines` 능력) - 연결 열쇠가 쓰되 새 Routine 은 꺼진 채 저장되고 켜기는 사람의 Routines 화면이다
     ("POST", "/api/connections/{conn_id}/routines"),
     ("PUT", "/api/connections/{conn_id}/routines/{routine_id}"),
+    ("POST", "/api/connections/{conn_id}/engine/org/projects"),
+    ("PATCH", "/api/connections/{conn_id}/engine/org/projects/{project_id}"),
+    ("DELETE", "/api/connections/{conn_id}/engine/org/projects/{project_id}"),
+    ("POST", "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore"),
+    ("PUT", "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}"),
 }
 
 # 로컬 등록·수정은 기존 정책을 따르되 바깥 생성과 실행 설정의 쓰기는 빈 값도 항상 세션을 요구한다.
@@ -276,7 +310,8 @@ def inventory_app(tmp_path_factory):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("NABLA_ROOT", str(tmp_path))
-    with TestClient(create_app(remote_oauth=True)) as c:
+    # D894 설정 요청은 인증된 세션이어도 상대가 이 PC 일 때만 결정한다.
+    with TestClient(create_app(remote_oauth=True), client=("127.0.0.1", 50000)) as c:
         yield c
 
 

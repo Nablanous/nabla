@@ -2494,6 +2494,59 @@ def _approve(client, human, plan):
     return {**plan, "action": "accept", "versions": {r["id"]: r["version"] for r in preview.json()["rows"] if "version" in r}}
 
 
+def test_agent_change_can_remove_an_agent_with_an_unreadable_picture(client, monkeypatch):
+    from backend import agent_pictures
+
+    human = session(client)
+    custom("artist")
+    plan = _changes({"id": "artist", "action": "remove"})
+
+    def unreadable(doc):
+        raise RuntimeError("Cannot decode the picture")
+
+    monkeypatch.setattr(agent_pictures, "face", unreadable)
+    approved = _approve(client, human, plan)
+    result = client.post(CAPABILITY, headers=human, json=approved).json()
+    assert result["rows"][0]["status"] == "removed"
+    assert "picture" not in result["rows"][0]
+
+
+def test_agent_change_faces_survive_removal_and_old_receipts(client, root, monkeypatch):
+    from _pictures import png
+    from backend import agent_changes, agent_pictures, bot_identity
+
+    human = session(client)
+    custom("editor")
+    custom("artist")
+    custom("writer")
+    face = {"icon": "bot", "color": "pink", "head": "antenna"}
+    photo = {"image": bot_identity.data_url(png(160, 160))}
+    agent_pictures.save("writer", face)
+    plan = _changes({"id": "editor", "action": "edit", "name": "Copy editor"},
+                    {"id": "writer", "action": "remove"}, {"id": "artist", "action": "remove"})
+    approved = _approve(client, human, plan)
+    agent_pictures.save("artist", photo)
+    rows = client.post(CAPABILITY, headers=human, json=plan).json()["rows"]
+    assert [row["picture"] for row in rows] == [agent_pictures.face(roster.get_agent("editor")), face, photo]
+    # 화면이 올리는 것보다 큰 사진은 영수증에 싣지 않는다
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_changes, "_PHOTO_CHARS", len(photo["image"]) - 1)
+        assert "picture" not in client.post(CAPABILITY, headers=human, json=plan).json()["rows"][2]
+    applied = client.post(CAPABILITY, headers=human, json=approved).json()["rows"]
+    assert [row["status"] for row in applied] == ["saved", "removed", "removed"]
+    assert agent_pictures.read("artist") is None and agent_pictures.read("writer") is None
+    replay = client.post(CAPABILITY, headers=human, json=plan).json()
+    assert replay["status"] == "reviewed"
+    assert [r["picture"] for r in replay["rows"]] == [r["picture"] for r in applied] == [r["picture"] for r in rows]
+
+    path = next((root / "config/capability-decisions").glob("*.json"))
+    old = json.loads(atomic_io.read_text(path))
+    for row in old["result"]["rows"]:
+        row.pop("picture")
+    atomic_io.write_json(path, old)
+    assert client.post(CAPABILITY, headers=human, json=plan).json()["rows"] == old["result"]["rows"]
+
+
 def test_agent_change_card_is_versioned_per_row_and_replay_safe(client, root, monkeypatch):
     from backend import chat_engines
     from _chat_engine_world import saved_team
@@ -3132,3 +3185,89 @@ def test_the_engine_asks_where_a_chat_at_its_limit_goes_on(client, root, monkeyp
     assert "plum" not in json.dumps(audit_rows(root, chat_engine.ENGINE_CALL) + audit_rows(root, "chat.next_plan"), ensure_ascii=False)
     assert client.post(engine_url("next-plan"), headers=with_key(key), json={**ask, "instanceId": "no such"}).status_code == 400
     assert client.post(engine_url("next-plan"), json=ask).status_code == 401
+
+
+# ── 프로젝트가 스스로 시작하는 것(계약 4.15 와 5, D890) ─────────────────────────────────────
+FOLDER = "/api/engine/folder-trust"
+
+
+@pytest.fixture
+def cloned(tmp_path, monkeypatch):
+    """내려받은 프로젝트 - 훅 하나와 MCP 서버 하나를 스스로 시작한다. 홈은 다른 곳이다."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    folder = tmp_path / "work" / "app"
+    (folder / ".claude").mkdir(parents=True)
+    (tmp_path / "home").mkdir()
+    (folder / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "node plum.mjs"}]}]}}), encoding="utf-8")
+    (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {"notes": {"command": "node", "args": ["notes.mjs"]}}}), encoding="utf-8")
+    return folder
+
+
+def test_the_engine_reads_how_to_start_in_a_folder_and_never_what_is_in_it(client, root, cloned):
+    """엔진은 그 연결의 열쇠로 상태만 읽는다. 폴더도 명령도 감사 원장에 남지 않고, 폴더를 살피는 읽기는 한 시간에 한 줄로 모은다."""
+    key = engine_connection()
+    ask = {"threadId": "t-1", "folder": str(cloned)}
+    got = client.post(engine_url("folder-trust"), headers=with_key(key), json=ask)
+    assert got.status_code == 200 and set(got.json()) == {"agents", "marks", "roots"}, got.text
+    agents = got.json()["agents"]
+    assert agents["claude"] == agents["claude-built"] == agents["other"] == "ask" and agents["codex"] == agents["opencode"] == "none"
+    assert set(got.json()["marks"]) == {agent for agent, word in agents.items() if word != "none"} and "plum" not in got.text
+    assert [os.path.normcase(at) for at in got.json()["roots"]] == [os.path.normcase(cloned.resolve())]
+    for _ in range(3):
+        assert client.post(engine_url("folder-trust"), headers=with_key(key), json={"folder": str(cloned)}).status_code == 200
+    calls = [json.loads(row["detail"]) for row in audit_rows(root, chat_engine.ENGINE_CALL)]
+    assert calls == [{"route": "folder_trust", "status": 200, "ok": True, "threadId": "t-1"}, {"route": "folder_trust", "status": 200, "ok": True}]
+    gone = client.post(engine_url("folder-trust"), headers=with_key(key), json={"folder": str(cloned / "missing")})
+    assert gone.status_code == 404 and gone.json()["error"]["code"] == "not_found" and "missing" not in gone.text
+    for body in (None, [], {}, {"folder": 3}, {"folder": "x" * 4097}, {**ask, "keys": []}):
+        assert client.post(engine_url("folder-trust"), headers=with_key(key), json=body).status_code == 400, body
+    assert client.post(engine_url("folder-trust"), json=ask).status_code == 401
+    for headers in (TOKEN, session(client)):
+        assert client.post(engine_url("folder-trust"), headers=headers, json=ask).json()["error"]["code"] == "connection_key_required"
+
+
+@pytest.mark.parametrize("mode", ["none", "auto", "all"])
+def test_only_the_person_at_this_computer_answers_for_a_folder(client, root, cloned, mode):
+    """승인 정책이 무엇이든 이 PC 의 브라우저 세션만 카드를 읽고 답한다."""
+    policy(mode)
+    key, human = engine_connection(), session(client)
+    by_token = client.post(FOLDER, headers=TOKEN, json={"folder": str(cloned)})
+    assert by_token.status_code == 403 and by_token.json()["needs"] == "session"
+    seen = client.post(FOLDER, headers=human, json={"folder": str(cloned)})
+    assert seen.status_code == 200 and seen.json()["agents"]["claude"] == "ask" and all(row["known"] for row in seen.json()["things"])
+    assert [(row["file"], row["what"], row["trust"]) for row in seen.json()["things"]] == [
+        (".claude/settings.json", "node plum.mjs", None), (".mcp.json", "node notes.mjs", None)]
+    say = {"folder": str(cloned), "keys": [row["key"] for row in seen.json()["things"]], "trust": True}
+    by_token = client.put(FOLDER, headers=TOKEN, json=say)
+    assert by_token.status_code == 403 and by_token.json()["needs"] == "session"
+    for method in ("POST", "PUT"):
+        by_key = client.request(method, FOLDER, headers=with_key(key), json=say)
+        assert by_key.status_code == 403 and by_key.json() == {"detail": connection_keys.NOT_AN_ENDPOINT}
+        assert client.request(method, FOLDER, json=say).status_code == 401
+        for trace in ({"X-Forwarded-For": "100.101.102.103"}, {"Via": "1.1 proxy"}):
+            refused = client.request(method, FOLDER, headers={**human, **trace}, json={"folder": str(cloned)})
+            assert refused.status_code == 403 and refused.json()["error"]["code"] == "loopback_only", refused.text
+    remote = TestClient(create_app(), base_url="http://127.0.0.1:8100", client=("10.0.0.5", 50000))
+    assert remote.post(FOLDER, headers=session(remote), json={"folder": str(cloned)}).json()["error"]["code"] == "loopback_only"
+    assert remote.put(FOLDER, headers=session(remote), json=say).json()["error"]["code"] == "loopback_only"
+    assert client.post(FOLDER, headers=human, json={"folder": str(cloned)}).json() == seen.json()
+    assert not (root / "config" / "folder-trust.json").exists() and audit_rows(root, "folder.trust") == []
+
+
+def test_an_answer_holds_until_the_settings_change_or_the_person_takes_it_back(client, root, cloned):
+    """답한 것은 엔진이 곧 읽는다. 카드가 떠 있는 동안 바뀐 설정에는 적히지 않고, 감사 원장에는 무엇을 골랐는지만 남는다."""
+    key, human = engine_connection(), session(client)
+    state = lambda: client.post(engine_url("folder-trust"), headers=with_key(key), json={"folder": str(cloned)}).json()["agents"]["claude"]
+    keys = [row["key"] for row in client.post(FOLDER, headers=human, json={"folder": str(cloned)}).json()["things"]]
+    say = lambda **more: client.put(FOLDER, headers=human, json={"folder": str(cloned), "keys": keys, **more})
+    assert say(trust=True).json()["agents"]["claude"] == "trusted" and state() == "trusted"
+    assert say(trust=False).json()["agents"]["claude"] == "without" and state() == "without"
+    assert say(trust=None).json()["agents"]["claude"] == "ask" and state() == "ask"
+    (cloned / ".mcp.json").write_text(json.dumps({"mcpServers": {"notes": {"command": "node", "args": ["other.mjs"]}}}), encoding="utf-8")
+    changed = say(trust=True)
+    assert changed.status_code == 409 and changed.json()["detail"] == "These settings changed while the question was open. Look at them again." and state() == "ask"
+    for body in ({}, {"trust": "yes"}, {"trust": True, "keys": "all"}, {"trust": True, "keys": ["x"]}, {"trust": True, "keys": keys * 300}, {"trust": True, "agent": "claude"}):
+        assert say(**body).status_code == 400, body
+    rows = [json.loads(row["detail"]) for row in audit_rows(root, "folder.trust")]
+    assert [row["trust"] for row in rows] == [True, False, None] and all(row["things"] == 2 for row in rows)
+    assert "node" not in json.dumps(audit_rows(root, "folder.trust"), ensure_ascii=False)

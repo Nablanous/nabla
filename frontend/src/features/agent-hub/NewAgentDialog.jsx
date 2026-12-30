@@ -34,18 +34,32 @@ import { runsOnEndpointKey } from '../../lib/agentCard.js'
 import { outerLabel } from '../../lib/privateText.js'
 import { agentsThere } from '../chat/agentsThere.js'
 import { refreshEngineAgents, useEngineAgents } from '../engine-chat/engineStatus.js'
+import { SUBSCRIPTIONS } from './connect/connectModel.js'
 import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
 import LocalModelSelect from './connect/LocalModelSelect.jsx'
 import { canBeAgent, modelOrigin, wordsOf } from './connect/localModels.js'
 import { useLocalModels } from './connect/useLocalModels.js'
 import AgentPicturePicker, { saveAgentPicture, useNewFace } from './AgentPicturePicker.jsx'
 import EquipPickerDialog from './EquipPickerDialog.jsx'
-import { DESCRIPTION_LIMIT, NAME_LIMIT, SOUL_LIMIT, baseAgentChoices, baseLabel, ceilingsOn, chatModelId, createdId, firstCeiling, formDirty, formProblem,
+import { BASE_HARNESSES, CHAT_ENGINE_HARNESSES, DESCRIPTION_LIMIT, NAME_LIMIT, SOUL_LIMIT, baseAgentChoices, baseLabel, ceilingsOn, chatModelId, createdId, firstCeiling, formDirty, formProblem,
   modelChoicesFor, personOnly, readyBase, specializedBody, stateWord, wordThere } from './engineAgent.js'
 
 const FIELD = 'block text-xs font-medium text-mut mb-1'
 const LOCAL_MODELS = 'Local models'
 const NO_WORDS = {}
+const subscriptionFor = (harness) => SUBSCRIPTIONS.find((sub) => sub.harness === harness)
+const baseNames = new Intl.ListFormat('en', { type: 'disjunction' }).format(
+  BASE_HARNESSES.map((id) => subscriptionFor(id)?.name).filter(Boolean),
+)
+
+// 이 컴퓨터에서 실제로 준비된 대화 전용 공급자만 이름을 보인다. 다른 컴퓨터의 목록에는 이미 기본 공급자만 있다.
+function chatOnlyProvider(roster, states, agents) {
+  const row = roster?.find((a) => a?.runtime === 'cli' && a.enabled !== false && !a.specialized && a.agent_class !== 'custom'
+    && CHAT_ENGINE_HARNESSES.includes(a.harness_id)
+    && !BASE_HARNESSES.includes(a.harness_id) && !agents.some((entry) => entry.agentId === a.id)
+    && readyBase(states[a.id]) && (states[a.id]?.installed === true || states[a.id]?.readiness?.state === 'ready'))
+  return row && (subscriptionFor(row.harness_id)?.name || row.name)
+}
 const WORD_LIMITS = { name: NAME_LIMIT, description: DESCRIPTION_LIMIT, instructions: SOUL_LIMIT }
 const offered = (computer) => computer.newAgents()                   // 그 컴퓨터에서 고를 수 있는 것
 
@@ -76,7 +90,7 @@ function ProviderMenu({ bases, blocked, picked, pickedWord, wordOf, needsKey, ke
 
 /** `roster` · `models` · `statuses` - Agents 가 쥔 것 · `initialBaseAgent` - 미리 고른 기반 id · `initialLocalModel` - 미리 고른 이 PC 의 모델(이름표) · `initialWords` - 다른 폼에 적던
  *  `{name, description, instructions}` · `onClose()` · `onCreated(id, pictureProblem)` · `onCreatedThere({ id, name, host })` - 주면 본인의 다른 컴퓨터에도 만든다(D886) ·
- *  `onConnectProviders(dirty, computer)` - `computer` 는 그 컴퓨터의 계정 `{ environmentId, agentId }` 이고 이 PC 면 null 이다 */
+ *  `onConnectProviders(dirty, computer, pane)` - `computer` 는 그 컴퓨터의 계정 `{ environmentId, agentId }` 이고 이 PC 면 null 이다 */
 export default function NewAgentDialog({ roster = [], models = [], statuses = {}, initialBaseAgent = null, initialLocalModel = null, initialWords = NO_WORDS, onClose, onCreated, onCreatedThere = null, onConnectProviders = null }) {
   const engine = useEngineAgents(true)
   const local = useLocalModels()
@@ -153,7 +167,9 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
     ...(onLocal ? { localModel: localModel?.ref || '' } : { baseAgent: base?.id || '', model: selectedModel, mcp: other ? [] : mcp }) }
   const dirty = formDirty({ ...fields, ...(other ? { skills, mcp } : {}), name: typed.name, description: typed.description, soul: typed.instructions, model, effort,
     ceiling: highest === firstCeiling(harness) ? null : highest })
-  const noProvider = other ? `Connect a provider on ${other.label} first` : 'Connect a provider first'
+  const chatOnly = !bases.length && !onLocal && chatOnlyProvider(other ? there?.bases : roster, states, other ? [] : engine.agents)
+  const noProvider = chatOnly ? `${chatOnly} can chat, but new agents need ${baseNames}`
+    : other ? `Connect a provider on ${other.label} first` : 'Connect a provider first'
   const problem = waiting ? 'Loading agents' : closed ? closed.line : !onLocal && !bases.length ? noProvider : formProblem(fields, bases, MAX_AGENT_SKILLS)
   const type = (key) => (e) => setTyped((cur) => ({ ...cur, [key]: e.target.value }))
   useDirtyGuard({ label: 'Agent Hub · New agent', dirty })
@@ -172,9 +188,12 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
   const requestClose = () => leave(onClose)
   // 다른 컴퓨터의 것은 여기서 로그인만 한다(D883) - 더하기와 키는 그 앞에서 하므로, 로그인할 계정이 없으면 갈 곳도 없다
   const toSignIn = blocked.find((b) => !needsKey(b))?.id ?? null
+  const signIn = blocked.find((b) => states[b.id]?.installed === true && states[b.id]?.logged_in === false)
+  const subscription = signIn && subscriptionFor(signIn.harness_id)
+  const connectLabel = other || subscription ? 'Providers' : 'Add provider'
   const connect = onConnectProviders && (!other || (toSignIn && other.environmentId)) ? async () => {
     if (busy) return
-    const ok = await onConnectProviders(dirty, other && { environmentId: other.environmentId, agentId: toSignIn })
+    const ok = await onConnectProviders(dirty, other && { environmentId: other.environmentId, agentId: toSignIn }, subscription && `sub-${subscription.id}`)
     if (ok !== false) onClose()
   } : null
   const createHere = async () => {
@@ -238,7 +257,7 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
       <Modal onClose={onClose} label="New agent" size="md" padded boxTestId="specialized-agent-form">
         <ModalHeader title="New agent" onClose={onClose}>{where}</ModalHeader>
         <EmptyState icon={IconPlug} title={noProvider} testId="specialized-no-base"
-          action={connect && <button type="button" className="btn-primary" onClick={connect} data-testid="specialized-connect">Providers</button>} />
+          action={connect && <button type="button" className="btn-primary" onClick={connect} data-testid="specialized-connect">{connectLabel}</button>} />
       </Modal>
     )
   }
@@ -252,7 +271,7 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
       </ModalHeader>
       <fieldset disabled={doubt !== null} className="min-w-0 space-y-3">
         {closed ? said : <div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <div className={FIELD}>Provider</div>
               <ProviderMenu bases={bases} blocked={onConnectProviders ? blocked : []} picked={base} wordOf={wordOf} needsKey={needsKey} keyPlace={other ? `on ${other.label}` : 'under Providers'}
@@ -273,9 +292,10 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
               )}
             </label>
           </div>
-          {connect && !waiting && !onLocal && !usable && (
-            <button type="button" className="btn-secondary btn-sm mt-2" onClick={connect} disabled={busy} data-testid="specialized-connect">Providers</button>
-          )}
+          {!waiting && !onLocal && !usable && <>
+            {!bases.length && <p className="mt-2 text-sm text-dim">{noProvider}</p>}
+            {connect && <button type="button" className="btn-secondary btn-sm mt-2" onClick={connect} disabled={busy} data-testid="specialized-connect">{connectLabel}</button>}
+          </>}
         </div>}
         <label className="block">
           <span className={FIELD}>Name</span>

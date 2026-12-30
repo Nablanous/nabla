@@ -115,7 +115,8 @@ export function resolveThreadsToggle(fresh, on) {
 export const threadsQuestion = (id) => ({
   title: `Let ${id} use your coding threads?`,
   hint: 'It can read the threads in your projects, start new ones and send them messages. '
-    + 'It asks you in its own chat before it starts one or first writes in one.',
+    + 'It asks you in its own chat before it starts one or first writes in one. '
+    + 'In organizations you use alone, it can read to-dos, and asks before it adds one. A team routine may start work on it.',
 })
 
 /** dev loop 능력(D629, `dev_loop`) - local · personal 연결이 켠다(서버의 `CAPABILITY_KINDS` 사본). 프로젝트 목록 · 더하기 · worktree 만들기의 MCP 도구 넷.

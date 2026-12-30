@@ -109,8 +109,8 @@ const mine = roomMemory()
 const latest = (before, doc) => (doc.unchanged ? before : doc)
 
 /** `{status: 'loading' | 'ok' | 'error' | 'access_lost', doc, error, code, refresh}` - `doc` 은 서버의 답 그대로고 `code` 는 실패의 낱말이다 */
-export function useRoom(projectId, active = true) {
+export function useRoom(projectId, active = true, scope) {
   const host = useHostApi()
-  const { doc, error, code, lost, refresh } = useWaitingRead(hostKey(host, projectId), active, mine, { read: (options) => host.projectRoom(projectId, options), merge: latest })
+  const { doc, error, code, lost, refresh } = useWaitingRead(hostKey(host, scope?.key || projectId), active, mine, { read: (options) => host.projectRoom(projectId, options, scope), merge: latest })
   return { status: lost ? 'access_lost' : doc ? 'ok' : error ? 'error' : 'loading', doc, error, code, refresh }
 }

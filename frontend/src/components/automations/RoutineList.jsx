@@ -7,7 +7,7 @@ import { useNotificationChannels } from '../../lib/notificationChannels.js'
 import { openPrRows, scopeSummary } from '../../lib/routineGuards.js'
 import { locked, menuOf, routineOutcome, routineTitle, targetOf, whyWords } from '../../lib/routineRows.js'
 import { isWebhook } from '../../lib/routineWebhook.js'
-import { TEAM_MODES, routineFacts, routineTechnical, routineWhen, whenInside } from '../../lib/routinesCopy.js'
+import { EVENT_LABELS, TEAM_MODES, routineFacts, routineTechnical, routineWhen, whenInside } from '../../lib/routinesCopy.js'
 import AgentAvatar from '../AgentAvatar.jsx'
 import AlertSubscription from '../AlertSubscription.jsx'
 import SavedTeamIcon from '../cards/SavedTeamIcon.jsx'
@@ -22,15 +22,6 @@ import HostSelector from '../ui/HostSelector.jsx'
 import { Button } from '../ui/index.js'
 import RoutineProposals from './RoutineProposals.jsx'
 import RoutineWebhook from './RoutineWebhook.jsx'
-
-const EVENT_LABELS = {
-  ci_failed: 'CI failure',
-  issue_labeled: 'Labeled issue',
-  pr_review: 'PR review',
-  memory_dream: 'Memory update',
-  proposal_approved: 'Proposal approved',
-  custom: 'Custom event',
-}
 
 export function routineActions(row, busy, { onToggle, onRun, onEdit, onHistory, onDelete }) {
   const runWhy = row.activeRun ? "It's running now" : ''

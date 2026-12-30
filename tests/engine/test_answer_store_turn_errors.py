@@ -18,14 +18,14 @@ from backend import answer_source as asrc
 CWD = Path(r"C:\Users\Public\nabla-exec\run1\004_verifier")
 
 
-def _kimi_store(tmp_path: Path, rows: list[dict]) -> dict[str, str]:
+def _kimi_store(tmp_path: Path, rows: list[dict], cwd: Path = CWD) -> dict[str, str]:
     home = tmp_path / "kimi-home"
     sess = home / "sessions" / "wd_004_verifier_abcdef123456" / "session_c6dda92d-0000-4000-8000-000000000001"
     (sess / "agents" / "main").mkdir(parents=True)
     (sess / "agents" / "main" / "wire.jsonl").write_text(
         "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     (home / "session_index.jsonl").write_text(json.dumps({
-        "sessionId": sess.name, "sessionDir": str(sess), "workDir": str(CWD)}) + "\n", encoding="utf-8")
+        "sessionId": sess.name, "sessionDir": str(sess), "workDir": str(cwd)}) + "\n", encoding="utf-8")
     return {"KIMI_CODE_HOME": str(home)}
 
 
@@ -115,11 +115,13 @@ def test_the_pty_node_fails_with_the_vendor_error_instead_of_scraping(tmp_path, 
     since = time.time()
     # 실 kimi 는 타이핑한 본문(끝의 턴 표지 포함)을 turn.prompt 에 남긴다 — 리더는 그 표지로 이 턴을 고른다(V2-E-5)
     monkeypatch.setattr(asrc, "new_turn_nonce", lambda: "0123456789ab")
+    work = tmp_path / "004_verifier"
+    work.mkdir()                                            # 볼 수 없는 폴더는 믿지 않은 것이라 Kimi 의 창을 열지 않는다(D890)
     env = _kimi_store(tmp_path, _turn(int(since * 1000) + 100, _AUTH_ERROR,
-                                      prompt=asrc.with_turn_mark("verify", "0123456789ab")))
+                                      prompt=asrc.with_turn_mark("verify", "0123456789ab")), work)
     row = {"id": "kimi", "detect": "kimi", "launch": ["kimi"], "inject": "argv"}
     sess = PtySession(row, env=env, api_base=None)
-    res = asyncio.run(sess.send("verify", {"id": "verifier"}, CWD))
+    res = asyncio.run(sess.send("verify", {"id": "verifier"}, work))
     assert not res.ok and res.text == ""
     assert res.error == "The agent authentication failed. Sign in and try again.", res.error
     assert (res.raw_error or "").startswith("kimi-wire: provider.auth_error"), res.raw_error

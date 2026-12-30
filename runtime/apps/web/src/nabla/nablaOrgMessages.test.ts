@@ -2,11 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { setNablaEmbedded } from "./nablaEmbedded";
 import {
-  type NablaOrgMessage,
   nablaOrgMessageFirstLine,
   nablaOrgMessageFor,
-  nablaOrgMessageLabel,
-  nablaOrgMessageToggleLabel,
   readNablaOrgMessages,
   readNablaOrgMessagesPayload,
   setNablaOrgMessages,
@@ -204,23 +201,10 @@ describe("the nabla:org-messages reader", () => {
     expect(readNablaOrgMessages()).toBeNull();
   });
 
-  it("formats all four sender labels, first line, and accessible toggle name", () => {
-    const [peerAgent, peerPerson] = readNablaOrgMessagesPayload(payload())!;
-    const ownAgent: NablaOrgMessage = { ...peerAgent!, you: true };
-    const ownPerson: NablaOrgMessage = { ...peerPerson!, you: true };
-
-    expect(nablaOrgMessageLabel(peerAgent!)).toBe("Paul's Claude Code agent sent a message");
-    expect(nablaOrgMessageLabel(ownAgent)).toBe("Your Claude Code agent sent a message");
-    expect(nablaOrgMessageLabel(peerPerson!)).toBe("Mina sent a message");
-    expect(nablaOrgMessageLabel(ownPerson)).toBe("You sent a message");
-
-    const first = nablaOrgMessageFirstLine("\n  Can you hold off on auth?  \nSecond line");
-    expect(first).toBe("Can you hold off on auth?");
-    expect(nablaOrgMessageToggleLabel(peerAgent!, first)).toBe(
-      "Paul's Claude Code agent sent a message, Can you hold off on auth?",
+  it("starts a message with its first line that says something", () => {
+    expect(nablaOrgMessageFirstLine("\n  Can you hold off on auth?  \nSecond line")).toBe(
+      "Can you hold off on auth?",
     );
-    expect(nablaOrgMessageToggleLabel(peerAgent!, "")).toBe(
-      "Paul's Claude Code agent sent a message",
-    );
+    expect(nablaOrgMessageFirstLine(" \n\t")).toBe("");
   });
 });

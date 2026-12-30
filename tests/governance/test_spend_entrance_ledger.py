@@ -11,6 +11,7 @@ import ast
 from pathlib import Path
 
 from backend import spend_gate
+from _optional import withheld
 from _paths import REPO_ROOT
 
 BACKEND = REPO_ROOT / "backend"
@@ -78,6 +79,8 @@ def test_every_place_that_builds_an_adapter_calls_one_or_starts_a_run_belongs_to
 def test_every_function_the_ledger_points_at_still_exists():
     stale = []
     for (rel, function), key in sorted(ledger_sites().items()):
+        if withheld(rel):
+            continue
         path = REPO_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8")) if path.is_file() else None
         names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))} if tree else set()

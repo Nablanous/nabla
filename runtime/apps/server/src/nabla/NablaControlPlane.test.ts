@@ -6,6 +6,7 @@ import {
   NablaInstanceId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
 } from "@nabla-engine/contracts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
@@ -494,6 +495,7 @@ describe("NablaControlPlane", () => {
           controlPlane.runStatus({ ...caller, runId: "run-7" }),
           controlPlane.runCancel({ ...caller, runId: "run-7" }),
           controlPlane.nextPlan({ ...nextPlanRequest, threadId }),
+          controlPlane.folderTrust({ threadId, folder: "C:/work/repo" }),
         ];
       for (const call of calls) yield* Effect.exit(call);
       expect(
@@ -501,6 +503,23 @@ describe("NablaControlPlane", () => {
       ).toEqual(calls.map(() => wire.get(threadId)));
       const start = sent.find(({ url }) => url.pathname.endsWith("/memory/start"))!;
       expect(JSON.parse(start.body).previousThreadId).toBe(wire.get(threadId));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("asks /folder-trust what a folder may start, for a thread or for none", () =>
+    Effect.gen(function* () {
+      const answer = { agents: { claude: "trusted", "a-later-agent": "ask" }, roots: ["C:/work"] };
+      const { controlPlane, sent } = yield* makeControlPlane(() =>
+        Effect.succeed(json(200, answer)),
+      );
+      const folder = "C:/work/My Repo";
+      const threadId = ThreadId.make("thread-1");
+      expect(yield* controlPlane.folderTrust({ threadId, folder })).toEqual(answer);
+      expect(yield* controlPlane.folderTrust({ folder })).toEqual(answer);
+      expect(sent.map(({ method, url }) => `${method} ${url.href}`)).toEqual(
+        Array.from({ length: 2 }, () => `POST ${ORIGIN}${PREFIX}/folder-trust`),
+      );
+      expect(sent.map(({ body }) => JSON.parse(body))).toEqual([{ threadId, folder }, { folder }]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -599,6 +618,64 @@ describe("NablaControlPlane", () => {
       expect((yield* Effect.flip(refusing.usageReport(report)))._tag).toBe(
         "NablaControlPlaneDecodeError",
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps only the reporting setting and receipt on the engine routes", () =>
+    Effect.gen(function* () {
+      const { controlPlane, sent } = yield* makeControlPlane((request) =>
+        Effect.succeed(
+          json(
+            200,
+            request.method === "GET"
+              ? { reports: "ask", account: "omit@example.invalid" }
+              : { id: "rep_test", status: "waiting", outgoing: "omit" },
+          ),
+        ),
+      );
+      expect(yield* controlPlane.reportSettings()).toEqual({ reports: "ask" });
+      const report = {
+        thread_id: "thread-one",
+        by: "agent",
+        kind: "bug",
+        area: "chat",
+        severity: "slows",
+        title: "Stuck",
+        happened: "The tab froze.",
+        expected: "",
+        excerpt: "User: local preview only",
+        agent: { provider: "codex", model: "demo" },
+      } as const;
+      expect(yield* controlPlane.reportProblem(report)).toEqual({
+        id: "rep_test",
+        status: "waiting",
+      });
+      expect(sent.map(({ method, url }) => [method, url.pathname])).toEqual([
+        ["GET", PREFIX + "/share"],
+        ["POST", PREFIX + "/share/reports"],
+      ]);
+      expect(JSON.parse(sent[1]!.body)).toEqual(report);
+      for (const status of [429, 200]) {
+        const { controlPlane: echo } = yield* makeControlPlane(() =>
+          Effect.succeed(json(status, { error: { code: "rejected", message: report.excerpt } })),
+        );
+        const failure = yield* Effect.flip(echo.reportProblem(report));
+        expect(failure._tag).toBe(
+          status === 429 ? "NablaControlPlaneHttpError" : "NablaControlPlaneDecodeError",
+        );
+        expect(JSON.stringify(failure)).not.toContain(report.excerpt);
+        expect(Cause.pretty(Cause.fail(failure))).not.toContain(report.excerpt);
+      }
+      const { controlPlane: offline } = yield* makeControlPlane((request) =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request, cause: report.excerpt }),
+          }),
+        ),
+      );
+      const unavailable = yield* Effect.flip(offline.reportProblem(report));
+      expect(unavailable._tag).toBe("NablaControlPlaneUnreachableError");
+      expect(JSON.stringify(unavailable)).not.toContain(report.excerpt);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1293,6 +1370,154 @@ describe("NablaControlPlane", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "sends to-do filters, defaults and revisions and preserves replies including refusals",
+    () =>
+      Effect.gen(function* () {
+        const team = { id: "app", name: "App" };
+        const todo = {
+          id: "todo_0123456789abcdef0123456789abcdef",
+          title: "Check the board",
+          doneWhen: ["Tests pass"],
+          team: null,
+          links: [],
+          state: "working",
+          session: { address: "thread:thread-1", mine: true },
+          author: { agent: null, personLabel: "Owner", mine: false, future: 1 },
+          revision: "0123456789abcdef",
+          future: "extra",
+        };
+        const list = { team, total: 9, todos: [todo], future: true };
+        const added = { state: "existing", todo };
+        const refused = { state: "refused", code: "stale_revision", note: "Read again.", todo };
+        const answers: Record<string, unknown> = {
+          [`GET ${PREFIX}/org/todos`]: list,
+          [`POST ${PREFIX}/org/todos`]: added,
+          [`PATCH ${PREFIX}/org/todos/${todo.id}`]: refused,
+        };
+        const { controlPlane, sent } = yield* makeControlPlane((request, url) =>
+          Effect.succeed(json(200, answers[`${request.method} ${url.pathname}`] ?? null)),
+        );
+        const add = {
+          ...caller,
+          title: todo.title,
+          team: null,
+          doneWhen: [],
+          links: [],
+          at: "end" as const,
+          requestId: "r1",
+        };
+        const patch = { ...caller, baseRevision: "aaaaaaaaaaaaaaaa", done: true as const };
+        expect(yield* controlPlane.orgTodos(caller)).toEqual(list);
+        expect(yield* controlPlane.orgTodos({ ...caller, team: "mine", limit: 5 })).toEqual(list);
+        expect(yield* controlPlane.orgTodos({ ...caller, team: "a/b", state: "done" })).toEqual(
+          list,
+        );
+        expect(yield* controlPlane.orgTodoAdd(add)).toEqual(added);
+        expect(yield* controlPlane.orgTodoUpdate({ ...patch, id: todo.id })).toEqual(refused);
+        const path = `${ORIGIN}${PREFIX}/org/todos?threadId=thread-1&agentId=basic%3AclaudeAgent`;
+        expect(sent.map(({ url }) => url.href)).toEqual([
+          path,
+          `${path}&team=mine&limit=5`,
+          `${path}&team=a%2Fb&state=done`,
+          `${ORIGIN}${PREFIX}/org/todos`,
+          `${ORIGIN}${PREFIX}/org/todos/${todo.id}`,
+        ]);
+        expect(JSON.parse(sent[3]!.body)).toEqual(add);
+        expect(JSON.parse(sent[4]!.body)).toEqual(patch);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("sends the seven project routes with the caller separate from the moved thread", () =>
+    Effect.gen(function* () {
+      const parent = {
+        id: "web",
+        name: "Web",
+        goal: "",
+        team: null,
+        parentId: null,
+        createdAt: null,
+        createdBy: null,
+        deletedAt: null,
+        revision: null,
+      };
+      const project = {
+        id: "p/1",
+        name: "Release",
+        goal: "Ship",
+        team: "apps",
+        parentId: parent.id,
+        createdAt: "2026-12-29T00:00:00Z",
+        deletedAt: null,
+        revision: "0123456789abcdef",
+        createdBy: { personLabel: "Ada", agent: "Claude Code", mine: true, future: 1 },
+        future: "extra",
+      };
+      const list = { projects: [parent, project], here: project.id, future: true };
+      const created = { project, existing: false };
+      const edited = { project: { ...project, team: null, revision: "fedcba9876543210" } };
+      const deleted = { project: { ...project, deletedAt: "2026-12-30T00:00:00Z" } };
+      const place = { workspaceRoot: "/work/web", projectTitle: "Web" };
+      const moved = { threadId: "other/2", projectId: project.id };
+      const started = { threadId: "mcp:launch:1", projectId: project.id, announced: false };
+      const path = `${PREFIX}/org/projects`;
+      const answers: Record<string, unknown> = {
+        [`GET ${path}`]: list,
+        [`POST ${path}`]: created,
+        [`PATCH ${path}/p%2F1`]: edited,
+        [`DELETE ${path}/p%2F1`]: deleted,
+        [`POST ${path}/p%2F1/restore`]: { project },
+        [`GET ${path}/p%2F1/place`]: place,
+        [`PUT ${path}/p%2F1/threads/other%2F2`]: moved,
+        [`PUT ${path}/p%2F1/threads/mcp%3Alaunch%3A1`]: started,
+      };
+      const { controlPlane, sent } = yield* makeControlPlane((request, url) =>
+        Effect.succeed(json(200, answers[`${request.method} ${url.pathname}`] ?? null)),
+      );
+      const ref = { ...caller, id: project.id };
+      const create = {
+        ...caller,
+        name: "Release",
+        goal: "Ship",
+        team: "apps",
+        parentId: "web",
+        requestId: "r1",
+      };
+      const patch = { ...caller, baseRevision: project.revision, team: null };
+      expect(yield* controlPlane.orgProjects(caller)).toEqual(list);
+      expect(yield* controlPlane.orgProjects({ ...caller, deleted: true })).toEqual(list);
+      expect(yield* controlPlane.orgProjectCreate(create)).toEqual(created);
+      expect(yield* controlPlane.orgProjectUpdate({ ...patch, id: project.id })).toEqual(edited);
+      expect(yield* controlPlane.orgProjectDelete(ref)).toEqual(deleted);
+      expect(yield* controlPlane.orgProjectRestore(ref)).toEqual({ project });
+      expect(yield* controlPlane.orgProjectPlace(ref)).toEqual(place);
+      expect(
+        yield* controlPlane.orgProjectMove({ ...ref, targetThreadId: moved.threadId }),
+      ).toEqual(moved);
+      expect(
+        yield* controlPlane.orgProjectMove({
+          ...ref,
+          targetThreadId: started.threadId,
+          started: true,
+        }),
+      ).toEqual(started);
+      const query = "?threadId=thread-1&agentId=basic%3AclaudeAgent";
+      expect(
+        sent.map(({ method, url, body }) => [method, url.href, body && JSON.parse(body)]),
+      ).toEqual([
+        ["GET", `${ORIGIN}${path}${query}`, ""],
+        ["GET", `${ORIGIN}${path}${query}&deleted=1`, ""],
+        ["POST", `${ORIGIN}${path}`, create],
+        ["PATCH", `${ORIGIN}${path}/p%2F1`, patch],
+        ["DELETE", `${ORIGIN}${path}/p%2F1${query}`, ""],
+        ["POST", `${ORIGIN}${path}/p%2F1/restore`, caller],
+        ["GET", `${ORIGIN}${path}/p%2F1/place${query}`, ""],
+        ["PUT", `${ORIGIN}${path}/p%2F1/threads/other%2F2`, caller],
+        ["PUT", `${ORIGIN}${path}/p%2F1/threads/mcp%3Alaunch%3A1`, { ...caller, started: true }],
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("calls the platform read routes with query filters and encoded ids", () =>
     Effect.gen(function* () {
       const gearTasks = {
@@ -1556,6 +1781,38 @@ describe("NablaControlPlane", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("decodes a setup request without a saved routine", () =>
+    Effect.gen(function* () {
+      const reply = {
+        request: {
+          id: "sur_1234567890abcdef1234567890abcdef",
+          kind: "routine",
+          routineId: "morning",
+          change: "create",
+          state: "pending",
+          turnsOn: true,
+          expiresAt: "2027-01-05T09:00:00+00:00",
+        },
+        warnings: ["Waiting for approval."],
+      };
+      const { controlPlane, sent } = yield* makeControlPlane(() =>
+        Effect.succeed(json(200, reply)),
+      );
+      const input = {
+        ...caller,
+        name: "Morning",
+        task: "Review the changes.",
+        everyMinutes: 90,
+        runsIn: "chat",
+        permission: "auto",
+        limits: { runtimeSeconds: 14_400 },
+        turnOn: true,
+      } as const;
+      expect(yield* controlPlane.routineCreate(input)).toEqual(reply);
+      expect(JSON.parse(sent[0]!.body)).toEqual(input);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("reads, creates, and updates routines through the engine control plane", () =>
     Effect.gen(function* () {
       const detail = {
@@ -1619,13 +1876,16 @@ describe("NablaControlPlane", () => {
           task: "Summarize recent activity.",
           cron: "0 9 * * *",
           timezone: "Asia/Seoul",
+          limits: { runtimeSeconds: 14_400 },
         })).routine.enabled,
       ).toBe(false);
       expect(
         (yield* controlPlane.routineUpdate({
           ...caller,
           routineId: "morning-brief",
+          turnOff: "No access",
           description: "Updated brief",
+          limits: { runtimeSeconds: 14_400 },
         })).routine.description,
       ).toBe("Updated brief");
 
@@ -1638,11 +1898,14 @@ describe("NablaControlPlane", () => {
         threadId: "thread-1",
         agentId: "basic:claudeAgent",
         name: "Morning brief",
+        limits: { runtimeSeconds: 14_400 },
       });
       expect(JSON.parse(sent[2]!.body)).toMatchObject({
         threadId: "thread-1",
         agentId: "basic:claudeAgent",
+        turnOff: "No access",
         description: "Updated brief",
+        limits: { runtimeSeconds: 14_400 },
       });
     }).pipe(Effect.provide(NodeServices.layer)),
   );

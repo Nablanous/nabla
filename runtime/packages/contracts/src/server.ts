@@ -257,6 +257,11 @@ export const ServerProvider = Schema.Struct({
   supportedRuntimeModes: Schema.optional(ForwardCompatibleArray(RuntimeMode)),
   /** Nabla: Nabla makes this agent of the person ask below full access. Absent until it answered (D881). */
   asksFirst: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Nabla: whose word in `NablaFolderTrust.agents` counts for this agent (D890). Absent where a
+   * project's own settings never start a program.
+   */
+  folderAgent: Schema.optionalKey(Schema.String),
   supportsConversationRollback: Schema.optional(Schema.Boolean),
   supportsTextGeneration: Schema.optional(Schema.Boolean),
   setup: Schema.optional(

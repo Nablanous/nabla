@@ -31,6 +31,7 @@ const TEAM = {
 }
 
 const shelf = (page) => page.getByTestId('ready-team-list')
+const heading = (page) => page.getByTestId('ready-teams').getByRole('heading', { level: 3 })
 const toggle = (page) => page.getByTestId('ready-teams-toggle')
 const dialog = (page) => page.getByTestId('ready-team-dialog')
 const open = (page, id) => page.locator(`[data-ready-team="${id}"]`).getByTestId('ready-team-open')
@@ -70,6 +71,7 @@ async function openHub(page, { teams = [], roster = [], problem = null, hold = n
 test('with no team yet the ready-made teams stand open where the teams will be', async ({ page }) => {
   await openHub(page)
   await expect(shelf(page).locator('.hub-card-label')).toHaveText(['Frontend', 'Planning'])
+  await expect(heading(page)).toHaveText('Ready-made')
   await expect(open(page, 'frontend')).toHaveAttribute('title', FRONTEND.line)
   await expect(shelf(page).locator('[data-ready-team="frontend"] [data-face]')).toHaveCount(3)
   // 비었다는 말도, 접는 단추도 없다 - 카드가 곧 할 일이다
@@ -80,6 +82,8 @@ test('with no team yet the ready-made teams stand open where the teams will be',
 test('with teams of your own the shelf waits behind one button, so Personal Agents keeps its place', async ({ page }) => {
   await openHub(page, { teams: TEAMS, roster: HUB_ROSTER.filter((a) => a.agent_class !== 'base') })
   await expect(page.getByTestId('team-row')).toHaveCount(TEAMS.length)
+  await expect(heading(page).getByTestId('ready-teams-toggle')).toHaveAccessibleName('Ready-made 2')
+  await expect(page.getByTestId('agent-teams-heading').locator('..').getByRole('button')).toHaveCount(1)
   await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(shelf(page)).toHaveCount(0)
   await expect(page.getByTestId('personal-agents').locator('.hub-card').first()).toBeInViewport()
@@ -94,6 +98,37 @@ test('with teams of your own the shelf waits behind one button, so Personal Agen
   await page.getByTestId('agent-hub-search-input').fill('a plan')
   await expect(shelf(page).locator('.hub-card-label')).toHaveText(['Planning'])
   await expect(page.getByTestId('agent-hub-no-matches')).toHaveCount(0)
+  await expect(heading(page)).toHaveText('Ready-made')
+  await expect(toggle(page)).toHaveCount(0)
+  await page.getByTestId('agent-hub-search-input').fill('')
+  await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(shelf(page)).toHaveCount(0)
+})
+
+test('Tab reaches the ready-made heading after the team cards and toggling keeps focus there', async ({ page }) => {
+  await openHub(page, { teams: [TEAMS[0]] })
+  await expect(toggle(page)).toBeVisible()
+  await page.getByTestId('team-row').getByRole('button').last().focus()
+  await page.keyboard.press('Tab')
+  await expect(toggle(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(toggle(page)).toHaveAttribute('aria-expanded', 'true')
+  await expect(shelf(page)).toBeVisible()
+  await expect(toggle(page)).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(shelf(page)).toHaveCount(0)
+  await expect(toggle(page)).toBeFocused()
+})
+
+test('the ready-made heading goes away when every team has been added', async ({ page }) => {
+  const planning = { ...TEAM, meta: { ...TEAM.meta, id: PLANNING.id, name: PLANNING.name } }
+  const response = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/ready-teams')
+  await openHub(page, { teams: [TEAM, planning] })
+  await response
+  await expect(page.getByTestId('team-row')).toHaveCount(2)
+  await expect(page.getByTestId('ready-teams')).toHaveCount(0)
+  await expect(toggle(page)).toHaveCount(0)
 })
 
 test('the window shows the people at once and what each runs on when it is chosen', async ({ page }) => {
@@ -133,6 +168,8 @@ test('adding a team opens it, and the shelf no longer offers it', async ({ page 
   expect(writes(state.apps), 'no app is connected unless it was chosen').toEqual([])
   await backToHub(page)
   await expect(teamRow(page, 'frontend')).toBeVisible()
+  await expect(heading(page).getByTestId('ready-teams-toggle')).toHaveAccessibleName('Ready-made 1')
+  await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false')
   await toggle(page).click()
   await expect(shelf(page).locator('.hub-card-label')).toHaveText(['Planning'])
 })

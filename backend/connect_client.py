@@ -71,7 +71,7 @@ from backend import (
     ingress,
     loopback_peer,
 )
-from backend.connect_errors import ConnectError
+from backend.connect_errors import ConnectError, EngineNotAsked
 from backend.connect_store import ConnectStore, account_profile, normalize_relay_url
 
 _log = logging.getLogger("nabla.connect.client")
@@ -97,6 +97,7 @@ _PIECE_HOLD_S = 0.05  # 쉬지 않고 오는 작은 조각도 이보다 오래 �
 _HANDSHAKE_TIMEOUT_S = 10.0
 _DIRECT_REPROBE_INTERVAL_S = 60.0
 _PKCE_LOGIN_TTL_S = 300.0
+_MAX_APPROVAL_WAITS = 32
 _APPROVAL_ASK_S = 10.0  # While a person walks to the other computer. The relay takes ten questions a minute about one computer.
 _LEAVE_ACCOUNT_S = 5.0  # Signing out waits no longer than this for the relay.
 _REFUSED_RENEWAL_S = 300.0  # Before a refused sign-in is asked about again. The sign-in service limits the relay, not each computer.
@@ -1685,7 +1686,7 @@ class LocalEngineBridge:
                 if not problems and server:
                     raw = server
         if not raw:
-            raise ConnectError(502, "engine_unreachable", "Local chat engine is not running")
+            raise EngineNotAsked()
         parts = urlsplit(raw.strip())
         if parts.scheme != "http" or (parts.hostname or "").lower() not in ("127.0.0.1", "localhost") or not parts.port:
             raise ConnectError(502, "engine_invalid_origin", "Local chat engine origin is not loopback")
@@ -1793,6 +1794,8 @@ class LocalEngineBridge:
                 resp = client.request(method, resolved_origin + path, **kwargs)
         except chat_engine.PeerNotVerified as exc:
             raise ConnectError(502, "engine_unverified", chat_engine.PEER_UNVERIFIED) from exc
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise EngineNotAsked(f"Could not reach local chat engine: {type(exc).__name__}") from exc
         except (httpx.HTTPError, OSError) as exc:
             raise ConnectError(502, "engine_unreachable", f"Could not reach local chat engine: {type(exc).__name__}") from exc
 
@@ -2152,7 +2155,8 @@ class LocalEngineBridge:
     ) -> dict[str, Any]:
         if self._link_peer_fn is not None:
             return await self._link_peer_fn(origin, expected_environment_id, label, pairing_token)
-        return await asyncio.to_thread(
+        # 취소해도 작업 스레드는 계속 돈다. 쓰기가 끝나야 다음 철회나 위임에 잠금을 넘긴다.
+        return await _to_the_end(asyncio.to_thread(
             self._sync_secret_request,
             "POST",
             "/api/nabla/peer-links/link",
@@ -2163,16 +2167,16 @@ class LocalEngineBridge:
                 "pairingToken": pairing_token,
             },
             timeout=20.0,
-        )
+        ))
 
     async def unlink_peer(self, environment_id: str) -> dict[str, Any]:
         if self._unlink_peer_fn is not None:
             return await self._unlink_peer_fn(environment_id)
-        return await asyncio.to_thread(
+        return await _to_the_end(asyncio.to_thread(
             self._sync_secret_request,
             "DELETE",
             f"/api/nabla/peer-links/{quote(environment_id, safe='')}",
-        )
+        ))
 
     async def _collect_raw_direct_endpoint_candidates(
         self,
@@ -2653,6 +2657,7 @@ class _ProvisionalPairing:
     client_jwk: Mapping[str, Any] = field(default_factory=dict)
     sent_to_relay: bool = False
     human_approved: bool = False
+    connection_unchanged: Callable[[str], bool] = field(default=lambda _: True, repr=False)
     # "delivering" -> "tunnel_confirmed" | "cancelling" | "confirmed" | "revoked"
     phase: str = "delivering"
 
@@ -2661,6 +2666,24 @@ class _ProvisionalPairing:
             self.phase = "cancelling"
             return True
         return False
+
+
+@dataclass(frozen=True)
+class _MintDelivery:
+    """이미 승인된 기기에게 줄 답이 나갈 때까지 들고 있는 것. 답이 못 나가면 이 자격 하나만 거둔다."""
+
+    credential_id: str | None = None
+    engine_client_id: str | None = None
+    on_delivery: Callable[[], None] | None = field(default=None, repr=False)
+    over: Callable[[], dict[str, Any] | None] = field(default=lambda: None, repr=False)
+
+
+class _RequestOver(Exception):
+    """답을 보내기 바로 앞에서 보니 그 요청이 이미 끝났다. ``answer`` 를 대신 보낸다."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        super().__init__(answer["status"])
+        self.answer = answer
 
 
 @dataclass
@@ -2685,6 +2708,7 @@ class HostTunnelRunner:
         on_pending_revocation: Callable[[], None] | None = None,
         on_schedule_revocation_retry: Callable[[], None] | None = None,
         retry_interval_provider: Callable[[], float] | None = None,
+        connection_guard: Callable[[], Callable[[str], bool]] | None = None,
         heartbeat_interval_s: float = _HEARTBEAT_INTERVAL_S,
         backoff_initial_s: float = 0.5,
         backoff_max_s: float = 30.0,
@@ -2695,6 +2719,7 @@ class HostTunnelRunner:
         self._on_pending_revocation = on_pending_revocation
         self._on_schedule_revocation_retry = on_schedule_revocation_retry
         self._retry_interval_provider = retry_interval_provider or (lambda: _REVOCATION_FLUSH_INTERVAL_S)
+        self._connection_guard = connection_guard or (lambda: lambda _: True)
         self._heartbeat_interval_s = float(heartbeat_interval_s)
         self._backoff_initial_s = float(backoff_initial_s)
         self._backoff_max_s = float(backoff_max_s)
@@ -2734,7 +2759,7 @@ class HostTunnelRunner:
         self._provisional_pending_revocations: set[str] = set()
         self._retry_next_at: dict[tuple[str, str], float] = {}
         self._retry_in_flight: set[tuple[str, str]] = set()
-        self._mint_delivery_creds: dict[str, tuple[str | None, str | None]] = {}
+        self._mint_delivery_creds: dict[str, _MintDelivery] = {}
         self._mint_tasks: dict[asyncio.Task[Any], str] = {}  # one per request the Relay handed over, with its req_id
         self._draining_mint_tasks: set[asyncio.Task[Any]] = set()
         self._provisional: dict[str, _ProvisionalPairing] = {}
@@ -2799,6 +2824,7 @@ class HostTunnelRunner:
         cred_id = (prov.credential_id or "").strip() if withdraw_credential else ""
         self.store.promote_provisional_client(
             client_jkt=prov.client_jkt,
+            keep_owner=prov.connection_unchanged(prov.client_device_id),
             client_device_id=prov.client_device_id,
             client_label=prov.client_label,
             client_jwk=prov.client_jwk,
@@ -2876,10 +2902,19 @@ class HostTunnelRunner:
         return (self._task is not None and not self._task.done()
                 and self._is_client_allowed_for_tunnel(client_jkt) and not self.store.may_only_delegate(client_jkt))
 
+    def _may_resume(self, client_jkt: str, owner_user_id: str) -> bool:
+        approved = self.store.get_approved_client(client_jkt)
+        return bool(owner_user_id and approved and approved["owner_user_id"] == owner_user_id and self._lets_in(client_jkt))
+
+    def _may_ask(self, client_jkt: str) -> bool:
+        # 답을 보낸 뒤에도 이어지는 일은 확인할 때마다 지금 로그인한 계정을 본다.
+        auth = self.store.load_auth(self.store.get_settings()["relay_url"]) or {}
+        return self._may_resume(client_jkt, (auth.get("account") or {}).get("user_id") or "")
+
     def _own_device(self, client_jkt: str) -> ingress.Device | None:
         """The computer behind a session, while this one lets it in."""
-        row = self.store.get_approved_client(client_jkt) if self._lets_in(client_jkt) else None
-        return (ingress.Device(client_jkt, str(row["client_device_id"]), str(row["client_label"]), partial(self._lets_in, client_jkt))
+        row = self.store.get_approved_client(client_jkt) if self._may_ask(client_jkt) else None
+        return (ingress.Device(client_jkt, str(row["client_device_id"]), str(row["client_label"]), partial(self._may_ask, client_jkt))
                 if row is not None else None)
 
     def _confirm_provisional_via_tunnel(self, client_jkt: str) -> bool:
@@ -3229,6 +3264,36 @@ class HostTunnelRunner:
         if await asyncio.to_thread(self.store.list_pending_revocations) or self.has_orphan_engine_client_ids():
             self._notify_schedule_revocation_retry()
 
+    def peer_link_lock(self, environment_id: str):
+        # 엔진이 DELETE 로 받는 단위다. 기기 열쇠 지문에는 콜론이 없다.
+        return self.client_lifecycle_lock(f"peer:{environment_id}")
+
+    async def unlink_peer_locked(self, environment_id: str) -> None:
+        await self.engine.unlink_peer(environment_id)
+        self.store.settle_peer_link(environment_id)
+        self._clear_retry(("peer", environment_id))
+
+    async def _retry_peer_unlink_locked(self, environment_id: str) -> bool:
+        try:
+            await self.unlink_peer_locked(environment_id)
+        except Exception:
+            # 엔진의 오류 문장은 남기지 않는다. 다음 시도는 기존 철회 루프가 맡는다.
+            self._defer_retry(("peer", environment_id))
+            self._notify_schedule_revocation_retry()
+            return False
+        return True
+
+    async def undo_peer_link_locked(self, environment_id: str) -> None:
+        self.store.enqueue_peer_unlink(environment_id)
+        await _to_the_end(self._retry_peer_unlink_locked(environment_id))
+
+    async def _flush_peer_unlink(self, environment_id: str) -> bool:
+        async with self.peer_link_lock(environment_id):
+            # 목록을 읽은 뒤 새 위임이 성공했으면 옛 철회는 이미 끝났다.
+            if environment_id not in self.store.list_pending_peer_unlinks():
+                return True
+            return await self._retry_peer_unlink_locked(environment_id)
+
     async def _run_scheduled_retry_item(self, key: tuple[str, str]) -> None:
         kind, target = key
         ok = False
@@ -3239,6 +3304,8 @@ class HostTunnelRunner:
                 ok = await self._revoke_orphan_engine_client_id(target, from_flusher=True, _preclaimed=True)
             elif kind == "cred":
                 ok = await self._withdraw_orphan_engine_credential(target, from_flusher=True, _preclaimed=True)
+            elif kind == "peer":
+                ok = await self._flush_peer_unlink(target)
             elif kind == "prov":
                 ok = await self._settle_unsettled_provisional(target, from_flusher=True, _preclaimed=True)
         finally:
@@ -3250,6 +3317,7 @@ class HostTunnelRunner:
         """만기된 항목만 개별 작업으로 동시에 띄우고, 다음 만기 항목까지의 대기 초(없으면 None)를 돌려준다."""
         pending_rows = await asyncio.to_thread(self.store.list_pending_revocations)
         pending_keys: list[tuple[str, str]] = [("device", str(r["client_jkt"])) for r in pending_rows]
+        pending_keys.extend(("peer", env) for env in await asyncio.to_thread(self.store.list_pending_peer_unlinks))
         pending_keys.extend(("client", cid) for cid in list(self._orphan_engine_client_ids))
         pending_keys.extend(("cred", cred_id) for cred_id in list(self._orphan_engine_credential_ids))
         pending_keys.extend(("prov", jkt) for jkt in list(self._unsettled_provisional))
@@ -3650,11 +3718,13 @@ class HostTunnelRunner:
         self._sessions.clear()
         await asyncio.gather(*(sess.close_all_streams() for sess in sessions))
 
-    async def _ws_send_json(self, payload: Mapping[str, Any]) -> None:
+    async def _ws_send_json(self, payload: Mapping[str, Any], *, before_send: Callable[[], None] | None = None) -> None:
         ws = self._ws
         if ws is None:
             return
         async with self._ws_send_lock:
+            if before_send is not None:
+                before_send()
             await ws.send(json.dumps(dict(payload), separators=(",", ":"), ensure_ascii=False))
 
     async def _ws_send_bytes(self, raw: bytes) -> None:
@@ -3851,6 +3921,10 @@ class HostTunnelRunner:
             key = ("device", jkt)
             if key not in self._retry_in_flight and (not respect_backoff or self._retry_next_at.get(key, 0.0) <= now):
                 tasks.append(self._flush_one_pending_revocation(jkt, from_flusher=True))
+        for environment_id in await asyncio.to_thread(self.store.list_pending_peer_unlinks):
+            key = ("peer", environment_id)
+            if key not in self._retry_in_flight and (not respect_backoff or self._retry_next_at.get(key, 0.0) <= now):
+                tasks.append(self._flush_peer_unlink(environment_id))
         for orphan_cid in list(self._orphan_engine_client_ids):
             key = ("client", orphan_cid)
             if key not in self._retry_in_flight and (not respect_backoff or self._retry_next_at.get(key, 0.0) <= now):
@@ -4207,6 +4281,7 @@ class HostTunnelRunner:
                         assertion=assertion,
                         relay_url=relay_url,
                         owner_user_id=owner_user_id,
+                        unchanged=self._connection_guard(),
                     )
                 )
                 self._mint_tasks[task] = req_id
@@ -4482,6 +4557,7 @@ class HostTunnelRunner:
         relay_url: str,
         owner_user_id: str,
         req_id: str | None = None,
+        unchanged: Callable[[str], bool] | None = None,
     ) -> dict[str, Any] | None:
         """Verify a Relay EdDSA Mint Assertion + Client ES256 proof and produce a Host-signed mint response.
 
@@ -4489,6 +4565,8 @@ class HostTunnelRunner:
         so is the approval.
         """
         priv, _, device_id = self.store.get_or_create_device_key()
+        # 서명을 확인할 때까지는 어느 기기인지 모른다. 기다리기 전의 상태로 전달까지 확인한다.
+        unchanged = unchanged or self._connection_guard()
         claims = await self._verify_mint_assertion_with_jwks(
             assertion,
             relay_url=relay_url,
@@ -4518,7 +4596,9 @@ class HostTunnelRunner:
             settings = self.store.get_settings()
             # Zero-trust client proof verification: a compromised Relay CANNOT forge or substitute
             # client_enc_pub / requested_role / client_label because the Client signs them directly with its ES256 key.
-            is_approved = self.store.is_client_approved(client_jkt)
+            approved = self.store.get_approved_client(client_jkt)
+            is_approved = approved is not None
+            known_id = approved["client_device_id"] if approved else client_device_id
             if is_approved:
                 expected_jwk = self.store.get_approved_client_jwk(client_jkt)
                 if expected_jwk is None:
@@ -4604,9 +4684,30 @@ class HostTunnelRunner:
                     self._notify_schedule_revocation_retry()
                     raise cp.MintAssertionError("client revocation is pending", code="client_revoked")
 
-            # 인사 뒤 승인이 바뀌어도 자동 연결은 카드를 만들거나 권한을 늘리지 않는다(D887).
-            if client_proof.approved_only and (not is_approved or not self._lets_in(client_jkt)):
-                return {"status": "approval_denied"}
+            def over() -> dict[str, Any] | None:
+                """이 요청이 이미 끝났으면 그 답. 시작할 때, 자격을 받은 뒤, 답을 보내기 바로 앞에 본다."""
+                if client_proof.approval_id:
+                    # 이 기기의 승인이 남아 있어도 기다리던 카드가 끝났으면 그 요청은 하지 않는다: 그 컴퓨터를 지웠거나,
+                    # 시간이 지났거나, 다른 것을 청한 카드에 밀려났거나, 사람이 거절했다.
+                    state = self.store.waited_approval(
+                        client_proof.approval_id, client_jkt=client_jkt, client_device_id=client_device_id,
+                        owner_user_id=owner_user_id, requested_role=requested_role,
+                    )
+                    if state in ("denied", "denied_notified"):
+                        self.store.consume_recent_denial(client_jkt)
+                        return {"status": "approval_denied"}
+                    if state not in ("pending", "approved"):
+                        return {"status": "approval_required", "approval_id": ""}
+                # 인사 뒤 승인이 바뀌어도 자동 연결은 카드를 만들거나 권한을 늘리지 않는다(D887).
+                if client_proof.approved_only and (
+                    not unchanged(known_id) or not self._may_resume(client_jkt, owner_user_id)
+                ):
+                    return {"status": "approval_denied"}
+                return None
+
+            ended = over()
+            if ended is not None:
+                return ended
 
             # A one-time pairing code stands in for the 6-character comparison below. A request that carries one
             # either proves it or is refused: it never falls back to a pending approval.
@@ -4649,8 +4750,16 @@ class HostTunnelRunner:
                     client_jwk=client_jwk,
                     verification_code=code,
                     requested_role=requested_role,
+                    owner_user_id=owner_user_id,
+                    unchanged=unchanged,
+                    waiting_for=client_proof.approval_id,
                     ttl_s=cp.PENDING_APPROVAL_TTL_S,
                 )
+                if approval is None:
+                    # 조회한 카드가 없으면 옛 릴레이로도 번호 없이 답한다. 붙는 쪽은 대기를 409 로 끝낸다.
+                    if client_proof.approval_id:
+                        return {"status": "approval_required", "approval_id": ""}
+                    return {"status": "approval_denied"}
                 return {
                     "status": "approval_required",
                     "approval_id": approval["approval_id"],
@@ -4735,6 +4844,14 @@ class HostTunnelRunner:
                         cb()
                 raise cp.MintAssertionError("client was revoked during credential mint", code="client_revoked")
 
+            # 자격을 기다리는 동안 이 기기를 지웠으면 자동 연결과 기다리던 요청에 쓰지 않는다.
+            ended = over()
+            if ended is not None:
+                await self._rollback_unsent_mint(
+                    client_jkt=client_jkt, issued_cred_id=issued_cred_id, issued_cid=issued_cid,
+                )
+                return ended
+
             credential_handed_off = False
             provisional_branch = False
             try:
@@ -4771,18 +4888,33 @@ class HostTunnelRunner:
                 )
                 result: dict[str, Any] | None = {"status": "minted", **envelope, "host_signature": host_signature}
 
+                # 기존 승인의 계정을 바꾸는 것도 답이 전달되고, 그 사이 지우거나 로그아웃하지 않았을 때만 한다.
+                bind_owner = client_proof.manual_connect or pairing_reply is not None
+
+                def bind_after_delivery() -> None:
+                    if unchanged(known_id):
+                        self.store.bind_approved_client(client_jkt, owner_user_id)
+
                 if self.store.is_client_approved(client_jkt):  # A person may have approved it while Engine was busy.
                     self.store.touch_approved_client(client_jkt, engine_client_id=issued_cid)
                     if pairing_reply is not None:
                         self.store.allow_remote_access(client_jkt)
+                    rebind = bind_owner and (
+                        not approved or approved["owner_user_id"] != owner_user_id
+                    )
                     if req_id is not None:
-                        self._mint_delivery_creds[req_id] = (issued_cred_id, issued_cid)
+                        self._mint_delivery_creds[req_id] = _MintDelivery(
+                            issued_cred_id, issued_cid, bind_after_delivery if rebind else None, over,
+                        )
+                    elif rebind:
+                        bind_after_delivery()
                     credential_handed_off = True
                 elif req_id is None:
                     # Pin the verified Client public JWK locally even when approval prompts are disabled,
                     # so the subsequent tunnel Frame 3 mutual authentication verifies against a pinned key.
                     self.store.approve_client(
                         client_jkt=client_jkt,
+                        owner_user_id=owner_user_id if bind_owner and unchanged(known_id) else "",
                         client_device_id=client_device_id,
                         client_label=client_label,
                         client_jwk=client_jwk,
@@ -4797,6 +4929,7 @@ class HostTunnelRunner:
                     )
                     saved = self.store.save_provisional_client(
                         client_jkt=client_jkt,
+                        owner_user_id=owner_user_id if bind_owner and unchanged(known_id) else "",
                         client_device_id=client_device_id,
                         client_label=client_label,
                         client_jwk=canonical_jwk,
@@ -4824,6 +4957,7 @@ class HostTunnelRunner:
                         self._cred_owner_jkt[displaced] = client_jkt
                         self._notify_schedule_revocation_retry()
                     prov = _ProvisionalPairing(
+                        connection_unchanged=unchanged,
                         client_jkt=client_jkt,
                         req_id=req_id,
                         offer=redeemed_offer if pairing_reply is not None else None,
@@ -4847,13 +4981,21 @@ class HostTunnelRunner:
                             self._begin_provisional_cancel(client_jkt)
                             raise _PairingOfferEndedError
 
+                    def _check_before_send() -> None:
+                        nonlocal ended
+                        _check_provisional_offer()
+                        ended = over()
+                        if ended is not None:
+                            self._begin_provisional_cancel(client_jkt)
+                            raise _PairingOfferEndedError
+
                     def _mark_mint_sent() -> None:
                         prov.sent_to_relay = True
 
                     async def _deliver_provisional() -> None:
                         received = await self._heartbeat(
                             {"type": "mint_response", "req_id": req_id, **result},
-                            before_send=_check_provisional_offer,
+                            before_send=_check_before_send,
                             on_ahead_sent=_mark_mint_sent,
                         )
                         await received.wait()
@@ -4917,11 +5059,11 @@ class HostTunnelRunner:
                         self._promote_provisional(prov)
                     except _PairingOfferEndedError:
                         await _to_the_end(self._rollback_provisional(prov))
-                        _log.warning("connect host revoked provisional approval after pairing code ended")
+                        _log.warning("connect host revoked a provisional approval whose request had ended")
                         return (
                             None
                             if (prov.sent_to_relay or prov.phase in ("tunnel_confirmed", "confirmed"))
-                            else {"status": "approval_denied"}
+                            else ended or {"status": "approval_denied"}
                         )
                     except BaseException:
                         await _to_the_end(self._rollback_provisional(prov))
@@ -5083,9 +5225,16 @@ class HostTunnelRunner:
         assertion: str,
         relay_url: str,
         owner_user_id: str,
+        unchanged: Callable[[str], bool] | None = None,
     ) -> None:
-        delivery_cred_id: str | None = None
-        delivery_cid: str | None = None
+        delivery = _MintDelivery()
+
+        def check_before_send() -> None:
+            # 앞선 답이 나가기를 기다리는 동안에도 사람이 이 기기를 지울 수 있다.
+            ended = delivery.over()
+            if ended is not None:
+                raise _RequestOver(ended)
+
         try:
             async with asyncio.timeout(cp.MINT_TIMEOUT_S):  # The Relay gives up then, and an older one does not say so.
                 try:
@@ -5094,22 +5243,29 @@ class HostTunnelRunner:
                         relay_url=relay_url,
                         owner_user_id=owner_user_id,
                         req_id=req_id,
+                        unchanged=unchanged,
                     )
                 finally:
-                    delivery_cred_id, delivery_cid = self._mint_delivery_creds.pop(req_id, (None, None))
+                    delivery = self._mint_delivery_creds.pop(req_id, delivery)
                 if result is not None:
-                    if delivery_cred_id is not None or delivery_cid is not None:
-                        try:
-                            received = await self._heartbeat({"type": "mint_response", "req_id": req_id, **result})
+                    answer = {"type": "mint_response", "req_id": req_id, **result}
+                    try:
+                        if delivery.credential_id is None and delivery.engine_client_id is None:
+                            await self._ws_send_json(answer, before_send=check_before_send)
+                        else:
+                            received = await self._heartbeat(answer, before_send=check_before_send)
                             await received.wait()
-                        except BaseException:
-                            if delivery_cred_id is not None:
-                                await _to_the_end(self._withdraw_orphan_engine_credential(delivery_cred_id))
-                            elif delivery_cid is not None:
-                                await _to_the_end(self._revoke_orphan_engine_client_id(delivery_cid))
+                    except BaseException as exc:
+                        if delivery.credential_id is not None:
+                            await _to_the_end(self._withdraw_orphan_engine_credential(delivery.credential_id))
+                        elif delivery.engine_client_id is not None:
+                            await _to_the_end(self._revoke_orphan_engine_client_id(delivery.engine_client_id))
+                        if not isinstance(exc, _RequestOver):
                             raise
-                    else:
-                        await self._ws_send_json({"type": "mint_response", "req_id": req_id, **result})
+                        await self._ws_send_json({"type": "mint_response", "req_id": req_id, **exc.answer})
+                        return
+                    if delivery.on_delivery is not None:
+                        delivery.on_delivery()
         except cp.MintAssertionError as exc:
             _log.warning("connect host rejected mint assertion (%s)", exc.code)
             await self._ws_send_json(
@@ -7168,6 +7324,22 @@ class _ApprovalWait:
     epochs: tuple[int, int, int]  # of the stop, the sign-out and the disconnect that would end it
     since: float
     asked_at: float
+    manual_connect: bool
+    session_key: str | None = field(repr=False)  # ApiAuth가 이미 해시한 세션 키
+    asking: bool = False
+
+    def expired(self) -> bool:
+        expires = self.answer.get("expires_at")
+        return (time.monotonic() - self.since >= cp.PENDING_APPROVAL_TTL_S
+                or (isinstance(expires, (int, float)) and time.time() >= expires))
+
+
+def _refresh_needed() -> ConnectError:
+    return ConnectError(409, "refresh_needed", "Refresh this window and click Connect again.")
+
+
+def _wait_ended() -> ConnectError:
+    return ConnectError(409, "approval_wait_ended", "This connection attempt has ended.")
 
 
 @dataclass
@@ -7226,6 +7398,7 @@ class ConnectManager:
             on_pending_revocation=self._wake_revocation_flusher,
             on_schedule_revocation_retry=self._schedule_revocation_retry,
             retry_interval_provider=lambda: self._revocation_flush_interval_s,
+            connection_guard=self._connection_guard,
         )
         self.guest_caller = connect_guest.GuestCaller(self._relay_client, self._guest_token, lambda: self.store.get_or_create_device_key()[0])
         self._code_worker = connect_pairing.TagWorker()
@@ -7416,6 +7589,22 @@ class ConnectManager:
         self._device_disconnect_epoch[device_id] = next_epoch
         return next_epoch
 
+    def _connection_guard(self) -> Callable[[str], bool]:
+        stop, logout = self._stop_epoch, self._logout_epoch
+        disconnects = self._device_disconnect_epoch.copy()
+
+        def unchanged(device_id: str) -> bool:
+            try:
+                self._ensure_connect_not_cancelled(device_id, stop, disconnects.get(device_id, 0), logout_epoch=logout)
+            except ConnectError:
+                return False
+            return True
+
+        return unchanged
+
+    def _connection_epochs(self, device_id: str) -> tuple[int, int, int]:
+        return self._stop_epoch, self._logout_epoch, self._device_disconnect_epoch.get(device_id, 0)
+
     def _ensure_connect_not_cancelled(
         self,
         device_id: str,
@@ -7435,6 +7624,8 @@ class ConnectManager:
             raise ConnectError(409, "device_disconnected", "Device was disconnected while connecting")
 
     def _begin_device_teardown(self, device_id: str) -> None:
+        for role in ("client", "peer"):
+            self._approval_waits.pop((device_id, role), None)
         self._device_teardown_count[device_id] = self._device_teardown_count.get(device_id, 0) + 1
         self._bump_device_generation(device_id)
         self._bump_device_disconnect_epoch(device_id)
@@ -7472,8 +7663,6 @@ class ConnectManager:
         for saved in saved_devices:
             if not self._started:
                 return
-            if not saved.get("auto_connect", True):
-                continue
             device_id = str(saved.get("device_id") or "").strip()
             env_id = str(saved.get("engine_environment_id") or "").strip()
             if not device_id or not env_id or device_id in self._proxies:
@@ -7506,6 +7695,7 @@ class ConnectManager:
                 if not self._started or self._stopping_count > 0:
                     return
                 continue
+            owner_user_id = ""
             if direct_only:
                 if not direct_endpoints:
                     continue
@@ -7516,6 +7706,7 @@ class ConnectManager:
                 auth = await asyncio.to_thread(self.store.load_auth, relay_url)
                 if auth is None:
                     continue
+                owner_user_id = (auth.get("account") or {}).get("user_id") or ""
                 if (
                     not self._started
                     or self._stopping_count > 0
@@ -7537,6 +7728,8 @@ class ConnectManager:
 
                 token_cb = _make_token_cb
 
+            if not self.store.can_auto_connect(device_id, saved, owner_user_id):
+                continue
             proxy = LocalDeviceProxy(
                 device_id=device_id,
                 name=str(saved.get("name") or device_id),
@@ -7579,7 +7772,7 @@ class ConnectManager:
                     or device_id in self._proxies
                     or self._device_generation.get(device_id, 0) != gen
                     or current_saved is None
-                    or not current_saved.get("auto_connect", True)
+                    or not self.store.can_auto_connect(device_id, current_saved, owner_user_id)
                 ):
                     if not self._started or self._stopping_count > 0:
                         return
@@ -7608,6 +7801,7 @@ class ConnectManager:
         self._stopping_count += 1
         self._stop_epoch += 1
         self._pending_logins.clear()
+        self._approval_waits.clear()
         try:
             if self._ready_cb_registered:
                 chat_engine_supervisor.unregister_ready_callback(self._on_supervisor_engine_ready)
@@ -8115,8 +8309,10 @@ class ConnectManager:
         self._logging_out_count += 1
         self._logout_epoch += 1
         self._pending_logins.clear()
+        self._approval_waits.clear()
         try:
             self.store.clear_auth(relay_url)
+            self.store.expire_pending_approvals()
             await asyncio.gather(self.host_runner.stop(), self._leave_account(relay_url, auth))
             # Disconnect Relay-backed active proxies cleanly.
             while True:
@@ -8384,6 +8580,8 @@ class ConnectManager:
                     relay_error = "devices_list_failed"
 
         # 네트워크 대기가 끝난 뒤 저장 정보와 로컬 프록시를 함께 읽는다.
+        auth = self.store.load_auth(relay_url)
+        owner_user_id = ((auth or {}).get("account") or {}).get("user_id") or ""
         saved_by_id = {d["device_id"]: d for d in self.store.list_saved_devices()}
         relay_by_id = {d["device_id"]: d for d in relay_devices if d.get("device_id")}
         result: list[dict[str, Any]] = []
@@ -8417,12 +8615,12 @@ class ConnectManager:
                     "transport": proxy.transport if proxy is not None else None,
                     "local_proxy_origin": proxy.origin if proxy is not None else None,
                     "peer_linked": bool(saved.get("peer_linked")),
-                    "auto_connect": dev is not None and saved.get("auto_connect", True),
+                    "auto_connect": dev is not None and self.store.can_auto_connect(dev_id, saved, owner_user_id),
                     **_device_connection_status(proxy, online, error),
                 }
             )
 
-        expired = self._sign_in_expired(self.store.load_auth(relay_url))
+        expired = self._sign_in_expired(auth)
         return {
             "devices": result,
             **({"relay_error_code": relay_error} if relay_error and relay_error != "not_signed_in" else {}),
@@ -8439,6 +8637,8 @@ class ConnectManager:
     async def delete_device(self, device_id: str) -> dict[str, Any]:
         self._begin_device_teardown(device_id)
         try:
+            # 프록시 종료나 릴레이 응답을 기다리는 사이에도 양쪽 모두 자동으로 이어지지 않는다.
+            self.store.disconnect_device(device_id, both_directions=True)
             _, _, self_device_id = self.store.get_or_create_device_key()
             proxy = self._proxies.pop(device_id, None)
             if proxy is not None:
@@ -8455,7 +8655,7 @@ class ConnectManager:
                             params=_MAY_RETURN if device_id == self_device_id else None,
                             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                         )
-                    if resp.status_code >= 400 and resp.status_code != 404:
+                    if not resp.is_success and resp.status_code != 404:
                         raise _relay_error(resp, "device_delete_failed", "Could not remove the computer.")
                 except ConnectError:
                     raise
@@ -8473,32 +8673,98 @@ class ConnectManager:
         finally:
             self._end_device_teardown(device_id)
 
-    async def connect_or_wait(self, device_id: str, *, requested_role: str = "client") -> tuple[int, dict[str, Any]]:
-        """`connect_device` for a screen, which asks every three seconds until somebody has approved on the other computer and stops at
-        the first error. The longer it takes, the less often the relay is asked, and a question that does not come through changes nothing."""
-        if requested_role == "resume":
-            return await self.connect_device(device_id, approved_only=True)
+    def _check_approval_wait(self, key: tuple[str, str], wait: _ApprovalWait) -> None:
+        if self._approval_waits.get(key) is not wait:
+            raise _wait_ended()
+        if wait.epochs != self._connection_epochs(key[0]) or wait.expired():
+            self._approval_waits.pop(key)
+            raise _wait_ended()
+
+    def _approval_wait_to_replace(self, manual_connect: bool) -> tuple[str, str] | None:
+        for key, wait in list(self._approval_waits.items()):
+            if wait.epochs != self._connection_epochs(key[0]) or wait.expired():
+                del self._approval_waits[key]
+        if len(self._approval_waits) < _MAX_APPROVAL_WAITS:
+            return None
+        key, oldest = min(self._approval_waits.items(), key=lambda item: (item[1].manual_connect, item[1].since))
+        if oldest.manual_connect and not manual_connect:
+            raise _refresh_needed()
+        return key
+
+    async def connect_or_wait(
+        self, device_id: str, *, requested_role: str = "client", manual_connect: bool = False, wait_id: str | None = None,
+        session_key: str | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """처음 누른 연결과 그 답을 기다리는 조회를 가른다. 조회는 살아 있는 같은 기기와 역할의 시도만 잇는다."""
         key = device_id, requested_role
-        epochs = self._stop_epoch, self._logout_epoch, self._device_disconnect_epoch.get(device_id, 0)
+        epochs = self._connection_epochs(device_id)
         now = time.monotonic()
-        wait = self._approval_waits.get(key)
-        if wait is not None and (wait.epochs != epochs or now - wait.since >= cp.PENDING_APPROVAL_TTL_S):
+        if wait_id is not None:
+            wait = self._approval_waits.get(key)
+            if (wait is None or wait.answer.get("wait_id") != wait_id or manual_connect
+                    or session_key is None or wait.session_key != session_key):
+                raise _wait_ended()
+            self._check_approval_wait(key, wait)
+        elif requested_role == "resume":
+            return await self.connect_device(device_id, approved_only=True)
+        elif requested_role == "pair":
+            return await self.connect_device(device_id, pair_existing=True)
+        elif manual_connect:
+            self._approval_waits.pop(key, None)
             wait = None
+        else:
+            # 만료분을 치우고 자리만 확인한다. 호스트의 카드는 두 역할이 한 장을 쓴다.
+            self._approval_wait_to_replace(manual_connect)
+            if any(device == device_id and pending.manual_connect
+                   for (device, _), pending in self._approval_waits.items()):
+                raise _refresh_needed()
+            wait = self._approval_waits.get(key)
+
         if wait is not None:
-            if now - wait.asked_at < min(_APPROVAL_ASK_S, (now - wait.since) / 4):
+            if wait.asking or now - wait.asked_at < min(_APPROVAL_ASK_S, (now - wait.since) / 4):
                 return 202, dict(wait.answer)
             wait.asked_at = now
+            wait.asking = True
         try:
-            status, answer = await self.connect_device(device_id, requested_role=requested_role)
+            status, answer = await self.connect_device(
+                device_id, requested_role=requested_role, manual_connect=manual_connect, _wait=wait,
+            )
         except ConnectError as exc:
-            if wait is not None and _nobody_said_no(exc):
-                return 202, dict(wait.answer)
-            self._approval_waits.pop(key, None)
+            if wait is not None:
+                self._check_approval_wait(key, wait)
+                if _nobody_said_no(exc):
+                    return 202, dict(wait.answer)
+                self._approval_waits.pop(key)
             raise
+        finally:
+            if wait is not None:
+                wait.asking = False
+
+        if epochs != self._connection_epochs(device_id):
+            raise _wait_ended()
+        current = self._approval_waits.get(key)
+        if manual_connect and current is not None and not current.manual_connect:
+            # 답을 기다리는 사이에 표시 없는 요청이 먼저 대기를 적어도 사람이 누른 것이 이긴다.
+            del self._approval_waits[key]
+            current = None
+        if current is not wait:
+            raise _wait_ended()
         if status == 202:
-            self._approval_waits[key] = _ApprovalWait(dict(answer), epochs, wait.since if wait else now, now)
-        else:
-            self._approval_waits.pop(key, None)
+            if wait is None:
+                replace = self._approval_wait_to_replace(manual_connect)
+                if replace is not None:
+                    del self._approval_waits[replace]
+                wait = _ApprovalWait({}, epochs, now, now, manual_connect, session_key)
+                self._approval_waits[key] = wait
+            elif wait.answer["approval_id"] != answer["approval_id"]:
+                self._approval_waits.pop(key)
+                raise _wait_ended()
+            if wait.manual_connect:
+                answer = {**answer, "wait_id": wait.answer.get("wait_id") or secrets.token_urlsafe(18)}
+            wait.answer = answer
+            self._check_approval_wait(key, wait)
+            return 202, dict(wait.answer)
+        self._approval_waits.pop(key, None)
         return status, answer
 
     async def connect_device(
@@ -8508,16 +8774,29 @@ class ConnectManager:
         requested_role: str = "client",
         pairing_code: str | None = None,
         approved_only: bool = False,
+        pair_existing: bool = False,
+        manual_connect: bool = False,
+        _wait: _ApprovalWait | None = None,
         _stop_epoch: int | None = None,
         _disconnect_epoch: int | None = None,
         _logout_epoch: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if requested_role not in ("client", "peer"):
             raise ConnectError(400, "invalid_role", "requested_role must be 'client' or 'peer'")
-        if approved_only:
+        pair_proxy = self._proxies.get(device_id) if pair_existing else None
+        if pair_existing and (pair_proxy is None or pair_proxy.direct_only):
+            raise ConnectError(409, "device_disconnected", "Connect to that computer first")
+        automatic = approved_only or pair_existing
+        # 조회는 처음 누른 시도의 주소만 저장할 수 있다. 서명에 새 클릭을 표시하지 않는다.
+        clicked = _wait.manual_connect if _wait is not None else manual_connect is True
+        manual = not automatic and (clicked or pairing_code is not None)
+        if not automatic and not manual:
+            # 옛 창은 사람의 클릭과 자동 요청을 구분하지 못한다.
             saved = self.store.get_saved_device(device_id)
-            if requested_role != "client" or pairing_code is not None or (saved and not saved["auto_connect"]):
-                raise ConnectError(409, "device_disconnected", "Connect to that computer first")
+            if self.store.was_disconnected(device_id) or (saved and not saved["auto_connect"]):
+                raise _refresh_needed()
+        if automatic and (requested_role != "client" or pairing_code is not None):
+            raise ConnectError(409, "device_disconnected", "Connect to that computer first")
         if pairing_code is not None and requested_role != "client":
             raise ConnectError(400, "invalid_role", "Pairing codes only connect a client device")
         stop_epoch = self._stop_epoch if _stop_epoch is None else _stop_epoch
@@ -8547,6 +8826,10 @@ class ConnectManager:
             disconnect_epoch,
             logout_epoch=logout_epoch,
         )
+        if automatic and not self.store.can_auto_connect(
+            device_id, self.store.get_saved_device(device_id), (auth_record.get("account") or {}).get("user_id") or "",
+        ):
+            raise ConnectError(409, "device_disconnected", "Connect to that computer first")
         try:
             devices = await self._fetch_relay_devices(relay_url, token)
         except ConnectError as exc:
@@ -8599,11 +8882,19 @@ class ConnectManager:
         dpop_priv, _, client_jkt = self.store.get_or_create_dpop_key()
         eph_priv, eph_pub = cp.generate_x25519_keypair()
         client_enc_pub_b64 = cp.x25519_public_key_to_b64(eph_pub)
-        if approved_only:
-            # 이 컴퓨터가 이미 받은 승인으로만 인사한다. 이전 판에는 일반 연결 요청을 보내지 않는다.
+        sign_approved_only = automatic
+        if automatic:
             proxy = self._proxies.get(device_id)
+            if pair_existing and proxy is not pair_proxy:
+                raise ConnectError(409, "device_disconnected", "Device was disconnected while connecting")
             if proxy is not None:
-                await proxy.line.check_resume()
+                try:
+                    await proxy.line.check_resume()
+                except ConnectError as exc:
+                    # 옛 호스트와 이미 이어진 프록시만 일반 서명으로 짝짓는다. 여기서는 여전히 자동 요청이다.
+                    if not pair_existing or exc.code != connect_own.UPDATE:
+                        raise
+                    sign_approved_only = False
             else:
                 async def current_token() -> str:
                     return token
@@ -8616,6 +8907,12 @@ class ConnectManager:
                 finally:
                     await probe.close()
             self._ensure_connect_not_cancelled(device_id, stop_epoch, disconnect_epoch, logout_epoch=logout_epoch)
+            if pair_existing and (self._proxies.get(device_id) is not pair_proxy or not self.store.can_auto_connect(
+                device_id, self.store.get_saved_device(device_id), owner_user_id,
+            )):
+                raise ConnectError(409, "device_disconnected", "Device was disconnected while connecting")
+        if _wait is not None:
+            self._check_approval_wait((device_id, requested_role), _wait)
         proof_jti = secrets.token_urlsafe(24)
         pairing_tags: connect_pairing.PairingTags | None = None
         if pairing_code is not None:
@@ -8645,7 +8942,9 @@ class ConnectManager:
             requested_role=requested_role,
             client_label=settings["device_name"],
             pairing_proof=pairing_tags.client if pairing_tags is not None else "",
-            approved_only=approved_only,
+            approved_only=sign_approved_only,
+            manual_connect=manual and _wait is None and requested_role == "client" and pairing_code is None,
+            approval_id=_wait.answer["approval_id"] if _wait is not None else "",
             jti=proof_jti,
         )
 
@@ -8674,11 +8973,18 @@ class ConnectManager:
         except ValueError:
             doc = {}
 
+        if _wait is not None:
+            self._check_approval_wait((device_id, requested_role), _wait)
+        if pair_existing:
+            self._ensure_connect_not_cancelled(device_id, stop_epoch, disconnect_epoch, logout_epoch=logout_epoch)
+
         # A Host that asks for approval instead of checking the code is an older version that cannot have shown one.
         if pairing_tags is not None and isinstance(doc, dict) and doc.get("status") in ("approval_required", "approval_denied"):
             raise ConnectError(403, "pairing_code_rejected", "That code is wrong, expired or already used. Get a new one on the other computer.")
 
         if resp.status_code == 202 and isinstance(doc, dict) and doc.get("status") == "approval_required":
+            if not doc.get("approval_id"):
+                raise _wait_ended()
             # Independently compute verification code and verify Relay did not tamper with it.
             expected_code = cp.compute_verification_code(device_id, client_jkt)
             reported_code = str(doc.get("verification_code") or "")
@@ -8755,7 +9061,11 @@ class ConnectManager:
             preferred_port = saved["local_proxy_port"] if saved else None
 
             proxy = self._proxies.get(device_id)
-            if proxy is None:
+            if pair_existing:
+                # Chat 은 지금 프록시의 자격만 받는다. 주소를 만들거나 바꾸지 않는다.
+                if proxy is not pair_proxy or not self.store.can_auto_connect(device_id, saved, owner_user_id):
+                    raise ConnectError(409, "device_disconnected", "Device was disconnected while connecting")
+            elif proxy is None:
                 async def _token_cb() -> str:
                     _, tok, _ = await self._require_access_token(relay_url)
                     return tok
@@ -8826,6 +9136,8 @@ class ConnectManager:
                         disconnect_epoch,
                         logout_epoch=logout_epoch,
                     )
+                    if _wait is not None:
+                        self._check_approval_wait((device_id, requested_role), _wait)
                     self.store.upsert_saved_device(
                         device_id=device_id,
                         name=host_label,
@@ -8835,7 +9147,10 @@ class ConnectManager:
                         relay_url=relay_url,
                         direct_endpoints=direct_endpoints,
                         local_proxy_port=proxy.port,
-                        auto_connect=True,
+                        auto_connect=True if manual and requested_role == "client" else None,
+                        owner_user_id=owner_user_id if manual or automatic else "",
+                        manual_connect=manual and requested_role == "client",
+                        manual_delegation=manual and requested_role == "peer",
                     )
                     displaced = self._proxies.get(device_id)
                     self._proxies[device_id] = proxy
@@ -8889,6 +9204,8 @@ class ConnectManager:
                 )
                 if self._proxies.get(device_id) is not proxy:
                     raise ConnectError(409, "device_disconnected", "Device was disconnected while connecting")
+                if _wait is not None:
+                    self._check_approval_wait((device_id, requested_role), _wait)
                 self._bump_device_generation(device_id)
                 self.store.upsert_saved_device(
                     device_id=device_id,
@@ -8899,7 +9216,10 @@ class ConnectManager:
                     relay_url=relay_url,
                     direct_endpoints=direct_endpoints,
                     local_proxy_port=proxy.port,
-                    auto_connect=True,
+                    auto_connect=True if manual and requested_role == "client" else None,
+                    owner_user_id=owner_user_id if manual or automatic else "",
+                    manual_connect=manual and requested_role == "client",
+                    manual_delegation=manual and requested_role == "peer",
                 )
 
         return 200, {
@@ -8917,7 +9237,7 @@ class ConnectManager:
         self._begin_device_teardown(device_id)
         try:
             proxy = self._proxies.pop(device_id, None)
-            self.store.set_auto_connect(device_id, False)
+            self.store.disconnect_device(device_id)
             saved = self.store.get_saved_device(device_id)
             env_id = None
             if proxy is not None:
@@ -8935,7 +9255,10 @@ class ConnectManager:
         return {"approvals": self.store.list_pending_approvals()}
 
     def approve_request(self, approval_id: str) -> dict[str, Any]:
-        approved = self.store.approve_pending(approval_id)
+        auth = self.store.load_auth(self.store.get_settings()["relay_url"]) or {}
+        approved = self.store.approve_pending(
+            approval_id, owner_user_id=(auth.get("account") or {}).get("user_id") or "", unchanged=self._connection_guard(),
+        )
         if approved is None:
             raise ConnectError(404, "approval_not_found", "Approval request not found or already expired")
         self.host_runner.mark_human_approved(approved["client_jkt"])
@@ -9492,22 +9815,49 @@ class ConnectManager:
             )
         return {"links": links}
 
-    async def enable_peer_link(self, device_id: str) -> tuple[int, dict[str, Any]]:
+    async def enable_peer_link(
+        self, device_id: str, *, manual_connect: bool = False, wait_id: str | None = None,
+        session_key: str | None = None,
+    ) -> tuple[int, dict[str, Any]]:
         if not device_id or not isinstance(device_id, str):
             raise ConnectError(400, "invalid_device_id", "device_id is required")
 
-        status_code, conn_result = await self.connect_or_wait(device_id, requested_role="peer")
+        stop, logout, disconnect = self._connection_epochs(device_id)
+        status_code, conn_result = await self.connect_or_wait(
+            device_id, requested_role="peer", manual_connect=manual_connect, wait_id=wait_id, session_key=session_key,
+        )
         if status_code == 202 or conn_result.get("status") == "approval_required":
             return 202, conn_result
 
         environment_id = str(conn_result["environment_id"])
-        await self.engine.link_peer(
-            origin=str(conn_result["proxy_origin"]),
-            expected_environment_id=environment_id,
-            label=str(conn_result.get("name") or device_id),
-            pairing_token=str(conn_result["credential"]),
-        )
-        self.store.set_peer_linked(device_id, True)
+        runner = self.host_runner
+        async with runner.peer_link_lock(environment_id):
+            def check_connection() -> None:
+                self._ensure_connect_not_cancelled(device_id, stop, disconnect, logout_epoch=logout)
+
+            check_connection()
+            # 엔진이 먼저 저장하고 답만 잃을 수 있다. 끊김이 있으면 그 거절이 엔진 오류보다 앞선다.
+            link_error = None
+            try:
+                try:
+                    await self.engine.link_peer(
+                        origin=str(conn_result["proxy_origin"]),
+                        expected_environment_id=environment_id,
+                        label=str(conn_result.get("name") or device_id),
+                        pairing_token=str(conn_result["credential"]),
+                    )
+                except Exception as exc:
+                    link_error = exc
+                check_connection()
+                if link_error is not None:
+                    raise link_error
+                self.store.settle_peer_link(environment_id, linked_device=device_id)
+            except (Exception, asyncio.CancelledError):
+                # 엔진이 거절했거나 엔진에 닿지도 않았으면 기존 위임을 보존한다.
+                refused = isinstance(link_error, ConnectError) and link_error.code not in ("engine_unreachable", "engine_bad_answer")
+                if not refused and not isinstance(link_error, EngineNotAsked):
+                    await runner.undo_peer_link_locked(environment_id)
+                raise
         return 200, {
             "status": "linked",
             "environment_id": environment_id,
@@ -9517,8 +9867,8 @@ class ConnectManager:
     async def disable_peer_link(self, environment_id: str) -> dict[str, Any]:
         if not environment_id or not isinstance(environment_id, str):
             raise ConnectError(400, "invalid_environment_id", "environment_id is required")
-        await self.engine.unlink_peer(environment_id)
-        self.store.set_peer_linked_by_env(environment_id, False)
+        async with self.host_runner.peer_link_lock(environment_id):
+            await self.host_runner.unlink_peer_locked(environment_id)
         return {"ok": True, "environment_id": environment_id}
 
 

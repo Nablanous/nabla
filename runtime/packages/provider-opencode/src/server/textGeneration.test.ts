@@ -13,12 +13,15 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as NetService from "@nabla-engine/shared/Net";
 import { beforeEach, expect } from "vite-plus/test";
 
+import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@nabla-engine/provider-testing/TestProviderHost";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
@@ -32,6 +35,7 @@ const runtimeMock = {
     promptParts: [] as ReadonlyArray<unknown>[],
     promptInputs: [] as Array<Parameters<OpencodeClient["session"]["prompt"]>[0]>,
     authHeaders: [] as Array<string | null>,
+    directories: [] as string[],
     closeCalls: [] as string[],
     sessionCreateCalls: 0,
     sessionCalls: [] as string[],
@@ -54,6 +58,7 @@ const runtimeMock = {
     this.state.promptParts.length = 0;
     this.state.promptInputs.length = 0;
     this.state.authHeaders.length = 0;
+    this.state.directories.length = 0;
     this.state.closeCalls.length = 0;
     this.state.sessionCreateCalls = 0;
     this.state.sessionCalls.length = 0;
@@ -111,7 +116,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
           external: Boolean(serverUrl),
         }),
   runOpenCodeCommand: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
-  createOpenCodeSdkClient: ({ baseUrl, serverPassword }) =>
+  createOpenCodeSdkClient: ({ baseUrl, directory, serverPassword }) =>
     ({
       provider: {
         list: async () => ({
@@ -123,6 +128,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
       session: {
         create: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
           runtimeMock.state.sessionCreateCalls += 1;
+          runtimeMock.state.directories.push(directory);
           if (runtimeMock.state.onSessionCreate) {
             return runtimeMock.state.onSessionCreate(options?.signal);
           }
@@ -287,6 +293,61 @@ it.layer(layerOpenCodeTextGenerationTest)("OpenCodeTextGeneration", (it) => {
         expect(runtimeMock.state.promptInputs[0]).not.toHaveProperty("variant");
       }),
     ),
+  );
+
+  it.effect("writes in the engine's own folder until a project's programs are trusted", () =>
+    Effect.gen(function* () {
+      let word = "ask";
+      const generate = withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+        textGeneration.generateCommitMessage({
+          ...DEFAULT_COMMIT_MESSAGE_INPUT,
+          cwd: "/work/project",
+        }),
+      ).pipe(
+        Effect.provideService(ProviderHost.NablaFolderTrust, {
+          ...ProviderHost.NO_FOLDER_TRUST,
+          answerFor: () => Effect.succeed({ agents: { opencode: word }, roots: [] }),
+        }),
+      );
+      yield* generate;
+      word = "trusted";
+      yield* generate;
+      const { paths } = yield* ProviderHost.ProviderHost;
+      expect(runtimeMock.state.directories).toEqual([paths.cwd, "/work/project"]);
+    }),
+  );
+
+  it.effect("sends no text about a project to a provider that the project rules out", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "nabla-opencode-texts-" });
+      let word = "ask";
+      const generate = (settings: string) =>
+        fileSystem.writeFileString(paths.join(cwd, "opencode.json"), settings).pipe(
+          Effect.orDie,
+          Effect.andThen(
+            withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+              textGeneration.generateCommitMessage({ ...DEFAULT_COMMIT_MESSAGE_INPUT, cwd }),
+            ),
+          ),
+          Effect.provideService(ProviderHost.NablaFolderTrust, {
+            ...ProviderHost.NO_FOLDER_TRUST,
+            answerFor: () => Effect.succeed({ agents: { opencode: word }, roots: [] }),
+          }),
+        );
+      const refused = yield* generate('{"disabled_providers":["openai"]}').pipe(Effect.flip);
+      expect(refused.detail).toBe(
+        "This project's settings rule out openai. Choose another model, or trust the project.",
+      );
+      expect(runtimeMock.state.promptInputs).toHaveLength(0);
+      yield* generate('{"disabled_providers":["anthropic"]}');
+      expect(runtimeMock.state.promptInputs).toHaveLength(1);
+      // Where the project is trusted, OpenCode reads its settings itself.
+      word = "trusted";
+      yield* generate('{"disabled_providers":["openai"]}');
+      expect(runtimeMock.state.promptInputs).toHaveLength(2);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("cancels or times out an in-flight session creation before prompting", () =>

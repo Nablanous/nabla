@@ -8,6 +8,7 @@ import { BoxIcon } from "lucide-react";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { NablaApp, NablaAppStatus } from "../connectApps/appConnections";
+import { cardAnswers } from "./cardAnswers";
 import {
   agentDecision,
   appStatusOf,
@@ -19,6 +20,7 @@ import {
   reviewText,
   shownCard,
 } from "./inlineCard.logic";
+import { inlineCardCopy } from "./inlineCardCopy";
 
 const pending = { status: "pending" as const, description: "Does a thing.", icon: "box" };
 const ITEMS = [
@@ -194,4 +196,18 @@ describe("What a decision covers", () => {
     expect(review("Password", ": abc", "Report.")).toBe("Password\nContent hidden\nReport.");
     expect(review('{"api_key": "abc"}')).toBe("Content hidden");
   });
+});
+
+it.each([
+  ["team_create", "팀 만들기"],
+  ["workflow_create", "워크플로 만들기"],
+] as const)("names the Korean %s button", (kind, label) => {
+  const answers = cardAnswers({
+    card: { kind, action: "save_structure", status: "pending" },
+    title: "편집",
+    copy: inlineCardCopy("ko"),
+    distinguish: true,
+    onAction: () => {},
+  });
+  expect(answers.buttons[0]).toMatchObject({ label, name: `편집 ${label}` });
 });

@@ -31,6 +31,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useHtmlPageCheck } from "~/nabla/htmlPageLoad";
 import { isElectron } from "~/env";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { PdfViewState } from "./PdfViewer";
@@ -183,6 +184,7 @@ export function HtmlRenderDocument(props: {
   readonly title: string;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onFailure?: (reason: string) => void;
   readonly onContentHeight?: (height: number) => void;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
@@ -190,6 +192,7 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [src] = useState(() => `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}`);
+  const check = useHtmlPageCheck(src, props.onFailure);
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const postTheme = () => {
@@ -283,6 +286,7 @@ export function HtmlRenderDocument(props: {
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
+      check.showPage();
       props.onContentHeight?.(height);
       return;
     }
@@ -331,13 +335,14 @@ export function HtmlRenderDocument(props: {
         allow="fullscreen; clipboard-write"
         loading="lazy"
         onLoad={() => {
+          check.onLoad();
           setLoaded(true);
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
-        className={cn("border-0 scheme-light", props.className)}
+        className={cn("border-0 scheme-light", !check.visible && "invisible", props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
       {expandedImage !== null ? (

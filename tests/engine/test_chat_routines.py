@@ -221,6 +221,40 @@ async def test_a_round_at_a_plans_limit_goes_on_with_the_next_plan(world):
     assert state()['completion']['detail'] == ended['detail'] == 'Connection lost. Try again.'
 
 
+async def test_a_message_the_queue_holds_keeps_no_round_open(world):
+    """한도나 실패에서 멎은 대화는 줄 선 말을 붙잡는다. 그 말은 사람이 이어 가야 돈다 - 그것을 기다리느라 회차가 끝나지 않으면 다음 회차가 며칠이고 서지 못한다."""
+    world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    waiting = world.engine.inject(thread, 'From another agent.', queued=True)
+    await world.tick(1)
+    world.engine.finish(thread, 'Half way.', status='failed', problem='Usage limit reached')
+    await world.tick()
+    await world.tick(1)
+    assert (waiting['status'], waiting['held']) == ('queued', True)
+    assert (state()['active'], state()['last_result'], state()['completion']['detail']) == (None, 'failed', 'Usage limit reached')
+    await world.tick(13)
+    assert world.words() == [(thread, False), (thread, False)] and reasons() == []
+    world.engine.finish(thread, 'All of it.')
+    await world.tick(1)
+    assert (state()['last_result'], state()['report']['body']) == ('completed', 'All of it.')
+
+
+async def test_a_round_whose_own_message_is_held_has_not_begun(world):
+    world.routine(conversation='same')
+    await world.tick(15)
+    [(kept, _)] = world.words()
+    world.engine.finish(kept, 'One')
+    await world.tick(1)
+    world.engine.inject(kept, 'Mine', created_by='user', source='web')
+    await world.tick(14)
+    own = world.engine.threads[kept]['runs'][-1]
+    world.engine.finish(kept, 'Broken.', status='failed')
+    await world.tick(15)
+    assert (own['status'], own['held']) == ('queued', True)
+    assert state()['active_chat']['run_id'] == own['runId'] and reasons() == ['overlap'] and len(world.words()) == 2
+
+
 async def test_a_sleeping_computer_does_not_use_up_the_limit(world):
     world.routine(limits={'runtime_seconds': 600})
     await world.tick(15)

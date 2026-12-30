@@ -11,7 +11,8 @@
 
 Approve 가 띄우는 길은 **사람이 여는 에이전트 터미널과 같은 문**이다 — `terminal.api.open_terminal` 의 몸(`launch_terminal`)의 에이전트 갈래를 그대로 부른다
 (argv 배열 · 셸 없음 · `clean_env()` · 계정 env · 못 펴는 cmd shim 의 fail-closed, D107 · D117). handoff 에만 있는 실행 경로가 없으므로 그 문이
-바뀌면 handoff 도 함께 바뀐다. 그 문은 정의를 스스로 다시 읽으므로, 러너의 판정(실행 거절 · 권한 상한)은 그 문의 판정 갈고리(`launch_terminal` 의
+바뀌면 handoff 도 함께 바뀐다. 다른 것은 하나다: 작업 폴더의 설정이 스스로 시작하는 프로그램은 그 폴더에 대한 사람의 답을 따른다(`terminal.api.asked_by_agent`, D890).
+그 문은 정의를 스스로 다시 읽으므로, 러너의 판정(실행 거절 · 권한 상한)은 그 문의 판정 갈고리(`launch_terminal` 의
 `admit`)로 그 문이 실행에 쓸 바로 그 정의에 띄우기 전에 건다. 이 파일이 그 앞에 더하는 것은 셋이다: 대상 · 폴더 · 명령줄 길이의 재검사(거절이면 기록은 그대로 대기다 — 사람이 폴더를
 고르고 다시 누를 수 있다), 기록의 상태 문(`agent_handoffs.begin_start` — 두 창 · 두 번 누름이 한 번만 띄우고, 승인마다 시작 시도 id 를 적어 결과를
 그 시도에만 적는다), 첫 프롬프트(`kickoff_prompt`).
@@ -109,7 +110,7 @@ async def approve_agent_handoff(handoff_id: str, request: Request, body: Any = B
         raise HTTPException(409, problem)
     cwd = await _thread(agent_handoffs.resolve_cwd, fields["cwd"] if "cwd" in fields else doc.get("cwd"))
     prompt = await _thread(agent_handoffs.kickoff_prompt, doc["target"], doc["task"], doc.get("origin"))
-    problem = await _thread(agent_handoffs.prompt_problem, doc["target"], prompt, bypass=bypass)
+    problem = await _thread(agent_handoffs.prompt_problem, doc["target"], prompt, bypass=bypass, cwd=cwd)
     if problem:
         raise HTTPException(409, problem)
     started = await _thread(agent_handoffs.begin_start, handoff_id, session=session, cwd=cwd)

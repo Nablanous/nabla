@@ -207,16 +207,6 @@ export function useNablaOrgMessage(
   return matchMessage(stored, messageId, threadId);
 }
 
-/** Event-line sender label (multiplayer spec 5.2). */
-export function nablaOrgMessageLabel(message: NablaOrgMessage): string {
-  if (message.kind === "agent") {
-    return message.you
-      ? `Your ${message.agent.name} agent sent a message`
-      : `${message.person.name}'s ${message.agent.name} agent sent a message`;
-  }
-  return message.you ? "You sent a message" : `${message.person.name} sent a message`;
-}
-
 export function nablaOrgMessageFirstLine(body: string): string {
   return (
     body
@@ -224,9 +214,4 @@ export function nablaOrgMessageFirstLine(body: string): string {
       .find((line) => line.trim().length > 0)
       ?.trim() ?? ""
   );
-}
-
-export function nablaOrgMessageToggleLabel(message: NablaOrgMessage, firstLine: string): string {
-  const label = nablaOrgMessageLabel(message);
-  return firstLine.length > 0 ? `${label}, ${firstLine}` : label;
 }

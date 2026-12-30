@@ -39,6 +39,8 @@ import { ExpandableText } from "../settings/ExpandableText";
 import { Button, InlineButton } from "../ui/button";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { needsTrust } from "../../nabla/folderTrust";
+import { NablaFolderTrustAction } from "../../nabla/NablaFolderTrust";
 import { NablaSignInAction } from "../../nabla/NablaSignInAction";
 import { needsSignIn } from "../../nabla/providerTrouble";
 import { nablaWorkLine, nablaWorkLineText } from "../../nabla/nablaWork.logic";
@@ -327,6 +329,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               <NablaSignInAction
                 environmentId={ctx.activeThreadEnvironmentId}
                 instanceId={signInTo}
+              />
+            ) : null}
+            {insideNabla && needsTrust(message) ? (
+              <NablaFolderTrustAction
+                environmentId={ctx.activeThreadEnvironmentId}
+                folder={ctx.markdownCwd}
               />
             ) : null}
             <TimelineRowTimestamp

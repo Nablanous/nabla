@@ -1515,6 +1515,7 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       readonly revision?: number;
       readonly served?: NablaOverlay;
       readonly runtimeMode?: RuntimeMode;
+      readonly answer?: string;
     }>,
     options: { readonly linkedToNabla?: boolean; readonly cannotAsk?: string } = {},
   ) =>
@@ -1575,13 +1576,18 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "nabla-engine-ag-overlay-",
       });
-      const policyFor = ({ revision, runtimeMode = "full-access" }: (typeof turns)[number] = {}) =>
-        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const policyFor = (turn: (typeof turns)[number] = {}) => {
+        const { revision, runtimeMode = "full-access", answer } = turn;
+        return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode,
           interactionMode: "default",
           cwd: workspace,
+          ...(answer === undefined
+            ? {}
+            : { folderTrust: { agents: { [adapter.folderAgent ?? ""]: answer }, roots: [] } }),
           ...(revision === undefined ? {} : { agentProfile: { id: "gemini_helper", revision } }),
         });
+      };
       const threadId = ThreadId.make("thread-antigravity-overlay");
       const modelSelection = { instanceId, model: "gemini-test-low" } as const;
       if (options.linkedToNabla === true) {
@@ -1871,6 +1877,34 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       const able = yield* agentTurns("1.4.5", [full, asks, edits, full]);
       assert.deepEqual(able.exits.map(Exit.isSuccess), [true, true, true, true]);
       assert.equal(starts(able.requests), 1);
+    }),
+  );
+
+  it.effect("starts in a project with programs of its own only once the person trusts it", () =>
+    Effect.gen(function* () {
+      for (const [answer, reason] of [
+        [
+          "ask",
+          "This project starts programs by itself. Open it in Nabla on its computer to decide.",
+        ],
+        [
+          "without",
+          "This agent can't leave out this project's programs. Trust the project or pick another agent.",
+        ],
+      ] as const) {
+        const { exits, requests, runtimeEnvironments } = yield* agentTurns("1.4.5", [{ answer }]);
+        const [exit] = exits;
+        const cause = exit && Exit.isFailure(exit) ? exit.cause : Cause.empty;
+        assert.equal(knownProviderFailureMessage(cause), reason);
+        // Shown at once: starting it again changes nothing.
+        assert.propertyVal(Cause.squash(cause), "requiresSignIn", true);
+        assert.deepEqual([requests, runtimeEnvironments], [[], []]);
+      }
+      assert.equal(flavor.folderAgent, "antigravity");
+      for (const answer of ["none", "trusted"]) {
+        const { exits } = yield* agentTurns("1.4.5", [{ answer }]);
+        assert.deepEqual(exits.map(Exit.isSuccess), [true]);
+      }
     }),
   );
 

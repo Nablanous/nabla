@@ -93,6 +93,11 @@ def is_feedback_error(err: str | None) -> bool:
     return bool(err) and str(err).startswith((FEEDBACK_ERROR, _LEGACY_FEEDBACK_ERROR))
 
 
+def is_trust_refusal(err: str | None) -> bool:
+    """사람이 프로젝트를 믿기 전에는 시작하지 않는 에이전트의 거절인가(D890). 문장은 `backend.folder_trust` 가 짓는다."""
+    return "trust the project in chat" in str(err or "").lower()
+
+
 # 길이 끊겼다 · 저쪽 서버가 넘어졌다 — CLI 와 HTTP 클라이언트와 벤더가 저마다 다르게 말한다. 둘 다 그 호출의 탓이 아니라 같은 곳으로 가는 다른 호출도 지금은 같은 답을 듣는다
 _LINK_DOWN = (
     r"connection (?:failed|refused|reset|closed|error|lost|aborted)|(?:unable|failed|could not) to connect|could(?: not|n't) connect|all connection attempts failed|"
@@ -128,7 +133,8 @@ _GROK_LIMIT_RE = re.compile(r"^(?:Grok (?:Build )?was not started: |Editing file
 def classify_failure(error: str | None) -> tuple[FailureClass, bool]:
     """분류와 같은 모델 재시도 가능 여부. 실제 재시도는 실행 정책과 예산도 충족해야 한다."""
     err = (error or "").strip()
-    if err in {"permission_denied", "approval_hook_missing"} or is_cost_refusal(error) or is_dialog_error(error) or _GROK_LIMIT_RE.match(err):
+    if (err in {"permission_denied", "approval_hook_missing"} or is_cost_refusal(error) or is_dialog_error(error) or is_trust_refusal(error)
+            or _GROK_LIMIT_RE.match(err)):
         return "permission", False
     if err in {"timeout", "stopped by user", "cancelled"} or is_feedback_error(error):
         return "transport", False

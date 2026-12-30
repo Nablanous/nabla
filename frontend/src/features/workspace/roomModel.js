@@ -25,19 +25,68 @@ export function roomFlow(sources, before = []) {
   // 같은 초에 한 말은 들어온 차례다 - `byActivity` 는 늦은 것부터라 거꾸로 넣고 거꾸로 꺼낸다
   const sent = said.filter((row) => !waiting.includes(row)).reverse()
   const reports = (sources.reports || []).map(reportRow).filter(Boolean)
-  const rows = [...byActivity([...sessionTable(sources).rows, ...reports, ...sent]).reverse(), ...waiting].map((row) => {
+  const events = (sources.projects || []).filter((p) => p.parent_id === sources.roomId && p.created_by?.agent_name)
+    .map((project) => ({ source: 'project', id: project.id, lastActivityAt: project.created_at, project }))
+  const rows = [...byActivity([...sessionTable(sources).rows, ...reports, ...sent, ...events]).reverse(), ...waiting].map((row) => {
     const old = known.get(sessionKey(row))
     return old && JSON.stringify(old) === JSON.stringify(row) ? old : row
   })
   return rows.length === before.length && rows.every((row, i) => row === before[i]) ? before : rows
 }
 
-/** 세션의 에이전트가 쓸 얼굴의 재료(`AgentFace`) - 저장한 팀이면 그 팀(`{team}`), 로스터에 있으면 그 줄(`{agent}`), 없으면 하네스나 id(`{agentRef}`)다. 봇 대화는 시작한 봇의 얼굴(`bot` - `BotFace` 의 재료)도 지닌다.
+// 보낼 때는 아직 사람의 말이 맨 아래다. 나머지는 첫 말에 달린 마지막 답까지 포함한 시각순이다.
+export function withEvents(rows, events) {
+  if (!events?.length) return rows
+  const pending = rows.findIndex((row) => row.sending || row.failed)
+  const sent = pending < 0 ? rows : rows.slice(0, pending)
+  const sorted = byActivity([...sent, ...events].reverse()).reverse()
+  return pending < 0 ? sorted : sorted.concat(rows.slice(pending))
+}
+
+// 옆 칸에서 열 수 있는 세션만. 같은 에이전트의 여러 일도 하나씩 열 수 있다.
+export function workingNow(rows) {
+  return rows.filter((row) => row.state === 'working' && ['chat', 'task', 'shared'].includes(row.source)).reverse()
+}
+
+export function workLabel(row) {
+  const { name, title } = speakerOf(row)
+  if (!title) return name + ' is working'
+  if (/^write /i.test(title)) return name + ' is writing ' + title.slice(6)
+  return name + ' is working on ' + title
+}
+
+export function roomAgents(rows) {
+  const seen = new Set()
+  const agents = []
+  for (const row of [...workingNow(rows), ...[...rows].reverse()]) {
+    if (!['chat', 'task', 'shared'].includes(row.source)) continue
+    const key = row.lead?.id || row.agent.id || row.agent.name
+    if (seen.has(key)) continue
+    seen.add(key)
+    agents.push(row)
+    if (agents.length === 3) break
+  }
+  return agents
+}
+
+/** 흐름과 옆 칸에서 같은 이름을 한 번만 적는다. 원래 제목과 팀은 열기와 다른 화면을 위해 그대로 둔다. */
+export function speakerOf({ agent, lead, bot, title, source }) {
+  const name = bot?.name || lead?.name || agent.name
+  const folded = (value) => value.trim().toLowerCase()
+  const team = lead && !folded(name).includes(folded(agent.name)) ? agent.name : ''
+  const repeated = source !== 'report' && [name, agent.name].some((n) => folded(n) === folded(title))
+  return { name, team, title: repeated ? '' : title }
+}
+
+/** 세션의 에이전트가 쓸 얼굴의 재료(`AgentFace`) - 리드가 없는 팀이면 그 팀(`{team}`), 로스터에 있으면 그 줄(`{agent}`), 없으면 하네스나 id(`{agentRef}`)다. 봇 대화는 시작한 봇의 얼굴(`bot` - `BotFace` 의 재료)도 지닌다.
  *  `avatars` 는 봇이 보낸 그림의 표(`listAvatars`)다. 보고(`service`)는 개인 에이전트의 얼굴(`sender` - `SenderFace` 의 재료)이다. 같은 에이전트에는 늘 같은 객체를 준다(메시지가 memo 다) */
 export function facesOf(roster = [], avatars = null) {
   const known = new Map((Array.isArray(roster) ? roster : []).filter((a) => isObj(a) && a.id).map((a) => [a.id, a]))
   const made = new Map()
-  return ({ agent: { id, name, base, teamId = null }, bot = null, service = null }) => {
+  return ({ agent, lead, bot = null, service = null }) => {
+    const { id, name, base } = lead || agent
+    // 지운 팀은 서버에 이름을 복원할 id 만 남는다. 같은 id 의 에이전트가 있으면 그 얼굴이 먼저다.
+    const teamId = lead ? null : agent.teamId || (!known.has(id) && /^(?:nabla-)?(?:team|squad)--(.+)$/.exec(id)?.[1]) || null
     const key = JSON.stringify([id, base, teamId, bot, service && [service, name]])
     const who = () => (teamId ? { team: teamId } : known.has(id) ? { agent: known.get(id) } : { agentRef: base || id })
     if (!made.has(key)) made.set(key, service ? { sender: { agent: { service }, name } } : { ...who(), ...(bot ? { bot: botFaceOf(bot, avatars) } : {}) })
@@ -75,7 +124,7 @@ export function flowSlots(rows, held = null) {
     const row = latest.get(slot.key)
     latest.delete(slot.key)
     return row ? { ...slot, row, gone: false } : { ...slot, gone: true }
-  }).filter((slot) => !slot.gone || slot.row.source !== 'said')
+  }).filter((slot) => !slot.gone || (slot.row.source !== 'mail' && slot.row.source !== 'said' && slot.row.source !== 'project'))
   for (const [key, row] of latest) slots.push({ key, row, at: row.lastActivityAt, gone: false })
   return slots
 }
@@ -161,8 +210,8 @@ const bare = (line) => withoutTags(line
   .replace(/[ \t]*\|[ \t]*/g, ' '))
 
 /** 마지막 답의 미리보기 - Markdown 의 표시를 걷은 글이다. 문단 안의 줄바꿈은 빈칸으로 잇고, 문단 · 제목 · 목록의 항목(`•` · 번호) · 인용 · 표의 줄 · 코드의 줄은 저마다 새 줄에 선다 -
- *  세 줄만 보이는 자리라 어디서 다음 말이 시작하는지 읽혀야 한다 */
-export function previewText(markdown, max = PREVIEW_MAX) {
+ *  접어 보이는 자리라 어디서 다음 말이 시작하는지 읽혀야 한다 */
+export function previewText(markdown, max = PREVIEW_MAX, keepLines = false) {
   if (typeof markdown !== 'string') return ''
   const lines = []                 // [글, 코드인가]
   let code = false
@@ -174,11 +223,12 @@ export function previewText(markdown, max = PREVIEW_MAX) {
     const head = !code && HEAD.test(line)
     const row = !code && /^[ \t]*\|/.test(line)
     const said = code ? line : item ? `${item[1] || '•'} ${line.slice(item[0].length)}` : line.replace(HEAD, '').replace(QUOTE, '')
-    if (open && !item && !head && !row) lines[lines.length - 1][0] += ` ${said}`
+    if (!keepLines && open && !item && !head && !row) lines[lines.length - 1][0] += ` ${said}`
     else lines.push([said, code])
     open = !code && !head && !row
   }
   const plain = lines.map(([said, raw]) => (raw ? said : bare(said)).replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n')
+  if (plain.length <= max) return plain
   const chars = [...plain]
   return chars.length > max ? `${chars.slice(0, max).join('').trimEnd()}…` : plain
 }

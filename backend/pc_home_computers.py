@@ -33,6 +33,12 @@ _PLACES: "OrderedDict[tuple[str, str], str]" = OrderedDict()      # (사람, 대
 _PLACES_LOCK = threading.Lock()
 
 
+def closed(answer: Any) -> bool:
+    """주인이 그 컴퓨터에서 짝을 끊었거나 원격 앱을 껐다는 거절인가. 잠깐 답하지 못한 것과 가른다 - 이때는 먼저 읽어 둔 것도 앱에 주지 않는다."""
+    return isinstance(answer, (pc_home.LinkRefused, pc_home.SwitchedOff)) or (
+        isinstance(answer, tasks.TaskError) and (getattr(answer, "extra", None) or {}).get("code") == "computer_unlinked")
+
+
 def _refusal(kind: type[tasks.TaskError], text: str, **extra: Any) -> tasks.TaskError:
     exc = kind(text)
     exc.extra = {key: value for key, value in extra.items() if value not in (None, [], "")}
@@ -100,7 +106,11 @@ class Route:
             except tasks.TaskError as again:
                 raise await self.why(again, op) from None
         except tasks.TaskError as exc:
-            raise self._named(exc) from None
+            if isinstance(exc, pc_home.RemoteExecutionUnavailable) and op in pc_home.OPS_READ:
+                # 읽은 답을 보내던 중에 주인이 끊어도 이 오류로 온다(PC 의 503). 잠깐 바쁜 것인지 끊은 것인지 한 번 묻는다.
+                alive = await self.ask(self.home, "ping", {})
+                exc = alive if closed(alive) else exc
+            raise self._named(exc, op) from None
         if not op.startswith("project_"):                        # 프로젝트의 id 는 폴더의 길에서 나와 두 컴퓨터에서 같을 수 있다 - 기억하지 않고 기본 컴퓨터부터 본다
             self.remember(item)
         return result
@@ -120,7 +130,8 @@ class Route:
     async def _send(self, op: str, args: dict[str, Any], **more: Any) -> dict[str, Any]:
         used: dict[str, Any] = {}
         try:
-            return await pc_home.call_home(self.conn, op, args, target_home=self.home, used_home_out=used, _budget_state=self.spent, stay=self.asked, **more)
+            stay = self.asked or op in pc_home.OPS_PROJECT_TODOS
+            return await pc_home.call_home(self.conn, op, args, target_home=self.home, used_home_out=used, _budget_state=self.spent, stay=stay, **more)
         finally:
             if used and used["home"] != self.home["home"]:       # 기본 컴퓨터가 짝을 끊었고 사람이 새로 승인한 컴퓨터가 있다
                 self.linked = await asyncio.to_thread(pc_home.computers, used["person"], used["tenant"])
@@ -172,7 +183,10 @@ class Route:
         return silent
 
     # ── 안 될 때 할 말 ──
-    def _named(self, exc: tasks.TaskError) -> tasks.TaskError:
+    def _named(self, exc: tasks.TaskError, op: str) -> tasks.TaskError:
+        if isinstance(exc, (pc_home.HomeTimeout, pc_home.RemoteExecutionUnavailable)) and op not in pc_home.OPS_READ:
+            # 쓰기를 마친 뒤 주인이 짝을 끊었을 수도 있다. 이름도, 다른 컴퓨터로 보내라는 안내도 붙이지 않는다.
+            return _refusal(type(exc), "Do not resend this request. Check whether it was applied.", code="submission_unknown")
         if self.asked or self.several:
             exc.args = (str(exc).replace("Your owner's computer", self.quoted, 1),)
             exc.extra = {**exc.extra, "computer": self.label}
@@ -186,7 +200,7 @@ class Route:
             if not isinstance(alive, tasks.TaskError):
                 return await self._outdated(op, starts=missing is None)
             if not isinstance(alive, pc_home.LinkRefused):
-                return self._named(alive)
+                return self._named(alive, "ping")
             if not self.several:
                 return exc
             return await self._elsewhere(tasks.Conflict, "computer_unlinked", f"{self.quoted} refused the link to your owner's workspace. "
@@ -198,11 +212,15 @@ class Route:
         if isinstance(exc, tasks.NotFound) and missing:
             names = ", ".join(links.quoted(row, self.linked) for row in missing)
             exc.args = (f"{str(exc).rstrip('.')}. It may be on {names}, which did not answer. Start Nabla there and try again",)
-        return self._named(exc)
+        return self._named(exc, op)
 
     async def _outdated(self, op: str, *, starts: bool) -> tasks.TaskError:
         version = self.home.get("version")
         has = f"Nabla {version}, which does not have {op} yet" if version else f"an older Nabla that does not have {op} yet"
+        # project_status를 아는 0.7.9도 할 일은 못 쓴다. 다른 PC가 이 보드를 쓸 수 있다고 짐작하지 않는다.
+        if op in pc_home.OPS_PROJECT_TODOS:
+            return _refusal(tasks.Conflict, f"{self.quoted} has {has}. {UPDATE_HOW}",
+                            code="computer_outdated", computer=self.label, computer_version=version)
         probe = ("project_status", {}) if op.startswith("project_") else ("thread_list", {"status": None, "limit": "1"}) if op.startswith("thread_") else ("ping", {})
         return await self._elsewhere(tasks.Conflict, "computer_outdated", f"{self.quoted} has {has}. {UPDATE_HOW}", probe=probe, version=version, starts=starts)
 

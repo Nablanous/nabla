@@ -10,7 +10,7 @@ import { accountItem, openAccountMenu, railItem, signedIn } from './frame.js'
 const pane = (page) => page.getByTestId('settings')
 const navItem = (page, id) => page.getByTestId(`settings-nav-${id}`)
 const SECTIONS = [
-  ['account', 'Account'], ['appearance', 'Appearance'], ['notifications', 'Notifications'],
+  ['account', 'Account'], ['appearance', 'Appearance'], ['notifications', 'Notifications'], ['privacy', 'Privacy'],
   ['chat', 'Chat'], ['voice', 'Voice'], ['new-threads', 'New threads'], ['diffs', 'Diffs & reviews'], ['projects-git', 'Projects & Git'], ['scheduled-prompts', 'Scheduled prompts'],
   ['shortcuts', 'Shortcuts'], ['connect-apps', 'Connect Apps'], ['approvals', 'Approvals'], ['spend', 'Spend'], ['api-keys', 'API keys'], ['agent-access', 'Agent access'], ['memory', 'Memory'],
   ['power', 'Power'], ['browser', 'Browser'], ['computer-use', 'Computer use'], ['connect', 'Computers'], ['maintenance', 'Maintenance'], ['about', 'About'],
@@ -173,10 +173,12 @@ test('without a configured engine the Chat group is gone and the other sections 
   await page.goto('/')
   await openSettings(page)
   for (const id of CHAT_GROUP) await expect(navItem(page, id)).toHaveCount(0)
-  // 플랫폼 N7 - Chat 묶음에 Shortcuts 하나만 남으면 이름표 없이 첫 묶음의 Notifications 뒤에 선다
+  // 플랫폼 N7 - Chat 묶음에 Shortcuts 하나만 남으면 이름표 없이 첫 묶음의 Privacy 뒤에 선다
   await expect(page.getByTestId('settings-nav').locator('.group-label')).toHaveText(['Agents and safety', 'This computer'])
   await expect(page.getByTestId('settings-nav').getByRole('group', { name: 'General' }).locator('[data-testid^="settings-nav-"]'))
-    .toHaveText(['Account', 'Appearance', 'Notifications', 'Shortcuts'])
+    .toHaveText(['Account', 'Appearance', 'Notifications', 'Privacy', 'Shortcuts'])
+  await navItem(page, 'privacy').click()
+  await expect(page.getByTestId('settings-section-head')).toHaveText('Privacy')
   await navItem(page, 'shortcuts').click()
   await expect(page.getByTestId('settings-nabla-keys')).toContainText('Open the command palette')
   await expect(page.getByTestId('settings-section-head')).toHaveText('Shortcuts')   // 머리는 제목뿐이라 이 판에 없는 Chat 을 말하지 않는다(플랫폼 N7 검토 · D752)
@@ -359,7 +361,7 @@ test('About leads to the guides, the privacy policy, the terms, the source and a
   for (const [name, address] of [
     ['Guides', 'https://nablanous.com/docs.html'], ['Privacy policy', 'https://nablanous.com/privacy.html'],
     ['Terms of service', 'https://nablanous.com/terms.html'], ['Source code', 'https://github.com/Nablanous/nabla'],
-    ['Report a problem', 'https://github.com/Nablanous/nabla/issues'],
+    ['Public issues', 'https://github.com/Nablanous/nabla/issues'],
   ]) {
     const link = help.getByRole('link', { name: `Open ${name}` })
     await expect(link).toHaveAttribute('href', address)

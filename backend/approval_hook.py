@@ -17,9 +17,12 @@ DECLINED = "The person declined this action in Nabla."
 TOO_LONG = "This is too long for Nabla to ask the person about (over 16 KB). Write long text to a file first, or split it into smaller steps."
 LIMIT = 16384               # 서버가 받는 인자의 바이트 수(`approvals_api.ActionBody`)
 AWAY = 60                   # 답을 기다리는 동안 서버가 이만큼(초) 말이 없으면 거절한다. 바쁜 한때의 느린 응답은 견딘다
-# 서버의 판정이 읽는 칸(`approval_actions.py`). 어디에 있든 줄이지 않는다
-JUDGED = frozenset({"command", "cmd", "shell_command", "script", "path", "file", "file_path", "filepath", "filename", "notebook_path",
-                    "directory", "cwd", "target_path", "url", "uri", "endpoint"})
+# 판정이 읽는 칸의 이름이다. 서버(`approval_actions.py`)도 이 표를 읽는다. 어디에 있든 줄이지 않는다. 이름이 `path` 나 `paths` 로 끝나면 모두 경로다
+PATH_KEYS = frozenset({"file", "files", "filename", "filenames", "targetfile", "directory", "dir", "cwd",
+                       "source", "src", "destination", "dest", "dst"})
+COMMAND_KEYS = frozenset({"command", "commands", "commandline", "cmd", "shellcommand", "script", "args", "argv"})
+URL_KEYS = frozenset({"url", "uri", "endpoint"})
+CUT = ("…", "Too long to show in full")                                # 줄였다는 표지. 카드가 다 보이지 않는다고 말한다
 SHORTER = ((4000, 100), (1000, 50), (200, 20), (40, 5), (40, 1))       # 넘칠 때 남기는 것: 글 하나의 글자 수, 목록 하나의 줄 수
 
 
@@ -32,14 +35,14 @@ def size(tool_input: dict) -> int:
     return len(json.dumps(tool_input, ensure_ascii=False).encode("utf-8", "replace"))
 
 
-def judged(value):
-    """판정이 읽는 칸만 남긴다."""
-    if isinstance(value, dict):
-        kept = {key: item if isinstance(item, str) and key.lower() in JUDGED else judged(item) for key, item in value.items()}
-        return {key: item for key, item in kept.items() if item}
-    if isinstance(value, list):
-        return [item for item in map(judged, value[:100]) if item]
-    return None
+def field_of(key) -> tuple[str, str]:
+    """(칸의 이름, 거기 드는 것). 이름은 대소문자와 `_`, `-` 를 빼고 읽는다: `CommandLine` 과 `command_line` 은 같은 칸이다."""
+    name = str(key).lower().replace("_", "").replace("-", "")
+    if name in COMMAND_KEYS:
+        return name, "command"
+    if name in URL_KEYS:
+        return name, "url"
+    return name, "path" if name in PATH_KEYS or name.endswith(("path", "paths")) else ""
 
 
 def first_part(text: str, chars: int) -> str:
@@ -51,28 +54,62 @@ def first_part(text: str, chars: int) -> str:
 
 
 def shorter(value, chars: int, rows: int):
-    """긴 글과 긴 목록의 앞부분만 남기고, 줄인 자리에 얼마를 뺐는지 적는다."""
-    if isinstance(value, str):
-        return first_part(value, chars)
-    if isinstance(value, dict):
-        return {key: item if isinstance(item, str) and key.lower() in JUDGED else shorter(item, chars, rows) for key, item in value.items()}
-    if isinstance(value, list):
-        rest = [item for item in map(judged, value[rows:100]) if item]
-        left = [f"… ({len(value) - rows:,} more)"] if len(value) > rows else []
-        return [shorter(item, chars, rows) for item in value[:rows]] + rest + left
-    return value
+    """앞부분은 보여 주고 나머지는 판정할 값만 남긴다. 목록 안의 글은 목록 이름을 따른다."""
+    def children(node, show, protected):
+        if isinstance(node, dict):
+            for key, item in node.items():
+                yield key, item, show, field_of(key)[1] != ""
+        else:
+            for i, item in enumerate(node):
+                yield None, item, show and i < rows, protected
+            # 판정하는 목록에 생략 표지를 넣으면 명령이나 경로의 일부로 읽힌다.
+            if show and not protected and len(node) > rows:
+                yield None, f"… ({len(node) - rows:,} more)", True, False
+
+    # 자식을 다 읽은 뒤에만 부모에 담아, 보여 주지 않는 줄에 빈 껍데기를 남기지 않는다.
+    if not isinstance(value, (dict, list)):
+        return first_part(value, chars) if isinstance(value, str) and chars else value
+    stack = [(None, True, {} if isinstance(value, dict) else [], children(value, bool(chars), False))]
+    while stack:
+        key, show, kept, fields = stack[-1]
+        field = next(fields, None)
+        if field is None:
+            stack.pop()
+            if not stack:
+                return kept
+            if not show and not kept:
+                continue
+        else:
+            key, item, show, protected = field
+            if isinstance(item, (list, dict)):
+                stack.append((key, show, {} if isinstance(item, dict) else [], children(item, show, protected)))
+                continue
+            if isinstance(item, str) and protected:
+                kept = item
+            elif show:
+                kept = first_part(item, chars) if isinstance(item, str) else item
+            else:
+                continue
+        parent = stack[-1][2]
+        if isinstance(parent, list):
+            parent.append(kept)
+        else:
+            parent[key] = kept
 
 
 def fit(arguments: dict):
-    """서버가 받는 크기로 줄인다. 판정이 읽는 칸만으로도 넘치면 None 이다."""
-    if size(arguments) <= LIMIT:
-        return arguments
-    for chars, rows in SHORTER:
-        smaller = shorter(arguments, chars, rows)
-        if size(smaller) <= LIMIT:
-            return smaller
-    smaller = {**judged(arguments), "…": "Too long to show in full"}
-    return smaller if size(smaller) <= LIMIT else None
+    """서버가 받는 크기로 줄인다. 판정할 값을 온전히 보낼 수 없으면 거절한다."""
+    try:
+        if size(arguments) <= LIMIT:
+            return arguments
+        for chars, rows in (*SHORTER, (0, 0)):              # 마지막에는 판정이 읽는 칸만 남는다
+            smaller = {**shorter(arguments, chars, rows), CUT[0]: CUT[1]}
+            if size(smaller) <= LIMIT:
+                return smaller
+        return None
+    except RecursionError:
+        # 표준 JSON 인코더가 전송할 수 없는 깊이다.
+        return None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,7 +127,10 @@ def main() -> int:
                 or not isinstance(body.get("tool_use_id"), str)
                 or (body.get("agent_id") is not None and not isinstance(body["agent_id"], str))):
             raise ValueError("Invalid hook input")
-    except (ValueError, TypeError, UnicodeError, RecursionError):
+    except RecursionError:
+        deny("This input is nested too deeply for Nabla to read. Split it into smaller steps.")
+        return 0
+    except (ValueError, TypeError, UnicodeError):
         print("Invalid Nabla approval hook input.", file=sys.stderr)
         return 2
 

@@ -16,6 +16,9 @@ import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
 import { acpPermissionDisposition } from "@nabla-engine/provider-acp/server/clientPolicy";
+import { folderStart } from "@nabla-engine/provider-core/server/ProviderAdapter";
+import * as NablaControlPlane from "../nabla/NablaControlPlane.ts";
+import * as NablaFolderTrust from "../nabla/NablaFolderTrust.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -116,6 +119,32 @@ const layerWithPolicy = (policy?: ManagedPolicySummary) =>
   );
 
 const layerTest = layerWithPolicy();
+
+it.effect("leaves a project's own settings out until someone reads the person's answer", () =>
+  Effect.gen(function* () {
+    const resolve = Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      return yield* policy.resolve({
+        thread: makeThread({ now, worktreePath: null }),
+        modelSelection,
+      });
+    });
+    const withNabla = yield* resolve.pipe(
+      Effect.provide(
+        layerTest.pipe(
+          Layer.provide(NablaFolderTrust.layer),
+          Layer.provide(Layer.mock(NablaControlPlane.NablaControlPlane)({})),
+        ),
+      ),
+    );
+    assert.deepEqual(withNabla.folderTrust, { agents: {}, roots: [] });
+    assert.equal(folderStart(withNabla.folderTrust, "claude"), "without");
+    const upstream = yield* resolve.pipe(Effect.provide(layerTest));
+    assert.isFalse("folderTrust" in upstream);
+    assert.equal(folderStart(upstream.folderTrust, "claude"), "usual");
+  }),
+);
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
   it.effect("asks for Antigravity command approval when a stored Auto thread falls back", () =>

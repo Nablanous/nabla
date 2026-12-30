@@ -46,8 +46,8 @@ SHARED_FLAG = "NABLA_MEMORY_SHARED_SCOPES"
 SHARED_MODULE = "backend.memory.shared"
 #: 설계 어시스턴트(Del)의 쓴 쪽 이름(`TeamRunner._memory_caller`) — 그 턴의 기억은 어느 폴더에서 이야기하든 그 사람의 것이다(D580)
 DESIGNER = "del"
-TEAM_PLAN_MESSAGE = ("Workspace and organization memory are part of Pro and are not enabled on this install. "
-                     "Use personal, task or agent memory")
+TEAM_PLAN_MESSAGE = ("Shared workspace and organization memory is off here. It requires Nabla Pro. "
+                     "Access to organizations and their projects is unchanged. Use personal, task or agent memory where allowed.")
 MEMBERS_SHARED_ONLY = "Members can use workspace and organization memory only"
 SHARED_SESSION = "This session is shared with your team, so personal memory stays out of it. Save to task memory"
 SHARED_SESSION_AGENT = "This session is shared with your team, so private agent memory stays out of it. Save to task memory"

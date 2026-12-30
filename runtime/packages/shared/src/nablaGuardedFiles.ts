@@ -32,20 +32,26 @@ const FOLDERS = [
   ".amp",
   ".augment",
   ".claude",
+  ".cline",
   ".clinerules",
   ".codex",
   ".continue",
   ".cursor",
+  ".devin",
   ".dsh",
   ".factory",
   ".gemini",
+  ".github/agents",
+  ".github/copilot",
   ".github/hooks",
   ".grok",
   ".hermes",
+  ".kilo",
   ".kilocode",
   ".kimi",
   ".kimi-code",
   ".kiro",
+  ".omp",
   ".opencode",
   ".pi",
   ".qwen",
@@ -153,6 +159,10 @@ const FILES = [
   ".claude.json",
   "opencode.json",
   "opencode.jsonc",
+  "tui.json",
+  "tui.jsonc",
+  "kilo.json",
+  "kilo.jsonc",
   "crush.json",
   ".crush.json",
   ".aider.conf.yml",
@@ -170,6 +180,8 @@ const FAMILIES = [
 ];
 /** An editor's file for several folders, which may name tasks and programs as `.vscode` does. */
 const ENDING = ".code-workspace";
+/** One that only its folder tells: `src/mcp.json` is an ordinary file. */
+const PLACE = ".github/mcp.json";
 
 const GUARDED_FILES: ReadonlyArray<string> = [
   ...FILES,
@@ -202,6 +214,7 @@ export function isGuardedFile(relativePath: string): boolean {
     // A repository without a work folder is named like `app.git`.
     opened.includes(".git/") ||
     FOLDERS.some((folder) => opened.includes(`/${folder}/`)) ||
+    opened.endsWith(`/${PLACE}/`) ||
     GUARDED_NAMES.has(name) ||
     name.endsWith(ENDING)
   );
@@ -310,6 +323,7 @@ export const GUARDED_FILE_WILDCARDS: ReadonlyArray<string> = [
     (file) => (file.includes(".") ? [`*${file}`] : [file, `*/${file}`]),
   ),
   `*${ENDING}`,
+  `*${PLACE}`,
   "*:$*",
   "*~?*",
 ];

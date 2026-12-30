@@ -150,6 +150,15 @@ def _asked(request: Request, project_id: str) -> dict[str, Any]:
     return project
 
 
+def _scope(request: Request, project_id: str, *, write: bool = False):
+    if "org_id" not in request.query_params and "child" not in request.query_params:
+        return {} if write else ("", None)
+    prepare = getattr(owner_identity.current(), "session_scope", None)
+    if prepare is None:
+        raise EngineError(404, "not_found", "Not found")
+    return prepare(request, project_id, write=write)
+
+
 #: 쓰는 길(New session · Message · Stop · Archive · Restore)이 이 PC 밖에서 왔을 때의 말
 NOT_HERE = "Start, message, stop and archive project sessions from this computer"
 
@@ -283,7 +292,16 @@ async def project_room_read(project_id: str, request: Request, after: str = Quer
     try:
         _owner_only(request)
         project = await asyncio.to_thread(_asked, request, project_id)
-        return await project_room.read(project, after=after, wait_ms=wait_ms, gone=request.is_disconnected)
+        if "org_id" not in request.query_params and "child" not in request.query_params:
+            return await project_room.read(project, after=after, wait_ms=wait_ms, gone=request.is_disconnected)
+        # 스레드 배정만 바뀌어도 방은 달라진다. 기다리는 사이의 배정과 접근 권한도 다시 읽는다.
+        suffix, _ = await asyncio.to_thread(_scope, request, project_id)
+        cursor = after.removesuffix(suffix) if after.endswith(suffix) else ""
+        doc = await project_room.read(project, after=cursor, wait_ms=wait_ms, gone=request.is_disconnected)
+        current, select = await asyncio.to_thread(_scope, request, project_id)
+        if current != suffix and doc.get("unchanged"):
+            doc = await project_room.read(project)
+        return select({**doc, "cursor": doc["cursor"] + current})
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -293,7 +311,9 @@ def project_session_list(project_id: str, request: Request):
     """그 프로젝트 폴더의 엔진 스레드 `{state, message, rows, archived, truncated}` - state off 는 Chat 이 이 PC 에 설정되지 않았다는 뜻이다."""
     try:
         _owner_only(request)
-        return project_sessions.engine_sessions(_asked(request, project_id))
+        _, select = _scope(request, project_id)
+        doc = project_sessions.engine_sessions(_asked(request, project_id))
+        return select(doc) if select else doc
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -308,7 +328,8 @@ def project_session_create(project_id: str, request: Request, body: Any = Body(N
             require_human(request)
         args = _object(body, {"agent", "where", "text", "requestKey"})
         return project_sessions.create(_asked(request, project_id), agent=args.get("agent"), where=args.get("where") or "root",
-                                       text=args.get("text"), request_key=args.get("requestKey"))
+                                       text=args.get("text"), request_key=args.get("requestKey"),
+                                       **_scope(request, project_id, write=True))
     except EngineError as exc:
         return _engine_fail(exc)
 
@@ -382,7 +403,9 @@ def project_activity(project_id: str, request: Request):
     """Activity - 이 프로젝트의 기록 `{rows: [{id, at, kind, text, agent, person, threadId, taskId}], sessions}`, 새로운 것부터."""
     try:
         _owner_only(request)
-        return project_sessions.activity(_asked(request, project_id))
+        _, select = _scope(request, project_id)
+        doc = project_sessions.activity(_asked(request, project_id))
+        return select(doc) if select else doc
     except EngineError as exc:
         return _engine_fail(exc)
 

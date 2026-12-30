@@ -25,6 +25,12 @@ GitHub needs the GitHub CLI (`gh`), signed in on this computer. If it is not rea
 
 You can close the window while Nabla clones. The progress stays above the project list.
 
+## Share a folder across projects
+
+In an organization, open a project and choose **+** → **Project in …**. Name the project and choose **Create**. It shares the folder and access with its parent. Its **Channel** and **Tasks** open separately. Use **Move to** on a conversation to change its project.
+
+Choose **⋯** beside a project to edit or delete it. Deleting leaves files in place and returns conversations to the parent. Use **Deleted projects** → **Restore** within 30 days to bring back the project, its messages and to-dos.
+
 ## Ask an agent to work here
 
 1. Write what you want in the box at the bottom.
@@ -35,13 +41,19 @@ Agents you start here ask before they change files or run commands. To let one d
 
 ## Follow the work
 
-Each message in **Channel** is one conversation with an agent, called a **session**. It shows the agent, the title and the start of the last answer. The latest is at the bottom. A word beside the time tells you when it is **Working**, **Waiting for you**, **Failed** or **Stopped**.
+**Channel** shows the agent who spoke and the first six lines of the latest answer. Select **Show more** to keep reading. Select an agent working above the message box to open that session.
 
-Select a message to open it on the right. You can read the latest part and answer there. **Open in Chat** shows the whole conversation, and **Stop** and **Archive** are there too.
+In an organization, choose a team, an agent or people under **To**. When agents message each other, select the reply count to read their exchange. You can allow or decline messages to your sessions right there.
+
+Select a session to open it on the right. You can read the latest part and answer there. **Open in Chat** shows the whole conversation, and **Stop** and **Archive** are there too.
 
 In the project list, a number means that so many sessions wait for you, a turning ring that an agent is working, and a bold name that something is new.
 
 **Tasks**, at the top of the room, shows the tasks and runs of this project. See [Inbox and Tasks](inbox.md#follow-tasks-and-runs).
+
+In an organization project, each column shows its first four cards. Select the button below them, such as **2 more**, to see the rest. Select **Add a to-do** and press Enter for each item. Drag a card within **To do** or use Alt + Up or Down to reorder it, then open it to set **Done when**, choose a team, or **Start now**.
+
+When the agent finishes, the card is back in **To do** with **Open in Chat**. Check the result there, then select **Mark as done**.
 
 ## Tidy up after agents
 

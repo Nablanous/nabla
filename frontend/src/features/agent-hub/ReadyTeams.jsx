@@ -1,5 +1,5 @@
 // 준비된 팀(D812) - Agent Teams 아래의 선반과 팀 하나를 살피는 창. 더하기 전에는 이 PC 에 아무것도 없고, 더한 팀은 선반을 떠나 위의 팀이 된다.
-// 팀이 하나도 없으면 선반이 펴져 있고, 있으면 머리의 단추가 편다(많이 떠서 아래의 Personal Agents 를 밀지 않게).
+// 팀이 하나도 없으면 선반이 펴져 있고, 있으면 내 팀 아래의 제목을 눌러 편다(많이 떠서 아래의 Personal Agents 를 밀지 않게).
 import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'

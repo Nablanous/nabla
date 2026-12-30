@@ -41,6 +41,15 @@ export const reportWords = (when) => (own(REPORT_WORDS, str(when)) ? REPORT_WORD
 
 // Chat 에서 도는 Routine(D823)의 칸 - 권한의 이름은 Chat 입력창과 같고 좁은 것부터다
 export const CHAT_PERMISSIONS = { plan: 'Plan', ask: 'Supervised', edits: 'Auto-accept edits', auto: 'Auto', full: 'Full access' }
+export const EVENT_LABELS = {
+  ci_failed: 'CI failure',
+  issue_labeled: 'Labeled issue',
+  pr_review: 'PR review',
+  memory_dream: 'Memory update',
+  proposal_approved: 'Proposal approved',
+  custom: 'Custom event',
+}
+
 export const TEAM_MODES = { research: 'Research (read-only)', maintain: 'Maintain (worktree and Draft PR)', build: 'Build (approved proposals)' }
 export const CHAT_THREADS = { new: 'New thread each run', same: 'Same thread', fresh: 'Same thread, fresh session' }
 const CEILINGS = { 'approval-required': 2, 'auto-accept-edits': 3, auto: 4 }

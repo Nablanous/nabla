@@ -2,7 +2,7 @@
 // Nabla 의 React 트리 안이라 App 의 문맥(로그인 상태 · run 열기 · 터미널 칸)과 저장소(저장하지 않은 작업 · 열린 부탁 · 토스트)를 그대로 쓴다 - 옛 틀 안의
 // 화면이 셸에 맡기던 동작은 없다. 고른 항목과 입구는 App 이 `ChatViewProps` 로 내려 준다 - 전체 화면 Inbox · Tasks 와 같은 상태다.
 import { createContext, useContext } from 'react'
-import AgentAvatar from '../../components/AgentAvatar.jsx'
+import AgentAvatar, { OtherPictures } from '../../components/AgentAvatar.jsx'
 import SavedTeamIcon from '../../components/cards/SavedTeamIcon.jsx'
 import ErrorBoundary from '../../components/ErrorBoundary.jsx'
 import HarnessLogo from '../../components/HarnessLogo.jsx'
@@ -59,8 +59,16 @@ function TeamRunPane(props) {
 /** 에이전트의 얼굴 - Agent Hub 와 같은 부품이라 어디서나 같은 그림이다(D769). 아직 저장하지 않은 에이전트는 카드가 든 얼굴(`profileIcon` · `profileColor` · `profileHead`)과 그것이 돌
  *  드라이버로 그린다. 28px 이상의 얼굴은 하네스 로고를 들고, 그보다 작거나 `harness={false}` 인 자리는 런타임이 이름 뒤에 로고를 세운다. 얼굴이 없으면 런타임이 넘긴 로고
  *  (`fallback`)를 그대로 세운다 - 한 목록의 로고는 모두 같은 그림, 같은 크기다(D843). `away` 는 본인의 다른 컴퓨터의 에이전트다 - 이 PC 에 같은 id 가 있어도 다른 에이전트라 찾지 않는다(D886) */
-function AgentIconView({ agentId, driver = null, profileIcon = null, profileColor = null, profileHead = null, size = 18, harness = true, away = false, fallback = null }) {
+function AgentIconView({ agentId, picture = null, driver = null, profileIcon = null, profileColor = null, profileHead = null, size = 18, harness = true, away = false, fallback = null }) {
   const { roster } = useLiveRegistry()
+  // 변경 카드의 얼굴은 지운 뒤 같은 id 를 다시 쓰더라도 영수증에서 읽는다.
+  if (picture) {
+    return (
+      <OtherPictures.Provider value={new Map([[agentId, picture]])}>
+        <AgentAvatar agent={{ id: agentId, harness_id: driver }} size={size} harness={harness} />
+      </OtherPictures.Provider>
+    )
+  }
   const saved = !away && Array.isArray(roster) ? roster.find((a) => a && a.id === agentId) || null : null
   const agent = facedAgent(saved, { agentId, driver, profileIcon, profileColor, profileHead })
   return <AgentAvatar agent={agent} agentRef={agent ? null : (driver || agentId)} size={size} harness={harness} fallback={fallback} />

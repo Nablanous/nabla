@@ -19,7 +19,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from backend import (agent_pictures, agent_prompts, api_errors, api_keys, audit, builder_library, builder_templates, chat_engine, chat_engines, connect_own, default_model, functions,
-                     graph_util, ingress, read_scope, repository_edit, roster, roster_api, skill_hub, skill_store, storage, studio_tools, text_clean)
+                     graph_util, ingress, read_scope, repository_edit, roster, roster_api, runs_api, skill_hub, skill_store, storage, studio_tools, text_clean)
 from backend.away_door import asked_here, holds, in_line, key_name, let_in, models, only, sayable
 
 _ROW = ("agentId", "instanceId", "enabled", "refusal", "baseAgentId", "baseDriver", "model", "permissionCeiling", "runtimeModeCeiling", "delegatable")
@@ -36,9 +36,76 @@ async def agent_hub(request: Request):
     """본인에게만 카드와 Chat 가능 여부를 보인다. 읽는 사이에 승인을 거두면 답도 내주지 않는다."""
     device = asked_here(request)
     let_in(device)
-    result = await asyncio.to_thread(_hub_cards)
+    result, docs = await asyncio.to_thread(_hub_cards)
+    agents = result["agents"]
+    shown = [docs.get(agent["id"]) for agent in agents]
+    # HTTP 외에는 _screen_reads 한 줄에 선다. 뒤쪽도 읽을 수 있도록 묶음 크기에 따라 한 기한을 정한다.
+    queued = sum(1 for doc in shown if doc and doc.get("enabled") is not False and doc.get("runtime") not in roster.HTTP_RUNTIMES)
+    deadline = asyncio.get_running_loop().time() + min(5.0, 1.0 + 0.1 * queued)
+    statuses = [_hub_status(doc, deadline) for doc in shown]
+    (busy, waiting), *states = await asyncio.gather(_hub_activity(request.app.state.manager), *statuses)
+    for agent, status in zip(agents, states):
+        aid = agent["id"]
+        agent["status"] = status
+        agent["busy"] = aid in busy
+        agent["waiting"] = aid in waiting
     let_in(device)
     return result
+
+
+# 첫 로그인 확인은 기다리지 않는다. 로컬 모델 서버 조회나 하트비트 읽기까지 늦으면 이번 카드에서는 그 사실만 뺀다.
+_HUB_IO_TIMEOUT = 0.5
+
+
+async def _hub_activity(manager: Any) -> tuple[set[str], set[str]]:
+    """liveData.foldMembers 와 같은 출처다. 물음과 노드 이름은 이 컴퓨터에 남긴다."""
+    busy, waiting = set(), set()
+    try:
+        async with asyncio.timeout(_HUB_IO_TIMEOUT):
+            runs = await runs_api.active_runs(manager, recover_orphans=False)
+        for run in runs:
+            busy.update(run.get("busy_agents") or [])
+            busy.update(node.get("agent_id") for node in run.get("active_nodes") or [] if node.get("agent_id"))
+            for node in (run.get("nodes") or {}).values():
+                if aid := node.get("agent_id"):
+                    if node.get("state") == "waiting":
+                        waiting.add(aid)
+                    elif node.get("state") == "running":
+                        busy.add(aid)
+    except Exception:  # noqa: BLE001 - 실행을 못 읽어도 카드와 로그인 상태는 보인다
+        return set(), set()
+    return busy, waiting
+
+
+async def _hub_status(doc: dict[str, Any] | None, lane_deadline: float) -> dict[str, Any]:
+    """카드 판정에 쓰는 값만 새로 짓는다. 중복 계정의 id, 키 이름, 사유 문장은 싣지 않는다."""
+    if not doc or doc.get("enabled") is False:
+        return {}
+    try:
+        if doc.get("runtime") in roster.HTTP_RUNTIMES:
+            async with asyncio.timeout(_HUB_IO_TIMEOUT):
+                status = await roster_api.screen_status_async(doc, check_local_model=False)
+        else:
+            async with asyncio.timeout_at(lane_deadline):
+                status = await roster_api.screen_status_async(doc)
+        if status.get("checking") or status.get("error"):
+            return {}
+        out = {key: status[key] for key in ("installed", "logged_in", "uniqueness_verified") if isinstance(status.get(key), bool)}
+        if status.get("duplicate_of"):
+            out["duplicate_of"] = True
+        if status.get("key") == "missing":
+            out["key"] = "missing"
+        source = ((status.get("snapshot") or {}).get("auth") or {}).get("source")
+        if source in ("endpoint_key", "harness_key"):
+            out["snapshot"] = {"auth": {"source": source}}
+        ready = status.get("readiness") or {}
+        if ready.get("state") in ("ready", "offline", "failing"):
+            out["readiness"] = {"state": ready["state"]}
+            if ready.get("reason_code") in ("model_disabled", "model_ended", "model_unavailable"):
+                out["readiness"]["reason_code"] = ready["reason_code"]
+        return out
+    except Exception:  # noqa: BLE001 - 한 편의 상태를 읽지 못하면 모델만 보인다
+        return {}
 
 
 #: 사람이 적은 글에서 걷는 조각 - 주소, 메일, 파일의 자리(괄호나 다른 글에 붙은 것까지), 키 이름
@@ -107,7 +174,7 @@ def _hub_team(row: dict[str, Any], docs: dict[str, Any], teams: dict[str, str]) 
 
 
 @read_scope.scoped
-def _hub_cards() -> dict[str, Any]:
+def _hub_cards() -> tuple[dict[str, Any], dict[str, Any]]:
     # 홈은 특화 에이전트(Studio 폼 포함)와 설계 도우미만이다. 엔진 목록에는 팀을 대표하는 줄도 있어 그대로 쓰지 않는다.
     items = {item.agent_id: item for item in chat_engine.engine_agents()}
     docs = {doc["id"]: doc for doc in roster.list_agents() if roster._ID_RE.fullmatch(doc["id"])}
@@ -122,7 +189,7 @@ def _hub_cards() -> dict[str, Any]:
             room -= size
     rows = storage.list_structures()
     names = {row["meta"]["id"]: _hub_text(row["meta"].get("name")) or "Team" for row in rows}
-    return {"agents": agents, "teams": [_hub_team(row, docs, names) for row in rows]}
+    return {"agents": agents, "teams": [_hub_team(row, docs, names) for row in rows]}, docs
 
 
 # ── 카드가 고르게 할 것 ───────────────────────────────────────────────────────────────

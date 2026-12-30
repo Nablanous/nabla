@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationReadScope,
+  isNablaTeam,
   type EnvironmentId,
   type NablaEngineAgent,
   type NablaInstalledAgent,
@@ -10,6 +11,7 @@ import { createNablaAgentsAtoms } from "@nabla-engine/client-runtime/state/nabla
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useEnvironmentQuery, useEnvironmentQuerySelector } from "../state/query";
 import { useEnvironmentScope } from "../state/session";
+import { nablaTeamLead } from "./agentNames";
 import { selectedAgent } from "./agentPicker.logic";
 import { isDelAvailableNow } from "./nablaSlashCommands";
 
@@ -70,7 +72,9 @@ export function useNablaAgentsByEnvironment(
 export function useSelectedNablaAgent(
   environmentId: EnvironmentId | null,
   instanceId: ProviderInstanceId | null | undefined,
-): NablaEngineAgent | null {
+) {
   const agents = useNablaAgents(environmentId);
-  return instanceId === null || instanceId === undefined ? null : selectedAgent(agents, instanceId);
+  const agent = instanceId == null ? null : selectedAgent(agents, instanceId);
+  const lead = agent && isNablaTeam(agent) ? nablaTeamLead(agent, agents) : null;
+  return { agent, recipient: lead ?? agent };
 }

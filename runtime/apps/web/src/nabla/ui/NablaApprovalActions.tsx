@@ -32,7 +32,8 @@ export function NablaApprovalActions({
 }) {
   const sending = Boolean(approve?.busy || reject?.busy);
   return (
-    <div className="flex items-center gap-1">
+    // On a phone the buttons keep their height, not their width. Two lines put the main one on top.
+    <div className="flex min-w-0 flex-wrap-reverse items-center justify-end gap-1 max-sm:*:px-4">
       {children}
       {reject ? (
         <Choice

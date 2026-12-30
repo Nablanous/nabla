@@ -142,6 +142,13 @@ export async function stubChatEngine(page, { threads = [], providers = [], agent
         const { id: requestId, tag, payload } = message
         if (live[tag]) {
           const values = live[tag](payload || {})
+          if (values && tag === 'orchestration.subscribeThread') {
+            let snapshotSequence = 1
+            seen.refreshThread = (chat) => send({ _tag: 'Chunk', requestId, values: [
+              { kind: 'snapshot', snapshotSequence: ++snapshotSequence, projection: projection(chat) },
+              { kind: 'synchronized' },
+            ] })
+          }
           if (values) send({ _tag: 'Chunk', requestId, values })
           else seen.held.push(tag)
         } else if (once[tag]) send({ _tag: 'Exit', requestId, exit: { _tag: 'Success', value: once[tag](payload || {}) } })

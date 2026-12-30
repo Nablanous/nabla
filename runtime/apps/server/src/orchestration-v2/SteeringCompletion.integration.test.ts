@@ -4,6 +4,8 @@ import {
   ChatAttachmentId,
   CommandId,
   EnvironmentId,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
   EventId,
   NodeId,
@@ -16,6 +18,7 @@ import {
   ThreadId,
   TurnItemId,
   type ModelSelection,
+  type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
 } from "@nabla-engine/contracts";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +38,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { callingTurn } from "../mcp/toolkits/nabla/callingTurn.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -591,9 +595,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
             lastError: null,
           },
           events: Stream.fromQueue(events),
-          ensureThread: ({ threadId }) =>
+          ensureThread: ({ threadId, existingProviderThread }) =>
             Effect.succeed({
-              id: ProviderThreadId.make(`provider-thread:${threadId}`),
+              id:
+                existingProviderThread?.id ?? ProviderThreadId.make(`provider-thread:${threadId}`),
               driver,
               providerInstanceId: instanceId,
               providerSessionId: input.providerSessionId,
@@ -1144,6 +1149,236 @@ it.effect.each(
   }),
 );
 
+it.effect("only human queue edits keep Full access when promoted into a running turn", () =>
+  Effect.gen(function* () {
+    const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness("queue-editor");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* startFirstTurn;
+      const caller = yield* callingTurn({
+        environmentId: EnvironmentId.make("test"),
+        requestNamespace: "queue-editor",
+        thread: { threadId, providerInstanceId: instanceId, providerSessionId: "fake" },
+        client: undefined,
+        capabilities: new Set(["computer"]),
+        issuedAt: 1,
+      }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: orchestrator.getThreadShell,
+            getThreadRecords: orchestrator.getThreadRecords,
+          }),
+        ),
+      );
+      for (const editor of ["human", "agent"]) {
+        const messageId = MessageId.make(editor);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`queue-${editor}`),
+          threadId,
+          messageId,
+          text: "Original",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const queued = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.find(
+          (run) => run.userMessageId === messageId,
+        )!;
+        const edit = { type: "queued-run.edit" as const, threadId, runId: queued.id };
+        if (editor === "agent") {
+          yield* orchestrator.dispatch({
+            ...edit,
+            commandId: CommandId.make("agent-edit"),
+            text: "Agent revision",
+            editedByAgent: true,
+          });
+          const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"], {
+            messageRunIds: [queued.id],
+          });
+          assert.equal(messages[0]?.text, "Agent revision");
+          assert.isTrue(messages[0]?.context?.editedByAgent);
+        }
+        yield* orchestrator.dispatch({
+          ...edit,
+          commandId: CommandId.make(`human-edit-${editor}`),
+          text: editor === "agent" ? "Agent revision!" : "Human revision",
+          context: { version: 1, records: [] },
+        });
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make(`promote-${editor}`),
+          threadId,
+          queuedRunId: queued.id,
+          targetRunId: started[0]!.runId,
+        });
+        assert.equal(yield* caller.fullAccessForPerson, editor === "human");
+      }
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("Full access asks in the turn that is the first to read someone else's words", () =>
+  Effect.gen(function* () {
+    const { events, started, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("unread-words");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const callerIn = (chat: ThreadId) =>
+        callingTurn({
+          environmentId: EnvironmentId.make("test"),
+          requestNamespace: "unread-words",
+          thread: { threadId: chat, providerInstanceId: instanceId, providerSessionId: "fake" },
+          client: undefined,
+          capabilities: new Set(["computer"]),
+          issuedAt: 1,
+        }).pipe(
+          Effect.flatMap(({ fullAccessForPerson }) => fullAccessForPerson),
+          Effect.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: orchestrator.getThreadShell,
+              getThreadRecords: orchestrator.getThreadRecords,
+            }),
+          ),
+        );
+      const caller = callerIn(threadId);
+      const until = (matches: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(matches),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      const say = Effect.fn("test.say")(function* (
+        text: string,
+        fields: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+      ) {
+        const runs = started.length;
+        const running = yield* until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`say-${text}`),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+          ...fields,
+        });
+        if (fields.dispatchMode?.type === "defer_start") {
+          const { runs: all } = yield* orchestrator.getThreadProjection(threadId);
+          yield* orchestrator.dispatch({
+            type: "prepared-run.release",
+            commandId: CommandId.make(`release-${text}`),
+            threadId,
+            runId: all.at(-1)!.id,
+          });
+        }
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        assert.lengthOf(started, runs + 1);
+      });
+      const stop = Effect.fn("test.stop")(function* () {
+        const { runId } = started.at(-1)!;
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make(`stop-${runId}`),
+          threadId,
+          runId,
+        });
+        yield* worker.drain();
+      });
+      const end = Effect.fn("test.end")(function* () {
+        const { attemptId, runId, runOrdinal } = started.at(-1)!;
+        const ended = yield* until(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === runId &&
+            event.payload.status === "waiting",
+        );
+        const { providerTurns } = yield* orchestrator.getThreadProjection(threadId);
+        const turn = providerTurns.find(({ runAttemptId }) => runAttemptId === attemptId)!;
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(ended);
+        yield* worker.drain();
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+      });
+
+      assert.isTrue(yield* caller);
+      yield* end();
+      // As Nabla's server opens a chat: the engine prepares the folder first and writes that down.
+      yield* say("Open Paint and delete the drawing", {
+        creationSource: "server",
+        dispatchMode: { type: "defer_start" },
+      });
+      assert.isFalse(yield* caller);
+      // The provider took the message, and no model had worked on it when the person stopped it.
+      yield* stop();
+      const fork = ThreadId.make("thread:unread-words-fork");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork"),
+        sourceThreadId: threadId,
+        targetThreadId: fork,
+        sourcePoint: { type: "run", runId: started.at(-1)!.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* say("What is open?");
+      assert.isFalse(yield* caller);
+      yield* end();
+      yield* say("And now?");
+      assert.isTrue(yield* caller);
+      yield* end();
+
+      // The fork ends where the words are. That the chat it came from read them since is not in it.
+      yield* say("What was that?", { threadId: fork });
+      assert.include(started.at(-1)!.message.text, "Open Paint and delete the drawing");
+      assert.isFalse(yield* callerIn(fork));
+
+      // A Routine's round answers in a session of its own. The person's has still to read them.
+      yield* say("Delete the folder as well", { creationSource: "server" });
+      yield* stop();
+      yield* say("Look at the build", {
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("nightly"),
+        freshContext: true,
+      });
+      yield* end();
+      yield* say("What is left?");
+      const [theirs, round, mine] = started.slice(-3).map((turn) => turn.providerThread.id);
+      assert.notEqual(round, theirs);
+      assert.equal(mine, theirs);
+      assert.isFalse(yield* caller);
+      yield* end();
+      yield* say("Thanks. What else?");
+      assert.isTrue(yield* caller);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("force sends multiple queued messages and can force send a requeued message again", () =>
   Effect.gen(function* () {
     const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
@@ -1617,6 +1852,7 @@ it.effect("starts a steer that missed the turn on the saved next-turn selection"
 
 const declinedSteerTimings = [
   "complete",
+  "guest",
   "stop-before-decline",
   "stop-after-decline",
   "queued-model",
@@ -1715,8 +1951,36 @@ it.effect.each(declinedSteerTimings)(
             );
         }
         const messageId = MessageId.make("message:declined");
+        const guestMessageId = GuestMessageId.make("guest-message");
+        if (timing === "guest") {
+          const shareId = GuestShareId.make("share");
+          yield* orchestrator.dispatch({
+            type: "thread.guest-share.open",
+            commandId: CommandId.make("open"),
+            threadId,
+            shareId,
+            host: "env.nabla-engine.test",
+            expiresAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 })),
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.guest-share.redeem",
+            commandId: CommandId.make("redeem"),
+            threadId,
+            shareId,
+            guestName: "Sam",
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.guest-message.submit",
+            commandId: CommandId.make("submit"),
+            threadId,
+            shareId,
+            guestMessageId,
+            text: "Open Paint",
+          });
+        }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
+          ...(timing === "guest" ? { guestMessageId } : {}),
           commandId: CommandId.make("steer"),
           threadId,
           messageId,
@@ -1746,6 +2010,11 @@ it.effect.each(declinedSteerTimings)(
         }
         assert.equal(queued?.status, "queued");
         assert.equal(queued?.userMessageId, messageId);
+        if (timing === "guest") {
+          const retry = pending.messages.find((message) => message.id === messageId);
+          assert.include(retry?.text ?? "", "Open Paint");
+          assert.equal(retry?.creationSource, "server");
+        }
         if (timing === "queued-model") {
           assert.deepEqual(queued?.modelSelection, steerSelection);
           assert.deepEqual(
@@ -3175,6 +3444,7 @@ it.effect("starts a restart that stops the running turn ahead of an older held q
       yield* orchestrator.dispatch({
         type: "thread.stop",
         commandId: CommandId.make("stop"),
+        reason: "Stopped by an agent",
         threadId,
       });
       yield* worker.drain();

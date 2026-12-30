@@ -68,6 +68,31 @@ export function lastAgent(host) {
 }
 export const rememberAgent = (host, t) => writeStored(hostKey(host, LAST_KEY), JSON.stringify(host.at ? { id: t.id } : { id: t.id, name: t.name, driver: t.driver || null }))
 
-/** 팀의 방에서 마지막에 누구에게 썼나(D780) - `'people'` | `'agent'`, 고른 적이 없으면 ''. 방마다 다르다(이 브라우저에 남는다) */
-export const lastTo = (host, projectId) => { const to = readStored(hostKey(host, toKey(projectId)), ''); return to === 'people' || to === 'agent' ? to : '' }
-export const rememberTo = (host, projectId, to) => writeStored(hostKey(host, toKey(projectId)), to)
+// 옛 값은 'people' 또는 'agent' 다. 고른 상대의 id 도 같은 방의 열쇠 하나에 둬 로그아웃 때 같이 지운다.
+export function lastTo(host, projectId) {
+  const value = readStored(hostKey(host, toKey(projectId)), '')
+  if (value === 'people' || value === 'agent') return { to: value }
+  try {
+    const picked = JSON.parse(value)
+    if (picked?.to === 'agent' && typeof picked.id === 'string') return picked
+  } catch { /* 처음 연 방 */ }
+  return {}
+}
+
+export function rememberTo(host, projectId, to, id, shared) {
+  const value = id ? JSON.stringify({ to, id, shared }) : to
+  writeStored(hostKey(host, toKey(projectId)), value)
+}
+
+// 누구에게 보낼지 고르는 방에서만 나눈다. 서버가 정한 각 묶음 안의 순서와 사용 가능 여부는 바꾸지 않는다.
+export function recipientGroups(targets, people) {
+  return [
+    { name: 'Teams', rows: targets.filter((t) => t.kind === 'team') },
+    { name: 'Agents', rows: targets.filter((t) => t.kind !== 'team') },
+    { name: 'People', rows: people ? [people] : [] },
+  ].filter((group) => group.rows.length)
+}
+
+export const recipientNote = (row) => row.kind === 'team'
+  ? (row.leadName ? row.leadName + ' answers' : "The team's lead answers")
+  : row.kind === 'people' ? 'No agent answers' : 'Works alone'

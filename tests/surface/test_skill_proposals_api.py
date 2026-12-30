@@ -149,7 +149,11 @@ def test_skill_named_proposals_remains_readable_without_route_shadowing(client):
 
 
 #: 공개판에 없는 라우트의 앞머리 → 그것을 싣는 모듈(D663)
-CLOSED_ROUTES = {"/api/team-memory": "backend.memory.shared", "/api/labs": "backend.labs_api"}
+CLOSED_ROUTES = {
+    "/api/team-memory": "backend.memory.shared",
+    "/api/labs": "backend.labs_api",
+    "/api/service": "backend.insights_api",
+}
 
 
 def test_host_action_parity_rows_match_registered_routes_and_cli(client):

@@ -43,6 +43,8 @@ The logs are in `%LOCALAPPDATA%\Nabla\data\logs`: `desktop.log` for the app and 
 | *Chat couldn't start* or *Chat isn't responding* | Select **Retry**. If it stays, close Nabla and open it again. |
 | *Chat is off* | Select **Turn Chat on**. |
 | The agent waits and nothing happens | It may be asking you something. Look at the end of the conversation and in **Inbox**. |
+| A project's hooks, MCP servers or plugins do not start | Nobody has trusted them in this folder. Select the permission in the message box and then **This project's programs**. See [When a project starts programs by itself](chat.md#when-a-project-starts-programs-by-itself). |
+| *This agent can't leave out this project's programs* | Trust the project in Chat, or pick another agent. |
 | It changes files without asking | The conversation runs with **Full access**. Change it next to the model, and for new conversations in **Settings › New threads**. |
 
 ## Computers and people
