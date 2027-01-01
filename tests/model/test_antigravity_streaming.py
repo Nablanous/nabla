@@ -71,6 +71,31 @@ def test_tool_progress_deduplicates_transitions_and_reports_failure():
     assert progress[-2]["detail"] == {"TargetFile": "report.md"}
 
 
+@pytest.mark.parametrize("tool_name,params,expected_kind,expected_tool,expected_target", [
+    ("write_file", {"Path": "report.md"}, "write", "write_file", "report.md"),
+    ("edit_file", {"Path": "report.md"}, "write", "edit_file", "report.md"),
+    ("sed_file", {"Path": "report.md"}, "write", "sed_file", "report.md"),
+    ("notebook_edit", {"Path": "notes.ipynb"}, "write", "notebook_edit", "notes.ipynb"),
+    ("write_to_file", {"Path": "report.md"}, "write", "write_to_file", "report.md"),
+    ("replace_file_content", {"Path": "report.md"}, "write", "replace_file_content", "report.md"),
+    ("multi_replace_file_content", {"Path": "report.md"}, "write", "multi_replace_file_content", "report.md"),
+    ("read_file", {"Path": "report.md"}, "tool", "read_file", "report.md"),
+    ("run_command", {"CommandLine": "git status"}, "tool", "run_command", "git status"),
+    ("call_mcp_tool", {"ServerName": "other", "ToolName": "write_file", "Arguments": {"Path": "report.md"}},
+     "tool", "mcp__other__write_file", "report.md"),
+])
+def test_tool_progress_marks_file_writes_and_keeps_reads_commands_and_mcp_as_tool(
+        tool_name, params, expected_kind, expected_tool, expected_target):
+    progress = []
+    stream = agy._ProgressStream(progress.append)
+    stream.line(json.dumps(step("tool", step_index=5, state="ACTIVE", tool_name=tool_name,
+                                tool_info={"parameters": params})))
+    assert len(progress) == 1
+    assert progress[0]["kind"] == expected_kind
+    assert progress[0]["tool"] == expected_tool
+    assert progress[0]["target"] == expected_target
+
+
 @pytest.mark.parametrize("output,text,lines", [
     ("line 1\nline 2", "line 1\nline 2", 2),
     ({"exit_code": 0, "stdout": "ok"}, '{"exit_code": 0, "stdout": "ok"}', 1),

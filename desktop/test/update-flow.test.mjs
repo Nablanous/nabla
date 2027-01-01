@@ -56,7 +56,7 @@ const NO_WORK = { serverRuns: [], cliRuns: 0, terminals: 0, terminalIds: [], unk
 // 시험이 문(`checkGates`)을 열어 줄 때까지 끝나지 않는다 - 열 때 넘긴 값(참 · 거짓)이 "새 판이 아직 있는가" 이다. checkError: 확인이 그 오류로 끝난다. page: 스스로
 // 설치하지 않는 맥 앱(D832)인 척 - 연 페이지는 `opened` 에 센다.
 function rig({ offer = true, offerNotes = undefined, version = '0.3.0', userDataDir = null, work = NO_WORK, testSwitch = false, holdRechecks = false, unsaved = null, checkError = null,
-  page = false, platform = 'win32' } = {}) {
+  page = false, platform = 'win32', rest = null } = {}) {
   const userData = userDataDir || fs.mkdtempSync(path.join(TMP, 'user-'))
   const installerPath = path.join(userData, 'update.exe')
   fs.writeFileSync(installerPath, 'installer')
@@ -114,6 +114,11 @@ function rig({ offer = true, offerNotes = undefined, version = '0.3.0', userData
     busyWork: async () => { depCalls.push('busyWork'); return state.work },
     stopRuns: async (ids) => { depCalls.push(`stopRuns:${ids.join(',')}`); return true },
     flushState: async () => { depCalls.push('flushState') },
+    ...(rest ? {
+      restStart: async (seconds) => { depCalls.push(`restStart:${seconds}`); return rest.start(seconds) },
+      restStatus: async () => { depCalls.push('restStatus'); return rest.status() },
+      restCancel: async () => { depCalls.push('restCancel') },
+    } : {}),
     // 저장하지 않은 작업의 물음(D492) - 시험이 주면 그 답을 돌려준다. 없으면 이 의존성도 없다(업데이트 코어는 있을 때만 묻는다)
     ...(unsaved ? { confirmUnsaved: async () => { depCalls.push('confirmUnsaved'); return unsaved() } } : {}),
     beginQuit: () => { depCalls.push('beginQuit') },
@@ -529,4 +534,50 @@ test('a release without a Mac app is no update for a Mac, and stays a quiet fail
   const windows = await started({ checkError: missing })
   assert.deepEqual([windows.status().status, windows.status().error], ['idle', null])
   assert.deepEqual(windows.logs.map(([level, what, info]) => [level, what, info.kind]), [['warn', 'update check failed', 'benign']])
+})
+
+// ── 설치 앞에 도는 대화가 걸음을 마치기를 기다린다(D903 결정 4) ─────────────────────────────────────────────────────────────────────────
+
+const RESTING = { status: 200, json: { state: 'resting', waiting: 2, paused: 1, until: '2026-12-31T03:00:00.000Z' } }
+const waits = { start: () => RESTING, status: () => RESTING }
+
+async function waitingForChats(r) {
+  await r.invoke('updater:updateAndRestart')
+  await until('the download to start', () => r.downloads.length === 1)
+  r.downloads[0].resolve()
+  await until('the chats to rest', () => r.status().resting !== null)
+  assert.deepEqual(r.status().resting, { waiting: 2 })
+  assert.deepEqual([r.updater.isInstalling(), r.handedOver()], [true, []])
+}
+
+test('while the chats finish, Restart now installs at once', async () => {
+  const r = await started({ rest: waits })
+  // 기다리는 화면이 아닐 때의 누름은 다음 설치를 건드리지 않는다
+  for (const channel of ['updater:restartNow', 'updater:cancelRestart']) {
+    assert.throws(() => r.stranger(channel), /not allowed/)
+    await r.invoke(channel)
+  }
+  assert.deepEqual(r.depCalls, [])
+  await waitingForChats(r)
+  await r.invoke('updater:restartNow')
+  await until('the hand-over', () => r.handedOver().length === 1)
+  assert.equal(r.status().resting, null)
+  assert.ok(!r.depCalls.includes('restCancel'))
+})
+
+test('while the chats finish, Cancel lets them go on and leaves the update ready', async () => {
+  const r = await started({ rest: waits })
+  await waitingForChats(r)
+  await r.invoke('updater:cancelRestart')
+  await until('the attempt to end', () => !r.updater.isInstalling())
+  const ready = (s) => [s.status, s.restart, s.held, s.resting, s.error]
+  assert.deepEqual(ready(r.status()), ['downloaded', false, null, null, null])
+  assert.deepEqual([r.handedOver(), r.depCalls.filter((call) => call === 'restCancel').length], [[], 1])
+
+  // 창의 Stop and update 로 건 설치도 같다
+  const installing = r.invoke('updater:quitAndInstall', { confirmed: { runs: [], terminals: [], engine: [], unchecked: 0 } })
+  await until('the chats to rest again', () => r.status().resting !== null)
+  await r.invoke('updater:cancelRestart')
+  const { ok, cancelled } = await installing
+  assert.deepEqual([ok, cancelled, ready(r.status())], [false, true, ['downloaded', false, null, null, null]])
 })

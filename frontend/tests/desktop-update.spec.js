@@ -12,8 +12,9 @@ const status = (over) => ({ status: 'idle', current: '0.3.0', offered: null, pro
 
 // 가짜 브리지 — 부른 것을 window.__bridge.calls 에 적고, 셸이 미는 상태는 window.__bridge.push 로 흉내 낸다
 // holdUpdate — `updateAndRestart` 의 답이 시험이 `window.__bridge.releaseUpdate()` 를 부를 때까지 오지 않는다(셸이 진행 중인 확인을 기다리는 때)
-async function fakeBridge(page, initial, { install = null, holdUpdate = false } = {}) {
-  await page.addInitScript(([start, installPlan, hold]) => {
+// holdInstall — `quitAndInstall` 의 답이 시험이 `window.__bridge.releaseInstall(result)` 를 부를 때까지 오지 않는다(셸이 대화가 쉬기를 기다리는 때)
+async function fakeBridge(page, initial, { install = null, holdUpdate = false, holdInstall = false, oldShell = false } = {}) {
+  await page.addInitScript(([start, installPlan, hold, deferInstall, legacy]) => {
     const listeners = new Set()
     const plan = installPlan ? [...installPlan] : null
     window.__bridge = {
@@ -21,26 +22,30 @@ async function fakeBridge(page, initial, { install = null, holdUpdate = false } 
       calls: [],
       push(next) { this.status = next; for (const listener of listeners) listener(next) },
     }
-    window.nabla = {
-      desktop: {
-        version: '0.3.0',
-        backendVersion: '0.3.0',
-        getStatus: async () => window.__bridge.status,
-        onStatus: (callback) => { listeners.add(callback); return () => listeners.delete(callback) },
-        check: async () => { window.__bridge.calls.push(['check']); return window.__bridge.status },
-        download: async () => { window.__bridge.calls.push(['download']); return window.__bridge.status },
-        updateAndRestart: async () => {
-          window.__bridge.calls.push(['updateAndRestart'])
-          if (hold) await new Promise((resolve) => { window.__bridge.releaseUpdate = resolve })
-          return window.__bridge.status
-        },
-        quitAndInstall: async (options) => {
-          window.__bridge.calls.push(['quitAndInstall', options])
-          return (plan && plan.length ? plan.shift() : null) || { ok: true }
-        },
+    const api = {
+      version: '0.3.0',
+      backendVersion: '0.3.0',
+      getStatus: async () => window.__bridge.status,
+      onStatus: (callback) => { listeners.add(callback); return () => listeners.delete(callback) },
+      check: async () => { window.__bridge.calls.push(['check']); return window.__bridge.status },
+      download: async () => { window.__bridge.calls.push(['download']); return window.__bridge.status },
+      updateAndRestart: async () => {
+        window.__bridge.calls.push(['updateAndRestart'])
+        if (hold) await new Promise((resolve) => { window.__bridge.releaseUpdate = resolve })
+        return window.__bridge.status
+      },
+      quitAndInstall: async (options) => {
+        window.__bridge.calls.push(['quitAndInstall', options])
+        if (deferInstall) return new Promise((resolve) => { window.__bridge.releaseInstall = resolve })
+        return (plan && plan.length ? plan.shift() : null) || { ok: true }
       },
     }
-  }, [initial, install, holdUpdate])
+    if (!legacy) {
+      api.restartNow = async () => { window.__bridge.calls.push(['restartNow']); return window.__bridge.status }
+      api.cancelRestart = async () => { window.__bridge.calls.push(['cancelRestart']); return window.__bridge.status }
+    }
+    window.nabla = { desktop: api }
+  }, [initial, install, holdUpdate, holdInstall, oldShell])
 }
 
 // engineTurns — 채팅 엔진에서 도는 차례(`GET /api/engine/threads?active=1` 의 줄), engineDown — 엔진이 답하지 않는다(503),
@@ -253,6 +258,30 @@ test('a chat engine turn alone is listed as interrupted work and its key goes to
   expect(await calls(page)).toEqual([['quitAndInstall', { confirmed: { runs: [], terminals: [], engine: [`${TURN.threadId}#run-5`], unchecked: 0 } }]])
 })
 
+// D903 - 다시 뜬 뒤 스스로 이어지는 대화는 멈출 일이 아니다. 창은 그 수만 한 줄로 말하고 단추는 보통이며, 끊길 대화가 섞이면 그것만 목록에 든다
+test('chats that go on after the update are one quiet line, and only a chat that would be cut makes the button stop work', async ({ page }) => {
+  await signedIn(page)
+  await fakeBridge(page, status({ status: 'downloaded', offered: '0.4.0', progress: 100 }))
+  const goesOn = (id) => ({ ...TURN, threadId: id, engine: { ...TURN.engine, resumes: true } })
+  const api = await fakeApi(page, { engineTurns: [goesOn('thread-a'), goesOn('thread-b')] })
+  await page.goto('/')
+  let dialog = await openUpdate(page)
+  await expect(dialog.getByTestId('update-chats-pause')).toHaveText('2 chats pause and go on after the update.')
+  await expect(dialog.getByTestId('update-engine-turns')).toHaveCount(0)
+  await expect(dialog.getByText('Nothing is running.')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Stop and update' })).toHaveCount(0)
+  api.engineTurns = [goesOn('thread-a')]                                           // 하나가 그사이 끝났다 - 다시 물을 일이 아니다
+  await dialog.getByRole('button', { name: 'Restart and update' }).click()
+  await expect(dialog.getByRole('status')).toContainText('Closing Nabla to install the update')
+  expect(await calls(page)).toEqual([['quitAndInstall', { confirmed: { runs: [], terminals: [], engine: [], unchecked: 0 } }]])
+  api.engineTurns = [goesOn('thread-a'), TURN]
+  await page.reload()
+  dialog = await openUpdate(page)
+  await expect(dialog.getByTestId('update-chats-pause')).toHaveText('1 chat pauses and goes on after the update.')
+  await expect(dialog.getByTestId('update-engine-turns').getByRole('listitem')).toHaveText(['Claude Code · task'])
+  await expect(dialog.getByRole('button', { name: 'Stop and update' })).toBeVisible()
+})
+
 // D659 7 - Chat 탭에서 직접 연 대화는 서버가 확인하지 못한다. 창은 "아무것도 돌지 않는다" 고 하지 않고 답이 끊길 수 있다고 말하며, 본 수를 셸에 넘긴다
 test('chat conversations the server could not check are said, counted as interrupted, and their count goes to the shell', async ({ page }) => {
   await signedIn(page)
@@ -449,4 +478,86 @@ test('the update window follows a pending request: it says Nabla restarts, and i
   await push(page, { restart: false, held: { runs: 1, terminals: 0 } })              // 도는 일이 있어 보류됐다 - 창이 다시 확인을 받는다
   await expect(dialog.getByRole('button', { name: 'Restart and update' })).toBeEnabled()
   expect(await calls(page)).toEqual([])
+})
+
+// ── 도는 대화가 걸음을 마치기를 기다리는 화면(D903 결정 4) ───────────────────────────────────────────────────────────────────────────
+
+test('while resting, the rail item and card show Finishing up and call restartNow and cancelRestart once each', async ({ page }) => {
+  await fakeBridge(page, status({ status: 'downloaded', offered: '0.4.0', progress: 100, restart: true,
+    resting: { waiting: 2 } }))
+  await fakeApi(page)
+  await page.goto('/')
+
+  // 카드가 닫혀 있어도 레일 항목의 이름과 상태 글과 진행 고리가 Finishing up 을 말한다
+  const trigger = railItem(page, 'Finishing up')
+  await expect(trigger).toBeVisible()
+  await expect(trigger).toHaveAccessibleDescription('2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  await expect(trigger.getByTestId('update-ring')).toHaveAttribute('data-mode', 'restarting')
+
+  const { banner } = await openCard(page, 'Finishing up')
+  await expect(banner).toContainText('Finishing up')
+  await expect(banner).toContainText('2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  await expect(banner.locator('.notice-icon')).toHaveCount(0)                        // 경고 그림 · 느낌표 없음
+  await banner.getByRole('button', { name: 'Restart now' }).click()
+  await expect.poll(() => calls(page)).toEqual([['restartNow']])
+
+  await push(page, { resting: { waiting: 1 } })
+  await expect(banner).toContainText('1 chat is finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  await banner.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => calls(page)).toEqual([['restartNow'], ['cancelRestart']])
+
+  // 취소 뒤에는 오류가 아니라 Update ready 로 돌아간다(붉은 글 없음)
+  await push(page, { resting: null, restart: false, error: null })
+  await expect(banner).toContainText('Update ready')
+  await expect(banner.getByRole('alert')).toHaveCount(0)
+  await expect(banner.getByRole('button', { name: 'Update and restart' })).toBeVisible()
+})
+
+test('in the update dialog, Stop and update shows Finishing up while resting and calls restartNow and cancelRestart once each', async ({ page }) => {
+  await signedIn(page)
+  await fakeBridge(page, status({ status: 'downloaded', offered: '0.4.0', progress: 100 }), { holdInstall: true })
+  await fakeApi(page, { runs: [{ run_id: 'r-server', structure_name: 'Smoke team' }] })
+  await page.goto('/')
+  const dialog = await openUpdate(page)
+  await expect(dialog.getByTestId('update-stop-runs')).toContainText('Smoke team')
+  await dialog.getByRole('button', { name: 'Stop and update' }).click()
+  await expect.poll(() => calls(page)).toEqual([['quitAndInstall', { confirmed: { runs: ['r-server'], terminals: [], engine: [], unchecked: 0 } }]])
+
+  await push(page, { resting: { waiting: 2 } })
+  await expect(dialog.getByRole('heading', { name: 'Finishing up' })).toBeVisible()
+  await expect(dialog).toContainText('2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  await dialog.getByRole('button', { name: 'Restart now' }).click()
+  await expect.poll(() => calls(page)).toEqual([
+    ['quitAndInstall', { confirmed: { runs: ['r-server'], terminals: [], engine: [], unchecked: 0 } }],
+    ['restartNow'],
+  ])
+
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => calls(page)).toEqual([
+    ['quitAndInstall', { confirmed: { runs: ['r-server'], terminals: [], engine: [], unchecked: 0 } }],
+    ['restartNow'],
+    ['cancelRestart'],
+  ])
+
+  await push(page, { resting: null, restart: false, error: null })
+  await page.evaluate(() => window.__bridge.releaseInstall({ ok: false, cancelled: true }))
+  await expect(dialog.getByRole('heading', { name: 'Nabla 0.4.0 is ready to install' })).toBeVisible()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)                            // 취소는 오류가 아니다
+  await expect(dialog.getByRole('button', { name: 'Stop and update' })).toBeEnabled()
+})
+
+test('an older shell snapshot without resting still works normally in card and dialog', async ({ page }) => {
+  await signedIn(page)
+  const legacy = { status: 'downloaded', current: '0.3.0', offered: '0.4.0', progress: 100, error: null, checkedAt: null,
+    failedAt: null, disabled: false, restart: false, held: null }
+  await fakeBridge(page, legacy, { oldShell: true })
+  await fakeApi(page)
+  await page.goto('/')
+  const { banner } = await openCard(page, 'Update ready')
+  await expect(banner).toContainText('Update ready')
+  await expect(banner.getByRole('button', { name: 'Update and restart' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  const dialog = await openUpdate(page)
+  await expect(dialog.getByRole('heading', { name: 'Nabla 0.4.0 is ready to install' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Restart and update' })).toBeEnabled()
 })

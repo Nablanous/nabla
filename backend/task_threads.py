@@ -425,8 +425,10 @@ def memory_section(task: dict[str, Any], runner: dict[str, Any], query: str) -> 
         if target.get("driver") == chat_local_agents.DRIVER and local_models.model_runs_here(runner.get("model")):
             section, _ids = session_pack(caller, query[:2000], bound=MEMORY_BOUND, read_tool=lock_notes.CHAT_READ)
         else:
+            origin = _obj(task.get("origin"))
+            from_routine = bool(origin.get("automation_id") or origin.get("routine_id")) or task.get("source") == "automation"
             section, _notes = brief.start(default_store(), caller, query[:2000], search=lock_notes.CHAT_SEARCH, read=lock_notes.CHAT_READ,
-                                          notes_tool=lock_notes.CHAT_CORE, bound=MEMORY_BOUND)
+                                          notes_tool=lock_notes.CHAT_CORE, bound=MEMORY_BOUND, routine=from_routine)
     except Exception:  # noqa: BLE001 - 기억은 선택 기능이다. 저장소의 어떤 실패도 Task 의 시작을 막지 않는다
         return None
     if not section:

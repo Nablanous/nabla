@@ -122,7 +122,7 @@ let currentModeId = antigravityProfile
   ? (process.env.NABLAENGINE_ACP_INITIAL_MODE ?? "default")
   : copilotModesProfile
     ? copilotModeId("agent")
-    : "ask";
+    : (process.env.NABLAENGINE_ACP_INITIAL_MODE ?? "ask");
 let currentModelId = antigravityProfile
   ? "gemini-test-low"
   : deepSeekModelsProfile
@@ -427,6 +427,7 @@ const availableModes: ReadonlyArray<AcpCompat.SessionMode> = antigravityProfile
         { id: copilotModeId("autopilot"), name: "Autopilot" },
       ]
     : [
+        ...(process.env.NABLAENGINE_ACP_INITIAL_MODE ? [{ id: "default", name: "Default" }] : []),
         {
           id: "ask",
           name: "Ask",

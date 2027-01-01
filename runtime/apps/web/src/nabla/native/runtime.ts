@@ -15,7 +15,7 @@ import { setRuntimeEndpointBasePath } from "../../lib/basePath";
 import { dispatchSnapShotComposerFocus } from "../../lib/desktopSnapShot";
 import { configureClientTracing } from "../../observability/clientTracing";
 import type { AppRouter } from "../../router";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { appAtomRegistry, subscribeAtomChanges } from "../../rpc/atomRegistry";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { serverEnvironment } from "../../state/server";
@@ -29,6 +29,7 @@ import {
   readNablaBotChatsPayload,
   setNablaBotChats,
 } from "../nablaBotChats";
+import { followNablaChannels } from "../nablaChannels";
 import { setNablaEmbedded } from "../nablaEmbedded";
 import { readNablaOrgMessagesPayload, setNablaOrgMessages } from "../nablaOrgMessages";
 import { readNablaOrgsPayload, setNablaOrgs } from "../nablaOrgs";
@@ -37,7 +38,13 @@ import { createNablaProjectCreatedHandler } from "../nablaProjectCreated";
 import { followNablaProjectNames } from "../nablaProjectNames";
 import { setNablaProjects } from "../nablaProjects";
 import { setNablaProjectSources } from "../nablaProjectSources";
-import { isNablaView, type NablaView, reportShownView, setNablaViews } from "../nablaViews";
+import {
+  isNablaView,
+  type NablaView,
+  nablaViewRowsShown,
+  reportShownView,
+  setNablaViews,
+} from "../nablaViews";
 import { createNablaAgentOpener } from "../openAgent";
 import {
   createNablaBuildDraftOpener,
@@ -62,6 +69,7 @@ import {
   readConnectUnpairRequest,
   unpairConnectEnvironment,
 } from "./connect";
+import { setChatRouter } from "./chatRouter";
 import { fetchEmbedCredential, type NablaHost, type NablaHostSource, setNablaHost } from "./host";
 import { runtimeMayTakeFocus } from "./mode";
 import { readRememberedPrimary } from "./rememberedPrimary";
@@ -134,6 +142,8 @@ export interface NativeRuntimeHandle {
   readonly pairingNeed: (environmentId: string, proxyOrigin: string) => Promise<ConnectPairingNeed>;
   /** The threads whose question or approval the user can answer in the chat now. */
   readonly waitingThreads: NablaHostSource<ReadonlyArray<string>>;
+  /** Whether the sidebar shows the Inbox and Tasks rows with their marks now. */
+  readonly viewRowsShown: NablaHostSource<boolean>;
   /** The conversation on screen; null for one nobody has sent yet. */
   readonly shownChat: NablaHostSource<NablaShownChat | null>;
   /** Whether the message on screen holds words or files nobody has sent yet. */
@@ -199,6 +209,16 @@ function rememberedChat(): Promise<boolean> {
   });
 }
 
+/** The engine under this page, or the one this browser last reached here while it still starts. */
+function reachedEngineId(): string | null {
+  const primary = readPrimaryEnvironmentTarget();
+  return (
+    readPrimaryEnvironmentId() ??
+    (primary && readRememberedPrimary(primary.target)?.environmentId) ??
+    null
+  );
+}
+
 function boundedId(value: unknown, max: number): string | null {
   const id = typeof value === "string" ? value.trim() : "";
   return id.length > 0 && id.length <= max ? id : null;
@@ -223,11 +243,17 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
   if (host.botChats) {
     follow(host.botChats, (value) => setNablaBotChats(readNablaBotChatsPayload(value)));
   }
+  if (host.channels) {
+    // The engine's id may come after the host's answer, and the list is kept under it.
+    const showChannels = followNablaChannels(host.channels, reachedEngineId);
+    subscribeAtomChanges(primaryEnvironmentIdAtom, showChannels);
+  }
 
   const router = startAppServices({
     history: createMemoryHistory({ initialEntries: ["/"] }),
     mode: "native",
   });
+  setChatRouter(router);
   reportShownView(router, host.onView);
   // The quick window shares this computer's engine with the main one, which keeps the names.
   if (host.quick !== true) followNablaProjectNames();
@@ -367,6 +393,7 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
       environmentThreadShells.quietThreadShellsAtom,
       liveShellEnvironmentIdsAtom,
     ),
+    viewRowsShown: nablaViewRowsShown,
     shownChat: shownChatSource(router, appAtomRegistry, environmentThreadShells.threadShellAtom),
     hasUnsent: () => hasUnsentMessage(router),
     newChat: () => void startQuickChat().then(dispatchSnapShotComposerFocus),

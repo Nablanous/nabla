@@ -45,6 +45,39 @@ describe("ServerProvider", () => {
 });
 
 describe("provider status deltas", () => {
+  it("carries model image input to another computer, including agents and folder catalogs", () => {
+    const base = { slug: "unknown", name: "Unknown", isCustom: false, capabilities: null };
+    const models = [
+      { ...base, slug: "text", acceptsImages: false },
+      { ...base, slug: "vision", acceptsImages: true },
+      base,
+    ];
+    const previous = decodeServerProviders([
+      { ...baseProviderSnapshot, instanceId: "nabla-reviewer", models: [base] },
+    ]);
+    const next = decodeServerProviders([
+      {
+        ...previous[0],
+        models,
+        workspaceSnapshots: [
+          {
+            cwd: "/project",
+            checkedAt: baseProviderSnapshot.checkedAt,
+            slashCommands: [],
+            skills: [],
+            models,
+          },
+        ],
+      },
+    ]);
+    const codec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+    const wire = Schema.encodeSync(codec)({ providers: serverProviderDeltas(previous, next) });
+    const received = Schema.decodeUnknownSync(codec)(JSON.parse(JSON.stringify(wire)));
+    const [remote] = applyServerProviderDeltas(previous, received.providers);
+    expect(remote?.models).toStrictEqual(models);
+    expect(remote?.workspaceSnapshots?.[0]?.models).toStrictEqual(models);
+  });
+
   it("send a provider's lists only when they change and rebuild the full list", () => {
     const codex = decodeServerProvider({
       ...baseProviderSnapshot,

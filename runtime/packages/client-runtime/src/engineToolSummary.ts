@@ -558,6 +558,9 @@ export function summarizeEngineToolCalls(
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;
+    case "tool-search":
+      label = phrase("Searched", "search", `for tools ${times}`);
+      break;
     case "capabilities":
       label = phrase("Checked", "check", `orchestration capabilities ${times}`);
       break;
@@ -651,6 +654,15 @@ export function summarizeEngineToolCalls(
     case "nabla-report-problem":
       label = phrase("Reported", "report", quantity(selected.length, "Nabla problem"));
       break;
+    case "nabla-reports-list":
+      label = phrase("Listed", "list", `problem reports ${times}`);
+      break;
+    case "nabla-report-read":
+      label = phrase("Read", "read", quantity(selected.length, "problem report"));
+      break;
+    case "nabla-report-update":
+      label = phrase("Updated", "update", quantity(selected.length, "problem report"));
+      break;
     case "nabla-inbox":
       label = phrase("Sent", "send", `${quantity(selected.length, "report")} to the Nabla Inbox`);
       break;
@@ -682,12 +694,33 @@ export function summarizeEngineToolCalls(
     case "nabla-build":
       label = phrase("Showed", "show", quantity(selected.length, "Nabla builder card"));
       break;
+    case "nabla-network-team":
+      label = phrase("Listed", "list", `available agents ${times}`);
+      break;
+    case "nabla-network-send":
+      label = phrase("Sent", "send", `${quantity(selected.length, "message")} to other agents`);
+      break;
+    case "nabla-network-inbox":
+      label = phrase("Checked", "check", `messages from other agents ${times}`);
+      break;
+    case "nabla-network-status":
+      label = phrase("Checked", "check", `sent messages ${times}`);
+      break;
     case "nabla-org-sessions":
       label = phrase("Listed", "list", `organization sessions ${times}`);
       break;
     case "nabla-org-message-send":
       label = phrase("Sent", "send", quantity(selected.length, "organization message"));
       break;
+    case "nabla-org-notices": {
+      const count = selected.reduce((sum, call) => {
+        if (Array.isArray(call.output?.notices)) return sum + call.output.notices.length;
+        const n = call.input?.count;
+        return sum + (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
+      }, 0);
+      label = phrase("Read", "read", count > 0 ? quantity(count, "notice") : `notices ${times}`);
+      break;
+    }
     case "nabla-org-claims":
       label = phrase("Checked", "check", `organization claims ${times}`);
       break;

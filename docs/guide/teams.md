@@ -92,6 +92,10 @@ Every run of a team is listed in **Runs**. Open it from the team's page, or sele
 
 An agent in Chat can ask to run one of your teams once you allow it. On the team's page, turn on **⋯ › Agents in Chat can run this team**. Each of these runs still waits for your approval in the [Inbox](inbox.md). **Settings › Agent access** sets the most they may do: **Plan** or **Auto-edit**.
 
+## Review what a team did
+
+Once a team has recent activity, its page in **Agent Hub** shows **Last 7 days** right below **Members**: merged pull requests, time worked, routine rounds, and each member's share of the work, with the prior period in tooltips. When enough turns have accumulated, **Suggested changes** points out concrete fixes from your records without calling a model, such as unused members, frequent helpers outside the team, overlapping or quiet routines, or effort adjustments, with one button on each row to act on it. You can print the same report in a terminal without a running server using `nabla teams review <team>` (add `--period 30d` or `--json` as needed).
+
 ## Good to know
 
 - Every agent in a team uses its own plan, so a team uses more than one agent alone does.

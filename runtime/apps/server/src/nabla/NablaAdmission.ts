@@ -1,5 +1,6 @@
 import {
   isDelegatedAppThread,
+  isNablaInstanceId,
   type MessageId,
   type ModelSelection,
   NablaAdmissionPhase,
@@ -23,11 +24,12 @@ import {
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import { isLoopbackUrl } from "../provider/Drivers/LocalModelDiscovery.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -35,6 +37,7 @@ import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentOverlayResolver from "./NablaAgentOverlayResolver.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
 import * as NablaFolderTrust from "./NablaFolderTrust.ts";
+import { FIRST_ANSWER_RETRY, FIRST_ANSWER_TRIES } from "./NablaListPoll.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 import {
   type NablaThreadShellReader,
@@ -221,6 +224,7 @@ export class NablaAdmission extends Context.Reference<{
 
 // Tickets matter between an admission and the call it admits; this bounds the rest.
 const MAX_TICKETS = 4_096;
+const FIRST_LIST_TIMEOUT = Duration.times(FIRST_ANSWER_RETRY, FIRST_ANSWER_TRIES);
 
 const ticketId = (key: NablaTicketKey) =>
   "attemptId" in key
@@ -334,6 +338,24 @@ const make = Effect.gen(function* () {
   const admit = Effect.fn("NablaAdmission.admit")(function* (entrance: NablaAdmissionEntrance) {
     const { phase, thread, message } = entrance;
     yield* Effect.annotateCurrentSpan({ phase, instanceId: entrance.instanceId });
+    // Saved provider instances can outlive the in-memory directory across a restart.
+    if (
+      isNablaInstanceId(entrance.instanceId) &&
+      !NablaAgentDirectory.hasListed(yield* directory.snapshot)
+    ) {
+      const listed = yield* directory.changes.pipe(
+        Stream.filter(NablaAgentDirectory.hasListed),
+        Stream.runHead,
+        Effect.timeoutOrElse({ duration: FIRST_LIST_TIMEOUT, orElse: () => Effect.succeedNone }),
+      );
+      if (Option.isNone(listed)) {
+        return yield* new NablaAdmissionRefusedError({
+          phase,
+          code: "nabla_unreachable",
+          message: NablaAgentOverlayResolver.NABLA_UNREACHABLE_MESSAGE,
+        });
+      }
+    }
     const settings = yield* settingsService.getSettings.pipe(
       Effect.mapError(
         (cause) =>

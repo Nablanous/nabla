@@ -4,7 +4,7 @@
 // `end: true` 인 탭(Workspace)은 주 탭 nav 의 맨 끝(Routines 바로 아래)에 선다 - 배열 순서와 팔레트 차례는 그대로 두고 nav 안에서 그리는 차례만 끝으로 둔다.
 // 탭 항목은 모두 `data-rail-tab` 을 단다(스펙이 주 탭 이름을 문서 순서로 읽는 표지).
 // 레일은 탭 id 를 하나도 적지 않는다 - 탭 정의가 두 벌이 되면 갈라진다. 탭마다 달라지는 표지(수 · 도는 호)와
-// 툴팁 둘째 줄은 App 이 id 로 골라 `itemProps` 로 넘기고(Chat 의 대기 수는 `useChatRailMark` 가 준다), Chat 항목의 다시 누름은 `chatVisible` 로 가른다.
+// 툴팁 둘째 줄은 App 이 id 로 골라 `itemProps` 로 넘기고(Chat 의 수는 `useChatRailMark` 가 준다), Chat 항목의 다시 누름은 `chatVisible` 로 가른다.
 import { useLayoutEffect, useRef, useState } from 'react'
 import NablaMark from '../brand/NablaMark.jsx'
 import { occludesWebView, showNablaChat } from '../../features/browser/browserBridge.js'
@@ -19,16 +19,16 @@ const ITEM = '[data-rail-item]'
  * `tabs` 주 탭 배열(`{ id, label, icon, end? }`) · `current` 지금 탭 id(Settings 등 덮개 칸이 열린 동안은 null) · `chatVisible` Chat 보기가 보이는가(Studio 나 Settings 가 덮고 있으면 거짓 -
  * 참이면 지금 탭이 곧 Chat 이다) · `onSelect(id, { restore: true })` 다른 보기로 간다 · `itemProps` 탭 id -> `{ badge, status }`(RailItem 의 표지와 툴팁 둘째 줄,
  * 없으면 표지 없음) · `onIntent(id)` 주 탭 항목에 포인터나 초점이 왔다(App 이 그 화면을 미리 읽는다) · `onHome()` 머리 띠의 ∇ 마크를 누르면 Chat 으로 간다(D531 - Chat 이 어느 탭인지는 App 이 안다) · `homeLabel` 그 단추의 이름(Chat 이 없는 멤버의 앱은
- * 첫 화면 Workspace 로 가므로 App 이 그 이름을 준다) · `children` 아래 묶음(RailFooter).
+ * 첫 화면 Workspace 로 가므로 App 이 그 이름을 준다) · `inboxWaiting` Inbox 에서 사람의 답을 기다리는 것의 수(Chat 항목이 센다) · `children` 아래 묶음(RailFooter).
  *
  * 누름의 뜻(PRD §4.2): 다른 보기에서 누르면 그 보기로 가며 마지막 상태를 살린다. 이미 Chat 이 보이는 채 Chat 을 다시 누르면 Nabla 칸을 보인다
  * (home pane 의 고른 칸이 웹 칸이었으면 Nabla 칸이 골라지고, 이미 Nabla 칸이면 아무 일도 없다).
  */
-export default function Rail({ tabs, extraTab = null, current, chatVisible = false, onSelect, itemProps = null, onIntent = null, onHome = null, homeLabel = 'Go to Chat', children }) {
-  const chatMark = useChatRailMark(chatVisible)
+export default function Rail({ tabs, extraTab = null, current, chatVisible = false, inboxWaiting = 0, onSelect, itemProps = null, onIntent = null, onHome = null, homeLabel = 'Go to Chat', children }) {
+  const chatMark = useChatRailMark(chatVisible, inboxWaiting)
   const rootRef = useRef(null)
   const navRef = useRef(null)
-  // 레일 단추 가운데 포커스를 마지막으로 쥔 것 - 아래 묶음의 상태 항목이 사라질 때(승인이 끝나 Needs you 가 빠진다) 포커스를 이웃으로 넘기는 데 쓴다
+  // 레일 단추 가운데 포커스를 마지막으로 쥔 것 - 아래 묶음의 상태 항목이 사라질 때(터미널이 닫혀 그 항목이 빠진다) 포커스를 이웃으로 넘기는 데 쓴다
   const heldRef = useRef(null)
   // nav 가 어느 가장자리에서 잘려 있는가 - null | 'top' | 'bottom' | 'both'. 잘린 가장자리에만 12px 흐림을 건다(index.css 의 `.rail-scroll[data-fade]`)
   const [fade, setFade] = useState(null)

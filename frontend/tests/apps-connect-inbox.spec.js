@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test'
 import { stubApps } from './apps-fixtures.js'
 import { CALLBACK_DONE, cardOf, request, serverState, stubConnect } from './apps-connect-fixtures.js'
-import { inboxCount, openInbox as openInboxView, quietBotChats, quietDecisions } from './frame.js'
+import { inboxCount, needRows, openInbox as openInboxView, openNeed, quietBotChats, quietDecisions } from './frame.js'
 
 // Inbox 의 수는 엔진 사이드바의 Inbox 줄에 선다(D660 - 옛 레일 알약과 같은 값). 엔진이 없는 이 인스턴스에서는 셸이 보낼 값을 읽는다
 const count = (page) => inboxCount(page)
@@ -28,7 +28,7 @@ const dotRequest = (o = {}) => request({
   reason: 'The 9am routine needs this week\'s issues.', access: 'read', scopes: ['read'], ...o,
 })
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page); await quietDecisions(page) })
 
 test('requests wait in the Inbox as cards that say who asked and where, and the ones the person already handled are not cards', async ({ page }) => {
@@ -45,19 +45,21 @@ test('requests wait in the Inbox as cards that say who asked and where, and the 
   const claude = await agentName(page, 'claude')
   const codex = await agentName(page, 'codex')
 
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Apps to connect 3')
-  await expect(page.getByTestId('connect-card')).toHaveCount(3)
+  await expect(needRows(page)).toHaveCount(3)
+  await expect(needRows(page).filter({ hasText: `Connect Linear to ${codex}?` })).toHaveText(`Connect Linear to ${codex}?dotConnect`)
+  await openNeed(page, 'app:apr_run')
+  await expect(page.getByTestId('connect-card')).toHaveCount(1)
   await expect(cardOf(page, 'apr_run').getByTestId('connect-card-title')).toHaveText(`Connect Notion to ${claude}?`)
   await expect(cardOf(page, 'apr_run').getByTestId('connect-card-from')).toHaveText(`${claude} in a run`)
+  await openNeed(page, 'app:apr_chat')
   await expect(cardOf(page, 'apr_chat').getByTestId('connect-card-from')).toHaveText(`${claude} in a chat`)
   // 개인 에이전트가 다른 에이전트를 위해 청했다 - 대상은 Codex 이고 낸 쪽은 dot 이다
+  await openNeed(page, 'app:apr_dot')
   const dot = cardOf(page, 'apr_dot')
   await expect(dot.getByTestId('connect-card-title')).toHaveText(`Connect Linear to ${codex}?`)
   await expect(dot.getByTestId('connect-card-from')).toHaveText('dot')
   await expect(dot.getByTestId('connect-card-access')).toHaveText('Read-only')
   await expect(dot.getByTestId('connect-card-reason')).toHaveText("The 9am routine needs this week's issues.")
-  for (const id of ['apr_tab', 'apr_denied', 'apr_done']) await expect(cardOf(page, id)).toHaveCount(0)
-  // 카드 구역이 있으면 "리포트가 없다" 는 빈 화면이 아니다
   await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)
 })
 
@@ -93,6 +95,7 @@ test('Connect in the Inbox signs in through the provider window; the finished ca
   await personal(page, [{ id: 'dot', name: 'dot', connection: 'dot-1', duties: [] }])
   await openInbox(page)
   await expect.poll(() => count(page)).toBe(2)
+  await openNeed(page, 'app:apr_inbox_oauth')
   const card = cardOf(page, 'apr_inbox_oauth')
   const opened = page.context().waitForEvent('page')
   await card.getByTestId('connect-card-connect').click()
@@ -101,8 +104,8 @@ test('Connect in the Inbox signs in through the provider window; the finished ca
   await expect(popup.getByText(CALLBACK_DONE)).toBeVisible()
   await expect(card).toHaveAttribute('data-stage', 'connected', { timeout: 10_000 })
   expect(serverState(connect, 'apr_inbox_oauth')).toBe('connected')
-  // 끝난 카드는 확인할 수 있게 남고, 수는 이미 줄었다. 헤더의 수는 사람이 할 일이 남은 카드만 센다
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Apps to connect 1')
+  // 끝난 카드는 확인할 수 있게 남고, 그 줄과 수는 이미 없다
+  await expect(needRows(page)).toHaveCount(1)
   await expect.poll(() => count(page)).toBe(1)
   await popup.close()
   // Inbox 를 떠났다 돌아오면 끝난 카드는 쌓여 있지 않다
@@ -133,7 +136,7 @@ test('a request that arrives while the Inbox is open gets a card on the next sha
   await expect(section(page)).toHaveCount(0)
   connect.requests.push(request({ id: 'apr_late' }))
   await expect(cardOf(page, 'apr_late')).toBeVisible({ timeout: 10_000 })
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Apps to connect 1')
+  await expect(needRows(page, 'app')).toHaveCount(1)
 })
 
 test('a version without the request routes is read once and left alone', async ({ page }) => {

@@ -1,18 +1,20 @@
 """Routine 의 소식이 Inbox 에 오는 길(D868) - 무엇이 소식이고, 몇 번 오고, 어디로 이어지는가.
 
-지키는 것: 알리기로 한 결과는 어느 길로 돈 회차든 한 건으로 오고 열어 볼 대화나 run 을 든다 · 알리지 않기로 한 것과 앞과 같은 것은 오지 않는다 · 같은 탈은 한 번만 온다,
+지키는 것: 알리기로 한 결과는 어느 길로 돈 회차든 한 건으로 오고 열어 볼 대화나 run 을 든다 · 알리지 않기로 한 것과 앞과 같은 것은 오지 않는다 · 새 소식이 없다고 한 회차는
+말없이 지나가고 기록만 남는다 · 같은 탈은 한 번만 온다,
 잘 끝났거나 고쳤거나 다시 켠 뒤의 탈은 새 소식이다 · 저절로 풀리는 까닭은 소식이 아니다 · 눌러서 돌린 사람에게 그 자리에서 말한 것을 또 적지 않는다 · 에이전트가 스스로 보고한 회차를
-두 번 적지 않는다 · 한 Routine 은 목록에서 한 줄이고 그 줄의 상태는 마지막 소식의 것이다 · 5분마다 알리는 Routine 도 마지막 몇 건만 남긴다.
+두 번 적지 않는다 · 5분마다 알리는 Routine 도 마지막 몇 건만 남긴다.
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
 
 from backend import atomic_io, reports, roster
-from backend.automations import authoring, news, store
-from backend.automations.scheduler import Scheduler, finish
+from backend.automations import answers, authoring, news, store, team_routines
+from backend.automations.scheduler import REPORT_PROMPT, Scheduler, finish
 from backend.chat_engine import EngineError
 from backend.executor.adapters.base import AdapterResult
 from backend.executor.adapters.mock import MockAdapter
@@ -45,10 +47,48 @@ async def test_the_answer_of_a_round_in_chat_is_a_report_with_its_chat(clocked):
         await clocked.tick(1)
         await clocked.tick(-1)
     first, last = inbox()                                                 # 가운데 회차의 답은 앞과 같았다
-    assert (first['title'], first['body'], first['state'], first['notes']) == ('Tidy up', 'Removed the race in the login test.', 'unread', [])
+    assert (first['title'], first['body'], first['state'], first['notes']) == ('Removed the race in the login test.',) * 2 + ('unread', [])
     assert first['source'] == {'kind': 'routine', 'routine_id': 'tidy-up', 'routine': 'Tidy up', 'agent_id': 'claude',
                                'sender': roster.get_agent('claude')['name'], 'thread_id': clocked.words()[0][0]}
     assert last['body'] == 'Nothing left to fix.' and last['source']['thread_id'] == thread
+
+
+async def test_a_round_without_news_passes_in_silence(clocked):
+    clocked.routine(when='changed')
+    for answer in ('Two tests fail.', 'Nothing new.', '**Nothing new.**', 'Two tests fail.', 'Nothing new.\n\nMay I skip the slow test?', 'Nothing new.'):
+        await clocked.tick(15)
+        clocked.engine.finish(clocked.words()[-1][0], answer)
+        await clocked.tick(1)
+        await clocked.tick(-1)
+    # 조용한 회차는 마지막으로 알린 것을 잊게 하지 않는다 - 네 번째 답은 처음에 알린 것과 같다
+    assert [doc['body'] for doc in inbox()] == ['Two tests fail.', 'Nothing new.\n\nMay I skip the slow test?']
+    assert [row['event'] for row in events('tidy-up') if row['event'].startswith('notify.')] == [
+        'notify.sent', 'notify.suppressed', 'notify.suppressed', 'notify.suppressed', 'notify.sent', 'notify.suppressed']
+    assert (state()['last_result'], state()['successes'], state()['report']['body']) == ('completed', 6, 'Nothing new.')
+
+
+async def test_who_asked_to_hear_of_every_run_hears_that_there_is_nothing(clocked):
+    clocked.routine(when='every_run')
+    for _ in range(2):
+        await clocked.tick(15)
+        clocked.engine.finish(clocked.words()[-1][0], 'Nothing new.')
+        await clocked.tick(1)
+        await clocked.tick(-1)
+    assert [doc['title'] for doc in inbox()] == ['Nothing new.', 'Nothing new.']
+
+
+@pytest.mark.parametrize('runner,owner,proposals,notice', [
+    ('agent', {'agent_id': 'a'}, None, 'notify.suppressed'),
+    ('team', {'team_id': 't'}, [], 'notify.suppressed'),
+    ('team', {'team_id': 't'}, [{'title': 'Show the sizes', 'summary': 'One line each.'}], 'notify.sent'),      # 사람이 정할 것이 있다
+])
+def test_a_report_can_say_that_there_is_nothing_new(runner, owner, proposals, notice):
+    routine = {'id': 'r', 'name': 'R', 'runner': runner, 'owner': owner, 'notify': {'when': 'changed'}, 'task': {'template': 'Look at the shop.'}}
+    said = {'report': {'title': answers.NOTHING_NEW, 'body': '', 'links': []}, 'state': {'seen': 4}, **({} if proposals is None else {'proposals': proposals})}
+    ended, told = finish(routine, {'sent_fingerprint': 'before'}, {'run_id': 'one', 'status': 'completed', 'final_output': json.dumps(said)}, DUE.isoformat())
+    assert (ended['last_result'], ended['state'], told) == ('completed', {'seen': 4}, notice)
+    assert (ended['sent_fingerprint'] == 'before') is (notice == 'notify.suppressed')
+    assert answers.RULE in (REPORT_PROMPT if runner == 'agent' else team_routines.build_team_query(routine, {}))
 
 
 async def test_the_news_carries_the_folder_of_the_project(clocked, tmp_path):
@@ -203,7 +243,7 @@ async def test_an_agent_that_reported_by_itself_is_not_quoted_again(clocked):
         return [doc['title'] for doc in inbox()]
 
     assert await round_of(True) == ['Release check']
-    assert await round_of(False) == ['Release check', 'Tidy up']
+    assert await round_of(False) == ['Release check', 'I reported it.']
 
 
 async def test_a_round_that_nabla_lost_sight_of_is_told_when_it_is_found(app, hermes, monkeypatch):  # noqa: F811
@@ -228,20 +268,6 @@ def told(clocked, ident, number, **over):
     clocked.now += timedelta(minutes=5)
     return news.write({'key': f'round-{number}', 'title': f'Round {number}', 'body': f'Answer {number}', 'links': [],
                        'source': {'kind': 'routine', 'routine_id': ident, 'routine': ident, 'agent_id': 'claude', 'sender': 'Claude Code'}, **over})
-
-
-def test_a_routine_is_one_line_whose_state_is_that_of_its_last_news(clocked):
-    first, second = told(clocked, 'nightly', 1), told(clocked, 'nightly', 2)
-    other = told(clocked, 'weekly', 1)
-    listed = lambda **by: [row['id'] for row in reports.list_reports(**by)['reports']]  # noqa: E731
-    assert listed() == [other['id'], second['id']] and reports.list_reports(state='unread', limit=1)['total'] == 2
-    assert listed(routine='nightly') == [second['id'], first['id']]
-
-    reports.set_state(second['id'], 'read')                               # 앞의 것을 읽지 않았어도 그 줄은 읽은 줄이다
-    assert listed(state='unread') == [other['id']] and listed(state='read') == [second['id']]
-    third = told(clocked, 'nightly', 3)
-    assert listed(state='unread') == [third['id'], other['id']] and listed(state='read') == []
-    assert listed(routine='nightly', state='unread') == [third['id'], first['id']]
 
 
 def test_a_routine_that_never_stops_talking_keeps_its_last_news_and_no_more(clocked):

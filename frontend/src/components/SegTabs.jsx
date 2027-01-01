@@ -15,8 +15,6 @@ import { useRef } from 'react'
 
 const TRACK = { sm: 'h-[var(--control-sm)]', md: 'h-[var(--control-md)]' }
 // 좁은 창에서 세로로 쌓을 때의 틀 - 넓은 창에서만 높이를 고정한다(Tailwind 가 찾도록 글자 그대로 쓴다).
-// 세로 쌓기는 `max-md:` 에만 건다 - 맨 `flex-col` 을 `md:flex-row` 로 되돌리는 꼴이면 Chat 이 엔진 CSS(native.css, 같은 utilities 층이 뒤에 실린다)를
-// 한 번 실은 뒤 엔진의 `.flex-col` 이 넓은 창에서도 이겨 세 칸이 28px 틀 밖으로 쏟아진다(D710 검증에서 origin/dev 에도 있던 결함으로 확인)
 const TRACK_STACK = { sm: 'max-md:flex-col max-md:w-full md:h-[var(--control-sm)]', md: 'max-md:flex-col max-md:w-full md:h-[var(--control-md)]' }
 const OPTION = { sm: 'px-2.5 text-xs', md: 'px-3 text-sm' }
 

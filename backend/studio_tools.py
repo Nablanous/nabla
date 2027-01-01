@@ -12,8 +12,8 @@ from typing import Any, Iterable, Iterator, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend import (
-    atomic_io, builder_library, builder_templates, local_models, model_tools, repository_edit, roster, safepath,
-    script_tools, skill_hub, skill_origin, skill_store, storage, studio_library,
+    atomic_io, builder_library, builder_templates, local_models, model_tools, optional_modules, repository_edit, roster,
+    safepath, script_tools, skill_hub, skill_origin, skill_store, storage, studio_library,
 )
 
 _PARAM = re.compile(r"\{\{([a-zA-Z][a-zA-Z0-9_]{0,63})\}\}")
@@ -127,6 +127,32 @@ def has_standalone(ident: str) -> bool:
     return _path(ident).exists()
 
 
+def _ready(ident: str) -> dict[str, Any] | None:
+    """미리 지어 둔 검사 도구 하나(D913). 꾸러미가 없는 공개판에서는 None 이다."""
+    if not optional_modules.present("backend.toolsmith"):
+        return None
+    return optional_modules.lazy("backend.toolsmith.ready").read(ident)
+
+
+def _ready_all() -> list[dict[str, Any]]:
+    if not optional_modules.present("backend.toolsmith"):
+        return []
+    return optional_modules.lazy("backend.toolsmith.ready").all()
+
+
+def _prove_ready(row: dict[str, Any]) -> dict[str, int]:
+    tests = [script_tools.ToolTest.model_validate(item) for item in row["tests"]]
+    return script_tools.prove(row["expression"], tests)
+
+
+def _materialize_ready(row: dict[str, Any], agent_id: str, *, proof: dict[str, int] | None = None) -> dict[str, Any]:
+    """미리 지어 둔 도구를 처음 에이전트에 붙일 때 저장한다. `proof` 는 저장할 때 시험이 낸 값을 쓴다."""
+    author = optional_modules.lazy("backend.toolsmith.ready").AUTHOR
+    built = {**row, "attachedAgentIds": [agent_id], "proof": proof if proof is not None else _prove_ready(row)}
+    built.pop("provenance", None)
+    return _write(built, author, create=True)
+
+
 def _builder_doc(ident: str) -> skill_store.Skill | None:
     if has_standalone(ident):
         return None
@@ -198,7 +224,7 @@ def _view(row: dict[str, Any], *, detail: bool = True, public_only: bool = False
         "attachedAgentIds": [] if public_only else row["attachedAgentIds"],
         # 모델 이름에는 이 PC 의 경로가 들 수 있다 - 공개한 도구를 읽는 남에게는 싣지 않는다
         **({**{k: row[k] for k in ("expression", "serverId", "toolName")}, "model": None if public_only else row.get("model")} if detail else {}),
-        **({"tests": row["tests"], "proof": row["proof"]} if detail and script else {}),
+        **({"tests": row["tests"], **({"proof": row["proof"]} if row.get("proof") is not None else {})} if detail and script else {}),
     }
 
 
@@ -206,7 +232,12 @@ def _view(row: dict[str, Any], *, detail: bool = True, public_only: bool = False
 def read(ident: str, *, public_only: bool = False) -> dict[str, Any]:
     if doc := _builder_doc(ident):
         return _builder_view(doc, public_only=public_only)
-    return _view(_load(ident), public_only=public_only)
+    try:
+        row = _load(ident)
+    except KeyError:
+        if (row := _ready(ident)) is None:
+            raise
+    return _view(row, public_only=public_only)
 
 
 def _standalone_rows() -> Iterator[dict[str, Any]]:
@@ -259,17 +290,30 @@ def for_agent(ident: str) -> list[dict[str, Any]]:
     return [row for row in _standalone_cards(False) if ident in row["attachedAgentIds"]]
 
 
-@repository_edit.serialized
 def set_for_agent(ident: str, tools: list[str]) -> None:
-    """이 에이전트에 붙은 도구를 이 목록으로 맞춘다. MCP 툴은 그 서버의 권한을 함께 봐야 해서 이 길로 붙이지 않고, 붙어 있는 것은 그대로 둔다."""
-    studio_library.target(ident)
-    rows = {row["id"]: row for row in _standalone_rows() if row["operation"] != "mcp"}
-    if set(tools) - set(rows):
-        raise skill_store.SkillError("Choose tools saved in Nabla")
-    for row in rows.values():
-        if (ident in row["attachedAgentIds"]) != (row["id"] in tools):
-            others = [aid for aid in row["attachedAgentIds"] if aid != ident]
-            _write({**row, "attachedAgentIds": [*others, ident] if row["id"] in tools else others}, skill_origin.USER)
+    """이 에이전트에 붙은 도구를 이 목록으로 맞춘다. MCP 툴은 그 서버의 권한을 함께 봐야 해서 이 길로 붙이지 않고, 붙어 있는 것은 그대로 둔다.
+    아직 저장되지 않은 미리 지어 둔 도구는 저장소 잠금 밖에서 시험한 뒤 처음 붙일 때 저장한다."""
+    with repository_edit.transaction(write=False):
+        studio_library.target(ident)
+        standalone = {row["id"]: row for row in _standalone_rows()} if _folder().is_dir() else {}
+        usable = {tid for tid, row in standalone.items() if row["operation"] != "mcp"}
+        pending = {tid: row for tid in dict.fromkeys(tools) if tid not in standalone and (row := _ready(tid)) is not None}
+        if set(tools) - (usable | set(pending)):
+            raise skill_store.SkillError("Choose tools saved in Nabla")
+    proofs = {tid: _prove_ready(row) for tid, row in pending.items()}
+    with repository_edit.transaction():
+        studio_library.target(ident)
+        standalone = {row["id"]: row for row in _standalone_rows()} if _folder().is_dir() else {}
+        rows = {tid: row for tid, row in standalone.items() if row["operation"] != "mcp"}
+        ready_rows = {tid: row for tid in dict.fromkeys(tools) if tid not in standalone and (row := _ready(tid)) is not None}
+        if set(tools) - (set(rows) | set(ready_rows)):
+            raise skill_store.SkillError("Choose tools saved in Nabla")
+        for tid, ready_row in ready_rows.items():
+            _materialize_ready(ready_row, ident, proof=proofs.get(tid))
+        for row in rows.values():
+            if (ident in row["attachedAgentIds"]) != (row["id"] in tools):
+                others = [aid for aid in row["attachedAgentIds"] if aid != ident]
+                _write({**row, "attachedAgentIds": [*others, ident] if row["id"] in tools else others}, skill_origin.USER)
 
 
 @repository_edit.serialized
@@ -290,10 +334,11 @@ def for_runs() -> list[dict[str, Any]]:
 
 @repository_edit.reading
 def attachable() -> list[dict[str, Any]]:
-    """새 에이전트에 이름만으로 붙일 수 있는, 따로 저장한 도구. MCP 툴은 그 서버까지 붙여야 해서 뺀다."""
-    if not _folder().is_dir():
-        return []
-    return [row for row in _standalone_cards(False) if row["operation"] != "mcp"]
+    """새 에이전트에 이름만으로 붙일 수 있는, 따로 저장한 도구와 미리 지어 둔 도구. MCP 툴은 그 서버까지 붙여야 해서 뺀다."""
+    saved = [row for row in _standalone_cards(False) if row["operation"] != "mcp"] if _folder().is_dir() else []
+    taken = {row["id"] for row in _standalone_rows()} if _folder().is_dir() else set()
+    ready_cards = [_view(row, detail=False) for row in _ready_all() if row["id"] not in taken]
+    return [*saved, *ready_cards]
 
 
 async def invoke(sid: str, spec: dict[str, Any], name: str, arguments: dict[str, Any]) -> str:
@@ -459,9 +504,10 @@ def check_payload(payload: dict[str, Any]) -> list[str]:
         saved = read(fields.id)
     except (KeyError, skill_store.SkillError):
         saved = None
-    if base is None and (saved or has_standalone(fields.id)):
+    on_disk = has_standalone(fields.id) or _builder_doc(fields.id) is not None
+    if base is None and (saved or on_disk):
         return [f"A tool with the id `{fields.id}` already exists. Use it, pick another id, or send its `version` as `baseVersion` to change it"]
-    if base is not None and saved is None:
+    if base is not None and not on_disk:
         return [f"There is no saved tool `{fields.id}`. Leave out `baseVersion` to make a new one"]
     if base is not None and saved["operation"] != script_tools.OPERATION:
         return [f"`{fields.id}` is not a tool made of code, so this card can't change it"]
@@ -582,11 +628,19 @@ def _equip_builder_tool(doc: dict[str, Any], tool: skill_store.Skill, ident: str
     studio_library.save_agent(doc, _holding(doc, tools, servers))
 
 
-def _equip_tool(doc: dict[str, Any], ident: str, attached: bool) -> None:
+def _equip_tool(doc: dict[str, Any], ident: str, attached: bool, *, proof: dict[str, int] | None = None) -> None:
     if tool := _builder_doc(ident):
         _equip_builder_tool(doc, tool, ident, attached)
         return
-    row = _load(ident)
+    try:
+        row = _load(ident)
+    except KeyError:
+        if not attached or (ready_row := _ready(ident)) is None:
+            raise
+        if len(for_agent(doc["id"])) + len(doc.get("studioToolIds") or []) >= MAX_ATTACHED:
+            raise skill_store.SkillError(f"An agent holds up to {MAX_ATTACHED} Studio tools")
+        _materialize_ready(ready_row, doc["id"], proof=proof)
+        return
     if attached == (doc["id"] in row["attachedAgentIds"]):
         return
     if attached:
@@ -597,25 +651,37 @@ def _equip_tool(doc: dict[str, Any], ident: str, attached: bool) -> None:
     _hold(row, doc["id"], attached)
 
 
-@repository_edit.serialized
 def equip(change: Equip) -> dict[str, Any]:
     """에이전트의 장착판과 Studio 가 같이 쓰는 붙이기 · 떼기. 이미 그런 모습이면 아무것도 쓰지 않는다.
-    서버를 떼면 그 서버로 도는 툴도 같이 뗀다 - 서버 없이 남은 툴은 부를 때마다 실패한다."""
-    doc = studio_library.target(change.agentId)
-    try:
-        if change.kind == "tool":
-            _equip_tool(doc, change.id, change.attached)
-        else:
-            _equip_server(doc, change.id, change.attached)
-            if not change.attached:
-                for card in for_agent(change.agentId):
-                    row = _load(card["id"])
-                    if row["serverId"] == change.id:
-                        _hold(row, change.agentId, False)
-    except (KeyError, repository_edit.DocumentConflict, skill_store.SkillError):
-        raise
-    except (ValueError, LookupError):
-        raise skill_store.SkillError("This agent cannot accept the change") from None
+    서버를 떼면 그 서버로 도는 툴도 같이 뗀다 - 서버 없이 남은 툴은 부를 때마다 실패한다.
+    미리 지어 둔 도구는 저장소 잠금 밖에서 시험한 뒤 처음 붙일 때 저장한다."""
+    proof: dict[str, int] | None = None
+    if change.kind == "tool" and change.attached:
+        with repository_edit.transaction(write=False):
+            doc = studio_library.target(change.agentId)
+            ready_row = None
+            if _builder_doc(change.id) is None and not has_standalone(change.id):
+                ready_row = _ready(change.id)
+                if ready_row is not None and len(for_agent(doc["id"])) + len(doc.get("studioToolIds") or []) >= MAX_ATTACHED:
+                    raise skill_store.SkillError(f"An agent holds up to {MAX_ATTACHED} Studio tools")
+        if ready_row is not None:
+            proof = _prove_ready(ready_row)
+    with repository_edit.transaction():
+        doc = studio_library.target(change.agentId)
+        try:
+            if change.kind == "tool":
+                _equip_tool(doc, change.id, change.attached, proof=proof)
+            else:
+                _equip_server(doc, change.id, change.attached)
+                if not change.attached:
+                    for card in for_agent(change.agentId):
+                        row = _load(card["id"])
+                        if row["serverId"] == change.id:
+                            _hold(row, change.agentId, False)
+        except (KeyError, repository_edit.DocumentConflict, skill_store.SkillError):
+            raise
+        except (ValueError, LookupError):
+            raise skill_store.SkillError("This agent cannot accept the change") from None
     return change.model_dump()
 
 
@@ -623,7 +689,9 @@ def can_attach(ident: str) -> bool:
     """`attachable` 이 내놓는 도구인가."""
     try:
         return _load(ident)["operation"] != "mcp"
-    except (KeyError, skill_store.SkillError):
+    except KeyError:
+        return _ready(ident) is not None
+    except skill_store.SkillError:
         return False
 
 
@@ -636,8 +704,8 @@ def _new_tool(raw: Any, agent_id: str) -> ToolCreate:
         raise skill_store.SkillError("Check the Studio tool fields") from None
 
 
-def prove_new(tools: list[Any]) -> None:
-    """새 에이전트와 함께 만들 도구의 시험을 저장소를 잠그기 전에 돌린다. 통과한 답은 저장할 때 그대로 쓴다(`script_tools.prove`)."""
+def prove_new(tools: list[Any], saved: Iterable[str] = ()) -> None:
+    """새 에이전트와 함께 만들 도구와 아직 저장되지 않은 미리 지어 둔 도구의 시험을 저장소를 잠그기 전에 돌린다. 통과한 답은 저장할 때 그대로 쓴다(`script_tools.prove`)."""
     for raw in tools:
         fields = _new_tool(raw, "new")
         if fields.operation == script_tools.OPERATION:
@@ -645,19 +713,31 @@ def prove_new(tools: list[Any]) -> None:
                 script_tools.prove(fields.expression, fields.tests)
             except script_tools.CodeProblem as exc:
                 raise script_tools.CodeProblem(f"{fields.name}: {exc}") from None
+    for ident in saved:
+        if isinstance(ident, str) and re.fullmatch(_TOOL_ID, ident) and not has_standalone(ident) and (row := _ready(ident)) is not None:
+            _prove_ready(row)
 
 
 @contextmanager
 def register_for_agent(agent_id: str, tools: list[Any], saved: Iterable[str] = ()) -> Iterator[None]:
-    """새 도구를 저장해 붙이고 이미 있는 도구(`saved`)도 붙인다. 로스터를 쓴 뒤에만 권한을 검사하고, 활성화가 실패하면 모두 거둔다."""
+    """새 도구를 저장해 붙이고 이미 있는 도구(`saved`)도 붙인다. 미리 지어 둔 도구가 아직 저장되지 않았으면 먼저 저장하고 붙인다. 로스터를 쓴 뒤에만 권한을 검사하고, 활성화가 실패하면 모두 거둔다."""
     with ExitStack() as rollback:
         for raw in tools:
             fields = _new_tool(raw, agent_id)
             made = save(fields.id, fields, author=skill_origin.BUILDER)
             rollback.callback(delete, fields.id, made["version"])
         for ident in saved:
-            _hold(_load(ident), agent_id, True)
-            rollback.callback(lambda ident=ident: _hold(_load(ident), agent_id, False))
+            try:
+                row = _load(ident)
+            except KeyError:
+                ready_row = _ready(ident)
+                if ready_row is None:
+                    raise
+                made = _materialize_ready(ready_row, agent_id)
+                rollback.callback(delete, ident, made["version"])
+            else:
+                _hold(row, agent_id, True)
+                rollback.callback(lambda ident=ident: _hold(_load(ident), agent_id, False))
         yield
         rollback.pop_all()
 
@@ -707,7 +787,12 @@ def call(ident: str, request: ToolCall, *, public_only: bool = False) -> dict[st
         if view["operation"] != script_tools.OPERATION:
             _check_arguments(view["parameters"], request.arguments)
         if view["operation"] in ("model", script_tools.OPERATION):
-            later = _load(ident)
+            try:
+                later = _load(ident)
+            except KeyError:
+                later = _ready(ident)
+                if later is None:
+                    raise
         elif doc := _builder_doc(ident):
             try:
                 output = builder_templates.render(builder_library.definition(doc), request.arguments)

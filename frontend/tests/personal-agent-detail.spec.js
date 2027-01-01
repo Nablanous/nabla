@@ -51,7 +51,7 @@ test('the page is a face, one state word and one group of settings, and says not
   await expect(head.getByRole('heading', { name: 'Jason', level: 1 })).toBeVisible()
   await expect(detail.locator('[data-logo="hermes"]')).toHaveCount(1)
   await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText('Connected')
-  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last report 3h ago')
+  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 3h ago')
   await expect(detail.locator('.settings-row-title')).toHaveText(['Before starting work', 'Edit files', 'Tools'])
   await expect(detail.getByTestId('personal-agent-tools')).toContainText('2 on')
   for (const gone of ['personal-agent-status-line', 'personal-agent-projects', 'personal-agent-limits', 'personal-agent-apps-requests', 'personal-agent-recent']) await expect(detail.getByTestId(gone), gone).toHaveCount(0)
@@ -154,7 +154,7 @@ test('a remote app has the same two choices, saved for that app alone, and a sav
   await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
   await page.getByRole('button', { name: 'Grok Bot (Work)', exact: true }).click()
   const detail = detailOf(page)
-  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last seen 20m ago')
+  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 20m ago')
   await expect(detail.getByTestId('personal-agent-account-label')).toHaveText('Work')
   await expect(detail.locator('.settings-row-title')).toHaveText(['Before starting work', 'Edit files', 'Access'])          // 도구는 앱마다 켜지 않는다
   const edit = detail.getByRole('switch', { name: 'Edit files' })
@@ -211,10 +211,10 @@ for (const [id, access, label] of [
     await card.getByRole('button', { name: 'More actions' }).click()
     await page.getByTestId(`personal-agent-open-${id}`).click()
     const detail = detailOf(page)
-    await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText(access?.reconnect ? 'Reconnect required' : 'Configured')
+    await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText(access?.reconnect ? 'Reconnect required' : (id === 'grok-bot' ? 'No contact yet' : 'Connected'))
     const contact = detail.getByTestId('personal-agent-contact')
     if (id === 'grok-bot') await expect(contact).toHaveCount(0)
-    else await expect(contact).toHaveText('Last report 3h ago')
+    else await expect(contact).toHaveText('Last contact 3h ago')
     await detail.getByTestId('personal-agent-tools').click()
     const messages = page.getByTestId('personal-tools').getByTestId('personal-cap-messages')
     const verified = messages.getByText('Messages', { exact: true })                    // 확인된 원격 도구의 낱말은 줄 이름의 툴팁이다
@@ -249,7 +249,8 @@ test('a connection with a tenant shows the public MCP URL instead of the local c
   await openHub(page, { personal: [{ id: 'grok-ops', name: 'Grok Bot (ops)', service: 'grok-bot', connection: 'grok-ops', status: 'active', max_permission: 'plan',
     last_report_at: null, registered: true }], connections })
   const detail = await openDetail(page, 'grok-ops')
-  await expect(detail.getByTestId('personal-agent-contact')).toHaveCount(0)            // 보낸 보고도 온 때도 없으면 그 자리가 없다
+  await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText('No contact yet')
+  await expect(detail.getByTestId('personal-agent-contact')).toHaveCount(0)            // 보낸 보고도 온 때도 없으면 중복 줄을 두지 않는다
   const info = await openInfo(page)
   await expect(info.getByTestId('personal-agent-mcp-url')).toHaveText('https://mcp.nablanous.com/mcp')
   await expect(info.getByTestId('personal-agent-mcp-command')).toHaveCount(0)

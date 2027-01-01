@@ -59,6 +59,7 @@ import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as RestartPause from "../nabla/restartPause.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -363,6 +364,17 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
   ),
 );
 
+const layerRestartPauseProvided = RestartPause.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerStores,
+      ProjectionStore.layer,
+      layerProviderSessionManagerProvided,
+      layerProviderRuntimeRecoveryProvided,
+    ),
+  ),
+);
+
 const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -383,6 +395,7 @@ export const layer = Layer.mergeAll(
   layerProviderSessionManagerProvided,
   layerProviderAuthServiceProvided,
   layerProviderRuntimeRecoveryProvided,
+  layerRestartPauseProvided,
   layerProjectionMaintenanceProvided,
   layerLegacyV1ThreadImporterProvided,
 );

@@ -3,9 +3,11 @@
 // 그래서 소스 글만 보는 거버넌스 시험이 못 보는 접착을 잰다: 창 닫기가 어떤 물음을 어떤 순서로 부르는가 · 뒤의 확인에서 취소하면 아무것도 버려지지 않는가 ·
 // 창 밖의 끝내기도 같은 길을 지나는가 · `will-prevent-unload` 가 끝내는 중에는 보내고 아니면 묻는가 · 업데이트의 의존성에 이 물음이 들어 있는가.
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import Module, { createRequire } from 'node:module'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
@@ -47,13 +49,13 @@ const studio = { id: 'studio', label: 'Studio · Release squad', canSave: true }
 const form = { id: 'form', label: 'New agent', canSave: false }
 
 // 가짜 셸 한 벌 + 진짜 main.js. renderer(kind) 는 화면의 응답(undefined 면 답하지 않는다), pick 은 대화상자(메시지 → 누를 단추)다.
-async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {}, unsavedModule = null, packaged = false, clearCache = async () => {}, awakeSaved } = {}) {
+async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {}, unsavedModule = null, packaged = false, clearCache = async () => {}, awakeSaved, rest = null } = {}) {
   const userData = fs.mkdtempSync(path.join(TMP, 'user-'))
   if (awakeSaved !== undefined) fs.writeFileSync(path.join(userData, 'keep-awake.json'), typeof awakeSaved === 'string' ? awakeSaved : JSON.stringify(awakeSaved))
   const state = {
     window: null, handlers: {}, appHandlers: {}, ipc: new Map(), requests: [], dialogs: [], calls: [], backendCalls: [], url: 'about:blank',
     renderer, work: typeof work === 'function' ? work : { ...work }, pick: { 'Nabla has unsaved work': 'Cancel', 'Nabla is still working': 'Cancel', ...pick },
-    userData, blockers: new Set(), powerCalls: [], nextBlocker: 0, backendAlive: true, runsStop: true,
+    userData, blockers: new Set(), powerCalls: [], nextBlocker: 0, backendAlive: true, runsStop: true, updaterInstalling: false,
   }
   class Contents extends EventEmitter {
     getURL() { return state.url }
@@ -105,6 +107,9 @@ async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {
     isAlive: () => state.backendAlive,
     busyWork: async () => { state.backendCalls.push('busyWork'); return typeof state.work === 'function' ? state.work() : state.work },
     stopRuns: async (ids) => { state.backendCalls.push(`stopRuns:${ids.join(',')}`); return state.runsStop },
+    restStart: async (seconds) => { state.backendCalls.push(`restStart:${seconds}`); return rest ? rest.start(seconds) : { status: 200, json: { state: 'rested' } } },
+    restStatus: async () => { state.backendCalls.push('restStatus'); return rest ? rest.status() : { status: 200, json: { state: 'rested' } } },
+    restCancel: async () => { state.backendCalls.push('restCancel'); return rest && rest.cancel ? rest.cancel() : { status: 200, json: { state: 'off' } } },
     stop: async () => { state.backendCalls.push('stop'); return { code: 0 } },
     killTree: async () => null,
   }
@@ -122,7 +127,7 @@ async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {
         setPath() {},
         getPath: () => userData,
         quit: () => state.calls.push('quit'),
-        exit: () => state.calls.push('exit'),
+        exit: (code) => state.calls.push(code === undefined ? 'exit' : ['exit', code]),
         relaunch: (options) => { state.calls.push('relaunch'); state.relaunchOptions = options },
         on(event, fn) { state.appHandlers[event] = fn; return this },
       }),
@@ -131,7 +136,7 @@ async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {
       dialog: {
         showMessageBox: async (parent, options) => {
           state.dialogs.push({ parent, options })
-          const want = state.pick[options.message] || options.buttons[options.buttons.length - 1]
+          const want = (await state.pick[options.message]) || options.buttons[options.buttons.length - 1]     // 약속을 넣으면 묻는 창이 열린 채로 있는다
           return { response: Math.max(0, options.buttons.indexOf(want)) }
         },
         showErrorBox() {},
@@ -161,7 +166,7 @@ async function boot({ renderer = () => ({ items: [] }), work = NO_WORK, pick = {
       './updater': {
         createUpdater: (options) => {
           installDeps = options.installDeps
-          return { start() {}, takePending: () => null, isInstalling: () => false }
+          return { start() {}, takePending: () => null, isInstalling: () => state.updaterInstalling }
         },
       },
       ...(unsavedModule ? { './unsaved': unsavedModule } : {}),
@@ -437,6 +442,22 @@ test('a chat engine turn alone makes quitting ask, and Cancel keeps it running',
   s.close()
   await until('the quit', () => s.calls.includes('quit'))
   assert.deepEqual(s.backendCalls, ['busyWork', 'busyWork', 'busyWork'])     // 두 번째 끝내기는 고른 뒤 한 번 더 셌다 - 멈출 서버 run 은 없다
+})
+
+// D903 - 업데이트를 붙잡지 않는 대화도 끝내기에는 도는 일이다. 앱을 다시 열 때까지 쉰다고 말하고, 묻는 사이에 이어질지가 바뀐 차례로는 다시 묻지 않는다
+test('chats that go on by themselves still make quitting ask, and it says they wait until Nabla opens again', async () => {
+  const counts = [{ ...NO_WORK, enginePauses: ['thread-a#run-1', 'thread-b#run-2'] },
+    { ...NO_WORK, enginePauses: ['thread-a#run-1'], engineTurns: ['thread-b#run-2'] }]
+  const s = await boot({ work: () => counts.shift() || { ...NO_WORK }, pick: { 'Nabla is still working': 'Stop and quit' } })
+  s.close()
+  await until('the quit', () => s.calls.includes('quit'))
+  assert.equal(s.dialogs.length, 1)
+  assert.match(s.dialogs[0].options.detail, /^2 chat replies in progress\. Quitting pauses the chat replies until you open Nabla again\./)
+  const t = await boot({ work: { ...NO_WORK, engineTurns: ['thread-c#run-3'], enginePauses: ['thread-a#run-1'] } })
+  t.close()
+  await until('the dialog', () => t.dialogs.length === 1)
+  assert.match(t.dialogs[0].options.detail,
+    /^2 chat replies in progress\. Quitting interrupts 1 chat reply and pauses the other chats until you open Nabla again\./)
 })
 
 test('a count the chat engine did not answer is not read as idle', async () => {
@@ -795,4 +816,219 @@ test('cache clear failure leaves the version marker pending', async () => {
   assert.equal(fs.existsSync(path.join(state.userData, 'last-version.json')), false)
   const next = await boot()
   assert.equal(JSON.parse(fs.readFileSync(path.join(next.userData, 'last-version.json'))).version, '0.3.0')
+})
+
+// ── 손으로 연 설치 프로그램이 떠 있는 앱을 닫는 흐름(D903) ────────────────────────────────────────────────────────────────────────────
+
+async function openInstallWaiter(t, s) {
+  const { pipePath } = require('../src/close-for-install.js')
+  const id = crypto.randomUUID()
+  const target = pipePath(id)
+  const events = []
+  let peer = null
+  const server = net.createServer((socket) => {
+    peer = socket
+    events.push('connected')
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk) => {
+      const word = chunk.trim()
+      if (word) events.push(word)
+    })
+    socket.on('error', () => {})
+  })
+  await new Promise((resolve) => server.listen(target, resolve))
+  t.after(() => {
+    if (peer && !peer.destroyed) peer.destroy()
+    if (server.listening) server.close()
+    if (process.platform !== 'win32') fs.rmSync(target, { force: true })
+  })
+  s.appHandlers['second-instance']({}, ['Nabla.exe', '--close-for-install'], '', { closeForInstall: id })
+  return { events }
+}
+
+test('close-for-install quits at once when nothing would be interrupted, including chats that resume on their own', async (t) => {
+  const s = await boot({ work: { ...NO_WORK, enginePauses: ['thread-a#run-1'] } })
+  const { events } = await openInstallWaiter(t, s)
+  await until('the quit', () => s.calls.includes('quit'))
+  await settle()
+  assert.deepEqual(s.dialogs, [])
+  assert.ok(s.backendCalls.includes('restStart:90'))
+  assert.ok(s.backendCalls.includes('stop'))
+  assert.deepEqual(events, ['connected'])
+})
+
+test('close-for-install asks about work that would be cut (without mentioning resuming chats), Cancel sends stays, and confirming closes', async (t) => {
+  const s = await boot({
+    work: { ...NO_WORK, serverRuns: ['r1'], enginePauses: ['thread-a#run-1'] },
+    pick: { 'Nabla is still working': 'Cancel' },
+  })
+  const first = await openInstallWaiter(t, s)
+  await until('stays reply', () => first.events.includes('stays'))
+  await settle()
+  assert.equal(s.dialogs.length, 1)
+  assert.match(s.dialogs[0].options.detail, /^1 run in progress\./)
+  assert.doesNotMatch(s.dialogs[0].options.detail, /until you open Nabla again/)
+  assert.ok(!s.calls.includes('quit'))
+  assert.deepEqual(s.backendCalls, ['busyWork'])
+
+  s.pick['Nabla is still working'] = 'Stop and quit'
+  const second = await openInstallWaiter(t, s)
+  await until('the quit', () => s.calls.includes('quit'))
+  await settle()
+  assert.deepEqual(second.events, ['connected'])
+  assert.ok(s.backendCalls.includes('stopRuns:r1'))
+  assert.ok(s.backendCalls.includes('restStart:90'))
+  assert.ok(s.backendCalls.includes('stop'))
+})
+
+test('close-for-install keeps the app open and sends stays when unsaved work is cancelled', async (t) => {
+  const s = await boot({
+    renderer: (kind) => (kind === 'query' ? { items: [studio] } : undefined),
+    pick: { 'Nabla has unsaved work': 'Cancel' },
+  })
+  const { events } = await openInstallWaiter(t, s)
+  await until('stays reply', () => events.includes('stays'))
+  await settle()
+  assert.deepEqual(dialogTitles(s), ['Nabla has unsaved work'])
+  assert.ok(!s.calls.includes('quit'))
+  assert.deepEqual(s.backendCalls, ['busyWork'])
+})
+
+test('closing the window while close-for-install waits for chats to rest finishes at once', async (t) => {
+  const RESTING = { status: 200, json: { state: 'resting', waiting: 1 } }
+  const s = await boot({ rest: { start: () => RESTING, status: () => RESTING } })
+  const { events } = await openInstallWaiter(t, s)
+  await until('rest to begin', () => s.backendCalls.includes('restStart:90'))
+  await settle()
+  assert.ok(!s.calls.includes('quit'))
+  s.close()
+  await until('the quit after closing the window', () => s.calls.includes('quit'))
+  await settle()
+  assert.deepEqual(events, ['connected'])
+  assert.ok(!s.backendCalls.includes('restCancel'))
+  assert.ok(s.backendCalls.includes('stop'))
+})
+
+test('close-for-install sends unknown when running work cannot be counted', async (t) => {
+  const s = await boot({ work: { ...NO_WORK, unknown: ['engine'] } })
+  const { events } = await openInstallWaiter(t, s)
+  await until('unknown reply', () => events.includes('unknown'))
+  await settle()
+  assert.ok(!s.calls.includes('quit'))
+  assert.deepEqual(s.dialogs, [])
+})
+
+test('an update in the app goes first, and an installer opened by hand goes away', async (t) => {
+  const s = await boot()
+  s.updaterInstalling = true
+  const { events } = await openInstallWaiter(t, s)
+  await until('stays reply', () => events.includes('stays'))
+  await settle()
+  assert.ok(!s.calls.includes('quit'))
+  assert.deepEqual(s.backendCalls, [])
+})
+
+test('an installer opened while Nabla already asks about quitting follows that answer', async (t) => {
+  for (const [answer, closes] of [['Cancel', false], ['Stop and quit', true]]) {
+    const pressed = Promise.withResolvers()
+    const s = await boot({ work: { ...NO_WORK, terminalIds: ['t1'] }, pick: { 'Nabla is still working': pressed.promise } })
+    s.close()
+    await until('the question', () => s.dialogs.length === 1)
+    const { events } = await openInstallWaiter(t, s)
+    await until('the connection', () => events.includes('connected'))
+    await settle()
+    assert.deepEqual(events, ['connected'], 'nothing is said while the question is open')
+    assert.equal(s.dialogs.length, 1, 'the same work is not asked about twice')
+    pressed.resolve(answer)
+    await until('the outcome', () => (closes ? s.calls.includes('quit') : events.includes('stays')))
+    await settle()
+    assert.deepEqual(events, closes ? ['connected'] : ['connected', 'stays'])
+    assert.equal(s.calls.includes('quit'), closes)
+  }
+})
+
+test('an installer opened while a quit stops its runs goes away when that quit is taken back', async (t) => {
+  const counts = [{ ...NO_WORK, serverRuns: ['r1'] }, { ...NO_WORK, serverRuns: ['r1'] }]
+  const answers = ['Stop and quit', 'Cancel']
+  let waiter = null
+  const s = await boot({
+    work: async () => {
+      if (counts.length) return counts.shift()
+      waiter ||= await openInstallWaiter(t, s)       // run 을 멈춘 뒤의 마지막 셈이다 - 끝내기를 아직 거둘 수 있다
+      return { ...NO_WORK, engineTurns: ['thread-z#run-1'] }
+    },
+  })
+  Object.defineProperty(s.pick, 'Nabla is still working', { get: () => answers.shift() })
+  s.close()
+  await until('stays reply', () => Boolean(waiter) && waiter.events.includes('stays'))
+  await settle()
+  assert.equal(s.dialogs.length, 2)
+  assert.deepEqual(waiter.events, ['connected', 'stays'])
+  assert.ok(!s.calls.includes('quit'))
+})
+
+test('an installer opened while Nabla is already closing waits without a word', async (t) => {
+  const s = await boot()
+  s.installDeps().beginQuit()
+  const { events } = await openInstallWaiter(t, s)
+  await until('the connection', () => events.includes('connected'))
+  await settle()
+  assert.deepEqual(events, ['connected'])
+  assert.ok(!s.calls.includes('relaunch'))
+})
+
+test('launching with --close-for-install runs the waiter after userData and exits with its code without starting the app', async (t) => {
+  const argv = process.argv
+  t.after(() => { process.argv = argv })
+  process.argv = ['Nabla.exe', '--close-for-install']
+  const userData = fs.mkdtempSync(path.join(TMP, 'close-flag-'))
+  const events = []
+  let lockedData = null
+  fakes = {
+    electron: {
+      app: Object.assign(new EventEmitter(), {
+        isPackaged: false,
+        userAgentFallback: 'Mozilla/5.0 Electron/43',
+        commandLine: { appendSwitch() {} },
+        requestSingleInstanceLock: (data) => { events.push('lock'); lockedData = data; return true },
+        whenReady: () => { events.push('whenReady'); return Promise.resolve() },
+        getName: () => 'Nabla Dev',
+        getVersion: () => '0.3.0',
+        setPath: (name) => events.push(['setPath', name]),
+        getPath: () => userData,
+        quit: () => events.push('quit'),
+        exit: (code) => events.push(['exit', code]),
+        relaunch: () => events.push('relaunch'),
+        on() { return this },
+      }),
+      BrowserWindow: class { constructor() { events.push('window') } },
+      Menu: { setApplicationMenu() {} },
+      dialog: { showMessageBox: async () => ({ response: 0 }), showErrorBox() {} },
+      ipcMain: { handle() {}, on() {} },
+      powerSaveBlocker: { start: () => 0, stop() {} },
+      session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setUserAgent() {} } },
+      shell: { openPath: async () => '' },
+    },
+    local: {
+      './backend': { endProcess: async () => true, getJson: async () => ({ json: {} }), startBackend: () => { events.push('backend'); throw new Error('must not start') } },
+      './layout': {
+        identity: () => ({ flavor: 'dev', port: 47219, dataFolder: 'Nabla Dev' }),
+        appUserModelId: () => null,
+        codeLayout: () => ({ python: 'python', appDir: TMP, dist: TMP, seed: TMP, testSwitch: false }),
+        dataRoot: () => path.join(userData, 'data'),
+        browserProfile: () => path.join(userData, 'browser'),
+        engineHome: () => path.join(userData, 'engine'),
+        labsHome: () => path.join(userData, 'labs'),
+        useTestRoot: () => null,
+      },
+      './log': { createLogger: () => { events.push('log'); return { info() {}, warn() {}, error() {} } } },
+      './browser/tabs': { createBrowserTabs: () => ({ flush: async () => {}, hideAll() {}, openFromApp() {} }) },
+      './updater': { createUpdater: () => ({ start() {}, takePending: () => null, isInstalling: () => false }) },
+    },
+  }
+  for (const file of [MAIN, GLUE, CORE]) delete require.cache[file]
+  require(MAIN)
+  await until('exit(0)', () => events.some((e) => Array.isArray(e) && e[0] === 'exit'))
+  assert.deepEqual(events, [['setPath', 'userData'], 'lock', ['exit', 0]])
+  assert.ok(lockedData && typeof lockedData.closeForInstall === 'string')
 })

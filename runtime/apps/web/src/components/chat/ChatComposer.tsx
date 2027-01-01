@@ -272,6 +272,7 @@ import { registerNablaQueueDockSlot } from "../../nabla/nablaComposerQueueDock";
 import { useDelAvailable, useSelectedNablaAgent } from "../../nabla/nablaAgents";
 import { isNablaEmbedded, useNablaEmbedded } from "../../nabla/nablaEmbedded";
 import { openInNabla } from "../../nabla/nablaOpen";
+import { PictureNote } from "../../nabla/PictureNote";
 import { signInToSend } from "../../nabla/providerTrouble";
 import {
   immediateActionForNablaSlashSelection,
@@ -3622,6 +3623,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const composerPictureNote = (
+    <PictureNote
+      images={composerImages}
+      preparingImages={preparingComposerImages}
+      queuedAttachments={editingQueuedAttachments}
+      provider={selectedProvider}
+      model={selectedModel}
+      models={selectedProviderModels}
+      multipleModelSelections={multipleModelSelections}
+      providerStatuses={providerStatuses}
+      className={
+        isComposerCollapsedMobile
+          ? "px-3 pb-2"
+          : composerAttachmentMediaRow || editingQueuedAttachments?.length
+            ? "-mt-1.5 mb-2.5"
+            : "mb-2"
+      }
+    />
+  );
   const composerAttachmentFileList =
     !isComposerCollapsedMobile && composerOtherFiles.length > 0 ? (
       <ComposerAttachmentFileList
@@ -3840,6 +3860,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 </CollapsedComposerStopAction>
               </div>
             ) : null}
+            {showCollapsedMobilePromptRow ? composerPictureNote : null}
 
             <div
               ref={(node) => {
@@ -3914,6 +3935,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
 
               {composerAttachmentMediaRow}
+              {!isComposerCollapsedMobile ? composerPictureNote : null}
 
               {composerAttachmentFileList}
 

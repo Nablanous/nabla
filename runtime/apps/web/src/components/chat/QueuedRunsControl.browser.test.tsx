@@ -352,6 +352,20 @@ it("leaves messages between agents to the agents while a turn runs", async () =>
       message: { id, role: "user", createdBy: "user", creationSource: "server", text },
     };
   };
+  /** An assistant's message, as the engine stamps it. */
+  const fromAssistant = {
+    run: { id: "run:nm_1", userMessageId: "nm_1" },
+    text: "The deck is ready.",
+    attachments: [],
+    message: {
+      id: "nm_1",
+      role: "user",
+      createdBy: "agent",
+      creationSource: "mcp",
+      linkedSender: { environmentId: "nabla-network", threadId: "pa:dot", title: "Dots" },
+      text: "The deck is ready.",
+    },
+  };
   const own = {
     run: { id: "run:own", userMessageId: "message:own" },
     text: "Then update the notes.",
@@ -373,12 +387,12 @@ it("leaves messages between agents to the agents while a turn runs", async () =>
     );
 
   // The person's own message stands there alone, and the shortcut sends that one.
-  state.workflow = { ...running, queuedRuns: [fromAgent("om_1"), own] };
+  state.workflow = { ...running, queuedRuns: [fromAgent("om_1"), fromAssistant, own] };
   {
     await using _screen = await show();
     await expect.element(page.getByRole("region", { name: "1 queued message" })).toBeVisible();
     await expect.element(page.getByText("Then update the notes.")).toBeVisible();
-    expect(document.body.innerText).not.toMatch(/Nabla Quality|#1714|NABLA-UNTRUSTED/);
+    expect(document.body.innerText).not.toMatch(/Nabla Quality|#1714|NABLA-UNTRUSTED|deck|Dots/);
     expect(handle!.steerNext(false)).toBe(true);
     await vi.waitFor(() =>
       expect(state.sent).toEqual([expect.objectContaining({ queuedRunId: "run:own" })]),

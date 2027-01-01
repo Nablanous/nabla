@@ -55,7 +55,7 @@ Copyright (c) 2025 Nous Research
 
 electron-builder (https://github.com/electron-userland/electron-builder)
 Copyright (c) 2015 Loopline Systems
-  desktop/assets/installer.nsh (lines of the uninstall and running-app checks)
+  desktop/assets/installer.nsh (lines of the uninstall and running-app checks and banner text update)
   desktop/assets/unpack.nsh (the copy loop)
 
 T3 Code (https://github.com/pingdotgg/t3code)

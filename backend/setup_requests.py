@@ -190,7 +190,8 @@ def _view(row, now, *, detail=False, picked=None):
             problem = str(exc)
             if detail:
                 extra = {"choices": None, "asked_mark": None}
-    return {**{key: row[key] for key in ("id", "kind", "change", "state", "created_at", "by")},
+    asker = agent_authoring.caller_names()(row["by"])
+    return {**{key: row[key] for key in ("id", "kind", "change", "state", "created_at", "by")}, **({"by_name": asker} if asker else {}),
             "turns_on": row["turn_on"], "thread_id": row["origin"]["thread_id"],
             "expires_at": _expires(row).isoformat(), "warnings": [], **review, "problem": problem, **extra}
 

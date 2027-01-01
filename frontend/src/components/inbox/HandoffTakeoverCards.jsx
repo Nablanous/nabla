@@ -18,15 +18,14 @@ import { refreshHandoffTakeovers, useLiveRegistry } from '../../lib/liveData.js'
 import { openTaskDetail } from '../../lib/taskBoardNav.js'
 import AgentAvatar, { HarnessMark } from '../AgentAvatar.jsx'
 import { Button } from '../ui/index.js'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import SenderFace from './SenderFace.jsx'
-import CountTitle from '../CountTitle.jsx'
 
 const FACE = 24
 const UNKNOWN = { kind: '', id: '', name: UNKNOWN_ASSISTANT, personal: null, agent: null }
 
 /** 얼굴 하나 - 이 PC 주인은 사람 얼굴, 개인 에이전트는 보낸 이 얼굴, 로스터 에이전트는 제 얼굴, 팀은 팀 얼굴, 모르는 쪽은 중립 얼굴. 장식이다(이름은 옆의 글). */
-function WhoFace({ who }) {
+export function WhoFace({ who }) {
   if (who.kind === 'owner') return <Avatar profile={null} size={FACE} />
   if (who.personal || who.kind === 'personal_agent') return <SenderFace agent={who.personal} name={who.name} size={FACE} />
   if (who.kind === 'agent') return <AgentAvatar agent={who.agent} agentRef={who.id || null} size={FACE} />
@@ -145,7 +144,7 @@ function SilenceTakeoverCard({ alert, lists }) {
           )}
         </div>
       )}
-      <ErrorNote error={err ? errorText(err, { doing: 'prepare the handoff pack' }) : null} testId="silence-takeover-error" />
+      <DecisionError error={err ? errorText(err, { doing: 'prepare the handoff pack' }) : null} testId="silence-takeover-error" />
     </article>
   )
 }
@@ -219,7 +218,7 @@ function StructuredHandoffCard({ handoff, lists }) {
           )}
         </div>
       )}
-      <ErrorNote error={err ? errorText(err, { doing: 'update this handoff' }) : null} testId="structured-handoff-error" />
+      <DecisionError error={err ? errorText(err, { doing: 'update this handoff' }) : null} testId="structured-handoff-error" />
     </article>
   )
 }
@@ -232,11 +231,9 @@ export default function HandoffTakeoverCards({ alerts = [], proposals = [], agen
     roster: Array.isArray(roster) ? roster : [],
   }), [agents, roster])
   const openProposals = proposals.filter((p) => p?.status === 'proposed')
-  const total = alerts.length + openProposals.length
-  if (!total && !error) return null
+  if (!alerts.length && !openProposals.length && !error) return null
   return (
     <section aria-label="Handoff takeover" data-testid="inbox-handoff-takeovers" className="space-y-2">
-      <CountTitle count={total}>Handoff takeover</CountTitle>
       <ErrorNote error={error ? errorText(error, { doing: 'load handoff takeovers' }) : null} testId="handoff-takeovers-error" />
       <div className="space-y-3">
         {alerts.map((alert) => <SilenceTakeoverCard key={alert.alert_id || alert.ref} alert={alert} lists={lists} />)}

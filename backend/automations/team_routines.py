@@ -978,7 +978,7 @@ def build_team_query(
     parts.append(
         '마무리 시 가능하면 report(title, body, links), state(object), 선택적 proposals([{title, summary, scope, spec, links}]) 를 담은 '
         'JSON 객체 하나로 결과를 정리하라. scope 는 일의 크기다(' + ' | '.join(proposals.SCOPES) + '). 무엇을 어떻게 바꾸고 무엇을 두는지는 spec 에 적는다. '
-        + REPORT_LANGUAGE
+        + answers.RULE + REPORT_LANGUAGE
     )
     return '\n\n'.join(parts)
 

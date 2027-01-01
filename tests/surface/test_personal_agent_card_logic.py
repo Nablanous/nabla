@@ -314,9 +314,9 @@ def test_every_visible_sentence_of_the_window_is_short_enough(tmp_path):
     """D634 - 창의 글은 짧은 상태 줄뿐이다(붙이는 곳의 안내 · 단계 힌트는 걷었다). 모두 한 줄 안이다."""
     [lines, lamp] = _svc(tmp_path, ("STATE_LINES", []), ("LAMP", []))
     assert set(lines) == {"revoked", "unavailable", "no_tenant", "no_sign_in", "unknown", "not_registered", "reporting_off"}     # 단추가 말하는 상태(연결 · 열쇠 없음)와 연결됨에는 줄이 없다
-    sentences = [*lines.values(), lamp["on"]["label"], lamp["off"]["label"]]
+    sentences = [*lines.values(), lamp["on"]["label"], lamp["waiting"]["label"], lamp["off"]["label"]]
     assert all(len(text) <= 100 for text in sentences), [t for t in sentences if len(t) > 100]
-    assert (lamp["on"]["label"], lamp["off"]["label"]) == ("Connected", "Not connected")
+    assert (lamp["on"]["label"], lamp["waiting"]["label"], lamp["off"]["label"]) == ("Connected", "No contact yet", "Not connected")
 
 
 def test_the_lamp_is_on_only_when_this_pcs_side_is_set_up(tmp_path):
@@ -370,8 +370,11 @@ def test_the_lamp_is_on_only_when_this_pcs_side_is_set_up(tmp_path):
     ]
     out = _svc(tmp_path, *[("connectionState", [service, args]) for service, args, _ in cases])
     assert out == [want for *_, want in cases]
-    lamps = _svc(tmp_path, *[("lampOf", [state]) for state in out])
-    assert [(lamp["on"], lamp["label"], lamp["tone"]) for lamp in lamps] == [
+    lamps_uncontacted = _svc(tmp_path, *[("lampOf", [state]) for state in out])
+    assert [(lamp["on"], lamp["label"], lamp["tone"]) for lamp in lamps_uncontacted] == [
+        (False, "No contact yet", "idle") if state == "connected" else (False, "Not connected", "unknown") for state in out]
+    lamps_contacted = _svc(tmp_path, *[("lampOf", [state, False, None, True]) for state in out])
+    assert [(lamp["on"], lamp["label"], lamp["tone"]) for lamp in lamps_contacted] == [
         (True, "Connected", "ok") if state == "connected" else (False, "Not connected", "unknown") for state in out]
 
 
@@ -381,7 +384,7 @@ def test_a_cloud_agent_that_is_not_set_up_is_an_unlit_lamp_and_no_text(tmp_path)
     cards = {e["key"]: e["card"] for e in entries}
     assert {k: (c["state"], c["lamp"]["on"]) for k, c in cards.items()} == {
         **{i: ("not_connected", False) for i in CLOUD_IDS}, "muse": ("no_sign_in", False)}
-    assert all(set(card) == {"key", "name", "face", "logo", "state", "lamp"} for card in cards.values())
+    assert all(set(card) == {"key", "name", "face", "logo", "state", "lastContactAt", "lamp"} for card in cards.values())
 
 
 def test_entries_put_the_cloud_agents_first_and_registered_rows_after(tmp_path):

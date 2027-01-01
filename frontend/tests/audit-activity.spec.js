@@ -1,6 +1,6 @@
 // 실제 mock run의 기록·필터·run 이동·노드 목록과 숨은 탭의 폴링 중단을 잰다. 마지막 시험은 서버 없이 가짜 API 로 사람(member)이 행위자인 행의 이름을 잰다(playwright.people.config.js).
 import { test, expect } from '@playwright/test'
-import { openRailPopover, pickTab } from './frame.js'
+import { openInbox, pickTab } from './frame.js'
 import { json, openApp, stubApi } from './people.js'
 
 // Runs 탭은 팔레트의 Go to 로 연다 - 계정 메뉴는 누가 로그인했을 때만 있다(D710). 아래 가짜 API 시험의 세션도 사람이 없다
@@ -93,7 +93,7 @@ test.describe('with every answer made up', () => {
 
 test('Open run from Activity keeps later Open in Runs links working', async ({ page }) => {
   test.skip(process.env.NABLA_MOCK_E2E !== '1', 'Requires an isolated mock server')
-  // Activity 의 Open run 과 App 딥링크(레일 Needs you 팝오버)가 같은 seq 를 만들던 회귀. 스텁만 쓰고 Run 을 누르지 않는다.
+  // Activity 의 Open run 과 App 딥링크(Inbox 카드의 Open run)가 같은 seq 를 만들던 회귀. 스텁만 쓰고 Run 을 누르지 않는다.
   // dev 의 StrictMode 는 마운트 효과를 두 번 돌려 같은 run 을 두 번 읽을 수 있다 — 횟수가 아니라 요청 여부를 본다.
   const opened = []
   await page.route('**/api/runs/active', (route) => route.fulfill({ json: { runs: [{
@@ -116,6 +116,7 @@ test('Open run from Activity keeps later Open in Runs links working', async ({ p
   await row.locator('summary').click()
   await page.getByTestId('audit-activity').getByRole('button', { name: 'Open run' }).click()
   await expect.poll(() => opened).toContain('activity0001')
-  await (await openRailPopover(page, 'Needs you')).getByTestId('needs-you-item').click()
+  await openInbox(page)
+  await page.getByTestId('inbox-agents-waiting').getByRole('button', { name: 'Open run', exact: true }).click()
   await expect.poll(() => opened).toContain('gatewait0001')
 })

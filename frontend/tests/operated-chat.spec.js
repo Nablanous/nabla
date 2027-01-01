@@ -3,7 +3,7 @@
 //
 // 격리 mock 서버(`NABLA_MOCK_E2E=1` + `NABLA_ROOT`)에서 진짜 흐름을 돈다: 사람(이 브라우저 세션)이 personal 연결을 만들고 `Chats` 를 켜고 열쇠를 내면, 봇은 그 열쇠만 들고
 // 연결 범위 라우트(`/api/connections/<id>/chat/*` - MCP 도구 `chat_*` 가 다리로 부르는 바로 그 라우트)로 대화를 시작하고 · 보내고 · 읽고 · 멈춘다. 화면 쪽은 Inbox 의
-// `Chats to approve` 구역의 줄과 Inbox 의 수, 그 줄이 여는 봇 대화 창의 머리 표지 · 승인 카드 · 대화록, Workspace 의 방의 메시지와 그 메시지가 여는 같은 창,
+// 봇 대화의 줄과 Inbox 의 수, 그 줄이 여는 봇 대화 창의 머리 표지 · 승인 카드 · 대화록, Workspace 의 방의 메시지와 그 메시지가 여는 같은 창,
 // Settings › Connection keys 의 `Chats` 스위치를 잰다. 봇의 이름에는 `via MCP` 가 붙지 않고 머리에는 늘 보이는 사실 줄이 없다(D596).
 // 봇 대화 입력창의 `@이름` 안내도 여기서 잰다. 닫힌 대화의 `Continue in a new chat` 과 답의 `Pass to agent` 는 Nabla 의 Chat 화면과 함께 걷었다(D654).
 // 실제 MCP 클라이언트(공식 SDK)로 붙는 판은 PR 의 수동 E2E 에서 돌렸다 - 이 파일은 SDK 를 요구하지 않는다.
@@ -16,7 +16,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readToken } from './auth.js'
 import { openFolds } from './folds.js'
-import { inboxCount, openInbox, railItem } from './frame.js'
+import { inboxCount, needRow, needRows, openInbox, openNeed, railItem } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
 test.describe.configure({ timeout: 120000 })    // 차례가 mock 지연(`NABLA_MOCK_DELAY`)만큼 걸린다 - 첫 시험은 차례 셋을 돈다
@@ -123,19 +123,17 @@ async function send(s, sid, requestId, message) {
   return res.json()
 }
 
-// Inbox 를 열고 `Chats to approve` 구역에서 그 대화의 줄을 돌려준다(D654) - 지시가 사람의 승인을 기다리는 대화만 선다(D763)
-async function openInboxRow(page, sid) {
+// Inbox 를 열고 그 대화의 카드를 세워 돌려준다(D654) - 지시가 사람의 승인을 기다리는 대화만 선다(D763)
+async function openInboxCard(page, sid) {
   await page.goto('/')
   await openInbox(page)                                                                   // Inbox 는 레일에 없다(D660) - 팔레트로 연다
-  const row = page.getByTestId('inbox-bot-chats').locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
-  await expect(row).toBeVisible({ timeout: 20000 })
-  return row
+  await openNeed(page, `chat:${sid}`)
+  return page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
 }
 
-// 그 줄을 눌러 봇 대화 창을 연다 - 승인 · 멈춤 · 닫기 · 지시 · 넘겨받기가 이 창에 있다
+// 그 카드에서 봇 대화 창을 연다 - 승인 · 멈춤 · 닫기 · 지시 · 넘겨받기가 이 창에 있다
 async function openChat(page, sid) {
-  const row = await openInboxRow(page, sid)
-  await row.click()
+  await (await openInboxCard(page, sid)).getByRole('button', { name: 'Open chat' }).click()
   const view = page.getByTestId('bot-chat-dialog').locator(`[data-testid="operated-chat"][data-session-id="${sid}"]`)
   await expect(view).toBeVisible()
   return view
@@ -155,7 +153,7 @@ test('an assistant asks in its own chat, one yes covers the whole chat, and noth
     await page.goto('/')
     await openInbox(page)
     await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 20000 })
-    await expect(page.locator('[data-testid="inbox-bot-chat"]').filter({ hasText: 'Assistant check' })).toHaveCount(0)
+    await expect(needRows(page, 'chat').filter({ hasText: 'Assistant check' })).toHaveCount(0)
 
     // 2. 사람이 봇의 대화에서 좋다고 했다 - 같은 부름에 표를 실으면 승인 화면 없이 바로 돈다
     const started = await (await s.bot.post(`${s.base}/sessions`, { data: { ...ask, confirmation_id: question.confirmation_id } })).json()
@@ -169,7 +167,7 @@ test('an assistant asks in its own chat, one yes covers the whole chat, and noth
     await botUntil(s, sid, (v) => v.status === 'idle' && answers(v).length === 2)
 
     // 4. 대화는 그 프로젝트의 방에 서고, 열면 승인 카드 없이 두 답이 있다. Inbox 에는 아무 줄도 없다
-    await expect(page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)).toHaveCount(0)
+    await expect(needRow(page, `chat:${sid}`)).toHaveCount(0)
     await nav(page, 'Workspace').click()
     await page.locator(`[data-testid="workspace-nav-row"][data-project-id="${s.projectId}"]`).click()
     await page.locator(`[data-testid="room-message"][data-session-id="${sid}"]`).getByRole('button').first().click()
@@ -215,10 +213,9 @@ test('an app that is not an assistant starts a chat with its key, the chat shows
     expect(replay.session_id).toBe(sid)
     expect(replay.created).toBe(false)
 
-    // Inbox › Chats to approve(D654) - 시작 승인을 기다리는 대화가 선다. 둘째 줄은 시작한 봇뿐이고(D790 - 대화 상대 에이전트의 이름은 봇의 하네스로 읽힌다) 상태 낱말은 없다 -
-    // 구역 이름이 이미 말한다. Inbox 의 수가 그 대화를 센다(세션 상태 `Waiting` 의 `start_approval`). 다른 시험이 같은 인스턴스에 둔 일이 있어 수는 하한만 잰다
+    // Inbox(D654) - 시작 승인을 기다리는 대화가 선다. 둘째 줄은 시작한 봇뿐이다(D790 - 대화 상대 에이전트의 이름은 봇의 하네스로 읽힌다). Inbox 의 수가 그 대화를 센다(세션 상태 `Waiting` 의 `start_approval`). 다른 시험이 같은 인스턴스에 둔 일이 있어 수는 하한만 잰다
     const agentName = await agentNameOf(s)
-    const row = await openInboxRow(page, sid)
+    const row = await openInboxCard(page, sid)
     await expect(row).toHaveAttribute('data-state', 'waiting', { timeout: 20000 })
     await expect(row).toContainText('Folder check')
     await expect(row.getByTestId('inbox-bot-chat-line')).toHaveText(BOT_NAME)
@@ -229,7 +226,7 @@ test('an app that is not an assistant starts a chat with its key, the chat shows
 
     // 봇 대화 창 - 머리의 봇 · 에이전트 표지 · 상태, 승인 카드(조건과 세 단추), 사람의 입력창(D595).
     // 늘 보이는 사실 줄(`Started by … · Plan only`)은 없고 작업 폴더 · 권한은 에이전트 표지의 툴팁이다
-    await row.click()
+    await row.getByRole('button', { name: 'Open chat' }).click()
     const dialog = page.getByTestId('bot-chat-dialog')
     const view = dialog.locator(`[data-testid="operated-chat"][data-session-id="${sid}"]`)
     await expect(view).toBeVisible()
@@ -294,7 +291,7 @@ test('an app that is not an assistant starts a chat with its key, the chat shows
     // 창을 닫으면 Inbox 로 돌아온다 - 승인할 것이 없어진 대화는 Inbox 에 없다
     await view.getByTestId('operated-dialog-close').click()
     await expect(dialog).toHaveCount(0)
-    await expect(page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)).toHaveCount(0, { timeout: 20000 })
+    await expect(needRow(page, `chat:${sid}`)).toHaveCount(0, { timeout: 20000 })
 
     // Workspace - 그 프로젝트의 방에 `Grok Bot` 의 메시지로 서고 대화 상대 에이전트가 그 옆에 온다(꼬리표 없음)
     expect(s.projectId).toBeTruthy()

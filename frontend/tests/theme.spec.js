@@ -2,6 +2,7 @@
 // (localStorage `nabla.theme`)은 첫 그림만 맞춘다(index.html 의 첫 스크립트). PUT 은 가로채 기록만 한다 — 어느 인스턴스로 돌려도 추적
 // 파일 registry/settings.json 을 쓰지 않는다. GET 은 처음 한 번 읽은 서버 본문에서 판만 갈아 끼운다 — 요청마다 route.fetch() 로
 // 가져오면 reload 가 진행 중인 응답을 버려 처리기가 깨진다.
+import { readdirSync, readFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 import { railItem } from './frame.js'
 
@@ -147,4 +148,53 @@ test('a blocked storage still paints the default and the saved setting', async (
   await page.goto('/')
   await expect(html(page)).toHaveAttribute('data-theme', 'dark')
   expect(errors).toEqual([])
+})
+
+// Chat 의 스타일시트는 앱의 것과 같은 `utilities` 층에 나중에 실린다. 거기에 없는 폭 조건 클래스(`xl:grid-cols-4`)는 두 시트에 다 있는 맨 클래스(`grid-cols-2`)에 진다.
+// 여기의 Chat 은 엔진이 없어 그 시트를 싣지 않으므로 지은 파일 둘을 브라우저가 읽게 해 견준다.
+test("Chat's stylesheet knows every width class of the app and gives no class another meaning", async ({ page }) => {
+  const assets = new URL('../dist/assets/', import.meta.url)
+  const sheets = ['boot', 'chat'].map((entry) => readFileSync(new URL(readdirSync(assets).find((file) => new RegExp(`^${entry}-[0-9a-f]+\\.css$`).test(file)), assets), 'utf8'))
+  const { read, missing, changed } = await page.evaluate((texts) => {
+    const parts = (selectors) => {                                    // 괄호 밖의 쉼표에서만 가른다
+      const out = ['']
+      let depth = 0
+      for (const [char] of selectors.matchAll(/\\[^]|[^]/g)) {
+        if (char === '(' || char === '[') depth += 1
+        else if (char === ')' || char === ']') depth -= 1
+        if (char === ',' && depth === 0) out.push('')
+        else out[out.length - 1] += char
+      }
+      return out.map((selector) => selector.trim())
+    }
+    const utilities = (text) => {
+      const sheet = new CSSStyleSheet()
+      const found = new Map()                                         // 선택자와 조건 → 마지막에 남는 선언
+      const walk = (rules, layer, when) => {
+        for (const rule of rules) {
+          if (rule instanceof CSSLayerBlockRule) walk(rule.cssRules, [...layer, rule.name], when)
+          else if (rule instanceof CSSMediaRule || rule instanceof CSSContainerRule) walk(rule.cssRules, layer, [...when, rule.conditionText])
+          else if (rule instanceof CSSSupportsRule) { if (CSS.supports(rule.conditionText)) walk(rule.cssRules, layer, when) }
+          else if (rule instanceof CSSStyleRule && layer.join('.') === 'utilities') {
+            for (const selector of parts(rule.selectorText)) {
+              const key = [selector, ...when].join(' @ ')
+              found.set(key, { ...found.get(key), ...Object.fromEntries([...rule.style].map((name) => [name, rule.style.getPropertyValue(name)])) })
+            }
+          }
+        }
+      }
+      sheet.replaceSync(text)
+      walk(sheet.cssRules, [], [])
+      return found
+    }
+    const [app, chat] = texts.map(utilities)
+    return {
+      read: [app.size, chat.size],
+      missing: [...app.keys()].filter((key) => / @ .*width/.test(key) && !chat.has(key)),
+      changed: [...app].filter(([key, style]) => chat.has(key) && JSON.stringify(chat.get(key)) !== JSON.stringify(style)).map(([key]) => key),
+    }
+  }, sheets)
+  expect(Math.min(...read), 'the rules of both stylesheets were read').toBeGreaterThan(500)
+  expect(missing, 'width classes that lose against a plain class of Chat').toEqual([])
+  expect(changed, 'classes that mean something else in Chat').toEqual([])
 })

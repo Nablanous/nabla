@@ -4232,7 +4232,7 @@ class TaskService:
         if intent is not None and ledger["state"] in ("depleted", "released"):
             # 끊긴 커밋의 예약이 이미 풀렸거나(상한 낮추기가 0 으로 덜었다) 닫혔다 - 이 id 로는 다시 몫을 얻을 수 없다. 커밋을 마저 하지 않고 되돌림으로 새 승인에 잇는다
             fresh = await asyncio.to_thread(task_cost.rollback, approval["task_id"], approval_id, task_cost.SHRUNK)
-            raise CostError(409, "approval_replaced", "This approval no longer holds any budget. Approve the new cost request in Inbox > Cost approvals",
+            raise CostError(409, "approval_replaced", "This approval no longer holds any budget. Approve the new cost request in Inbox",
                             approval_id=(fresh or {}).get("approval_id"))
         if intent is None:
             items = await asyncio.to_thread(task_cost.plan, task)
@@ -4783,7 +4783,7 @@ class TaskService:
             # 승인을 먼저 적은 뒤에 이 몸을 부르므로 막히지 않는다
             held = await asyncio.to_thread(spend_gate.read_approval, task["cost"]["approval_id"])
             if held is None or held.get("state") != "approved":
-                raise Conflict("This task uses a paid API and is waiting for a cost approval. Approve the cost in Inbox > Cost approvals")
+                raise Conflict("This task uses a paid API and is waiting for a cost approval. Approve the cost in Inbox")
         if run_request:
             task = await asyncio.to_thread(expire_due, task)
             if not _startable(task):      # 방금 다른 쪽이 닫았다 - 닫은 이유를 말한다

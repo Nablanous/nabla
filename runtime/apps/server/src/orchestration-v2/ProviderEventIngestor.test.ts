@@ -1,3 +1,4 @@
+import { NablaAccountRoom } from "../nabla/NablaAccountRoom.ts";
 import { defaultNablaMemoryLifecycle } from "../nabla/NablaMemoryLifecycle.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -567,6 +568,89 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
           }),
       }),
     );
+  }),
+);
+
+it.effect("tells how each turn ended, and of which run, also when its end stores nothing", () =>
+  Effect.gen(function* () {
+    type Ended = Parameters<(typeof NablaAccountRoom)["Service"]["turnEnded"]>[0];
+    const ends: Array<Ended> = [];
+    const layerRoom = Layer.succeed(NablaAccountRoom, {
+      turnEnded: (turn) => Effect.sync(() => void ends.push(turn)),
+      closedFor: Effect.succeed(() => undefined),
+    });
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const { threadId } = threadEvent;
+      const providerThreadId = ProviderThreadId.make("provider-thread:ended");
+      const runId = RunId.make("run:ended");
+      yield* eventSink.write({
+        events: [
+          threadEvent,
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "run.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              providerThreadId,
+              userMessageId: MessageId.make("message:ended"),
+              rootNodeId: NodeId.make("node:ended"),
+              activeAttemptId: RunAttemptId.make("attempt:ended"),
+              status: "running",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const refused = makeProviderFailure({
+        class: "provider_error",
+        code: "api_error_403",
+        message: "Your plan has ended.",
+      });
+      for (const [end, storedCount] of [
+        [{ status: "failed", failure: refused, failureItemOrdinal: 1 }, 1],
+        [{ status: "completed", failure: null }, 0],
+      ] as const) {
+        const stored = yield* ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+          runId,
+          event: {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId,
+            providerTurnId: ProviderTurnId.make(`provider-turn:${end.status}`),
+            runOrdinal: 1,
+            threadDisposition: "reusable",
+            ...end,
+          },
+        });
+        assert.lengthOf(stored, storedCount);
+        const ended = ends.pop();
+        assert.equal(ended?.event.status, end.status);
+        assert.equal(ended?.instanceId, modelSelection.instanceId);
+        assert.equal((yield* ended!.run)?.id, runId);
+      }
+    }).pipe(Effect.provide(makeLayerTest(layerTestEventSink).pipe(Layer.provide(layerRoom))));
   }),
 );
 

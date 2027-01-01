@@ -20,9 +20,17 @@ const mergeProviderModels = (
   cachedModels: ReadonlyArray<ServerProvider["models"][number]>,
 ): ReadonlyArray<ServerProvider["models"][number]> => {
   const fallbackSlugs = new Set(fallbackModels.map((model) => model.slug));
+  const cachedBySlug = new Map(cachedModels.map((model) => [model.slug, model]));
   // Settings already supply current custom models; cached rows could resurrect removed ones.
   return [
-    ...fallbackModels,
+    ...fallbackModels.map((model) => {
+      const cached = cachedBySlug.get(model.slug);
+      return model.acceptsImages === undefined &&
+        cached?.acceptsImages !== undefined &&
+        model.isCustom === cached.isCustom
+        ? { ...model, acceptsImages: cached.acceptsImages }
+        : model;
+    }),
     ...cachedModels.filter((model) => !model.isCustom && !fallbackSlugs.has(model.slug)),
   ];
 };

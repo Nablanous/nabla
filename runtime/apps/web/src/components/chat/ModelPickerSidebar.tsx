@@ -90,7 +90,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
     <Toolbar.Root
       className={
         insideNabla
-          ? "flex w-36 shrink-0 flex-col overflow-hidden bg-sidebar"
+          ? "flex w-36 shrink-0 flex-col overflow-hidden bg-sidebar sm:w-max sm:max-w-52 sm:min-w-36"
           : "w-11 shrink-0 overflow-hidden bg-muted/30"
       }
       data-model-picker-sidebar="true"

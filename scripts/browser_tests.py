@@ -172,7 +172,8 @@ class Server:
             "NABLA_MOCK": "1", "NABLA_USAGE_POLL": "0", "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
             "PATH": os.pathsep.join([str(Path(node).parent), self.env.get("PATH", "")]),
         })
-        screen = [node, str(VITE), *([] if kind == SOURCE else ["preview"]), "--host", "127.0.0.1", "--port", str(web), "--strictPort"]
+        # Vite 는 한 폴더에서 같은 명령을 둘째로 띄우면 거절한다(command lock). 여기서는 서버마다 포트가 달라 함께 떠도 된다
+        screen = [node, str(VITE), *([] if kind == SOURCE else ["preview"]), "--host", "127.0.0.1", "--port", str(web), "--strictPort", "--bypass-lock"]
         self.env.update(extra)
         self.processes = [
             start([sys.executable, *self.prepare()], ROOT, {**self.server_env, **extra}, out / f"api{number}.log"),

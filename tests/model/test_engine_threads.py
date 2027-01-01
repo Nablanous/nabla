@@ -437,6 +437,29 @@ def test_interrupt_and_answers_are_recorded_steps_and_a_late_answer_is_the_engin
     assert all(row["message_id"] is None for row in engine_threads.read_record(answer["threadId"])["dispatches"][1:])
 
 
+def test_settle_records_a_step_replays_by_request_key_and_refuses_forgotten_threads(world):
+    _, fake = world
+    answer = _start_tui(fake)
+    tid = answer["threadId"]
+    fake.finish(tid, "Done")
+    engine_threads.close(tid, reason="round_ended")
+    first = engine_threads.settle(tid, request_key="settle:r1")
+    assert first == {"threadId": tid, "settled": True, "replayed": False}
+    assert fake.threads[tid]["settled"] is True
+    again = engine_threads.settle(tid, request_key="settle:r1")
+    assert again == {"threadId": tid, "settled": True, "replayed": True}
+    record = engine_threads.read_record(tid)
+    assert [row["kind"] for row in record["dispatches"]] == ["create", "settle"]
+    assert record["dispatches"][1]["message_id"] is None
+
+    engine_threads.forget(tid)
+    sent = len(fake.calls)
+    with pytest.raises(EngineError) as gone:
+        engine_threads.settle(tid)
+    assert (gone.value.status, gone.value.code) == (404, "thread_not_found")
+    assert len(fake.calls) == sent
+
+
 def test_a_request_id_with_the_engines_punctuation_reaches_the_engine_intact(world):
     """엔진의 요청 id 는 `:` · `%` 를 품을 수 있다 - 경로의 한 조각으로 퍼센트 부호화해 보낸다(엔진이 풀면 같은 id 다)."""
     _, fake = world

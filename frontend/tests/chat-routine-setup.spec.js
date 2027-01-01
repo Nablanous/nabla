@@ -2,6 +2,7 @@
 import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
 import { provider, stubChatEngine, thread } from './chatEngineFixture.js'
+import { expectWaiting, needRows, openInbox, pickTab } from './frame.js'
 import { HOME, WEB, serve, world } from './roomFixture.js'
 
 const folder = process.env.NABLA_CHAT_SCREENSHOTS
@@ -654,4 +655,457 @@ test('a blocked update leaves only decline available', async ({ page }) => {
   await expect(card.getByRole('button', { name: /^Decline:/ })).toBeEnabled()
   await shot('blocked')
   expect(presses).toEqual([])
+})
+
+/* ── Inbox 의 루틴 설정 요청(D894 · D900) ─────────────────────────── */
+
+async function openInboxSetup(page, {
+  reviews = [], theme = 'light', listResponse = null, withChat = false, options = {},
+} = {}) {
+  const state = world({
+    theme,
+    access: { authenticated: true, via: 'session' },
+    roster: [
+      { id: 'reviewer', name: 'Code Reviewer', harness_id: 'codex' },
+      { id: 'claude', name: 'Claude', harness_id: 'claude' },
+    ],
+  })
+  await serve(page, state)
+  const presses = []
+  const saved = []
+  // 무엇을 몇 번 물었나 - `quick` 은 보이는 Inbox 의 3초 주기, `slow` 는 앱의 30초 읽기가 함께 읽는 것이다.
+  const asked = { list: 0, detail: 0, quick: 0, slow: 0 }
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname
+    if (req.method() !== 'GET') return
+    if (path === '/api/setup-requests') asked.list += 1
+    else if (path.startsWith('/api/setup-requests/')) asked.detail += 1
+    else if (path === '/api/spend/approvals') asked.quick += 1
+    else if (path === '/api/pa-wake') asked.slow += 1
+  })
+
+  for (const review of reviews) {
+    await serveSetup(page, review, {
+      press: (action, body) => presses.push([review.id, action, body]),
+      apply: (after) => saved.push(after),
+      ...options[review.id],
+    })
+  }
+  await page.route((url) => url.pathname === '/api/setup-requests', async (route) => {
+    if (listResponse) return route.fulfill(typeof listResponse === 'function' ? listResponse() : listResponse)
+    const pending = reviews
+      .filter((item) => item.state === 'pending')
+      .map(({ choices: _choices, asked_mark: _asked, ...item }) => item)
+    return route.fulfill({ json: { requests: pending } })
+  })
+  await page.route((url) => url.pathname === '/api/automations/routines', (route) => route.fulfill({
+    json: { routines: saved.map((routine) => ({ ...routine, status: { next_run: '2027-01-04T00:00:00Z' } })) },
+  }))
+
+  let engine = null
+  if (withChat) {
+    const first = reviews[0]
+    const request = { id: first.id, routineId: first.after.id, kind: 'routine', change: first.change, state: 'pending', turnsOn: first.turns_on }
+    const step = { type: 'dynamic_tool', toolName: 'mcp__nabla-engine__nabla_routine_' + first.change, input: {}, output: { request, warnings: [] } }
+    const chat = thread(first.thread_id, 'Review schedule', { model, turns: [{ ask: 'Update the weekly review.', steps: [step] }] })
+    engine = await stubChatEngine(page, { threads: [chat], providers: [provider('codex', 'codex', 'Codex', [[model.model, 'GPT-6.3 Astra']])] })
+  }
+
+  await page.goto('/')
+  if (withChat) {
+    await expect(page.getByTestId('runtime-chat')).toHaveAttribute('data-view', 'ready')
+    await pickTab(page, 'Inbox')
+    await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 15_000 })
+  } else {
+    await openInbox(page)
+  }
+
+  const shot = async (name) => {
+    if (!folder) return
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: join(folder, `inbox-routine-${name}-${theme}.png`), animations: 'disabled' })
+  }
+  return { presses, saved, engine, shot, asked }
+}
+
+const LONG_TASK = [
+  'Line 1: Inspect every pull request opened since Monday morning.',
+  'Line 2: Highlight changes touching authentication or permissions.',
+  'Line 3: Verify tests and lint checks are green on the head commit.',
+  'Line 4: Check for unintended binary or screenshot commits.',
+  'Line 5: Summarize unresolved review comments per author.',
+  'Line 6: Flag any migration that modifies an existing table.',
+  'Line 7: Include <script>alert("plain")</script> literally as text.',
+  'Line 8: Finish with a concise action list for the release owner.',
+].join('\n')
+
+for (const theme of ['light', 'dark']) {
+  test(`Inbox reviews a routine update, lets choices change before approval, and clears row and count (${theme})`, async ({ page }) => {
+    const review = {
+      id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+      before: { ...weekly, enabled: false },
+      after: { ...proposed, task: { template: LONG_TASK } },
+      raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+    }
+    const { presses, saved, shot } = await openInboxSetup(page, { reviews: [review], theme })
+
+    await expectWaiting(page, 1)
+    await expect(needRows(page, 'routine')).toHaveCount(1)
+    await expect(needRows(page, 'routine').first()).toContainText('Turn on Weekly code review?')
+    await expect(needRows(page, 'routine').first()).toContainText('Code Reviewer')
+    await expect(needRows(page, 'routine').first()).toContainText('Review')
+
+    const card = page.getByTestId('routine-request-card')
+    await expect(card).toBeVisible()
+    await expect(card.getByTestId('routine-request-name')).toHaveText('Weekly code review')
+    await expect(card.getByTestId('routine-request-by')).toHaveText('Requested by Code Reviewer')
+    await expect(card.getByTestId('routine-request-when')).toHaveText('Every Monday at 09:00')
+
+    // 권한·한도가 넓어지는 칸이 맨 앞에 서고 Increased access 문구를 보인다.
+    const fields = card.getByTestId('routine-request-field')
+    await expect(fields.nth(0)).toHaveAttribute('data-field', 'permission')
+    await expect(fields.nth(0)).toHaveAttribute('data-raised', 'true')
+    await expect(fields.nth(0).getByTestId('routine-field-raised')).toHaveText('Increased access')
+    await expect(fields.nth(1)).toHaveAttribute('data-field', 'time_limit')
+    await expect(fields.nth(1)).toHaveAttribute('data-raised', 'true')
+    await expect(fields.nth(2)).toHaveAttribute('data-field', 'task')
+
+    // 긴 과제는 6줄쯤에서 접히고 Show all 로 전부 편다. HTML 은 글로만 그린다.
+    const toggle = card.getByTestId('routine-task-toggle')
+    await expect(toggle).toHaveText('Show all')
+    await toggle.click()
+    await expect(toggle).toHaveText('Show less')
+    await expect(card.getByTestId('routine-field-task')).toContainText('<script>alert("plain")</script>')
+    expect(await card.locator('script').count()).toBe(0)
+    await toggle.click()
+    await expect(toggle).toHaveText('Show all')
+
+    // 바뀌지 않은 칸은 접힌 All settings 안에 있다.
+    const allSettings = card.getByTestId('routine-all-settings')
+    await expect(allSettings).not.toHaveAttribute('open', '')
+    await allSettings.locator('summary').click()
+    await expect(allSettings.getByTestId('routine-setting-owner')).toHaveText('Code Reviewer')
+    await allSettings.locator('summary').click()
+
+    await shot('wide')
+
+    // 폭 390px 에서도 카드와 단추가 넘치지 않는다.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(card.getByTestId('routine-request-approve')).toBeVisible()
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await shot('390')
+    await page.setViewportSize({ width: 1360, height: 900 })
+
+    // 선택칸을 바꾸면 GET /api/setup-requests/{id}?… 로 다시 읽은 값과 mark 가 선다.
+    await card.getByTestId('routine-choice-permission').selectOption('edits')
+    await expect(card.getByTestId('routine-choice-permission')).toHaveValue('edits')
+    await expect(fields.nth(0)).toHaveAttribute('data-field', 'time_limit')
+    await card.getByTestId('routine-choice-time_limit').selectOption('3600')
+    await expect(card.getByTestId('routine-choice-time_limit')).toHaveValue('3600')
+    await expect(card.getByTestId('routine-field-raised')).toHaveCount(0)
+
+    // 접힌 과제 상태로도 승인된다.
+    const approve = card.getByTestId('routine-request-approve')
+    await expect(approve).toHaveText('Approve and turn on')
+    await approve.click()
+
+    await expect(needRows(page, 'routine')).toHaveCount(0)
+    await expectWaiting(page, 0)
+    expect(saved).toHaveLength(1)
+    expect(saved[0].chat.permission).toBe('edits')
+    expect(saved[0].limits.runtime_seconds).toBe(3600)
+    expect(presses).toEqual([[id, 'approve', { seen: 'shown-edits-3600', set: { permission: 'edits', runtime_seconds: 3600 } }]])
+  })
+}
+
+test('Inbox declines a routine request and clears row and count without saving', async ({ page }) => {
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'basic:claudeAgent', change: 'create', mark: 'create-mark',
+    before: null, after: { ...weekly, enabled: false }, raises: [], problem: null, warnings: [], turns_on: false,
+  }
+  const { presses, saved } = await openInboxSetup(page, { reviews: [review] })
+
+  await expectWaiting(page, 1)
+  await expect(needRows(page, 'routine').first()).toContainText('Create Weekly code review?')
+  await expect(needRows(page, 'routine').first()).toContainText('Claude')
+  const card = page.getByTestId('routine-request-card')
+  await expect(card.getByTestId('routine-request-approve')).toHaveText('Approve')
+  await card.getByTestId('routine-request-decline').click()
+
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  await expectWaiting(page, 0)
+  expect(saved).toEqual([])
+  expect(presses).toEqual([[id, 'decline', null]])
+})
+
+test('Inbox handles 409 when another window answered first and keeps the card with the reason', async ({ page }) => {
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+    before: weekly, after: proposed, raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+  }
+  const { presses } = await openInboxSetup(page, {
+    reviews: [review],
+    options: {
+      [id]: {
+        conflict: () => {
+          review.state = 'applied'
+          review.mark = null
+        },
+      },
+    },
+  })
+  // 먼저 409 "no longer pending" 응답을 돌려준다.
+  await page.route((url) => url.pathname === `/api/setup-requests/${id}/approve`, async (route) => {
+    presses.push([id, 'approve', route.request().postDataJSON()])
+    review.state = 'applied'
+    return route.fulfill({ status: 409, json: { detail: 'This setup request is no longer pending' } })
+  })
+
+  const card = page.getByTestId('routine-request-card')
+  await expect(needRows(page, 'routine')).toHaveCount(1)
+  await expect(needRows(page, 'routine').first()).toContainText('Change Weekly code review?')
+  await card.getByTestId('routine-request-approve').click()
+
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  await expectWaiting(page, 0)
+  await expect(card).toBeVisible()
+  await expect(card.getByTestId('routine-request-error-text')).toHaveText('This setup request is no longer pending')
+  await expect(card.getByTestId('routine-request-approve')).toBeDisabled()
+  await expect(card.getByTestId('routine-request-decline')).toBeDisabled()
+  expect(presses).toEqual([[id, 'approve', { seen: 'shown' }]])
+})
+
+test('Inbox handles 409 when settings changed, refreshes the card, and approves with the new mark', async ({ page }) => {
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+    before: weekly, after: proposed, raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+  }
+  let attempts = 0
+  const { presses } = await openInboxSetup(page, {
+    reviews: [review],
+    options: {
+      [id]: {
+        conflict: () => {
+          attempts += 1
+          if (attempts === 1) {
+            review.mark = 'refreshed'
+            review.after = { ...proposed, trigger: { ...weekly.trigger, cron: '0 17 * * 5' } }
+          }
+        },
+      },
+    },
+  })
+
+  const card = page.getByTestId('routine-request-card')
+  await card.getByTestId('routine-request-approve').click()
+  await expect(card.getByTestId('routine-request-error-text')).toHaveText('The settings changed. Review the request again')
+  await expect(card).toContainText('Every Friday at 17:00')
+
+  await card.getByTestId('routine-request-approve').click()
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  expect(presses).toEqual([[id, 'approve', { seen: 'shown' }], [id, 'approve', { seen: 'refreshed' }]])
+})
+
+test('Inbox shows a problem, disables Approve, and keeps Decline and Open in Chat working', async ({ page }) => {
+  const problem = 'The agent is no longer available'
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: null,
+    before: weekly, after: proposed, raises: ['permission'], problem, warnings: [], turns_on: true,
+  }
+  const { presses, shot } = await openInboxSetup(page, { reviews: [review], theme: 'dark', withChat: true })
+
+  const card = page.getByTestId('routine-request-card')
+  await expect(card.getByTestId('routine-request-problem-text')).toHaveText(problem)
+  await expect(card.getByTestId('routine-request-approve')).toBeDisabled()
+  await expect(card.getByTestId('routine-request-decline')).toBeEnabled()
+  await expect(card.getByTestId('routine-request-open-chat')).toBeEnabled()
+  await shot('blocked')
+
+  // Open in Chat 으로 원래 대화로 이동한다.
+  await card.getByTestId('routine-request-open-chat').click()
+  await expect(page.locator('[data-nabla-routine-card="weekly"]')).toBeVisible()
+
+  // 다시 Inbox 로 돌아와 거절한다.
+  await pickTab(page, 'Inbox')
+  await expect(card).toBeVisible()
+  await card.getByTestId('routine-request-decline').click()
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  expect(presses).toEqual([[id, 'decline', null]])
+})
+
+test('a member or closed route (403) sees no routine rows and Inbox stops asking', async ({ page }) => {
+  const { asked } = await openInboxSetup(page, {
+    listResponse: { status: 403, json: { detail: 'Review this request in Nabla on this computer.' } },
+  })
+  await expect.poll(() => asked.list).toBe(1)
+  const slow = asked.slow
+  // 느린 읽기를 한 번 더 돌린다. 도는 읽기는 그동안 온 깨움을 삼키므로 새 읽기가 뜰 때까지 깨운다.
+  await expect.poll(async () => {
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    return asked.slow
+  }).toBeGreaterThan(slow)
+  expect(asked.list).toBe(1)
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  await expect(page.getByTestId('inbox-routine-requests')).toHaveCount(0)
+  await expect(page.getByTestId('routine-requests-error')).toHaveCount(0)
+  await expectWaiting(page, 0)
+})
+
+test('an open Inbox does not read routine requests with every poll, and reads one again only when the list says it changed', async ({ page }) => {
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+    before: weekly, after: proposed, raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+  }
+  let listed = 'older'      // 목록의 답이 상세보다 늦다
+  const { asked } = await openInboxSetup(page, {
+    reviews: [review], listResponse: () => ({ json: { requests: [{ ...review, mark: listed }] } }),
+  })
+  await expect(page.getByTestId('routine-choice-permission')).toBeVisible()
+  const { list, quick } = asked
+  await expect.poll(() => asked.quick, { timeout: 15_000 }).toBeGreaterThanOrEqual(quick + 2)
+  expect(asked.list).toBe(list)
+  expect(asked.detail).toBe(1)
+
+  listed = 'shown'
+  await page.getByRole('button', { name: 'Refresh inbox' }).click()
+  await expect.poll(() => asked.detail).toBe(2)
+})
+
+test('a choice made while the list brings newer settings is kept, and the card can still be answered', async ({ page }) => {
+  let answer
+  const held = new Promise((resolve) => { answer = resolve })
+  const review = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+    before: weekly, after: proposed, raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+  }
+  const { presses } = await openInboxSetup(page, {
+    reviews: [review], options: { [id]: { refuse: async (set) => { if (set.permission) await held } } },
+  })
+  const card = page.getByTestId('routine-request-card')
+  const approve = card.getByTestId('routine-request-approve')
+  await card.getByTestId('routine-choice-permission').selectOption('edits')
+  await expect(approve).toBeDisabled()
+
+  review.mark = 'newer'
+  review.after = { ...review.after, name: 'Weekly security review' }
+  await page.getByRole('button', { name: 'Refresh inbox' }).click()
+  await expect(needRows(page, 'routine').first()).toContainText('Weekly security review')
+  answer()
+
+  await expect(card.getByTestId('routine-request-name')).toHaveText('Weekly security review')
+  await expect(card.getByTestId('routine-choice-permission')).toHaveValue('edits')
+  await approve.click()
+  await expect(needRows(page, 'routine')).toHaveCount(0)
+  expect(presses).toEqual([[id, 'approve', { seen: 'newer-edits', set: { permission: 'edits' } }]])
+})
+
+test('an unreadable setup request list shows an error instead of Nothing needs you', async ({ page }) => {
+  await openInboxSetup(page, {
+    listResponse: { status: 503, json: { detail: 'Could not read or save this setup request. Try again.' } },
+  })
+  await expect(page.getByTestId('routine-requests-error')).toContainText("Couldn't read routine requests")
+  await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)
+})
+
+test('Inbox routine request keeps Approve button stationary while detail choices load', async ({ page }) => {
+  for (const viewport of [{ width: 1360, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const gate = Promise.withResolvers()
+    const review = {
+      id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+      before: { ...weekly, enabled: false },
+      after: proposed,
+      raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+    }
+    const { shot } = await openInboxSetup(page, {
+      reviews: [review],
+      options: {
+        [id]: {
+          refuse: async () => { await gate.promise; return null },
+        },
+      },
+    })
+    const card = page.getByTestId('routine-request-card')
+    const approve = card.getByTestId('routine-request-approve')
+    await expect(approve).toBeVisible()
+    const permSelect = card.getByTestId('routine-choice-permission')
+    const limitSelect = card.getByTestId('routine-choice-time_limit')
+    await expect(permSelect).toBeVisible()
+    await expect(permSelect).toBeDisabled()
+    await expect(limitSelect).toBeVisible()
+    await expect(limitSelect).toBeDisabled()
+    const beforeBox = await approve.boundingBox()
+    await shot(`loading-${viewport.width}`)
+
+    gate.resolve()
+    await expect(permSelect).toBeEnabled()
+    await expect(limitSelect).toBeEnabled()
+    const afterBox = await approve.boundingBox()
+    await shot(`loaded-${viewport.width}`)
+    expect(Math.abs(afterBox.y - beforeBox.y)).toBeLessThanOrEqual(0.5)
+  }
+})
+
+test('Inbox routine request keeps Approve button stationary when detail has no choices or unchanged fields', async ({ page }) => {
+  // 권한·한도가 바뀌지 않은 update 에서도 상세 뒤 Approve 위치가 움직이지 않는다.
+  const unchangedGate = Promise.withResolvers()
+  const unchangedReview = {
+    id, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: 'shown',
+    before: weekly,
+    after: { ...weekly, task: { template: 'Review open pull requests and check lint.' } },
+    raises: [], problem: null, warnings: [], turns_on: false,
+  }
+  await openInboxSetup(page, {
+    reviews: [unchangedReview],
+    options: { [id]: { refuse: async () => { await unchangedGate.promise; return null } } },
+  })
+  const card = page.getByTestId('routine-request-card')
+  const approve = card.getByTestId('routine-request-approve')
+  await expect(approve).toBeVisible()
+  await expect(card.getByTestId('routine-choice-permission')).toBeDisabled()
+  const beforeUnchangedY = (await approve.boundingBox()).y
+  unchangedGate.resolve()
+  await expect(card.getByTestId('routine-choice-permission')).toBeEnabled()
+  expect(Math.abs((await approve.boundingBox()).y - beforeUnchangedY)).toBeLessThanOrEqual(0.5)
+
+  // 상세에 choices 가 없는 요청은 최종적으로 글로 서며 Approve 위치도 움직이지 않는다.
+  const noChoicesId = 'sur_' + 'c'.repeat(32)
+  const noChoicesGate = Promise.withResolvers()
+  const noChoicesReview = {
+    id: noChoicesId, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'create', mark: 'shown',
+    before: null, after: proposed, raises: ['permission', 'time_limit'], problem: null, warnings: [], turns_on: true,
+  }
+  await openInboxSetup(page, {
+    reviews: [noChoicesReview],
+    options: {
+      [noChoicesId]: {
+        choices: {},
+        refuse: async () => { await noChoicesGate.promise; return null },
+      },
+    },
+  })
+  await expect(approve).toBeVisible()
+  const beforeNoChoicesY = (await approve.boundingBox()).y
+  noChoicesGate.resolve()
+  await expect(card.getByTestId('routine-choice-permission')).toHaveCount(0)
+  await expect(card.getByTestId('routine-choice-time_limit')).toHaveCount(0)
+  expect(Math.abs((await approve.boundingBox()).y - beforeNoChoicesY)).toBeLessThanOrEqual(0.5)
+
+  // 문제가 있는 요청은 처음부터 고르개 없이 글로 선다.
+  const problemId = 'sur_' + 'd'.repeat(32)
+  const problemGate = Promise.withResolvers()
+  const problemReview = {
+    id: problemId, kind: 'routine', state: 'pending', thread_id: 'weekly-chat', by: 'reviewer', change: 'update', mark: null,
+    before: weekly, after: proposed, raises: ['permission'], problem: 'The agent is no longer available', warnings: [], turns_on: true,
+  }
+  await openInboxSetup(page, {
+    reviews: [problemReview],
+    options: { [problemId]: { refuse: async () => { await problemGate.promise; return null } } },
+  })
+  await expect(card.getByTestId('routine-request-problem-text')).toBeVisible()
+  await expect(card.getByTestId('routine-choice-permission')).toHaveCount(0)
+  const beforeProblemY = (await approve.boundingBox()).y
+  problemGate.resolve()
+  await expect(card.getByTestId('routine-choice-permission')).toHaveCount(0)
+  expect(Math.abs((await approve.boundingBox()).y - beforeProblemY)).toBeLessThanOrEqual(0.5)
 })

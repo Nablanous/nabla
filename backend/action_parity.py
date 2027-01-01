@@ -140,13 +140,23 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ),
     ActionParityRow(
         action_id="room_talk",
-        action="팀 방에서 사람끼리 말하기",
+        action="팀 방에서 사람끼리 말하고 비서를 부르기",
         ui="Workspace › room",
         rest_routes=(RestRoute("GET", "/api/organizations/{org_id}/projects/{project_id}/room"),
                      RestRoute("POST", "/api/organizations/{org_id}/projects/{project_id}/room/messages"),
                      RestRoute("DELETE", "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}")),
         human_only=True,
-        reason="사람이 자기 이름으로 하는 말이다(D780). 에이전트끼리 · 에이전트에게 보내는 말은 조직 메시지(D677)와 채널(WP12)의 길이다.",
+        reason="사람이 자기 이름으로 하는 말이고(D780), 비서를 부르는 것은 주인이 창에서 고른 이름뿐이다(D911). 불린 비서는 MCP 의 check_inbox · send_message 나 "
+               "thread_get · thread_send 로 읽고 답한다. 에이전트끼리 · 에이전트에게 보내는 말은 조직 메시지(D677)와 채널(WP12)의 길이다.",
+    ),
+    ActionParityRow(
+        action_id="organization_task_boards",
+        action="내가 볼 수 있는 프로젝트 보드 모아 보기",
+        ui="Tasks",
+        rest_routes=(RestRoute("GET", "/api/organizations/task-boards"),),
+        human_only=True,
+        reason="사람의 조직 권한으로 읽는 목록이다(D900). CLI tasks 와 엔진의 nabla_tasks_list 는 Task 계약만 읽는다. "
+               "대화의 조직 도구는 그 대화가 속한 프로젝트에 한정하므로 다른 방의 할 일과 대화를 싣지 않는다.",
     ),
     ActionParityRow(
         action_id="org_project_todos",
@@ -390,6 +400,15 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         planned_mcp_tools=("approval_request",),
     ),
     ActionParityRow(
+        action_id="inbox_questions",
+        action="보고의 물음에 답하기와 내리기",
+        ui="Inbox › Needs you",
+        rest_routes=(RestRoute("POST", "/api/inbox/reports/{report_id}/answer"),
+                     RestRoute("POST", "/api/inbox/reports/{report_id}/dismiss")),
+        human_only=True,
+        reason="답은 사람의 메시지로 대화에 간다. 에이전트가 제 물음에 답하거나 내리지 못하게 이 PC 의 브라우저 세션만 받는다(D900).",
+    ),
+    ActionParityRow(
         action_id="submit_report",
         action="보고",
         ui="Report card · Inbox",
@@ -402,7 +421,7 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ),
     # ── 봇 대화(D587) — 연결(MCP)이 연 대화의 표면이다. 연결의 지시는 사람의 답 뒤에만 돈다 - 비서는 제 대화에서 묻고(D763), 비서가 아닌 연결은 Inbox 에서 기다린다 ──
     # 사람의 대화는 채팅 엔진의 스레드다(웹 Chat · TUI, D654 · D651 3단계 - `engine_thread_*` 줄). Nabla 의 채팅 턴 입구와 대화 문서의 통째 저장은 D651 3단계에 걷었다.
-    # 봇 대화의 사람 동작(읽기 · 멈춤 · 넘겨받기 · 지시)은 Chat 옆 목록의 Personal agents 가 여는 봇 대화다. 승인은 Inbox 의 Chats to approve 가 연다(라우트 그대로)
+    # 봇 대화의 사람 동작(읽기 · 멈춤 · 넘겨받기 · 지시)은 Chat 옆 목록의 Personal agents 가 여는 봇 대화다. 승인은 Inbox 가 연다(라우트 그대로)
     ActionParityRow(
         action_id="chat_start",
         action="Chat 대화 시작",
@@ -461,7 +480,7 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="chat_approve",
         action="Chat 대화 승인",
-        ui="Inbox › Chats to approve › bot chat",
+        ui="Inbox › Needs you › bot chat",
         rest_routes=(
             RestRoute("POST", "/api/chat/sessions/{sid}/approve"),
             RestRoute("POST", "/api/chat/sessions/{sid}/reject"),
@@ -747,6 +766,15 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                "더한 팀은 보통의 저장된 팀이라 에이전트는 있던 도구(`nabla_teams_list` · `list_teams`)로 본다. MCP · CLI 에는 쓰기가 없다.",
     ),
     ActionParityRow(
+        action_id="team_review",
+        action="팀 점검 보기",
+        ui="Agent Hub › Agent Teams › team › Last 7 days · Suggested changes",
+        rest_routes=(RestRoute("GET", "/api/structures/{structure_id}/review"),),
+        cli_commands=(("teams", "review"),),
+        human_only=True,
+        reason="저장한 팀이 지난 기간에 한 일과 개선 제안을 읽는다(HOST, D914). MCP 도구는 채팅의 도구 파일을 다른 세션이 맡고 있어 다음 PR 에서 낸다.",
+    ),
+    ActionParityRow(
         action_id="project_picture",
         action="프로젝트의 사진 바꾸기",
         ui="Workspace › project › picture",
@@ -784,7 +812,7 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                      RestRoute("POST", "/api/setup-requests/{id}/approve"), RestRoute("POST", "/api/setup-requests/{id}/decline")),
         human_only=True,
         reason="사람이 직접 작성한 루틴은 브라우저 세션에서 저장한다. 에이전트의 즉시 저장과 Del 의 승인된 계획은 꺼진 채로 만든다. "
-               "Chat 도구는 고칠 수 있는 루틴을 까닭과 함께 즉시 끄거나, 켜기나 새 Auto 를 요청할 수 있다(D894). 이 PC 의 사람 세션만 검토하고 결정하므로 MCP · CLI 에 승인과 거절을 열지 않는다.",
+               "Chat 도구는 고칠 수 있는 루틴을 까닭과 함께 즉시 끄거나, 되풀이하는 Chat 루틴의 자기 대화에서 다음 회차까지 쉬게 하거나(D907), 켜기나 새 Auto 를 요청할 수 있다(D894). 이 PC 의 사람 세션만 검토하고 결정하므로 MCP · CLI 에 승인과 거절을 열지 않는다.",
     ),
     ActionParityRow(
         action_id="routine_webhook",
@@ -829,7 +857,7 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="engine_design_changes",
         action="채팅 엔진의 Del 이 고친 저장 보기 · 되돌리기",
-        ui="Inbox › Design plans › Recent design changes › Undo",
+        ui="Inbox › Recent design changes › Undo",
         rest_routes=(RestRoute("GET", "/api/engine/design/changes"), RestRoute("POST", "/api/engine/design/changes/{thread_id}/undo")),
         human_only=True,
         reason="고친 저장을 고치기 전의 사본으로 되돌리는 것은 사람의 동작이다(D657 - 계획 승인과 같은 사람 확인 문) - 엔진의 Del 은 되돌리기를 부르지 못하고 "
@@ -873,12 +901,30 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="engine_request_answer",
         action="채팅 엔진의 승인 요청 보기 · 답하기",
-        ui="Inbox › Agents waiting for you › Approve · Decline · answer choices",
+        ui="Inbox › Needs you › Approve · Decline · answer choices",
         rest_routes=(RestRoute("GET", "/api/engine/requests"), RestRoute("POST", "/api/engine/threads/{thread_id}/requests/{request_id}")),
         human_only=True,
         reason="엔진 스레드 안의 행동 승인은 사람의 동작이다(D651 3단계 - 설계 §4.8) - 넓히는 답(accept · 고른 답)은 사람 확인 문이고, 연결이 맡긴 Task 의 스레드면 정책과 "
                "무관하게 브라우저 세션만이다(D551 · D472 - 토큰을 읽는 에이전트가 자기 일을 스스로 승인하지 못하게). 일을 줄이는 답(decline · cancel)은 주인의 토큰도 된다. "
                "MCP · CLI 에는 답이 없다(TUI 는 같은 REST 를 부른다).",
+    ),
+    ActionParityRow(
+        action_id="engine_open_cards",
+        action="대화에 묻힌 계획 · 질문 카드 보기 · 내리기",
+        ui="Inbox › Needs you › Review · Answer · Dismiss",
+        rest_routes=(RestRoute("GET", "/api/engine/open-cards"), RestRoute("POST", "/api/engine/open-cards/dismiss")),
+        human_only=True,
+        reason="대화에 선 계획 · 질문 카드의 답과 Inbox 에서 내리기는 이 PC 의 사람이 카드에서 직접 한다(D912). 에이전트가 스스로 계획을 승인하거나 남의 카드를 내리지 못하게 "
+               "이 PC 의 브라우저 세션만 받으며 MCP · CLI 짝을 두지 않는다.",
+    ),
+    ActionParityRow(
+        action_id="engine_rest",
+        action="업데이트 앞에 도는 대화를 걸음 사이에서 쉬게 하기",
+        ui="Update › Restart and update · Cancel",
+        rest_routes=(RestRoute("GET", "/api/engine/rest"), RestRoute("POST", "/api/engine/rest"), RestRoute("DELETE", "/api/engine/rest")),
+        human_only=True,
+        reason="앱을 다시 띄우는 셸이 그 앞뒤에 부르는 걸음이다(D903) - 사람이 업데이트를 누르거나 Cancel 을 고른 것에 딸린다. 이 PC 의 모든 대화를 멈춰 세우므로 "
+               "에이전트의 도구와 CLI 에는 두지 않는다.",
     ),
     # 데스크톱의 다시 열기(D659) - 감독(관리 모드)이 사람의 멈춤 스위치(끈 능력 · 거둔 열쇠)에 막혀 선 엔진을 Chat 탭에서 다시 여는 사람의 줄
     ActionParityRow(
@@ -1223,9 +1269,10 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
         "Chat 에 쓸 엔진의 목록(계약 4.8, D672) - 엔진의 레지스트리가 그 연결의 열쇠로 읽어 provider instance 를 켜고 끄는 길이고 Nabla 의 MCP 도구가 아니다. "
         "사람의 쪽은 Agent Hub 의 `engine_engines` · `engine_engine_switch` 줄이다",
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/{tail}") for method, tail in (
-        ("GET", "org/threads"), ("GET", "org/sessions"), ("POST", "org/messages"))),
-                    "조직 세션 사이의 메시지 엔진 제어면(계약 4.9, D677 - 멀티플레이 M2) - 엔진의 조직 도구(`nabla_org_sessions` · `nabla_org_messages`)와 조직 스레드 "
-                    "목록(`NablaOrgDirectory`)이 그 연결의 열쇠로 부르는 길이고 Nabla 의 MCP 도구가 아니다. 사람의 쪽은 `/api/organizations/{org_id}/messages*` 이다"),
+        ("GET", "org/threads"), ("GET", "org/sessions"), ("POST", "org/messages"),
+        ("GET", "org/notices"), ("POST", "org/notices"))),
+                    "조직 세션 사이의 메시지 엔진 제어면(계약 4.9, D677 · D915 - 멀티플레이 M2) - 엔진의 조직 도구(`nabla_org_sessions` · `nabla_org_message_send`)와 조직 스레드 "
+                    "목록(`NablaOrgDirectory`) · 다음 차례 알림(`NablaChatStart`)이 그 연결의 열쇠로 부르는 길이고 Nabla 의 MCP 도구가 아니다. 사람의 쪽은 `/api/organizations/{org_id}/messages*` 이다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/engine/{tail}") for method, tail in (
         ("GET", "org/claims"), ("POST", "org/claims"), ("DELETE", "org/claims/{claim_id}"))),
                     "조직 프로젝트 작업 클레임 엔진 제어면(계약 4.9, D678 - 멀티플레이 M3) - 엔진의 조직 클레임 도구(`nabla_org_claims` · `nabla_org_claim` · "
@@ -1240,7 +1287,7 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
                     "채팅 엔진의 Nabla 플랫폼 제어면 확장 - 엔진 자기 도구(`nabla_memory_core` · `nabla_evals_*` · `nabla_routines_list` · "
                     "`nabla_routine_read` · `nabla_routine_create` · `nabla_routine_update` · `nabla_routine_proposals` · `nabla_tasks_list` · "
                     "`nabla_spend_status` · `nabla_runs_list` · `nabla_apps_list` · `nabla_agent_kit`)가 그 연결의 열쇠로 부르는 길이고 Nabla 의 MCP 도구가 아니다. "
-                    "Chat 의 에이전트는 고칠 수 있는 Routine 을 turnOff 로 즉시 끈다. 켜기(turnOn)나 새 Auto 는 설정 요청만 낸다(D894). Chat 의 카드에서 검토할 일이어서 별도 CLI 도구는 없다. "
+                    "Chat 의 에이전트는 고칠 수 있는 Routine 을 turnOff 로 즉시 끈다. 되풀이하는 Chat Routine 의 자기 대화에서는 rest 로 길어야 24시간까지 다음 회차를 미루고 새 차례나 팀 할 일 변화가 있으면 서버가 먼저 깬다(D907). 켜기(turnOn)나 새 Auto 는 설정 요청만 낸다(D894). Chat 의 카드에서 검토할 일이어서 별도 CLI 도구는 없다. "
                     "바로 저장할 때는 D823 을 따르며 켜기 · 승인 · 거절은 사람만 한다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/{tail}") for method, tail in (
         ("GET", "routines"), ("GET", "routines/{routine_id}"), ("POST", "routines"), ("PUT", "routines/{routine_id}"))),
@@ -1288,7 +1335,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                      RestRoute("GET", "/api/service/people/{person_id}"), RestRoute("GET", "/api/service/reports"),
                      RestRoute("GET", "/api/service/reports/{report_id}"), RestRoute("PATCH", "/api/service/reports/{report_id}")),
         cli_commands=(("report", "next"), ("report", "review"), ("report", "plan"), ("report", "fixed")),
-        reason="릴레이가 관리자를 매번 확인한다. 사용 현황, 사람의 목록, 원문은 세션만 읽고 CLI 는 거른 신고만 다룬다. MCP 에는 열지 않는다(D897).",
+        reason="릴레이가 관리자를 매번 확인한다. 사용 현황, 사람의 목록, 원문은 세션만 읽고 CLI 는 거른 신고만 다룬다. 관리자 PC 의 채팅 엔진은 `nabla_reports_list` · `nabla_report_read`(먼저 묻는 대화만) · `nabla_report_update` 를 연다(D897 · D904). 외부 MCP 에는 열지 않는다.",
     ),
     ActionParityRow(
         action_id="service_delete",
@@ -1476,7 +1523,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="team_memory_ask",
         action="잠근 기억을 읽게 해 달라고 청하기(D785)",
-        ui="Inbox › Locked memory",
+        ui="Inbox › Needs you › locked memory",
         rest_routes=(RestRoute("POST", "/api/memory/{memory_id}/ask"),),
         mcp_tools=("memory_read",),
         cli_reason="청하는 것은 에이전트다 — `memory_read` 에 `reason` 을 적는다. 사람은 앱에서 그대로 읽는다.",
@@ -1485,7 +1532,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="team_memory_access",
         action="잠근 기억의 읽기 요청에 답하기 · 준 허락 거두기(D785)",
-        ui="Inbox › Locked memory · Workspace › Team memory",
+        ui="Inbox › Needs you › locked memory · Workspace › Team memory",
         rest_routes=(
             RestRoute("GET", "/api/team-memory/access/requests"),
             RestRoute("POST", "/api/team-memory/access/requests/{access_id}"),
@@ -1533,7 +1580,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="structured_handoff_pack_read",
         action="원클릭 인수인계 재개 패키지 조회",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(RestRoute("GET", "/api/handoffs/pack"), RestRoute("GET", "/api/handoffs")),
         mcp_tools=("get_handoff_pack",),
         cli_commands=(("handoffs", "pack"), ("handoffs", "list")),
@@ -1542,7 +1589,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="structured_handoff_submit",
         action="구조화 인수인계 제안(share_context · transfer_manager · hand_off_execution)",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(RestRoute("POST", "/api/handoffs"),),
         mcp_tools=("submit_handoff",),
         cli_commands=(("handoffs", "submit"),),
@@ -1551,7 +1598,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="structured_handoff_decide",
         action="구조화 인수인계 명시적 승인 · 거절 · 취소",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(RestRoute("POST", "/api/handoffs/{handoff_id}/decide"),),
         cli_commands=(("handoffs", "decide"),),
         human_only=True,
@@ -1560,7 +1607,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="task_step_checkpoints",
         action="단계별 상시 체크포인트 기록 · 조회",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(
             RestRoute("GET", "/api/handoffs/checkpoints/{ref}"),
             RestRoute("POST", "/api/handoffs/checkpoints/{ref}"),
@@ -1572,7 +1619,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="handoff_silence_takeover",
         action="어시스턴트 침묵 감지 · 임계값 설정 · 이어받기 카드 숨김",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(
             RestRoute("GET", "/api/handoffs/silence"),
             RestRoute("PUT", "/api/handoffs/silence/config"),
@@ -1585,7 +1632,7 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ActionParityRow(
         action_id="structured_handoff_respond",
         action="신뢰한 같은 주인 연결의 인계 받아들이기 · 거절 · 거두기",
-        ui="Inbox › Handoff takeover",
+        ui="Inbox › Needs you › handoff",
         rest_routes=(RestRoute("POST", "/api/connections/{conn_id}/handoffs/{handoff_id}/respond"),),
         mcp_tools=("respond_handoff",),
         cli_commands=(("handoffs", "respond"),),

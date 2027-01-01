@@ -1,6 +1,6 @@
 // 시작 승인 - 바깥(봇 · ChatGPT · Claude 의 Nabla MCP)에서 시작한 코딩 일과 personal 봇의 팀 실행 요청은 사람이 "이 설정으로 시작할까요?" 에 Approve 를 눌러야만 돈다.
 // Reject 는 취소다. 결정 한 벌(`useStartDecision`)과 본문(`StartDecisionBody`)을 앱 어디서나 뜨는 승인 창(components/app/StartApprovalWindow.jsx)과
-// Inbox 의 `Tasks to approve` 카드가 같이 쓴다 - 둘이 같은 조건을 같은 말로 보이고 같은 때에 승인을 켠다.
+// Inbox 의 카드(`StartApprovalCard`)가 같이 쓴다 - 둘이 같은 조건을 같은 말로 보이고 같은 때에 승인을 켠다.
 //
 // Approve 가 켜지는 때: 상세를 지금 읽었고(`useTaskDetail` 의 `current`) 그 상세의 `start_view` 를 조건으로 읽었으며, 기한 전이고, 아직 기다리는 중이고, 비용 승인을 기다리지 않고,
 // (팀 실행 요청이면) 팀이 요청 뒤에 바뀌지 않았고, 이 Task 가 화면에 선 지 `ARM_MS` 가 지났다. 마지막은 저절로 뜬 창이 사람이 마침 누르던 자리에 서서
@@ -8,6 +8,7 @@
 // 지시 · 역할 지시 · 노드 이름은 바깥 에이전트가 쓴 글이다 - 글로만 그린다(마크다운 · 링크 · HTML 없음).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
+import { useDraft } from '../../features/workspace/drafts.js'
 import { errorText } from '../../lib/errorText.js'
 import { engineRequester, engineSource, nodeLabel, plainPermissionNote, remoteRequester, serviceName, taskStatusWord } from '../../lib/inboxCopy.js'
 import { refreshInbox, useLiveRegistry } from '../../lib/liveData.js'
@@ -16,12 +17,11 @@ import { isRunRequestTask, startConditions } from '../../lib/startApproval.js'
 import { useTaskDetail } from '../../lib/useTaskDetail.js'
 import { STALE_LINE, isStale, revisionState, withRevision } from '../../lib/taskRevision.js'
 import { runnerLine } from '../../lib/taskBoard.js'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import { TEAM_CHANGED, expiresIn, shareTip } from './RunRequestCard.jsx'
 import StartConditions from './StartConditions.jsx'
 import { openTaskDetail } from '../../lib/taskBoardNav.js'
 import ApprovalActions from '../ui/ApprovalActions.jsx'
-import CountTitle from '../CountTitle.jsx'
 
 export const START_TITLE = 'Start this task with these settings?'
 const ARM_MS = 1000          // 선 뒤 Approve 가 켜지기까지
@@ -34,7 +34,7 @@ export function useStartDecision(task, active = true) {
   const { roster, models } = useLiveRegistry()
   const { detail, loadError, current, reload } = useTaskDetail(task.id, task.updated_at, active)
   const [share, setShare] = useState(task.share_result !== false)
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useDraft(`reject:${task.id}`)     // 창과 카드가 같은 글을 본다
   const [busy, setBusy] = useState(null)
   const [sent, setSent] = useState(false)       // 결정이 받아들여졌다 - 목록이 아직 낡았어도 두 번 누르지 못하게 잠근다
   const [error, setError] = useState(null)
@@ -91,7 +91,7 @@ export function useStartDecision(task, active = true) {
       // 본 상세의 보드 줄 revision 을 싣는다(D609 A안) - 그 뒤에 바뀌었으면 서버가 아무것도 하지 않고 409 다
       if (kind === 'approve') await api.approveTask(task.id, withRevision(runRequest ? { share_result: share } : {}, detail))
       else await api.rejectTask(task.id, withRevision(reason.trim() ? { comment: reason.trim() } : {}, detail))
-      setSent(true)
+      setSent(true); setReason('')
       await refreshInbox(true)
     } catch (err) {
       if (isStale(err)) { reload(); setError({ line: STALE_LINE, detail: '' }) }
@@ -156,7 +156,7 @@ export function StartDecisionBody({ d, position = '' }) {
     {d.closed && <p role="status" className="text-mut" data-testid="start-approval-closed">
       This request is no longer waiting ({taskStatusWord(d.detail).toLowerCase()}).</p>}
     {d.costWait && !d.closed && <p role="status" className="text-warn" data-testid="start-approval-cost-wait">
-      Approve its cost under Cost approvals to start it.</p>}
+      Approve its API cost first.</p>}
     {d.runRequest && <label className="flex items-start gap-2 text-ink" title={shareTip(d.share)}>
       <input type="checkbox" className="mt-1" checked={d.share} disabled={d.decided} data-testid="start-approval-share"
         onChange={(e) => d.setShare(e.target.checked)} />
@@ -164,12 +164,13 @@ export function StartDecisionBody({ d, position = '' }) {
     </label>}
     <input className="input w-full" aria-label="Reason for rejecting" placeholder="Reason for rejecting, sent to the agent (optional)"
       maxLength={REASON_CHARS} value={d.reason} disabled={d.decided} onChange={(e) => d.setReason(e.target.value)} />
-    <ErrorNote error={d.error} textTestId="start-approval-error" />
+    <DecisionError error={d.error} textTestId="start-approval-error" />
     {d.sent && <p role="status" className="text-mut" data-testid="start-approval-sent">Decision sent. Updating the Inbox…</p>}
   </div>
 }
 
-function StartApprovalCard({ task, active }) {
+/** Inbox 의 카드 하나 */
+export function StartApprovalCard({ task, active }) {
   const d = useStartDecision(task, active)
   return <article className={`card p-4 space-y-4${d.closed ? "" : " card-raised"}`} data-testid="start-approval-card" data-task-id={task.id} aria-label="Task to approve">
     <header>
@@ -189,12 +190,4 @@ function StartApprovalCard({ task, active }) {
       </dl>
     </details>
   </article>
-}
-
-// Inbox 의 한 구역 - 시작 승인을 기다리는 바깥 일을 카드로 늘 펼쳐 둔다. 같은 Task 는 아래 일반 `Tasks` 목록에 다시 그리지 않는다.
-export function StartApprovalList({ tasks, active = true }) {
-  return <section aria-label="Tasks to approve" data-testid="inbox-start-approvals" className="space-y-3">
-    <CountTitle count={tasks.length}>Tasks to approve</CountTitle>
-    {tasks.map((task) => <StartApprovalCard key={task.id} task={task} active={active} />)}
-  </section>
 }

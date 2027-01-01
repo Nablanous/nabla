@@ -702,6 +702,7 @@ export function HandoffRow(props: {
               <HandoffEndpoint
                 entries={entries}
                 agents={agents}
+                environmentId={props.environmentId}
                 instanceId={endpoint.instanceId}
                 model={endpoint.model}
               />
@@ -718,6 +719,7 @@ export function HandoffRow(props: {
           <HandoffEndpoint
             entries={entries}
             agents={agents}
+            environmentId={props.environmentId}
             instanceId={to.instanceId}
             model={to.model}
           />
@@ -730,13 +732,14 @@ export function HandoffRow(props: {
 function HandoffEndpoint(props: {
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
   readonly agents: ReadonlyArray<NablaEngineAgent>;
+  readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly model?: string | undefined;
 }) {
   const entry = props.entries.find((candidate) => candidate.instanceId === props.instanceId);
   // Nabla: an agent endpoint shows its face, its name and its harness's logo, the model in the
   // tooltip.
-  const agent = nablaAgentIdentity(props.instanceId, entry, props.agents);
+  const agent = nablaAgentIdentity(props.instanceId, entry, props.agents, props.environmentId);
   const showBadge =
     agent === null && entry !== undefined && shouldShowInstanceBadge(entry, props.entries);
   const model = props.model?.trim();

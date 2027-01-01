@@ -192,6 +192,12 @@ def next_at(trigger: dict, after: datetime, *, anchor: datetime | None = None) -
     return found.astimezone(UTC).isoformat()
 
 
+def upcoming(trigger: dict, due: str, now: datetime) -> str:
+    """`due` 부터 이어지는 이 일정에서 now 뒤의 첫 때 - `due` 가 아직 오지 않았으면 그것이다."""
+    at = instant(due)
+    return due if at > now else next_at(trigger, now, anchor=at)
+
+
 def every_text(minutes: int) -> str:
     """`every_minutes` 를 사람 말로 - `Every 45 minutes` · `Every 2 hours`. 화면의 `intervalText`(frontend/src/lib/cronText.js)와 같은 말이다."""
     count, unit = next(((minutes // size, word) for size, word in ((1440, 'day'), (60, 'hour')) if minutes % size == 0), (minutes, 'minute'))

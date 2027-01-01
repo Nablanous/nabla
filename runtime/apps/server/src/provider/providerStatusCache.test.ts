@@ -40,6 +40,29 @@ const makeProvider = (
 });
 
 it.layer(NodeServices.layer)("providerStatusCache", (it) => {
+  it.effect("reads a 0.7.10 list and keeps known image input through startup placeholders", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const filePath = path.join(dir, "models.json");
+      const model = { slug: "bound", name: "Bound", isCustom: false, capabilities: null };
+      const fallbackProvider = makeProvider(CODEX_DRIVER, { models: [model] });
+      yield* fs.writeFileString(filePath, JSON.stringify(fallbackProvider));
+      assert.deepStrictEqual((yield* readProviderStatusCache(filePath))?.models, [model]);
+      for (const acceptsImages of [false, true]) {
+        const models = [{ ...model, acceptsImages }];
+        yield* writeProviderStatusCache({ filePath, provider: { ...fallbackProvider, models } });
+        const cachedProvider = yield* readProviderStatusCache(filePath);
+        assert.isDefined(cachedProvider);
+        assert.deepStrictEqual(
+          hydrateCachedProvider({ cachedProvider, fallbackProvider }).models,
+          models,
+        );
+      }
+    }),
+  );
+
   it("hydrates cached provider status while preserving current settings-derived models", () => {
     const cachedCodex = makeProvider(CODEX_DRIVER, {
       checkedAt: "2026-04-10T12:00:00.000Z",

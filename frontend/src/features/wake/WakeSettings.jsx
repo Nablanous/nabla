@@ -224,7 +224,7 @@ function wakeTip(limits) {
   return `Each wake can start one run on the agent's own account${cap}.`
 }
 
-export default function WakeSettings({ askConfirm }) {
+export default function WakeSettings({ askConfirm, onReady = null }) {
   const open = useRouteOpen('GET', '/api/pa-wake')
   const [doc, setDoc] = useState(null)
   const [err, setErr] = useState(null)                 // `errorText` 의 { line, detail }
@@ -233,12 +233,18 @@ export default function WakeSettings({ askConfirm }) {
   const [shown, setShown] = useState(null)             // 방금 지은 비밀이 있는 연결 - 값은 `secretRef` 에만 있다
   const [copied, setCopied] = useState(false)
   const secretRef = useRef(null)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   // 다시 읽기만 - 쓰기 뒤에 부르므로 그 쓰기가 세운 오류 한 줄(실패한 `Send test`)을 지우지 않는다
   const reread = useCallback(() => api.paWake.view().then(setDoc)
-    .catch((e) => setErr(errorText(e, { doing: 'load personal agent wake' }))), [])
+    .catch((e) => setErr(errorText(e, { doing: 'load personal agent wake' })))
+    .finally(() => onReadyRef.current?.()), [])
   // 처음 열기 · Retry - 앞의 오류를 지우고 읽는다
   const load = useCallback(() => { setErr(null); return reread() }, [reread])
-  useEffect(() => { if (open) load() }, [open, load])
+  useEffect(() => {
+    if (open) load()
+    else onReadyRef.current?.()
+  }, [open, load])
   // 닫히면(창을 닫거나 구역이 사라지면) 쥔 비밀을 버린다
   useEffect(() => () => { secretRef.current = null }, [])
   if (!open) return null

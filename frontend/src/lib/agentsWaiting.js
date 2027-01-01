@@ -1,10 +1,10 @@
-// Inbox 의 `Agents waiting for you`(TB4, D617)의 순수 판정 - React 를 부르지 않는다(node 로 직접 읽는다: tests/surface/test_agents_waiting_logic.py).
+// Inbox 에서 답하는 에이전트의 기다림(TB4, D617)의 순수 판정 - React 를 부르지 않는다(node 로 직접 읽는다: tests/surface/test_agents_waiting_logic.py).
 // 재료는 공용 활동 저장소 하나다 - 도는 run 의 기다리는 노드(`waitingRuns`, 질문은 서버의 `asks` 칸)와 승인 대기열(`approvals`, 권한 요청).
 // 사람 노드의 질문 · 엣지 게이트의 검토는 기존 승인 라우트(`approveNode` · `rejectNode`, 그 질문의 `ask_id`)로 답하고, 권한 요청은 그 카드(`PermissionCard`)의
-// Allow · Deny 다. 셈은 레일의 Needs you(`railStatus.needsYou`)와 같은 규칙이다 - 권한 요청은 대기열이 정본이라 기다리는 노드 쪽에서는 빼고 한 번만 센다.
+// Allow · Deny 다. 권한 요청은 대기열이 정본이라 기다리는 노드 쪽에서는 빼고 한 번만 센다.
 // 엔진 줄(D651 3단계 - 설계 §4.8)은 Nabla 가 만든 채팅 엔진 스레드(위임 Task · 터미널 대화)에서 사람의 답을 기다리는 요청이다(`GET /api/engine/requests` 의 줄 그대로를
 // `engineRequestRows` 가 읽는다). 승인류(`answer: approve`)는 카드에서 Allow once · Deny 로 답하고(`POST /api/engine/threads/{thread}/requests/{request}`), 글 답이
-// 필요한 것과 엔진 화면에서만 답하는 것(`none`)은 `Open in Chat` 만 낸다. 레일의 Needs you 는 엔진 줄을 `N chat requests to answer` 한 줄로 센다.
+// 필요한 것과 엔진 화면에서만 답하는 것(`none`)은 `Open in Chat` 만 낸다.
 
 /** 기다림 한 줄의 종류 - `question`(사람 노드가 청한 답) · `review`(엣지 게이트의 인계 검토) · `escalation`(반복 검증 실패 개입) · `permission`(에이전트의 행동 허락) · `waiting`(질문을 아직 못 읽음) */
 export const WAITING_KIND_WORD = { question: 'Question', review: 'Review', escalation: 'Escalation', permission: 'Permission', waiting: 'Waiting' }
@@ -57,16 +57,13 @@ export function engineRequestRows(rows) {
     out.push({
       key, kind: 'engine', run_id: null, node: null, name: str(obj(r.agent).name) || 'Agent',
       task_id: callerKind === 'task' && str(caller.key) ? str(caller.key) : null, chat_session_id: null,
-      engine: { threadId: r.threadId, requestId: r.requestId, kind: str(r.kind), title: str(r.title), appName: str(r.appName), detail: typeof r.detail === 'string' ? r.detail : '',
+      engine: { threadId: r.threadId, requestId: r.requestId, agentId: str(obj(r.agent).rosterAgent) || null, kind: str(r.kind), title: str(r.title), appName: str(r.appName), detail: typeof r.detail === 'string' ? r.detail : '',
         answer: ENGINE_ANSWERS.includes(r.answer) ? r.answer : 'none', undelivered: r.status === 'undelivered', questions: Array.isArray(r.questions) ? r.questions : [],
         caller: { kind: callerKind, label: str(caller.label) } },
     })
   }
   return out
 }
-
-/** 사람의 답을 기다리는 엔진 요청의 수 - 레일의 Needs you 가 센다 */
-export const engineRequestCount = (rows) => engineRequestRows(rows).length
 
 const CALLER_WORD = { task: 'Task', tui: 'Terminal chat', routine: 'Routine' }
 
@@ -112,7 +109,7 @@ export function waitingRows({ waitingRuns, approvals, engineRequests } = {}) {
   const unread = []
   for (const w of Array.isArray(waitingRuns) ? waitingRuns : []) {
     if (!w || !w.run_id || !w.node) continue
-    // 권한 요청은 대기열의 줄이 정본이다 - 같은 run · 노드의 대기열 줄이 있으면 여기서 세지 않는다(레일 Needs you 와 같다)
+    // 권한 요청은 대기열의 줄이 정본이다 - 같은 run · 노드의 대기열 줄이 있으면 여기서 세지 않는다
     if (w.reason === 'awaiting_permission' || pending.some((a) => (a.run_id || a.cli_run_id) === w.run_id && a.node === w.node)) continue
     const base = { run_id: w.run_id, node: w.node, name: w.name || 'Agent', task_id: w.task_id || null, chat_session_id: w.chat_session_id || null }
     if (w.ask && w.ask.ask_id) {

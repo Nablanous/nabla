@@ -422,7 +422,8 @@ def quota_summary(provider: dict[str, Any], submodel: str, agent_usage: dict[str
         if not usage.window_applies(window, submodel):
             continue
         observed = usage._parse_ts(window.get("as_of"))
-        if observed is not None and (datetime.now(timezone.utc) - observed).total_seconds() > 120:
+        if observed is not None and (datetime.now(timezone.utc) - observed).total_seconds() > usage.fresh_for(
+                window.get("source") or provider.get("source")):
             fresh = False
         value = number(window.get("percent"))
         if value is not None:

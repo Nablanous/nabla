@@ -173,6 +173,8 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const cliSettings = useCliSettings(agent.runtime === 'cli' ? agent.id : null)
   const [testDismissed, setTestDismissed] = useState(false)
   const [advanced, setAdvanced] = useState(false)          // 안의 묶음마다 서버를 읽으므로 처음 펼 때 그린다
+  const [promptReadyFor, setPromptReadyFor] = useState(null) // 지시문 높이가 정해진 뒤에 아래 묶음을 세워 스위치가 아래로 뛰지 않게 한다
+  const promptReady = promptReadyFor === agent.id
   const appsRef = useRef(null)
   const titleRef = useRef(null)
 
@@ -671,16 +673,16 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
 
         <div className="settings-group" data-testid="agent-system-prompt">
           <AgentSystemPrompt key={agent.id} agentId={agent.id} agentName={name} specialized={Boolean(engineRow) || isStudioForm(agent)} onChanged={onChanged}
-            onDirty={(value) => markDirty('system-prompt', value)} />
+            onDirty={(value) => markDirty('system-prompt', value)} onReady={() => setPromptReadyFor(agent.id)} />
         </div>
 
-        {engineRow && (
+        {promptReady && engineRow && (
           <section className="settings-group" aria-label="Chat and permissions" data-testid="agent-engine">
             <AgentEngine key={`engine:${agent.id}`} row={engineRow} saidAbove={modelEnded} delegates={delegates} />
           </section>
         )}
 
-        {(cliSettings.error || cliStatusItems(cliSettings).length > 0 || unenforced || agent?.chat_permissions?.warning) && (
+        {promptReady && (cliSettings.error || cliStatusItems(cliSettings).length > 0 || unenforced || agent?.chat_permissions?.warning) && (
           <section className="settings-group" aria-label="Status" data-testid="agent-status-card">
             <CliStatusRows settings={cliSettings} />
             {/* ⚠️ 이 에이전트는 Nabla 의 권한 다이얼을 안 받고 자기 하네스에 박힌 값으로 돈다 - 안 보이면 껐다고 착각한다 */}
@@ -692,7 +694,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
         )}
 
         {/* 지우지 않고 접는다(P2) - 감사 · 디버그에 필요하다 */}
-        <CollapsibleGroup title="Advanced" testId="agent-advanced" onToggle={(ev) => { if (ev.currentTarget.open) setAdvanced(true) }}>
+        {promptReady && <CollapsibleGroup title="Advanced" testId="agent-advanced" onToggle={(ev) => { if (ev.currentTarget.open) setAdvanced(true) }}>
           {advanced && (
             <>
               <AgentInstructionFiles agentId={agent.id} />
@@ -795,7 +797,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
               </CollapsibleGroup>
             </>
           )}
-        </CollapsibleGroup>
+        </CollapsibleGroup>}
       </DetailFrame>
       {chatSettings && chatRow?.engine && (
         <EngineSetupDialog instanceId={chatRow.engine.instanceId} title={name} engine={chatRow.engine} listing={chatListing}

@@ -197,7 +197,7 @@ def test_the_routes_take_the_owners_token_or_session_only(client, world):
     assert start_tui(client, headers={}).status_code == 401
     engine_key = connection_keys.rotate(chat_engine.CONNECTION_ID)["key"]                     # `nabla engine setup` 이 낸 엔진 연결의 열쇠
     for method, path in (("GET", "/api/engine/threads"), ("POST", "/api/engine/threads"), ("GET", "/api/engine/requests"),
-                         ("GET", "/api/engine/targets")):
+                         ("GET", "/api/engine/targets"), ("POST", "/api/engine/rest"), ("GET", "/api/engine/rest"), ("DELETE", "/api/engine/rest")):
         refused = client.request(method, path, headers={connection_keys.HEADER: engine_key}, json={})
         assert refused.status_code == 403, (method, path, refused.text)
     lan = start_tui(client, headers={**TOKEN, "X-Nabla-Ingress": "lan"})
@@ -207,7 +207,8 @@ def test_the_routes_take_the_owners_token_or_session_only(client, world):
 
 @pytest.mark.parametrize("trace", [{"X-Forwarded-For": "100.101.102.103"}, {"Forwarded": "for=203.0.113.9"}])
 def test_starting_sending_and_stopping_happen_only_from_this_computer(client, world, trace):
-    """만들기 · 보내기 · 멈춤은 이 PC 의 루프백에서만이다(계약 5 의 `this computer`) - 다른 기기 · 프록시 · 터널을 거친 요청은 토큰이 있어도 403 이다. 읽기는 그대로다."""
+    """만들기 · 보내기 · 멈춤 · 업데이트 앞의 쉼은 이 PC 의 루프백에서만이다(계약 5 의 `this computer`) - 다른 기기 · 프록시 · 터널을 거친 요청은 토큰이 있어도
+    403 이다. 읽기는 그대로다."""
     _, fake = world
     thread_id = start_tui(client).json()["threadId"]
     remote = TestClient(client.app, base_url="http://127.0.0.1:8100", client=("10.0.0.5", 50000))
@@ -215,7 +216,8 @@ def test_starting_sending_and_stopping_happen_only_from_this_computer(client, wo
         sent = len(fake.calls)
         for method, path, body in (("POST", "/api/engine/threads", {"agent": "claude", "workspace": {"scratch": True}}),
                                    ("POST", f"/api/engine/threads/{thread_id}/messages", {"text": "x"}),
-                                   ("POST", f"/api/engine/threads/{thread_id}/stop", {})):
+                                   ("POST", f"/api/engine/threads/{thread_id}/stop", {}),
+                                   ("POST", "/api/engine/rest", {}), ("GET", "/api/engine/rest", None), ("DELETE", "/api/engine/rest", None)):
             refused = target.request(method, path, headers=headers, json=body)
             assert refused.status_code == 403 and refused.json()["error"]["code"] == "loopback_only", (method, path, refused.text)
         assert len(fake.calls) == sent                                                       # 엔진에 아무것도 가지 않았다
@@ -279,8 +281,8 @@ def test_account_sessions_never_reach_the_engine_thread_routes():
     """공유 모드의 계정 세션(Owner · Editor · Viewer)은 이 라우트에 닿지 않는다 - 읽기 · 답은 `host` 라 역할의 능력 밖이고, 만들기 · 보내기 · 멈춤은 Editor 의 `run`
     능력 안이어도 PC 주인만의 실행(`local_runner`)이라 계정 문(`ApiAuth`)이 그다음에 닫는다."""
     routes = {key: row for key, row in route_capabilities.ROUTE_CAPABILITIES.items()
-              if key[1].startswith(("/api/engine/threads", "/api/engine/requests", "/api/engine/targets"))}
-    assert len(routes) == 8
+              if key[1].startswith(("/api/engine/threads", "/api/engine/requests", "/api/engine/targets", "/api/engine/rest"))}
+    assert len(routes) == 11
     for key, row in routes.items():
         for role in ("owner", "editor", "viewer"):
             assert row.local_runner or not route_capabilities.account_route_allowed((*key, {}), role), (key, role)
@@ -336,6 +338,14 @@ def test_active_threads_reads_unrecorded_chat_turns_and_handles_truncation_and_b
     assert set(by_id) == {chat_live, chat_wait}
     assert by_id[chat_live]["caller"]["kind"] == "chat" and by_id[chat_live]["engine"]["activeRunId"]
     assert by_id[chat_wait]["engine"]["pendingRequestCount"] == 1
+    # 다시 띄운 뒤 스스로 이어지는 대화인가(D903)는 엔진의 말 그대로다 - 말하지 않는 옛 엔진의 줄은 끊기는 것으로 읽는다
+    assert by_id[chat_live]["engine"]["resumes"] is True and by_id[chat_wait]["engine"]["resumes"] is False
+    told = fake._active_threads
+    with monkeypatch.context() as older:
+        older.setattr(fake, "_active_threads", lambda: {**told(), "threads": [{k: v for k, v in row.items() if k != "resumes"}
+                                                                             for row in told()["threads"]]})
+        silent = client.get("/api/engine/threads?active=1", headers=TOKEN).json()["threads"]
+    assert len(silent) == 2 and not any(row["engine"]["resumes"] for row in silent)
     fake.finish(chat_live, "Done.")
     fake.threads[chat_wait]["requests"].clear()
     fake.finish(chat_wait, "Done.")
@@ -355,6 +365,10 @@ def test_active_threads_reads_unrecorded_chat_turns_and_handles_truncation_and_b
                                                           "threads": [{"threadId": "t-1", "status": "bogus", "activeRunId": None, "pendingRequestCount": 0}]})
     bad_row = client.get("/api/engine/threads?active=1", headers=TOKEN)
     assert bad_row.status_code == 502 and bad_row.json()["error"]["code"] == "engine_bad_answer"
+    monkeypatch.setattr(fake, "_active_threads", lambda: {"instanceId": fake.instance, "truncated": False, "threads": [
+        {"threadId": "t-1", "status": "running", "activeRunId": "r-1", "pendingRequestCount": 0, "resumes": "yes"}]})
+    odd_word = client.get("/api/engine/threads?active=1", headers=TOKEN)
+    assert odd_word.status_code == 502 and odd_word.json()["error"]["code"] == "engine_bad_answer"
 
 
 def test_active_threads_falls_back_cleanly_when_engine_returns_404_for_active_route(client, world):
@@ -472,6 +486,64 @@ def test_no_engine_process_means_no_turns_and_a_live_unready_one_means_unknown(c
     monkeypatch.setattr(chat_engine_supervisor, "engine_process_alive", lambda: True)
     unready = client.get("/api/engine/threads?active=1", headers=TOKEN)
     assert unready.status_code == 503 and unready.json()["error"]["code"] == "engine_unreachable"
+
+
+def test_the_chats_rest_before_the_app_restarts_and_go_on_when_it_does_not(client, world, monkeypatch):
+    """업데이트 앞의 쉼(D903 결정 4) - 셸이 쉬게 하고, 하던 걸음이 끝났는지 묻고, 업데이트를 미루면 그만 쉬게 한다. 엔진의 답이 그대로 온다."""
+    from _engine_fake import managed_engine
+
+    _, fake = world
+    managed_engine(monkeypatch, fake)
+    fake.restart_pause = {"state": "resting", "waiting": 2, "paused": 1, "until": "2026-12-31T00:01:30.000Z"}
+    asked = len(fake.calls)
+    assert client.post("/api/engine/rest", headers=TOKEN, json={"seconds": 90}).json() == fake.restart_pause
+    assert client.post("/api/engine/rest", headers=TOKEN).json() == fake.restart_pause
+    assert client.get("/api/engine/rest", headers=TOKEN).json() == fake.restart_pause
+    fake.restart_pause = {"state": "off", "waiting": 0, "paused": 0, "until": None}
+    assert client.delete("/api/engine/rest", headers=TOKEN).json() == fake.restart_pause
+    assert [call for call in fake.calls[asked:] if call[1] == engine_threads.REST_PATH] == [
+        ("POST", engine_threads.REST_PATH, {"seconds": 90}), ("POST", engine_threads.REST_PATH, {}),
+        ("GET", engine_threads.REST_PATH, None), ("DELETE", engine_threads.REST_PATH, None)]
+
+
+@pytest.mark.parametrize("body", [{"seconds": 4}, {"seconds": 301}, {"seconds": True}, {"seconds": "90"}, {"seconds": 9.5}, {"minutes": 1}, [90]])
+def test_a_rest_takes_a_wait_of_five_seconds_to_five_minutes(client, world, monkeypatch, body):
+    from _engine_fake import managed_engine
+
+    _, fake = world
+    managed_engine(monkeypatch, fake)
+    refused = client.post("/api/engine/rest", headers=TOKEN, json=body)
+    assert refused.status_code == 400 and refused.json()["error"]["code"] == "invalid_request"
+    assert fake.calls == []
+
+
+def test_only_the_engine_the_app_restarts_is_asked_to_let_chats_rest(client, world, monkeypatch):
+    """앱이 끝내지 않는 엔진(관리 밖)의 대화는 업데이트가 끊지 않는다 - 쉬게 하지 않는다. 감독의 엔진 프로세스가 없으면 쉴 대화가 없다."""
+    from _engine_fake import managed_engine
+
+    _, fake = world
+    fake.restart_pause = {"state": "resting", "waiting": 1, "paused": 0, "until": "2026-12-31T00:01:30Z"}
+    nothing = {"state": "off", "waiting": 0, "paused": 0, "until": None}
+    assert client.post("/api/engine/rest", headers=TOKEN, json={"seconds": 90}).json() == nothing
+    managed_engine(monkeypatch, fake, alive=False)
+    assert client.post("/api/engine/rest", headers=TOKEN, json={"seconds": 90}).json() == nothing
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("answer", [{"state": "sleeping", "waiting": 0, "paused": 0, "until": None}, {"state": "resting", "waiting": -1, "paused": 0, "until": None},
+                                    {"state": "resting", "waiting": 0, "until": None}, {"state": "rested", "waiting": 0, "paused": 0, "until": 5}, {}])
+def test_an_answer_about_the_rest_nabla_cannot_read_is_an_error(client, world, monkeypatch, answer):
+    from _engine_fake import managed_engine
+
+    _, fake = world
+    managed_engine(monkeypatch, fake)
+    fake.restart_pause = answer
+    odd = client.get("/api/engine/rest", headers=TOKEN)
+    assert odd.status_code == 502 and odd.json()["error"]["code"] == "engine_bad_answer"
+    fake.restart_pause = None                                                    # 이 라우트가 없는 엔진 - 셸은 적고 업데이트를 이어 간다
+    assert client.post("/api/engine/rest", headers=TOKEN, json={"seconds": 90}).status_code == 404
+    fake.down = True
+    assert client.post("/api/engine/rest", headers=TOKEN, json={"seconds": 90}).status_code == 503
 
 
 def test_an_engine_that_is_not_set_up_has_no_turns_outside_the_desktop(client, world):

@@ -72,7 +72,7 @@ def _compress(doc: dict) -> dict:
 
     `submodel` 과 `ts`(run 의 `timestamp` 원문 - 로컬 naive)는 호출마다 단가를 다시 세는 `usage_api_cost` 가 읽는다.
     """
-    fields = ("agent_id", "model", "submodel", "tokens", "tokens_estimated", "cost_usd", "seconds")
+    fields = ("agent_id", "model", "submodel", "tokens", "tokens_estimated", "cost_usd", "seconds", "status", "effort")
     entries = []
     for row in storage.usage_records(doc):
         if not isinstance(row, dict) or row.get("model") == "human":

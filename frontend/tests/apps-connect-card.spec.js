@@ -5,7 +5,7 @@
 import { test, expect } from '@playwright/test'
 import { stubApps } from './apps-fixtures.js'
 import { CALLBACK_CANCELLED, CALLBACK_DONE, PROVIDER, SESSION_SENTENCE, cardOf, expectNoTrace, request, serverState, stubConnect } from './apps-connect-fixtures.js'
-import { openInbox } from './frame.js'
+import { openInbox, openNeed } from './frame.js'
 
 // 청한 에이전트는 로스터에 없는 id 다 - 카드는 id 를 사람 말(`Chips Agent`)로 푼다
 const MINE = { agent_id: 'chips-agent', requested_by: 'agent:chips-agent' }
@@ -220,6 +220,7 @@ test('Deny takes a reason and sends it, and a denial without one sends none', as
   await expect(card.getByTestId('connect-card-status')).toBeFocused()
   expect(connect.denials).toEqual([{ note: 'Not for this task' }])
 
+  await openNeed(page, 'app:apr_deny_plain')
   const plain = cardOf(page, 'apr_deny_plain')
   await plain.getByTestId('connect-card-deny').click()
   await plain.getByTestId('connect-card-deny-confirm').click()

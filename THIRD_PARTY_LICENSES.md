@@ -801,7 +801,7 @@ SOFTWARE.
 ## electron-builder (MIT)
 
 - Source: https://github.com/electron-userland/electron-builder
-- Commit: `5cdf0178759fa9619e47e5a0b3c203e2961b2411`, the tag `electron-builder@26.17.0` (2026-09-26), the version `desktop/package-lock.json` pins. The npm package `app-builder-lib` 26.17.0, which builds the desktop installer, ships the same `templates/nsis/include/installUtil.nsh` (checked 2026-12-11), `extractAppPackage.nsh` and `allowOnlyOneInstallerInstance.nsh` (checked 2026-12-27) byte for byte.
+- Commit: `5cdf0178759fa9619e47e5a0b3c203e2961b2411`, the tag `electron-builder@26.17.0` (2026-09-26), the version `desktop/package-lock.json` pins. The npm package `app-builder-lib` 26.17.0, which builds the desktop installer, ships the same `templates/nsis/include/installUtil.nsh` (checked 2026-12-11), `extractAppPackage.nsh`, `allowOnlyOneInstallerInstance.nsh` (checked 2026-12-27) and `installSection.nsh` (checked 2026-12-31) byte for byte.
 - License file checked: `LICENSE` at the repository root of that commit (MIT, Copyright (c) 2015 Loopline Systems); the npm package `electron-builder` 26.17.0 carries the same file byte for byte, and `app-builder-lib` declares MIT in its `package.json` without a license file of its own (checked 2026-12-11).
 - Files taken:
   - `packages/app-builder-lib/templates/nsis/include/installUtil.nsh`: three lines of `handleUninstallResult` (the `MessageBox` that reports a failed uninstaller with the `uninstallFailed` message, `SetErrorLevel 2` and `Quit`). Modified: `/SD IDOK` is added to the `MessageBox` line so that a silent install does not wait on the box; the other two lines are unchanged
@@ -810,6 +810,8 @@ SOFTWARE.
     → `desktop/assets/unpack.nsh`, which replaces that macro. Unpacking inside the install folder, the renames and the check that the package was unpacked whole are Nabla's own.
   - `packages/app-builder-lib/templates/nsis/include/allowOnlyOneInstallerInstance.nsh`: the two lines of `CHECK_APP_RUNNING`'s default branch (`IS_POWERSHELL_AVAILABLE`, `_CHECK_APP_RUNNING`), its include of `getProcessInfo.nsh` and `Var pid`, unchanged
     → `desktop/assets/installer.nsh` (`customCheckAppRunning`), the only hook that runs between the definition of `extractUsing7za` and its use.
+  - `packages/app-builder-lib/templates/nsis/installSection.nsh`: the four lines that locate the SpiderBanner label and update its text (`FindWindow`, `FindWindow`, `GetDlgItem`, `SendMessage` with `${WM_SETTEXT}`). Modified: the label text is set to `Waiting for ${PRODUCT_NAME} to finish...` while waiting for the running app to close, then restored to `$(installing)`
+    → `desktop/assets/installer.nsh` (`closeAppForInstall`).
 
 ```
 The MIT License (MIT)

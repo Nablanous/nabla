@@ -16,6 +16,8 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Container, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -31,10 +33,24 @@ _log = logging.getLogger("nabla.storage")
 
 # 기본 뿌리는 한 번만 푼다 - `root()` 는 요청 하나에 천 번 넘게 불리고 Windows 의 realpath 는 호출마다 시스템 콜 둘이다.
 _DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+_root_override: ContextVar[Optional[Path]] = ContextVar("nabla_storage_root", default=None)
+
+
+@contextmanager
+def using_root(data_root: Optional[Path | str]) -> Iterator[None]:
+    """서버 없이 지정한 데이터 뿌리 하나만 읽는 호출이 이 스레드 안에서만 `root()` 를 옮긴다."""
+    if data_root is None:
+        yield
+        return
+    token = _root_override.set(Path(data_root))
+    try:
+        yield
+    finally:
+        _root_override.reset(token)
 
 
 def root() -> Path:
-    return Path(os.environ.get("NABLA_ROOT", _DEFAULT_ROOT))
+    return _root_override.get() or Path(os.environ.get("NABLA_ROOT", _DEFAULT_ROOT))
 
 
 def registry_dir() -> Path:

@@ -5,6 +5,7 @@
 - **깨우기는 신호다.** 그 개인 에이전트(PA)의 읽기 피드 — `get_updates` 와 같은 함수(`reports.collect_updates`) — 에 새 항목이 생길 때만 사건이 생긴다. 무엇이 그 PA 를
   깨울 수 있는지(범위 · 능력 · 가림)는 그 읽기 길이 이미 정한 그대로이고 깨우기가 새 읽기 길을 만들지 않는다. 본문은 id · 닫힌 어휘 · 시각뿐이다 — 글 · 제목 · 이름 ·
   경로 · 주소가 없다. 그 연결이 스스로 일으킨 변화(자기가 낸 실행 요청)는 그 연결을 깨우지 않는다. 받은 깨우기는 권한이 아니다.
+- **채널에서 불린 말(D911)도 깨운다.** 주인이 그 PA 를 `@` 로 부른 말은 `get_updates` 가 아니라 `check_inbox` 에 온다 - 사건은 `message.created` 이고 `channel_id` 가 차 있다.
 - **길은 연결마다 하나(§5).** 살아 있는 MCP Events 구독이 있으면 `mcp_events`, 아니면 사람이 등록해 켠 webhook(`webhook`), 아니면 보내지 않는다(`poll` — PA 자신의
   주기 확인). 쉬는 길(`Standby`)의 피드 위치는 머리로 따라와 길이 바뀌면 다음 사건부터 이어받는다.
 - **저장.** 데이터 뿌리의 `config/pa-wake/state.json`(비공개 폴더 · 0600) 한 파일 — 등록(`webhooks`, 연결마다 하나) · 구독(`subscriptions`) · 호스트 허락(`hosts`) ·
@@ -41,6 +42,7 @@ from backend.optional_modules import lazy, present
 
 # MCP 처리 코드는 공개판에 없다 — 처음 쓸 때 읽어 MCP 없는 설치에서도 이 모듈이 import 된다(backend/optional_modules.py, 2026-11-14 결정)
 protocol = lazy("backend.mcp.events_protocol")
+_rooms = lazy("backend.people_room_calls")        # 채널도 공개판에 없다
 from backend import connection_capabilities as _groups  # noqa: E402 - 연결 능력 표는 코어다(D663)
 
 _log = logging.getLogger("nabla.pa_wake")
@@ -622,13 +624,23 @@ def read_feed(conn_id: str, view: Optional[Callable[[str], Any]], *, now: dateti
     if view is not None:
         reports.refresh_live_tasks(agent, view)
     horizon = stamp(now)
-    out, fresh = [], False
-    for it in reports.collect_updates(agent):
-        if it["at"] < horizon:
-            out.append(Item(it["key"], it["at"], _event_for(it["row"], it["key"], it["at"], principal)))
-        else:
-            fresh = True
-    return principal, out, fresh
+    found = [Item(it["key"], it["at"], _event_for(it["row"], it["key"], it["at"], principal)) for it in reports.collect_updates(agent)]
+    found += [Item(key, at, _called(key, at, channel, principal)) for key, at, channel in _calls(conn)]
+    out = sorted((it for it in found if it.at < horizon), key=lambda it: it.order)
+    return principal, out, len(out) < len(found)
+
+
+def _calls(conn: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """주인이 채널에서 그 연결을 부르고 아직 건네지 않은 말의 `(키, 시각, 채널)`(D911). 글은 읽지 않는다. 메시지 도구가 꺼졌거나 채널이 없는 설치면 없다."""
+    if not _groups.capability_on(conn.get("can"), conn.get("kind"), "messages") or not present("backend.people_room_calls"):
+        return []
+    return [(cursors.call_key(call["id"]), call["at"], call["channel"]) for call in _rooms.arrived(storage.root(), conn["id"])]
+
+
+def _called(key: str, at: str, channel: str, principal: str) -> Event:
+    name = protocol.MESSAGE_CREATED
+    return Event(event_id(name, principal, key, at), name, at,
+                 {"message_id": key.partition(":")[2], "channel_id": channel, "thread_id": None, "from": "person", "created_at": at})
 
 
 def still_visible(conn_id: str, key: str, at: str) -> bool:
@@ -637,7 +649,9 @@ def still_visible(conn_id: str, key: str, at: str) -> bool:
     if conn is None or not _readable(conn):
         return False
     agent = reports.agent_for_connection(conn_id)
-    return agent is not None and any(it["key"] == key and it["at"] == at for it in reports.collect_updates(agent))
+    if agent is None:
+        return False
+    return any(it["key"] == key and it["at"] == at for it in reports.collect_updates(agent)) or any(call[:2] == (key, at) for call in _calls(conn))
 
 
 # ── 목적지 ───────────────────────────────────────────────────────────

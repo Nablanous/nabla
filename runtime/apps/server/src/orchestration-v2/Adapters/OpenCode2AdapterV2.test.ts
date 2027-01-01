@@ -4221,7 +4221,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                   }),
                 ]
               : []),
-            out("session.prompt", "<any>"),
+            out("session.prompt", { sessionID: SESSION, id: steerId, delivery: "steer" }),
             replyData("session.prompt", {
               id: steerId,
               sessionID: SESSION,
@@ -6589,8 +6589,10 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         const stopped = yield* Deferred.make<void>();
         const completed = yield* Deferred.make<void>();
         const terminals: Array<string> = [];
+        const deliveries: Array<string | undefined> = [];
         yield* runtime.events.pipe(
           Stream.tap((event) => {
+            if (event.type === "steer.updated") deliveries.push(event.delivery);
             if (
               event.type === "turn_item.updated" &&
               event.turnItem.type === "assistant_message" &&
@@ -6661,6 +6663,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         yield* Deferred.await(completed);
         assert.lengthOf(prompts, 2);
         assert.deepEqual(terminals, [cancel ? "completed" : "interrupted", "completed"]);
+        // This attempt never reached OpenCode. It cannot prove what happened to an earlier send.
+        assert.deepEqual(deliveries, heldEnd || cancel ? [] : ["unknown"]);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -7522,6 +7526,185 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  const stoppedInboxStates = [
+    "cancelled",
+    "delivered",
+    "waiting",
+    "missing",
+    "cancel failed",
+    "delivered during cancel",
+    "lookup failed",
+    "lookup stalled",
+    "wrong message",
+  ] as const;
+  it.effect.each(stoppedInboxStates)(
+    "reports the original steer at Stop only when needed (inbox: %s)",
+    (state) =>
+      Effect.gen(function* () {
+        const messageId = MessageId.make("message:opencode2-adapter:steer");
+        const id = `msg_engine_steer_${SESSION}:${messageId}`;
+        const prompt = {
+          id,
+          sessionID: SESSION,
+          time: { created: 1790656601500 },
+          type: "user",
+          payload: { text: "Also say STEERED." },
+          delivery: "steer",
+        };
+        const settled = state === "delivered" || state === "cancelled";
+        const cancel = !settled && state !== "missing";
+        const lookup = cancel && state !== "cancel failed";
+        const lookupResult =
+          state === "delivered during cancel"
+            ? { data: { id, type: "user", text: prompt.payload.text, time: prompt.time } }
+            : state === "lookup failed"
+              ? {
+                  status: 404,
+                  body: { _tag: "SessionNotFoundError", sessionID: SESSION, message: "gone" },
+                }
+              : state === "lookup stalled"
+                ? "<hang>"
+                : {
+                    status: 404,
+                    body: {
+                      _tag: "MessageNotFoundError",
+                      sessionID: SESSION,
+                      messageID: state === "wrong message" ? "msg_elsewhere" : id,
+                      message: "not found",
+                    },
+                  };
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          out("session.prompt", { sessionID: SESSION, id, text: "<any>", delivery: "steer" }),
+          replyData("session.prompt", prompt),
+          out("session.interrupt", { sessionID: SESSION }),
+          reply("session.interrupt", { interrupted: true }),
+          ...(settled
+            ? [event(`session.inbox.${state}`, { sessionID: SESSION, inboxID: id })]
+            : []),
+          event("session.execution.interrupted", { sessionID: SESSION }),
+          ...(settled
+            ? []
+            : [
+                out("session.inbox.list", { sessionID: SESSION }),
+                replyData("session.inbox.list", state === "missing" ? [] : [prompt]),
+              ]),
+          ...(cancel
+            ? [
+                out("session.inbox.cancel", { sessionID: SESSION, inboxID: id }),
+                reply(
+                  "session.inbox.cancel",
+                  state === "cancel failed"
+                    ? { status: 500, body: { _tag: "UnknownError", message: "busy" } }
+                    : null,
+                ),
+              ]
+            : []),
+          ...(lookup
+            ? [
+                out("session.message.get", { sessionID: SESSION, messageID: id }),
+                reply("session.message.get", lookupResult),
+              ]
+            : []),
+        ]);
+        const collected = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        yield* runtime.steerTurn({
+          threadId,
+          runId: RunId.make("run:opencode2-adapter"),
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+          message: { ...turnInput(thread).message, messageId, text: prompt.payload.text },
+        });
+        yield* runtime.interruptTurn({
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+        });
+        if (state === "lookup stalled") yield* TestClock.adjust("11 seconds");
+        const seen = [...(yield* Fiber.join(collected))];
+        assert.deepEqual(
+          seen.flatMap((event) =>
+            event.type === "steer.updated" ? [[event.messageId, event.delivery]] : [],
+          ),
+          state === "delivered"
+            ? []
+            : [[messageId, state === "waiting" || state === "cancelled" ? "unread" : "unknown"]],
+        );
+      }),
+  );
+
+  it.effect("gives a requeued steer a new inbox ID and keeps it for retries of that turn", () =>
+    Effect.gen(function* () {
+      const start = [
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+      ];
+      const steer = (id: string) => [
+        out("session.prompt", { sessionID: SESSION, id, delivery: "steer", text: "Follow up" }),
+        replyData("session.prompt", {
+          id,
+          sessionID: SESSION,
+          time: { created: 1790656601500 },
+          type: "user",
+          payload: { text: "Follow up" },
+          delivery: "steer",
+        }),
+      ];
+      // Replay requires a one-to-one mapping between recorded and actual prompt IDs.
+      const { runtime, thread } = yield* resumed([
+        ...start,
+        ...steer("msg_cancelled"),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: true }),
+        event("session.inbox.cancelled", { sessionID: SESSION, inboxID: "msg_cancelled" }),
+        event("session.execution.interrupted", { sessionID: SESSION }),
+        ...start,
+        ...steer("msg_requeued"),
+        ...steer("msg_requeued"),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: "msg_requeued" }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const message = {
+        ...turnInput(thread).message,
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        messageId: MessageId.make("message:opencode2-adapter:steer"),
+        text: "Follow up",
+      };
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      for (const input of [turnInput(thread), secondTurn(thread)]) {
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(input);
+        const id = ids.derive.providerTurn({
+          driver: OPENCODE_PROVIDER,
+          nativeTurnId: `${SESSION}:attempt:${input.attemptId}`,
+        });
+        const send = runtime.steerTurn({
+          threadId,
+          runId: input.runId,
+          providerThread: thread,
+          providerTurnId: id,
+          message,
+        });
+        yield* send;
+        if (input.runOrdinal === 1) {
+          yield* runtime.interruptTurn({ providerThread: thread, providerTurnId: id });
+          assert.equal((yield* Fiber.join(terminal))?.status, "interrupted");
+        } else {
+          yield* send;
+          assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+        }
+      }
+    }).pipe(Effect.provide(IdAllocator.layer)),
+  );
+
   it.effect("takes back a stranded steer again when its first cancel failed", () =>
     Effect.gen(function* () {
       const steerId = `msg_engine_steer_${SESSION}:message:opencode2-adapter:steer`;
@@ -7547,6 +7730,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.interrupt", { sessionID: SESSION }),
         reply("session.interrupt", { interrupted: true }),
         event("session.execution.interrupted", { sessionID: SESSION }),
+        out("session.inbox.list", { sessionID: SESSION }),
+        reply("session.inbox.list", {
+          status: 500,
+          body: { _tag: "UnknownError", message: "busy" },
+        }),
         cancelOut,
         reply("session.inbox.cancel", {
           status: 500,

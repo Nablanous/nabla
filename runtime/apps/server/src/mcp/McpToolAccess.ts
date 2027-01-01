@@ -139,14 +139,38 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+/**
+ * Nabla: a problem report may hold an attack, and a provider runs many of these tools without
+ * asking even in an approval-required chat. So a chat that has read one changes nothing here,
+ * whatever its mode is by now.
+ */
+const refuseReportReader = ({ caller, scope }: Caller) =>
+  caller === undefined || scope.reports === undefined
+    ? Effect.void
+    : scope.reports.hasRead(caller).pipe(
+        Effect.flatMap((hasRead) =>
+          hasRead
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message:
+                    "This chat has read a problem report, so Nabla's tools only read here. Answer with your findings in your own words; the chat that asked you, or a new one, acts on them.",
+                }),
+              )
+            : Effect.void,
+        ),
+      );
+
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap(refuseReportReader),
 );
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
+  Effect.tap(refuseReportReader),
 );
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
@@ -180,6 +204,7 @@ const actionCaller = Effect.gen(function* () {
     });
   }
   yield* assertLiveCaller(caller);
+  yield* refuseReportReader(caller);
   yield* assertFullAccess(
     caller,
     "This action requires a live full-access thread in default mode.",
@@ -531,6 +556,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     if (
       remote === undefined &&
       enabledWhen !== McpInvocationContext.hiddenFromOutsideClients &&
+      enabledWhen !== McpInvocationContext.canReviewReports &&
       enabledWhen !== McpInvocationContext.actionVisible &&
       enabledWhen !== McpInvocationContext.hiddenWithoutBrowser &&
       enabledWhen !== McpInvocationContext.hiddenWithoutComputerUse &&

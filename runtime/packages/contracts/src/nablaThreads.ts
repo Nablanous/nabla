@@ -305,7 +305,7 @@ export const nablaNetworkMessageWords = (text: string, from: string): string | n
 // Nabla's backend writes this frame (`render_frame` in `people_org_messages.py`), so its words are
 // Nabla's own. The mark carries a hash that stands nowhere in the message, so its writer cannot end it.
 const ORG_MESSAGE_TEXT =
-  /^## Nabla 조직 메시지 - [^\n]*\n(?:[^\n]*\n){1,8}?\[1\/1\] id=\S+ from=(\S+) agent=(.+?) project=[^\n]* hop=\d+(?: reply_to=\S+)?\n(<<<NABLA-UNTRUSTED:([0-9a-f]{16})>>>\n)([\s\S]+)(\n<<<\/NABLA-UNTRUSTED:\4>>>)$/u;
+  /^## Nabla 조직 메시지 - [^\n]*\n(?:[^\n]*\n){1,8}?\[1\/1\] id=\S+ from=(\S+) agent=(.+?) project=[^\n]* hop=\d+(?: reply_to=\S+)?(?: answer_by=\S+)?\n(<<<NABLA-UNTRUSTED:([0-9a-f]{16})>>>\n)([\s\S]+)(\n<<<\/NABLA-UNTRUSTED:\4>>>)$/u;
 
 /** A message between the sessions of an organization, as the thread that got it holds it. */
 export interface NablaOrgMessageFrame {
@@ -732,6 +732,19 @@ export const NablaThreadArchiveResponse = Schema.Struct({
 });
 export type NablaThreadArchiveResponse = typeof NablaThreadArchiveResponse.Type;
 
+export const NablaThreadSettleRequest = Schema.Struct({
+  commandId: NablaThreadCommandId,
+});
+export type NablaThreadSettleRequest = typeof NablaThreadSettleRequest.Type;
+
+export const NablaThreadSettleResponse = Schema.Struct({
+  threadId: TrimmedNonEmptyString,
+  settled: Schema.Boolean,
+  /** The command was accepted before; nothing new happened. */
+  replayed: Schema.Boolean,
+});
+export type NablaThreadSettleResponse = typeof NablaThreadSettleResponse.Type;
+
 /** `GET /api/nabla/threads/active` answers at most this many rows. */
 export const NABLA_ACTIVE_THREADS_MAX = 500;
 
@@ -742,6 +755,8 @@ export const NablaActiveThread = Schema.Struct({
   activeRunId: Schema.NullOr(TrimmedNonEmptyString),
   status: NablaThreadStatus,
   pendingRequestCount: NonNegativeInt,
+  /** An orderly restart leaves its work whole: the turn goes on, or its question stays open. */
+  resumes: Schema.Boolean,
 });
 export type NablaActiveThread = typeof NablaActiveThread.Type;
 
@@ -753,6 +768,24 @@ export const NablaActiveThreadsResponse = Schema.Struct({
   truncated: Schema.Boolean,
 });
 export type NablaActiveThreadsResponse = typeof NablaActiveThreadsResponse.Type;
+
+/** `POST /api/nabla/restart-pause`: how long chats get to finish a step, 90 seconds by default. */
+export const NablaRestartPauseRequest = Schema.Struct({
+  seconds: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 300 }))),
+});
+export type NablaRestartPauseRequest = typeof NablaRestartPauseRequest.Type;
+
+/** Chats resting between two steps, so the restart that follows cuts none of them (D903). */
+export const NablaRestartPause = Schema.Struct({
+  /** `rested`: no chat is in a step any more, or the time is up. */
+  state: Schema.Literals(["off", "resting", "rested"]),
+  /** Chats still in a step, which a restart would cut. */
+  waiting: NonNegativeInt,
+  /** Chats cut between two steps. They go on after the restart, or when the pause ends. */
+  paused: NonNegativeInt,
+  until: Schema.NullOr(IsoDateTime),
+});
+export type NablaRestartPause = typeof NablaRestartPause.Type;
 
 export const NablaThreadAttachmentResponse = Schema.Struct({ attachment: ChatAttachment });
 export type NablaThreadAttachmentResponse = typeof NablaThreadAttachmentResponse.Type;

@@ -514,7 +514,7 @@ export const ChatHeader = memo(function ChatHeader({
             <NablaThreadAgentBadge threadRef={activeThreadRef} agent={agent} />
           ) : null}
           {renamingTitle === null && isServerThread ? (
-            <NablaThreadOrgBadge threadId={activeThreadId} />
+            <NablaThreadOrgBadge threadRef={activeThreadRef} />
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>

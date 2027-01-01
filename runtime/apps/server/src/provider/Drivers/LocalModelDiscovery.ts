@@ -41,7 +41,7 @@ export interface LocalModelEndpointInfo {
   readonly capabilities: ReadonlyArray<string>;
   readonly supportsTools: boolean;
   readonly supportsThinking: boolean;
-  readonly supportsVision: boolean;
+  readonly supportsVision?: boolean;
   readonly contextLength?: number;
   /** Labs runs it on another computer. Its address is on this one all the same. */
   readonly elsewhere?: boolean;
@@ -595,7 +595,7 @@ async function probeOllamaServer(
       capabilities: capsLower,
       supportsTools: capsLower.includes("tools"),
       supportsThinking: capsLower.includes("thinking"),
-      supportsVision: capsLower.includes("vision"),
+      ...(capsLower.length > 0 ? { supportsVision: capsLower.includes("vision") } : {}),
       ...(contextLength === undefined ? {} : { contextLength }),
     });
   }
@@ -653,7 +653,8 @@ async function probeOpenAICompatServer(
       capabilities: caps.length > 0 ? caps : role === "agent" ? ["completion"] : [],
       supportsTools,
       supportsThinking: caps.includes("thinking"),
-      supportsVision: caps.includes("vision"),
+      // These servers share no words for it, so a list without "vision" is no refusal.
+      ...(caps.includes("vision") ? { supportsVision: true } : {}),
       ...(typeof row.max_model_len === "number" && row.max_model_len > 0
         ? { contextLength: row.max_model_len }
         : {}),
@@ -746,7 +747,7 @@ async function probeLabsServer(
       capabilities: caps,
       supportsTools: endpoint.toolCalling === "native",
       supportsThinking: endpoint.thinking,
-      supportsVision: endpoint.vision,
+      ...(endpoint.vision === null ? {} : { supportsVision: endpoint.vision }),
       contextLength: endpoint.context,
       elsewhere: endpoint.elsewhere,
     });
@@ -1212,6 +1213,7 @@ export async function discoverLocalChatModels(input: {
       isCustom: false,
       ...(idx === 0 ? { isDefault: true } : {}),
       ...(aliases.length > 0 ? { aliases } : {}),
+      ...(item.supportsVision === undefined ? {} : { acceptsImages: item.supportsVision }),
       capabilities: modelCapabilitiesFor(item),
     };
   });

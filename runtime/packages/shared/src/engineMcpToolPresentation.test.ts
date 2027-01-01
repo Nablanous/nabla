@@ -128,4 +128,14 @@ describe("resolveEngineMcpSummaryAction", () => {
       );
     }
   });
+
+  it("formats nabla_org_notices with the notice count for outside-Nabla work rows", () => {
+    expect(resolveEngineMcpToolDefinition("nabla_org_notices", { count: 1 })?.displayName).toBe(
+      "Read 1 notice",
+    );
+    expect(resolveEngineMcpToolDefinition("nabla_org_notices", { count: 2 })?.displayName).toBe(
+      "Read 2 notices",
+    );
+    expect(resolveEngineMcpToolDefinition("nabla_org_notices")?.displayName).toBe("Read notices");
+  });
 });

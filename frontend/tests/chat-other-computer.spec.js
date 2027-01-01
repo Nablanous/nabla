@@ -81,3 +81,25 @@ test('an agent card in a chat on another computer asks and saves on that compute
   expect(await card('env-laptop', true)).toEqual({ cause: 'That computer is off or not connected', unreached: true })
   expect(here).toEqual([])
 })
+
+test('an agent and a team on another computer wear the faces that computer sent, also where an agent here has the same id', async ({ page }) => {
+  await twoComputers(page)
+  await page.route('**/api/registry/agent-pictures', (route) => route.fulfill({ json: { reviewer: { icon: 'code', color: 'amber', head: 'cat' } } }))
+  await stubEngineChat(page)
+  await openAgents(page)
+  await page.getByTestId('rail-chat').click()
+  await engineViewsReady(page)
+  const drawn = page.getByTestId('fake-runtime-drawn')
+  const draw = (view, props) => page.evaluate(([v, p]) => window.__fakeRuntime.draw(v, p), [view, props])
+  const reviewer = { agentId: 'reviewer', driver: 'codex', profileIcon: 'review', profileColor: 'teal', profileHead: 'twin' }
+
+  await draw('agentIcon', { ...reviewer, size: 32 })
+  await expect(drawn.locator('[data-face]')).toHaveAttribute('data-face', 'code amber')     // 이 PC 의 에이전트는 이 PC 가 아는 얼굴이다
+  await draw('agentIcon', { ...reviewer, size: 32, away: true })
+  await expect(drawn.locator('[data-face]')).toHaveAttribute('data-face', 'review teal')
+
+  await draw('teamIcon', { faces: [reviewer, { agentId: 'codex', driver: 'codex', profileIcon: null, profileColor: null, profileHead: null }], size: 36 })
+  await expect(drawn.locator('.team-seat')).toHaveCount(2)
+  await expect(drawn.locator('[data-face]')).toHaveAttribute('data-face', 'review teal')
+  await expect(drawn.locator('.team-seat').nth(1).locator('[data-logo="openai"]')).toHaveCount(1)      // 얼굴이 없는 에이전트는 그 하네스의 로고다
+})

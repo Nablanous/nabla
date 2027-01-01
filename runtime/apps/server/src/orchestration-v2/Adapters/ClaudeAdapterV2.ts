@@ -211,6 +211,7 @@ import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolve
 import * as NablaFolderTrust from "../../nabla/NablaFolderTrust.ts";
 import * as NablaTaskThreads from "../../nabla/NablaTaskThreads.ts";
 import { claudeNablaAppToolRequest, withoutRawToolReason } from "../../nabla/nablaAppsApproval.ts";
+import { fromAnotherAgent } from "../../nabla/stoppedChat.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -569,7 +570,9 @@ export const ClaudeProviderCapabilitiesV2 = {
     emitsTurnCompleted: true,
     supportsInterrupt: true,
     supportsActiveSteering: true,
-    activeSteeringInterruptsTools: true,
+    // Only the person's own words stop the work in hand (`nabla/claudeSteer.ts`), so a notice the
+    // engine steers by itself is read between two steps.
+    activeSteeringConfirmsRead: true,
     supportsSteeringByInterruptRestart: false,
     supportsQueuedMessages: true,
     terminalStatusQuality: "strong",
@@ -734,6 +737,9 @@ export interface ClaudeAgentSdkQuerySession {
     ReadonlyArray<ClaudePermissionRule>,
     ClaudeAgentSdkQueryRunnerError
   >;
+  readonly cancelAsyncMessage?: (
+    uuid: string,
+  ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
 }
@@ -1919,6 +1925,17 @@ export const layerQueryRunner: Layer.Layer<
           Effect.map(({ state }) => state.rules),
           Effect.mapError((cause) => queryRunnerError(cause, "listPermissionRules")),
         ),
+        cancelAsyncMessage: (uuid) =>
+          Effect.tryPromise({
+            try: () => {
+              // SDK 0.3.321 implements this control request but omits the method from Query.
+              const query = queryRuntime as ClaudeQuery & {
+                cancelAsyncMessage(uuid: string): Promise<boolean>;
+              };
+              return query.cancelAsyncMessage(uuid);
+            },
+            catch: (cause) => queryRunnerError(cause, "cancelAsyncMessage"),
+          }),
         interrupt: Effect.tryPromise({
           try: () => queryRuntime.interrupt(),
           catch: (cause) => queryRunnerError(cause, "interrupt"),
@@ -2550,6 +2567,8 @@ export const CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = 
   "mcp__nabla-engine__nabla_tasks_list",
   "mcp__nabla-engine__nabla_spend_status",
   "mcp__nabla-engine__nabla_report_problem",
+  "mcp__nabla-engine__nabla_reports_list",
+  "mcp__nabla-engine__nabla_report_read",
   "mcp__nabla-engine__nabla_teams_list",
   "mcp__nabla-engine__nabla_squads_list",
   "mcp__nabla-engine__nabla_runs_list",
@@ -5243,14 +5262,14 @@ interface ActiveClaudeTurnContext {
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
   readonly heldRootFrames: Array<SDKMessage>;
-  // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
-  // a steer behind a running foreground tool call without saying so, and Stop
-  // drops it unread.
+  // A steer can be queued behind a foreground tool or already read but not yet echoed.
   readonly pendingSteers: Map<
     string,
     {
       readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
       readonly liveQuery: ClaudeLiveQueryContext;
+      readonly reportUnread: boolean;
+      readonly cancelledAtStop?: true;
       // Claude said it holds this steer, so it starts it once the step or the answer it is on ends.
       readonly held: boolean;
     }
@@ -9425,6 +9444,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context: ActiveClaudeTurnContext,
           messageId: MessageId,
           status: "pending" | "completed" | "cancelled",
+          delivery?: "unread" | "unknown",
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -9433,6 +9453,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             runId: context.input.runId,
             messageId,
             status,
+            ...(delivery === undefined ? {} : { delivery }),
           });
 
         const markSteersAccepted = Effect.fnUntraced(function* (
@@ -9454,6 +9475,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           for (const uuid of accepted) {
             const steer = context.pendingSteers.get(uuid);
             if (steer === undefined) continue;
+            // A result contradicting a confirmed cancellation leaves delivery uncertain.
+            if (message.type === "result" && steer.cancelledAtStop) continue;
             context.pendingSteers.delete(uuid);
             yield* emitSteerStatus(context, steer.message.messageId, "completed");
           }
@@ -9483,14 +9506,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           } else {
             yield* cutOffStreamedText(input.context);
           }
-          // A turn that completes has taken in every steer; one that stops drops them unread.
-          const droppedSteers = [...input.context.pendingSteers];
+          const echoed = input.result === undefined ? [] : claudeEchoedPromptUuids(input.result);
+          const droppedSteers = [...input.context.pendingSteers].map(
+            ([uuid, { message, liveQuery, reportUnread, cancelledAtStop }]) => ({
+              uuid,
+              message,
+              reportUnread:
+                reportUnread &&
+                (liveQuery.promptEchoMode === "early" ||
+                  liveQuery.promptEchoMode === "result_only"),
+              unread: cancelledAtStop === true && !echoed.includes(uuid),
+            }),
+          );
           input.context.pendingSteers.clear();
-          for (const [, { message }] of droppedSteers) {
+          for (const { message, unread } of droppedSteers) {
+            // "unknown" asks the engine to show a notice. Older CLIs never confirm direct steers.
+            const delivery = unread ? "unread" : fromAnotherAgent(message) ? "unknown" : undefined;
             yield* emitSteerStatus(
               input.context,
               message.messageId,
               input.status === "completed" ? "completed" : "cancelled",
+              input.status === "interrupted" ? delivery : undefined,
             );
           }
           if (input.context.compaction?.status === "running") {
@@ -9632,14 +9668,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (input.status === "interrupted") {
-            for (const [uuid, { message, liveQuery }] of droppedSteers) {
-              // Only a CLI proven to echo prompt uuids can leave a steer unconfirmed.
-              if (
-                liveQuery.promptEchoMode !== "early" &&
-                liveQuery.promptEchoMode !== "result_only"
-              ) {
-                continue;
-              }
+            for (const { uuid, message, reportUnread } of droppedSteers) {
+              if (!reportUnread) continue;
               const nativeItemId = `unread-steer:${uuid}`;
               const notice = unreadSteerNotice(message);
               yield* emitProviderEvent({
@@ -13902,37 +13932,104 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
-            if (!(yield* Deferred.isDone(existing.closed))) {
-              yield* existing.query.interrupt.pipe(
-                Effect.timeoutOption("10 seconds"),
-                // Teardown can close the CLI between the check and the write.
-                Effect.catch((error) =>
-                  Deferred.isDone(existing.closed).pipe(
-                    Effect.flatMap((closed) => (closed ? Effect.void : Effect.fail(error))),
-                  ),
-                ),
+            // Force stop disconnects subscribers before closing the adapter, so report steers
+            // once before either timeout or caller interruption ends Stop.
+            let reportedUnconfirmedSteers = false;
+            const reportUnconfirmedSteers = Effect.suspend(() => {
+              if (
+                reportedUnconfirmedSteers ||
+                currentTurn.steersClosed ||
+                currentTurn.retryBudgetFailure !== undefined
+              ) {
+                return Effect.void;
+              }
+              reportedUnconfirmedSteers = true;
+              const rows: Array<readonly [MessageId, "unread" | "unknown" | undefined]> = [];
+              for (const [uuid, steer] of currentTurn.pendingSteers) {
+                if (steer.reportUnread) continue;
+                if (steer.cancelledAtStop === true) {
+                  currentTurn.pendingSteers.delete(uuid);
+                  rows.push([steer.message.messageId, "unread"]);
+                } else {
+                  // As at the turn's end: agents' words leave a notice, the engine's go back in line.
+                  currentTurn.pendingSteers.delete(uuid);
+                  rows.push([
+                    steer.message.messageId,
+                    fromAnotherAgent(steer.message) ? "unknown" : undefined,
+                  ]);
+                }
+              }
+              return Effect.forEach(
+                rows,
+                ([messageId, delivery]) =>
+                  emitSteerStatus(currentTurn, messageId, "cancelled", delivery),
+                { discard: true },
               );
-              yield* existing.query.close.pipe(Effect.ignore);
-            }
-            const closed = yield* Deferred.await(existing.closed).pipe(
-              Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
-            );
-            if (Option.isSome(closed)) {
-              return;
-            }
-            // The turn stays open: the CLI may still be working, and the user decides
-            // whether to Force stop it.
-            yield* Effect.logWarning("orchestration-v2.claude-query-interrupt-timeout", {
-              providerSessionId: input.providerSessionId,
-              providerThreadId: turnInput.providerThread.id,
-              providerTurnId: turnInput.providerTurnId,
             });
-            return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
-              driver: CLAUDE_PROVIDER,
-              providerThreadId: turnInput.providerThread.id,
-              providerTurnId: turnInput.providerTurnId,
-              timeoutMs: CLAUDE_STOP_CONFIRM_TIMEOUT_MS,
-            });
+            yield* Effect.gen(function* () {
+              const cancel = existing.query.cancelAsyncMessage;
+              // Claude drains its queue immediately after interrupt. Withdrawing only what the
+              // orchestrator sends again preserves personal prompts and background task notifications.
+              const sentAgain = [...currentTurn.pendingSteers].filter(
+                ([, steer]) =>
+                  !steer.reportUnread &&
+                  (turnInput.redeliversAgentSteers === true || !fromAnotherAgent(steer.message)),
+              );
+              if (
+                currentTurn.retryBudgetFailure === undefined &&
+                cancel !== undefined &&
+                existing.capabilities.has("interrupt_receipt_v1") &&
+                sentAgain.length > 0 &&
+                !(yield* Deferred.isDone(existing.closed))
+              ) {
+                yield* Effect.forEach(
+                  sentAgain,
+                  ([uuid]) =>
+                    cancel(uuid).pipe(
+                      Effect.map((removed) => {
+                        const steer = currentTurn.pendingSteers.get(uuid);
+                        if (removed === true && steer !== undefined) {
+                          currentTurn.pendingSteers.set(uuid, { ...steer, cancelledAtStop: true });
+                        }
+                      }),
+                      Effect.ignore,
+                    ),
+                  { concurrency: "unbounded", discard: true },
+                ).pipe(Effect.timeoutOption("500 millis"));
+              }
+              if (!(yield* Deferred.isDone(existing.closed))) {
+                yield* existing.query.interrupt.pipe(
+                  Effect.timeoutOption("10 seconds"),
+                  // Teardown can close the CLI between the check and the write.
+                  Effect.catch((error) =>
+                    Deferred.isDone(existing.closed).pipe(
+                      Effect.flatMap((closed) => (closed ? Effect.void : Effect.fail(error))),
+                    ),
+                  ),
+                );
+                yield* existing.query.close.pipe(Effect.ignore);
+              }
+              const closed = yield* Deferred.await(existing.closed).pipe(
+                Effect.timeoutOption(CLAUDE_STOP_CONFIRM_TIMEOUT_MS),
+              );
+              if (Option.isSome(closed)) {
+                return;
+              }
+              // The turn stays open: the CLI may still be working, and the user decides
+              // whether to Force stop it.
+              yield* reportUnconfirmedSteers;
+              yield* Effect.logWarning("orchestration-v2.claude-query-interrupt-timeout", {
+                providerSessionId: input.providerSessionId,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+              return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+                timeoutMs: CLAUDE_STOP_CONFIRM_TIMEOUT_MS,
+              });
+            }).pipe(Effect.onInterrupt(() => reportUnconfirmedSteers));
           },
           (effect, turnInput) =>
             effect.pipe(
@@ -14116,6 +14213,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             currentTurn.pendingSteers.set(steerUuid, {
               message: turnInput.message,
               liveQuery: existing,
+              reportUnread: turnInput.unreadNoticeOwner !== "orchestrator",
               held: false,
             });
             yield* Ref.update(steeredTurns, (current) => {

@@ -62,4 +62,48 @@ describe("queued run delivery order", () => {
       "run:later-completion",
     ]);
   });
+
+  it("keeps restart-recovered unread runs in queuePosition order ahead of later queued runs", () => {
+    const projection = {
+      messages: [
+        { id: "message:queued-before-restart" },
+        { id: "message:unread-person" },
+        { id: "message:unread-result", delegatedCompletion },
+      ],
+      runs: [
+        {
+          id: "run:queued-before-restart",
+          ordinal: 2,
+          queuePosition: 3,
+          requestedAt: at("10:00:00"),
+          status: "queued",
+          userMessageId: "message:queued-before-restart",
+        },
+        {
+          id: "run:unread-person",
+          ordinal: 4,
+          queuePosition: 1,
+          requestedAt: at("10:05:00"),
+          status: "queued",
+          userMessageId: "message:unread-person",
+          restartUnreadOfRunId: "run:cut",
+        },
+        {
+          id: "run:unread-result",
+          ordinal: 5,
+          queuePosition: 2,
+          requestedAt: at("10:05:00"),
+          status: "queued",
+          userMessageId: "message:unread-result",
+          restartUnreadOfRunId: "run:cut",
+        },
+      ],
+    } as never;
+
+    expect(queuedRunsInDeliveryOrder(projection).map((run) => run.id)).toEqual([
+      "run:unread-person",
+      "run:unread-result",
+      "run:queued-before-restart",
+    ]);
+  });
 });

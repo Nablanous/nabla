@@ -27,6 +27,8 @@ import {
   type NablaThreadAgentSendRequest,
   NablaThreadArchiveRequest,
   type NablaThreadArchiveResponse,
+  NablaThreadSettleRequest,
+  type NablaThreadSettleResponse,
   NablaThreadCountsRequest,
   type NablaThreadCountsResponse,
   type NablaThreadLookupResponse,
@@ -109,9 +111,14 @@ import { NablaToolkit } from "../mcp/toolkits/nabla/tools.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
+import {
+  isSnoozed,
+  threadHasQueuedTurnStart,
+} from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { sanitizeWireProviderFailure } from "../orchestration-v2/WireProjection.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -251,6 +258,11 @@ export class NablaThreadApi extends Context.Service<
       threadId: string,
       request: NablaThreadArchiveRequest,
     ) => Effect.Effect<NablaThreadArchiveResponse, NablaThreadApiError>;
+    /** Settles an idle thread that a person is not holding; otherwise leaves it untouched. */
+    readonly settle: (
+      threadId: string,
+      request: NablaThreadSettleRequest,
+    ) => Effect.Effect<NablaThreadSettleResponse, NablaThreadApiError>;
     /** Every thread whose run is starting or running, or that waits for a person. */
     readonly active: () => Effect.Effect<NablaActiveThreadsResponse, NablaThreadApiError>;
   }
@@ -476,6 +488,12 @@ const isPreviouslyRejectedError = Schema.is(
   Orchestrator.OrchestratorCommandPreviouslyRejectedError,
 );
 const isCommandRejectedError = Schema.is(Orchestrator.OrchestratorCommandRejectedError);
+const isDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
+
+const isSettleRefusal = (error: unknown) =>
+  isPreviouslyRejectedError(error) ||
+  isCommandRejectedError(error) ||
+  (isDispatchError(error) && typeof error.cause === "string");
 
 const commandReused = (commandId: string) =>
   refuse(
@@ -756,6 +774,7 @@ const finalTextOf = (
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const orchestratorMcp = yield* OrchestratorMcp.OrchestratorMcpService;
   const projects = yield* ProjectService.ProjectService;
@@ -2057,22 +2076,112 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const isSettled = (shell: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">) =>
+    shell.settledOverride === "settled" || shell.settledAt !== null;
+
+  const settle: NablaThreadApi["Service"]["settle"] = Effect.fn("NablaThreadApi.settle")(
+    function* (rawThreadId, request) {
+      const commandId = CommandId.make(request.commandId);
+      const threadId = ThreadId.make(rawThreadId);
+      const receipt = yield* receipts.getByCommandId(commandId).pipe(Effect.mapError(engineError));
+      if (Option.isSome(receipt)) {
+        if (receipt.value.threadId !== threadId || receipt.value.commandType !== "thread.settle") {
+          return yield* commandReused(commandId);
+        }
+        const shell = yield* liveShell(threadId);
+        return {
+          threadId: rawThreadId,
+          settled: receipt.value.status === "accepted" && isSettled(shell),
+          replayed: true,
+        } satisfies NablaThreadSettleResponse;
+      }
+      const shell = yield* liveShell(threadId);
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (
+        shell.archivedAt !== null ||
+        isSettled(shell) ||
+        // A person brought it back from Settled and nothing ran in it since.
+        shell.settledOverride === "active" ||
+        shell.pinnedAt != null ||
+        isSnoozed(shell, nowMs) ||
+        shell.activeRunId !== null ||
+        shell.activityRunStatus != null ||
+        WORKING_STATUSES.has(shellStatus(shell)) ||
+        threadHasQueuedTurnStart(shell, nowMs) ||
+        shell.pendingRuntimeRequest !== null ||
+        (shell.pendingGuestMessageCount ?? 0) > 0
+      ) {
+        return {
+          threadId: rawThreadId,
+          settled: false,
+          replayed: false,
+        } satisfies NablaThreadSettleResponse;
+      }
+      const [{ runs, runtimeRequests }, delegated] = yield* Effect.all([
+        threads
+          .getThreadRecords(threadId, ["runs", "runtimeRequests"])
+          .pipe(Effect.mapError(engineError)),
+        delegatedRequests([threadId]),
+      ]);
+      if (
+        runs.some((run) => WORKING_STATUSES.has(run.status)) ||
+        runtimeRequests.some((item) => item.status === "pending") ||
+        (delegated.get(threadId)?.length ?? 0) > 0
+      ) {
+        return {
+          threadId: rawThreadId,
+          settled: false,
+          replayed: false,
+        } satisfies NablaThreadSettleResponse;
+      }
+      const latestRun = runs.reduce<OrchestrationV2Run | undefined>(
+        (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+        undefined,
+      );
+      const dispatched = yield* ThreadMessageIntake.dispatchCommand({
+        type: "thread.settle",
+        commandId,
+        threadId,
+        ...(latestRun === undefined ? {} : { expectedLatestRunId: latestRun.id }),
+      }).pipe(Effect.provide(intake), Effect.result);
+      if (dispatched._tag === "Failure") {
+        if (isSettleRefusal(dispatched.failure)) {
+          yield* liveShell(threadId);
+          return {
+            threadId: rawThreadId,
+            settled: false,
+            replayed: false,
+          } satisfies NablaThreadSettleResponse;
+        }
+        return yield* failureFor(commandId)(dispatched.failure);
+      }
+      return {
+        threadId: rawThreadId,
+        settled: true,
+        replayed: dispatched.success.replayed === true,
+      } satisfies NablaThreadSettleResponse;
+    },
+  );
+
   const active: NablaThreadApi["Service"]["active"] = Effect.fn("NablaThreadApi.active")(
     function* () {
       const rows = yield* projections
         .getThreadStatuses({ activeLimit: NABLA_ACTIVE_THREADS_MAX + 1 })
         .pipe(Effect.mapError(engineError));
       const agents = yield* agentMap;
-      const qualifying = Array.from(rows.values(), (row): NablaActiveThread => ({
-        ...nablaProfile(agents.get(row.providerInstanceId)),
-        threadId: row.threadId,
-        activeRunId: row.activeRunId,
-        status: row.status,
-        pendingRequestCount: row.pendingRequestCount,
-      }));
+      const qualifying = [...rows.values()];
+      const listed = qualifying.slice(0, NABLA_ACTIVE_THREADS_MAX);
+      const goingOn = yield* recovery.goingOnAfterRestart(listed.map((row) => row.threadId));
       return {
         instanceId: engineInstance,
-        threads: qualifying.slice(0, NABLA_ACTIVE_THREADS_MAX),
+        threads: listed.map((row): NablaActiveThread => ({
+          ...nablaProfile(agents.get(row.providerInstanceId)),
+          threadId: row.threadId,
+          activeRunId: row.activeRunId,
+          status: row.status,
+          pendingRequestCount: row.pendingRequestCount,
+          resumes: goingOn.has(row.threadId),
+        })),
         truncated: qualifying.length > NABLA_ACTIVE_THREADS_MAX,
       } satisfies NablaActiveThreadsResponse;
     },
@@ -2093,6 +2202,7 @@ const make = Effect.gen(function* () {
     list,
     open,
     archive,
+    settle,
     active,
   });
 });
@@ -2289,6 +2399,17 @@ export const layerRoutes = Layer.mergeAll(
         const threadId = yield* pathParam("threadId");
         const body = yield* NablaHttp.decodeJsonBody(NablaThreadArchiveRequest, request);
         return { body: yield* NablaThreadApi.use((api) => api.archive(threadId, body)) };
+      }),
+    writes,
+  ),
+  route(
+    "POST",
+    `${THREADS_ROUTE}/:threadId/settle`,
+    (request) =>
+      Effect.gen(function* () {
+        const threadId = yield* pathParam("threadId");
+        const body = yield* NablaHttp.decodeJsonBody(NablaThreadSettleRequest, request);
+        return { body: yield* NablaThreadApi.use((api) => api.settle(threadId, body)) };
       }),
     writes,
   ),

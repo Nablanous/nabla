@@ -1,10 +1,10 @@
-// 하드 스톱 승인(WP17) - 판정기가 보호 영역을 건드린다고 본 PR 머리 · Task 명세는 Inbox 의 `Hard-stop approvals` 카드에서 사람이 결정한다. 카드는 서버가 준 대기 기록을
+// 하드 스톱 승인(WP17) - 판정기가 보호 영역을 건드린다고 본 PR 머리 · Task 명세는 Inbox 의 카드에서 사람이 결정한다. 카드는 서버가 준 대기 기록을
 // 그대로 그리고(대상 · 짧은 머리 · 영역 · 까닭 · 경로 · 줄 범위 · 남은 시간), Approve · Reject 는 읽은 기록의 `binding` 을 그대로 보낸다. 결정 뒤에는 목록을 다시 읽어 카드가 닫힌다.
 // 결정을 브라우저 세션만 받는 것은 서버의 일이다(tests/surface 의 하드 스톱 시험이 잰다) - 여기서는 서버의 거절(세션이 필요하다 · 판이 바뀌었다)을 화면이 그대로 보이고
 // 결정을 보낸 것으로 치지 않는 것, 닫힌 사람(403)에게는 구역이 조용히 없는 것을 잰다.
 // 나머지 /api 는 격리 mock 인스턴스의 것이고 `/api/hard-stop-approvals/**` 만 이 파일이 가짜로 답한다 - 실제 기록 폴더를 만들거나 결정하지 않는다.
 import { test, expect } from '@playwright/test'
-import { openInbox as openInboxView, quietBotChats } from './frame.js'
+import { needRows, openInbox as openInboxView, openNeed, quietBotChats } from './frame.js'
 
 const HEAD = '3f9c2d1e8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e'
 const BINDING = '5'.repeat(64)
@@ -69,7 +69,7 @@ async function openInbox(page) {
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'ignoreErrors' }) })
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page) })
 
 test('a pending PR hard stop reads as a card with the PR, reasons and time left, and Approve sends its binding once', async ({ page }) => {
@@ -78,7 +78,7 @@ test('a pending PR hard stop reads as a card with the PR, reasons and time left,
   const calls = await stubHardStops(page, [prRecord()], { hold })
   await openInbox(page)
 
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Hard-stop approvals 1')
+  await expect(needRows(page, 'hardStop')).toHaveText('Pull request #9001example/projectApprove')
   await expect(card(page)).toHaveAttribute('data-kind', 'pr')
   await expect(card(page).getByTestId('hard-stop-title')).toHaveText('Pull request #9001')
   await expect(card(page).getByTestId('hard-stop-subject')).toHaveText('example/project')
@@ -121,7 +121,8 @@ test('a pending PR hard stop reads as a card with the PR, reasons and time left,
 test('a Task hard stop and a PR hard stop are separate cards, and Reject decides only its own card', async ({ page }) => {
   const calls = await stubHardStops(page, [prRecord(), taskRecord()])
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Hard-stop approvals 2')
+  await expect(needRows(page, 'hardStop')).toHaveCount(2)
+  await openNeed(page, `hardStop:hsa_${TASK_BINDING}`)
   const task = section(page).locator('[data-testid="hard-stop-card"][data-kind="task"]')
   await expect(task.getByTestId('hard-stop-title')).toHaveText('Protected task')
   await expect(task.getByText('task_upload_fix')).toBeHidden()                         // id 와 명세 해시는 접힌 Technical details 에만 있다(D736)
@@ -132,9 +133,9 @@ test('a Task hard stop and a PR hard stop are separate cards, and Reject decides
 
   await task.getByTestId('hard-stop-reject').click()
   await expect(task).toHaveCount(0)
-  await expect(card(page)).toHaveCount(1)
+  await expect(card(page)).toHaveCount(1)                                              // 답한 자리에 남은 것이 선다
   await expect(card(page)).toHaveAttribute('data-kind', 'pr')
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Hard-stop approvals 1')
+  await expect(needRows(page, 'hardStop')).toHaveCount(1)
   expect(calls.reject).toEqual([{ id: 'hsa_' + TASK_BINDING, body: { binding: TASK_BINDING } }])
   expect(calls.approve).toEqual([])
 })
@@ -172,13 +173,13 @@ test('an expiry outside the date range leaves out the time-left line instead of 
   const odd = prRecord({ id: 'hsa_' + TASK_BINDING, binding: TASK_BINDING, subject: { kind: 'pr', repository: 'example/other', number: 9002, head: HEAD }, expires_at: 1e13 })
   const calls = await stubHardStops(page, [prRecord(), odd])
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Hard-stop approvals 2')
+  await expect(section(page).locator(`[data-approval-id="hsa_${BINDING}"]`).getByTestId('hard-stop-expiry')).toHaveText(/^Expires in 2 h (4|5) min$/)
+  await openNeed(page, `hardStop:hsa_${TASK_BINDING}`)
   const oddCard = section(page).locator(`[data-approval-id="hsa_${TASK_BINDING}"]`)
   await expect(oddCard.getByTestId('hard-stop-title')).toHaveText('Pull request #9002')
   await expect(oddCard.getByTestId('hard-stop-expiry')).toHaveCount(0)
   await expect(oddCard).not.toContainText('Expired')
   await expect(oddCard.getByTestId('hard-stop-approve')).toBeEnabled()
-  await expect(section(page).locator(`[data-approval-id="hsa_${BINDING}"]`).getByTestId('hard-stop-expiry')).toHaveText(/^Expires in 2 h (4|5) min$/)
   await expect(page.getByText("Couldn't show Inbox")).toHaveCount(0)
   await oddCard.getByTestId('hard-stop-approve').click()
   await expect(oddCard).toHaveCount(0)
@@ -203,10 +204,10 @@ test('a person the route is closed to (403) sees no hard-stop section and the In
   await expect(section(page)).toHaveCount(0)
 })
 
-test('a list the server cannot read shows its error in the section instead of looking empty', async ({ page }) => {
+test('a list the server cannot read shows its error instead of an empty Inbox', async ({ page }) => {
   await stubHardStops(page, [], { list: { status: 409, json: { detail: { reason: 'unreadable', message: 'Hard-stop approval storage is unavailable' } } } })
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Hard-stop approvals')
   await expect(page.getByTestId('hard-stops-error')).toHaveText("Couldn't read hard-stop approvals — hard-stop approval storage is unavailable")
-  await expect(card(page)).toHaveCount(0)
+  await expect(needRows(page)).toHaveCount(0)
+  await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)
 })

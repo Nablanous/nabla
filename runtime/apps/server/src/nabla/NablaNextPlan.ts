@@ -1,14 +1,18 @@
 /**
- * A turn that ends at its plan's limit goes on with the next plan (interface 4.14). Nabla names the
- * place. This brings an agent's instance there and writes the one message that continues the chat.
+ * A turn that ends at its plan's limit or an account refusal goes on with the next plan
+ * (interface 4.14). Nabla names the place. This brings an agent's instance there and writes the
+ * one message that continues the chat.
  */
 import {
   CommandId,
   isNablaInstanceId,
   MessageId,
   type ModelSelection,
+  type NablaEngineAgent,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type ProviderInstanceConfigMap,
   resolveProjectProviderInstanceEnabled,
@@ -20,8 +24,8 @@ import {
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
 import { resolveEngineMcpToolId } from "@nabla-engine/shared/engineMcpToolPresentation";
 import {
+  latestExecutedRun,
   latestRootProviderFailure,
-  usageLimitBlockedRun,
 } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -40,10 +44,12 @@ import {
   restartCancelledBackgroundWorkNote,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import type { ProviderSessionManagerV2Shape } from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "../provider/ProviderInstanceRegistryMutator.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { ownSelection } from "./agentSelection.ts";
+import { type Closed, whyOf } from "./NablaAccountRoom.ts";
 import { selectionEffort } from "./nablaAdmissionLineage.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
@@ -55,6 +61,7 @@ type Message = Extract<OrchestrationV2Command, { readonly type: "message.dispatc
 type Chats = Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">;
 interface EndedRun {
   readonly chats: Chats;
+  readonly sessions?: Pick<ProviderSessionManagerV2Shape, "openedAccountVersion">;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run;
 }
@@ -68,6 +75,8 @@ export const isNextPlanRun = (run: OrchestrationV2Run): boolean =>
 
 const CONTINUE_PROMPT =
   "Continue where you left off. Your last turn stopped at a usage limit, so check what it already did before you repeat an action that changes something.";
+const REFUSED_CONTINUE_PROMPT =
+  "Continue where you left off. Your last turn stopped because the provider turned the account away, so check what it already did before you repeat an action that changes something.";
 /** What Nabla reads of the request. */
 const MAX_TEXT_CHARS = 4_000;
 /** A new instance lists its models after its first check, and the effort is one of its options. */
@@ -135,10 +144,29 @@ export const waitingForLimit = (
   return chat.messages.filter((message) => waiting.has(message.id));
 };
 
+/** The latest executed run when a plan limit or account refusal ended it, and why. */
+export const blockedRun = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  turnItems: Parameters<typeof latestRootProviderFailure>[1],
+):
+  | {
+      readonly run: OrchestrationV2Run;
+      readonly failure: OrchestrationV2ProviderFailure;
+      readonly why: Closed["why"];
+    }
+  | undefined => {
+  const executed = latestExecutedRun(runs);
+  if (executed?.status !== "failed") return undefined;
+  const failure = latestRootProviderFailure(executed, turnItems);
+  if (failure === null) return undefined;
+  const why = whyOf(failure);
+  return why === undefined ? undefined : { run: executed, failure, why };
+};
+
 export class NablaNextPlan extends Context.Reference<{
   /**
-   * Sends the message that continues the chat, when its run ended at a limit and Nabla names a
-   * place. Holds `isAsking` meanwhile, so that nobody takes the failure for the result.
+   * Sends the message that continues the chat, when its run ended at a limit or refusal and Nabla
+   * names a place. Holds `isAsking` meanwhile, so that nobody takes the failure for the result.
    */
   readonly goOn: <E, R>(
     ended: EndedRun & { readonly send: (message: Message) => Effect.Effect<unknown, E, R> },
@@ -148,16 +176,24 @@ export class NablaNextPlan extends Context.Reference<{
   readonly stop: (threadId: ThreadId) => void;
   /** Whether a failed run may still go on, also for who reads it before `goOn` has started. */
   readonly mayGoOn: (ended: EndedRun) => Effect.Effect<boolean>;
+  /** Asks Nabla to put an agent on another account while its own is closed, before a child starts. */
+  readonly moveAgent: (asked: {
+    readonly agent: NablaEngineAgent;
+    readonly closed: Closed;
+    /** The thread that asks for the agent. */
+    readonly thread: Pick<OrchestrationV2AppThread, "id" | "runtimeMode" | "interactionMode">;
+  }) => Effect.Effect<boolean>;
 }>("@nabla-engine/server/nabla/NablaNextPlan", {
   defaultValue: () => ({
     goOn: () => Effect.void,
     isAsking: () => false,
     stop: () => undefined,
     mayGoOn: () => Effect.succeed(false),
+    moveAgent: () => Effect.succeed(false),
   }),
 }) {}
 
-const readLimit = Effect.fn("NablaNextPlan.readLimit")(function* ({
+const readBlocked = Effect.fn("NablaNextPlan.readBlocked")(function* ({
   chats,
   threadId,
   run,
@@ -168,16 +204,22 @@ const readLimit = Effect.fn("NablaNextPlan.readLimit")(function* ({
     ["runs", "turnItems"],
     { turnItemRunIds: [run.id], turnItemTypes: ["error"] },
   );
+  const blocked = blockedRun(runs, turnItems);
   if (
-    usageLimitBlockedRun(runs, turnItems, null)?.id !== run.id ||
+    blocked?.run.id !== run.id ||
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     thread.settledOverride === "settled"
   ) {
     return undefined;
   }
-  const resetAt = DateTime.make(latestRootProviderFailure(run, turnItems)?.resetAt ?? "");
-  return { thread, runs, resetAt: Option.getOrNull(Option.map(resetAt, DateTime.formatIso)) };
+  const resetAt =
+    blocked.why === "refused"
+      ? null
+      : Option.getOrNull(
+          Option.map(DateTime.make(blocked.failure.resetAt ?? ""), DateTime.formatIso),
+        );
+  return { thread, runs, why: blocked.why, resetAt };
 });
 
 /** The request the chat was on, past the messages that only continued it, and whose CLI ran it. */
@@ -202,7 +244,11 @@ const readRequest = Effect.fn("NablaNextPlan.readRequest")(function* (
   const message = messages.find((candidate) => candidate.id === asked.userMessageId);
   return message === undefined || isNativeMaintenanceCommand(message)
     ? undefined
-    : { message, driver: providerThreads[0]?.driver };
+    : {
+        message,
+        driver: providerThreads[0]?.driver,
+        sessionId: providerThreads[0]?.providerSessionId,
+      };
 });
 
 /** Read just before dispatch: the switch can detach the former CLI before turn start. */
@@ -292,29 +338,43 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
 
   const continuation = Effect.fn("NablaNextPlan.continuation")(function* (ended: EndedRun) {
     const { threadId, run } = ended;
-    const limit = yield* readLimit(ended);
-    if (limit === undefined) return undefined;
-    const request = yield* readRequest(ended, limit.runs);
+    const blocked = yield* readBlocked(ended);
+    if (blocked === undefined) return undefined;
+    const refused = blocked.why === "refused";
+    const request = yield* readRequest(ended, blocked.runs);
     if (request === undefined) return undefined;
     const former = yield* instances.getInstance(run.providerInstanceId);
     const formerModels = former === undefined ? [] : (yield* former.snapshot.getSnapshot).models;
     const agent = isNablaInstanceId(run.providerInstanceId)
       ? Option.getOrNull(yield* directory.lookup(run.providerInstanceId))
       : null;
+    const accountVersion =
+      agent === null ||
+      request.sessionId == null ||
+      ended.sessions?.openedAccountVersion === undefined
+        ? undefined
+        : yield* ended.sessions.openedAccountVersion(request.sessionId);
     const { next, from, to, why } = yield* controlPlane.nextPlan({
       threadId,
       instanceId: agent?.instanceId ?? run.providerInstanceId,
       agentId: agent?.agentId ?? null,
+      ...(accountVersion === undefined ? {} : { accountVersion }),
       model: run.modelSelection.model,
       effort: selectionEffort(run.modelSelection),
       startedAt: DateTime.formatIso(run.startedAt ?? run.requestedAt),
-      resetAt: limit.resetAt,
+      resetAt: blocked.resetAt,
+      ...(refused ? { refused: true } : {}),
       text: request.message.text.slice(0, MAX_TEXT_CHARS),
-      runtimeMode: limit.thread.runtimeMode,
-      interactionMode: limit.thread.interactionMode,
+      runtimeMode: blocked.thread.runtimeMode,
+      interactionMode: blocked.thread.interactionMode,
     });
     if (next === null) {
-      yield* Effect.logInfo("A turn at its plan's limit stays where it is", { threadId, why });
+      yield* Effect.logInfo(
+        refused
+          ? "A turn whose account was turned away stays where it is"
+          : "A turn at its plan's limit stays where it is",
+        { threadId, why },
+      );
       return undefined;
     }
     if (agent !== null) yield* moveInstances;
@@ -324,7 +384,7 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
     const instance = yield* instances.getInstance(instanceId);
     if (
       instance?.enabled !== true ||
-      !resolveProjectProviderInstanceEnabled(settings, limit.thread.projectId, instanceId)
+      !resolveProjectProviderInstanceEnabled(settings, blocked.thread.projectId, instanceId)
     ) {
       return undefined;
     }
@@ -344,11 +404,16 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
     const note =
       agent === null && instanceId === run.providerInstanceId
         ? ""
-        : yield* backgroundNote(ended, limit.runs);
-    const prompt = note === "" ? CONTINUE_PROMPT : `${note}\n\n${CONTINUE_PROMPT}`;
-    const model = `${nameOf(models, selection.model)}${agent === null ? "" : " until the limit resets"}`;
-    const summary =
-      from === to
+        : yield* backgroundNote(ended, blocked.runs);
+    const continuePrompt = refused ? REFUSED_CONTINUE_PROMPT : CONTINUE_PROMPT;
+    const prompt = note === "" ? continuePrompt : `${note}\n\n${continuePrompt}`;
+    const suffix = agent === null ? "" : refused ? " for now" : " until the limit resets";
+    const model = `${nameOf(models, selection.model)}${suffix}`;
+    const summary = refused
+      ? from !== null && from === to
+        ? `${from} turned ${nameOf(formerModels, run.modelSelection.model)} away. It goes on with ${model}.`
+        : `${from ?? "This plan"} turned this account away. ${to ?? "The next one"} goes on with ${model}.`
+      : from === to
         ? `${from ?? "This plan"} is at its limit for ${nameOf(formerModels, run.modelSelection.model)}. It goes on with ${model}.`
         : `${from ?? "This plan"} is at its limit. ${to ?? "The next one"} goes on with ${model}.`;
     return {
@@ -370,7 +435,7 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
         source: { kind: "system" },
         outcome: "updated",
         summary,
-        detail: CONTINUE_PROMPT,
+        detail: continuePrompt,
       },
       dispatchMode: { type: "start_immediately" },
       createdBy: "agent",
@@ -420,9 +485,43 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
       ) {
         return false;
       }
-      const limit = yield* readLimit(ended).pipe(Effect.orElseSucceed(() => undefined));
-      return limit !== undefined && !decided.has(run.id);
+      const blocked = yield* readBlocked(ended).pipe(Effect.orElseSucceed(() => undefined));
+      return blocked !== undefined && !decided.has(run.id);
     }),
+    moveAgent: Effect.fn("NablaNextPlan.moveAgent")(
+      function* ({ agent, closed, thread }) {
+        const { next, why } = yield* controlPlane.nextPlan({
+          threadId: thread.id,
+          instanceId: agent.instanceId,
+          agentId: agent.agentId,
+          model: agent.model,
+          effort: agent.effort,
+          startedAt: DateTime.formatIso(yield* DateTime.now),
+          resetAt:
+            closed.why === "refused" || closed.until === null
+              ? null
+              : DateTime.formatIso(DateTime.makeUnsafe(closed.until)),
+          ...(closed.why === "refused" ? { refused: true } : {}),
+          text: "",
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+        });
+        if (next === null) {
+          yield* Effect.logInfo("An agent on a closed account stays there", {
+            agentId: agent.agentId,
+            why,
+          });
+          return false;
+        }
+        yield* moveInstances;
+        return true;
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not move an agent off a closed account", { cause }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    ),
   });
 });
 

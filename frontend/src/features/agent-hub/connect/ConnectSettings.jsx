@@ -82,9 +82,10 @@ import { chatEngineOf, chatSetupProblem, engineLogoRef, engineOnlyAgents, engine
 import { isConfigured } from '../../engine-chat/engineChat.js'
 import { refreshChatEngines, setChatEngines, useChatEngines, useEngineSettling, useEngineStatus } from '../../engine-chat/engineStatus.js'
 import { PersonalFace } from '../PersonalLogo.jsx'
-import { pcHomeCallerEntries, personalAccountSubtitle } from '../personalServices.js'
+import { latestContact } from '../../../lib/personalAgent.js'
+import { contactWord, matchingCallerContact, pcHomeCallerEntries, personalAccountSubtitle } from '../personalServices.js'
 import {
-  ACCOUNT_HARNESSES, SUBSCRIPTIONS, accountCommand, accountState, accountTitle, addedAccount, apiKeyRows, botLinked, botPill, botRows, botWord, keySourceText, keyWord, listsAccounts, moreAgentRows, otherProviderFacts, otherProviderRows,
+  ACCOUNT_HARNESSES, SUBSCRIPTIONS, accountCommand, accountState, accountTitle, addedAccount, apiKeyRows, botCanCall, botLinked, botPill, botRows, botWord, keySourceText, keyWord, listsAccounts, moreAgentRows, otherProviderFacts, otherProviderRows,
   otherProviderView, otherProviderWord, providerRowState, catalogScopeChecked, remoteAddress, rosterWithAdded, subscriptionFacts, subscriptionRows, subscriptionWord, switchLine, worksInChat, worksInText,
 } from './connectModel.js'
 
@@ -1493,11 +1494,16 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const oauth = row.auth === 'oauth'
     const pill = botPill(row)
     const keyed = Boolean(row.key?.issued_at)
+    const contactAt = latestContact(
+      botCanCall(row) ? conns?.contacts?.[row.connection] : null,
+      row.id !== 'other' && !String(row.id).startsWith('conn:') ? matchingCallerContact(row.id, links?.callers) : null,
+    )
     const checking = <span className="status-text">Checking</span>
+    const detailLines = [botDetail(row), contactAt ? contactWord(contactAt) : (!oauth && row.state === 'connected' ? contactWord(null) : null)].filter(Boolean)
     return {
       id: `bot-${row.id}`, group: 'bots', testId, listed: botLinked(row), name: row.name, blurb: row.blurb, logo: (size) => <BotLogo row={row} size={size} />, brief: botWord(row),
       about: botLinked(row) ? '' : row.blurb,
-      state: { tone: null, lines: [botDetail(row)].filter(Boolean) },
+      state: { tone: contactAt ? 'ok' : null, lines: detailLines },
       action: oauth ? null : pill.kind === 'checking' ? checking : (
         <Button variant="secondary" size="sm" onClick={() => setBot(row.id)} aria-label={`${pill.kind === 'connected' ? 'Manage' : 'Connect'} ${row.name}`}
           data-testid={`${testId}-pill`}>{pill.kind === 'connected' ? 'Manage' : 'Connect'}</Button>
@@ -1505,7 +1511,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       // 연결 목록을 읽기 전에는 원격 주소가 이 PC 의 것인지 모른다 - 옛 주소를 복사하게 두지 않는다
       board: !oauth ? null : pill.kind === 'checking' ? [<div key="checking" className="px-4 py-3">{checking}</div>] : [
         !remote.configured && <ThisComputer key="computer" />,
-        <div key="oauth" className="provider-steps"><BotOAuth row={row} remote={conns?.remote_mcp} /></div>,
+        <div key="oauth" className="provider-steps"><BotOAuth row={row} remote={conns?.remote_mcp} contactAt={contactAt} onCheck={loadConns} /></div>,
         // 새 열쇠는 이 PC 가 게이트웨이일 때만 만들 수 있다 - 그 밖의 PC 에는 눌러도 막히는 줄을 세우지 않는다
         (keyed || (row.id === 'other' && remote.configured)) && (
           <div key="key" className="settings-row">
@@ -1525,11 +1531,12 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const callerEntry = (entry) => {
     const { id, name, logo } = { id: entry.pcCaller.id, name: entry.card.name, logo: entry.card.logo }
     const seen = entry.pcCaller.last_seen_at
-    const word = seen ? `Active ${relTime(seen)}` : 'Connected'
+    const word = contactWord(seen)
+    const tone = seen ? 'ok' : 'idle'
     return {
       id: `caller-${id}`, group: 'bots', testId: `connect-caller-${id}`, listed: true, name, logo: (size) => (entry.card.picture ? <PersonalFace entry={entry} size={size} /> : <ConnectLogo service={logo} size={size} />),
-      brief: { word, tone: 'ok', calm: true },
-      state: { tone: 'ok', lines: ['Works on this computer', personalAccountSubtitle(entry, null, callers), word].filter(Boolean) },
+      brief: { word, tone, calm: Boolean(seen) },
+      state: { tone, lines: ['Works on this computer', personalAccountSubtitle(entry, null, callers), word].filter(Boolean) },
       links: onOpenPersonal ? [{ id: 'agent-page', label: 'Permissions and activity', testId: `connect-caller-${id}-open`, onSelect: () => onOpenPersonal(entry.key) }] : [],
     }
   }

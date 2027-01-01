@@ -96,7 +96,8 @@ def test_quick_apps_catalog_and_every_handoff_shape(tmp_path):
     assert gemini["copy"] == {"text": url, "status": "URL copied"}
 
     # Grok Bot: copy message + grokbot:// app link + https://x.ai/bot fallback
-    expected_msg = f"Add the MCP server {url} and connect it. Then send your name and profile picture to Nabla."
+    expected_msg = (f"Add the MCP server {url} and connect it. Then call workspace_overview in Nabla once to confirm the connection, "
+                    "and send your name and profile picture to Nabla.")
     assert grok["kind"] == "copy-message"
     assert grok["link"] == "https://x.ai/bot"
     assert grok["copy"] == {"text": expected_msg, "status": "Message copied"}
@@ -107,7 +108,10 @@ def test_quick_apps_catalog_and_every_handoff_shape(tmp_path):
     assert muse["kind"] == "copy-message"
     assert muse["link"] == "https://muse.ai"
     assert muse["appLink"] is None
-    assert muse["copy"] == {"text": f"Create a custom connector for the MCP server {url}.", "status": "Message copied"}
+    assert muse["copy"] == {
+        "text": f"Create a custom connector for the MCP server {url}, then call workspace_overview in Nabla once to confirm the connection.",
+        "status": "Message copied",
+    }
 
     # Command-line apps: single-quoted terminal commands
     assert claude_code["kind"] == "commands" and claude_code["link"] is None
@@ -280,7 +284,10 @@ def test_xss_and_shell_injection_urls_return_null_and_valid_urls_are_encoded(tmp
         "connectorName": ["Nabla"],
         "connectorUrl": [custom_url],
     }
-    assert parse_qs(urlsplit(grok["appLink"]).query) == {"text": [f"Add the MCP server {custom_url} and connect it. Then send your name and profile picture to Nabla."]}
+    assert parse_qs(urlsplit(grok["appLink"]).query) == {
+        "text": [f"Add the MCP server {custom_url} and connect it. Then call workspace_overview in Nabla once to confirm the connection, "
+                 "and send your name and profile picture to Nabla."],
+    }
     assert all(x is None for x in (bad_query, bad_semi, bad_pipe, bad_backtick, bad_at, bad_js, bad_http, bad_frag))
     assert resolved_cfg == "https://custom.example.test/mcp"
     assert resolved_bad == "https://mcp.nablanous.com/mcp"

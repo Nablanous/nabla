@@ -452,7 +452,7 @@ def _execution_end(ex: dict[str, Any]) -> dict[str, Any]:
 
 def plan_renderable(plan: dict[str, Any]) -> RenderableType:
     """Del 의 계획(엔진의 계획 길 `GET /api/engine/design/plans` 의 한 줄, D652) → 카드 본문(제목 · 목표 · 단계 · 예산 · 열린 질문 · 승인 질문). JSON 은 보이지
-    않는다. 승인은 이 카드의 판 · 지문에 묶인다 - Inbox 의 Design plans 카드와 같은 계획이다."""
+    않는다. 승인은 이 카드의 판 · 지문에 묶인다 - Inbox 의 카드와 같은 계획이다."""
     rows: list[RenderableType] = [Text.assemble(("∇ plan  ", ACCENT), (str(plan.get("title") or "plan"), f"bold {INK}"))]
     goal = str(plan.get("goal") or "").strip()
     if goal:

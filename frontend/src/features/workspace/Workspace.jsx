@@ -104,6 +104,14 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const member = !!away || (live.available === false && !!switcher.shared)
   const loading = (!away && !live.loaded) || !switcher.settled || (member && !place.gate && switcher.shared.rows === null && !switcher.shared.error)
   const rooms = registry ? all.filter((p) => place.holds(p.project_id)) : (member && switcher.shared.rows) || NO_ROWS
+  // 조직 목록이 곧 올 때는 개인 목록을 먼저 그렸다가 조직 프로젝트를 빼며 줄이 뛰지 않게 잠깐 기다린다(조직 응답이 오래 멈추면 0.8초 뒤 그대로 보인다)
+  const [switcherWaited, setSwitcherWaited] = useState(false)
+  useEffect(() => {
+    if (switcher.settled) { setSwitcherWaited(false); return undefined }
+    const timer = setTimeout(() => setSwitcherWaited(true), 800)
+    return () => clearTimeout(timer)
+  }, [switcher.settled])
+  const navLoading = loading && (!rooms.length || (!switcher.settled && !switcherWaited))
   const hidden = useHiddenProjects(active && registry, live.projects, hiddenReload)
   const view = (PlaceView && model.ui?.view) || ''    // 캔버스에 선 조직의 보기 - 없으면 방이다
 
@@ -132,10 +140,10 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
   const latest = useRef({})
   latest.current = { opened, rooms, activity: live.sessions?.projects, wide }
   const say = (message, action = null) => setToast({ message, action })
-  const show = (id, { given = null, child = null, to = wide ? 'composer' : 'title' } = {}) => {
+  const show = (id, { given = null, child = null, board = null, to = wide ? 'composer' : 'title' } = {}) => {
     if (given) listed.current = null
     setOpened((now) => (now?.id === id && now.child === child && !given ? now : { id, child, record: given }))
-    setEnter((e) => ({ n: e.n + 1, to })); setFront('detail'); setProblem(null)
+    setEnter((e) => ({ n: e.n + 1, to, board })); setFront('detail'); setProblem(null)
     model.ui?.setView('')
   }
   // 연 방이 사라졌다 - 다음 방으로 옮긴다. 포커스가 그 방과 함께 사라졌으면 목록의 지금 줄이 받는다
@@ -187,6 +195,20 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     if (request.join) { if (can.join) model.ui.open('join', { link: request.join }); return }
     if (request.add) { if (live.available !== false) setAdding(typeof request.source === 'string' && request.source ? request.source : true) } else if (request.id) { show(request.id); setFollow(request.id) }
   }, [request])  // eslint-disable-line react-hooks/exhaustive-deps
+  // Tasks 에서 온 요청은 지정된 컴퓨터의 방 목록과 하위 프로젝트가 도착한 뒤 한 번만 연다.
+  const handledBoard = useRef(null)
+  useEffect(() => {
+    const board = request?.board
+    if (!active || !board || handledBoard.current === board) return
+    if (place.id !== board.place) {
+      if (switcher.places.some(p => p.id === board.place)) model.choosePlace(board.place)
+      return
+    }
+    if (loading || tree?.loading) return
+    const { id, parent } = board.project
+    handledBoard.current = board
+    show(parent || id, { child: parent ? id : null, to: 'title', board })
+  }, [active, request, place.id, switcher.places, loading, tree?.loading])  // eslint-disable-line react-hooks/exhaustive-deps
   // 이 PC 의 등록부에 없는 것(숨겼다 · 빠졌다)도 이 PC 의 자리로 돌아온다 - 거기서 그 말을 한다(아래 `lost`)
   const here = !!follow && all.some((p) => p.project_id === follow)
   const followed = !!follow && switcher.settled && (here || (moving && live.loaded && live.available === true))
@@ -326,7 +348,7 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
         : opened ? <div className="flex-1 flex items-center justify-center"><ActivityIndicator label="Opening project" className="text-sm text-dim" live /></div>
           : <>{atBlank && problem && <ErrorState className="px-5 pt-4" {...problem} testId="workspace-notice" />}{wide && blank}</>
   const nav = (
-    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={loading && !rooms.length} current={view || moving ? '' : child?.id || opened?.id || ''} parent={opened?.id} isNew={(id, at) => isNew(seenId(id), at)} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
+    <RoomNav model={model} navRef={navRef} rows={rooms} member={member} loading={navLoading} current={view || moving ? '' : child?.id || opened?.id || ''} parent={opened?.id} isNew={(id, at) => isNew(seenId(id), at)} jobs={jobs} hidden={{ rows: hidden.rows.filter((p) => place.holds(p.project_id)), error: away ? '' : hidden.error }}
       showing={showing} creating={creating} problem={atBlank ? null : problem} lost={wide || place.gate ? '' : place.lost} blank={wide ? null : blank} onOpen={(p) => p.parent_id ? show(p.parent_id, { child: p.id }) : show(p.project_id)} onCreate={create} onAddFrom={setAdding} onShow={reveal}
       onView={(id) => { model.ui.setView(id); setFront('detail'); setEnter((e) => ({ n: e.n + 1, to: wide ? null : 'title' })) }}
       onRetry={() => refreshProjects(true)} onRetryHidden={() => setHiddenReload((n) => n + 1)} />

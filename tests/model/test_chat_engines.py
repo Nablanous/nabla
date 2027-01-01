@@ -1078,3 +1078,83 @@ def test_the_engine_is_told_to_read_the_lists_only_when_there_is_one(root, monke
     assert calls == [("POST", "/api/nabla/lists/read")]
     monkeypatch.setattr(engine_threads, "_call", _down)
     chat_engines.tell_engine()
+
+
+def test_clean_listing_validates_usage_limits_and_strips_extra_fields(root, monkeypatch):
+    """엔진 목록의 `usageLimits` 는 읽은 시각과 유효한 창(id · label · usedPercent · resetsAt)만 받고, 잘못된 창과 메일·조직 번호·리셋권은 버린다."""
+    raw = listing(instances=[
+        {
+            "instanceId": "claudeAgent", "driver": "claudeAgent", "kind": "default",
+            "usageLimits": {
+                "checkedAt": "2026-12-31T04:50:00.000Z",
+                "email": "secret-owner@example.test",
+                "organizationId": "org_secret_12345",
+                "credentialFingerprint": "fp-secret-999",
+                "resetCredits": {"availableCount": 2},
+                "windows": [
+                    {"id": "five_hour", "label": "Session", "usedPercent": 12.5, "resetsAt": "2026-12-31T09:00:00.000Z", "email": "bad@example.test"},
+                    {"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": "2027-01-03T13:00:00.000Z"},
+                    {"id": "seven_day_sonnet", "label": "Weekly · Sonnet", "usedPercent": 40},
+                    {"id": "bad_pct_high", "label": "Bad", "usedPercent": 101},
+                    {"id": "bad_pct_bool", "label": "Bad", "usedPercent": True},
+                    {"id": "bad_pct_str", "label": "Bad", "usedPercent": "50"},
+                    {"id": "bad_reset", "label": "Bad", "usedPercent": 20, "resetsAt": "not-a-timestamp"},
+                    {"id": "", "label": "Empty id", "usedPercent": 10},
+                    "not-a-dict",
+                ],
+            },
+        },
+        {
+            "instanceId": "hub-claude-work", "driver": "claudeAgent", "kind": "second",
+            "usageLimits": {
+                "checkedAt": "2026-12-31T04:50:00.000Z",
+                "unavailable": {"reason": "probeFailed"},
+                "windows": [{"id": "seven_day", "label": "Weekly", "usedPercent": 70}],
+            },
+        },
+    ])
+    cleaned = chat_engines._clean_listing(raw)
+    assert cleaned is not None
+    by = {row["instanceId"]: row for row in cleaned["instances"]}
+    assert by["claudeAgent"]["usageLimits"] == {
+        "checkedAt": "2026-12-31T04:50:00.000Z",
+        "windows": [
+            {"id": "five_hour", "label": "Session", "usedPercent": 12.5, "resetsAt": "2026-12-31T09:00:00.000Z"},
+            {"id": "seven_day", "label": "Weekly", "usedPercent": 70.0, "resetsAt": "2027-01-03T13:00:00.000Z"},
+            {"id": "seven_day_sonnet", "label": "Weekly · Sonnet", "usedPercent": 40.0},
+        ],
+    }
+    assert "usageLimits" not in by["hub-claude-work"]
+    serve(monkeypatch, raw)
+    owner = chat_engines.owner_listing()
+    serialized = json.dumps(owner)
+    assert "secret-owner@example.test" not in serialized
+    assert "org_secret_12345" not in serialized
+    assert "fp-secret-999" not in serialized
+    assert "resetCredits" not in serialized
+
+
+def test_accounts_the_engine_says_take_no_work_are_known_by_their_roster_id(root, monkeypatch):
+    """다 찼거나 회사가 거절한 계정(D906) - 최근에 이 데이터 폴더에서 들은 답만 믿고, 엔진이 답하지 않으면 아무 계정도 막지 않는다."""
+    now = [1000.0]
+    monkeypatch.setattr(chat_engines.time, "monotonic", lambda: now[0])
+    until = "2026-12-31T09:00:00.000Z"
+    answer = listing(instances=[
+        {"closed": {"why": "limit", "until": until}},
+        {"instanceId": "claudeAgent", "driver": "claudeAgent"},
+        {"instanceId": "hub-claude-work", "driver": "claudeAgent", "kind": "second", "closed": {"why": "refused", "until": None, "email": "secret-owner@example.test"}},
+        {"instanceId": "antigravity", "driver": "antigravity", "closed": {"why": "tired", "until": until}},
+    ])
+    assert chat_engines.closed_accounts() == {}
+    serve(monkeypatch, answer)
+    chat_engines.read_engine()
+    closed = {"codex": {"why": "limit", "until": until}, "claude-work": {"why": "refused", "until": None}}
+    assert chat_engines.closed_accounts() == closed
+
+    now[0] += chat_engines._CLOSED_TTL + 1
+    assert chat_engines.closed_accounts() == {}
+    chat_engines.read_engine()
+    assert chat_engines.closed_accounts() == closed
+    monkeypatch.setattr(engine_threads, "_call", _down)
+    chat_engines.read_engine()
+    assert chat_engines.closed_accounts() == {}

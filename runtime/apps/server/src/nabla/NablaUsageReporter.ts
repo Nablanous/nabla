@@ -1,19 +1,24 @@
 import {
+  isProviderDriverKind,
   type NablaUsageReport,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderTurnJson,
   type OrchestrationV2ThreadShell,
   type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ThreadId,
+  ProviderInstanceId,
+  ThreadId,
 } from "@nabla-engine/contracts";
+import * as NodeSqliteClient from "@nabla-engine/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -40,6 +45,14 @@ const USAGE_REPORT_RETRY_DELAYS: ReadonlyArray<Duration.Duration> = [
 ];
 // A turn's update repeats while it settles; each provider turn is reported once per process.
 const MAX_REPORTED_TURNS = 4_096;
+/** Startup backfill covers the last 30 days, after a short delay, capped and newest first. */
+export const USAGE_BACKFILL_WINDOW = Duration.days(30);
+export const USAGE_BACKFILL_DELAY = Duration.seconds(15);
+export const USAGE_BACKFILL_LIMIT = 2_000;
+
+const decodeProviderTurn = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2ProviderTurnJson),
+);
 
 type EndedTurnStatus = NablaUsageReport["status"];
 
@@ -164,6 +177,65 @@ const errorCode = (error: NablaControlPlane.NablaControlPlaneError) => {
   }
 };
 
+const isBackfillStop = (error: NablaControlPlane.NablaControlPlaneError) =>
+  isRetryable(error) ||
+  (error._tag === "NablaControlPlaneHttpError" &&
+    (error.status === 401 || error.status === 403 || error.status === 404));
+
+/** Reads recent ended provider turns from the projection tables, newest first, without transcripts. */
+export const readRecentEndedTurns = Effect.fn("NablaUsageReporter.readRecentEndedTurns")(function* (
+  sql: SqlClient.SqlClient,
+  options: { readonly since: DateTime.Utc; readonly limit: number },
+) {
+  const sinceIso = DateTime.formatIso(options.since);
+  const rows = yield* sql<{
+    readonly thread_id: string;
+    readonly payload_json: string;
+    readonly run_id: string | null;
+    readonly provider_instance_id: string | null;
+    readonly driver: string | null;
+  }>`
+    SELECT
+      turn.thread_id AS thread_id,
+      turn.payload_json AS payload_json,
+      attempt.run_id AS run_id,
+      COALESCE(
+        attempt.provider_instance_id,
+        provider_thread.provider_instance_id,
+        attempt.provider,
+        provider_thread.provider
+      ) AS provider_instance_id,
+      provider_thread.driver AS driver
+    FROM orchestration_v2_projection_provider_turns AS turn
+    LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
+      ON attempt.attempt_id = turn.run_attempt_id
+      AND attempt.thread_id = turn.thread_id
+    LEFT JOIN orchestration_v2_projection_provider_threads AS provider_thread
+      ON provider_thread.provider_thread_id = turn.provider_thread_id
+    WHERE turn.status IN ('completed', 'failed', 'interrupted', 'cancelled')
+      AND COALESCE(turn.completed_at, turn.started_at) >= ${sinceIso}
+    ORDER BY COALESCE(turn.completed_at, turn.started_at) DESC, turn.provider_turn_id DESC
+    LIMIT ${options.limit}
+  `.pipe(NodeSqliteClient.readOnly);
+
+  const turns: Array<EndedProviderTurn> = [];
+  for (const row of rows) {
+    const decoded = decodeProviderTurn(row.payload_json);
+    if (Option.isNone(decoded) || !ENDED_STATUSES.has(decoded.value.status)) continue;
+    turns.push({
+      threadId: ThreadId.make(row.thread_id),
+      runId: row.run_id,
+      instanceId:
+        row.provider_instance_id === null
+          ? undefined
+          : ProviderInstanceId.make(row.provider_instance_id),
+      driver: row.driver !== null && isProviderDriverKind(row.driver) ? row.driver : undefined,
+      providerTurn: decoded.value as EndedProviderTurn["providerTurn"],
+    });
+  }
+  return turns as ReadonlyArray<EndedProviderTurn>;
+});
+
 export interface UsageReporterOptions {
   readonly send: (
     report: NablaUsageReport,
@@ -174,8 +246,8 @@ export interface UsageReporterOptions {
 }
 
 /**
- * The reporter's two halves: `observe` takes a domain event and only queues (it never waits on
- * Nabla), `deliver` drains the queue one report at a time, forever.
+ * The reporter's halves: `observe` queues live events without waiting on Nabla, `deliver` drains
+ * that queue, and `backfill` replays stored turns sequentially beside it without evicting live work.
  */
 export const makeUsageReporter = Effect.fn("NablaUsageReporter.make")(function* (
   options: UsageReporterOptions,
@@ -186,17 +258,22 @@ export const makeUsageReporter = Effect.fn("NablaUsageReporter.make")(function* 
   const reported = new Set<string>();
   let overflowed = 0;
 
+  const turnKey = (turn: EndedProviderTurn) => `${turn.threadId}\u0000${turn.providerTurn.id}`;
+  const rememberReported = (key: string) => {
+    reported.add(key);
+    if (reported.size > MAX_REPORTED_TURNS) {
+      const oldest = reported.values().next().value;
+      if (oldest !== undefined) reported.delete(oldest);
+    }
+  };
+
   const observe = (event: OrchestrationV2DomainEvent) =>
     Effect.suspend(() => {
       const turn = endedProviderTurn(event);
       if (turn === undefined) return Effect.void;
-      const key = `${turn.threadId}\u0000${turn.providerTurn.id}`;
+      const key = turnKey(turn);
       if (reported.has(key)) return Effect.void;
-      reported.add(key);
-      if (reported.size > MAX_REPORTED_TURNS) {
-        const oldest = reported.values().next().value;
-        if (oldest !== undefined) reported.delete(oldest);
-      }
+      rememberReported(key);
       return Queue.size(queue).pipe(
         Effect.flatMap((size) => {
           if (size < capacity) return Effect.void;
@@ -242,12 +319,47 @@ export const makeUsageReporter = Effect.fn("NablaUsageReporter.make")(function* 
     }
   });
 
+  const backfill = Effect.fn("NablaUsageReporter.backfill")(function* (
+    turns: ReadonlyArray<EndedProviderTurn>,
+  ) {
+    let sent = 0;
+    for (let index = 0; index < turns.length; index += 1) {
+      const turn = turns[index]!;
+      const key = turnKey(turn);
+      if (reported.has(key)) continue;
+      const report = usageReportOf(turn, yield* options.facts(turn));
+      if (report === undefined) continue;
+      const outcome = yield* options.send(report).pipe(Effect.result);
+      if (outcome._tag === "Success") {
+        rememberReported(key);
+        sent += 1;
+        continue;
+      }
+      const error = outcome.failure;
+      if (isBackfillStop(error)) {
+        return yield* Effect.logWarning(
+          "Stopped backfilling turn usage reports; will try again on next start",
+          {
+            code: errorCode(error),
+            sent,
+            remaining: turns.length - index,
+          },
+        );
+      }
+      yield* Effect.logWarning("Nabla did not take a backfilled turn's usage report", {
+        threadId: turn.threadId,
+        providerTurnId: turn.providerTurn.id,
+        code: errorCode(error),
+      });
+    }
+  });
+
   const deliver = Queue.take(queue).pipe(
     Effect.flatMap((turn) => deliverOne(turn).pipe(Effect.ignoreCause({ log: true }))),
     Effect.forever,
   );
 
-  return { observe, deliver, queue } as const;
+  return { observe, deliver, backfill, queue } as const;
 });
 
 /** The engine's facts about a turn's thread, each read on its own so one failure loses only it. */
@@ -281,9 +393,8 @@ const threadFacts = Effect.fn("NablaUsageReporter.threadFacts")(function* (
 });
 
 /**
- * Starts the reporter when the control plane is configured; an engine on its own reports
- * nothing. It follows the domain events from the moment it starts: a turn that ended while the
- * engine was down, or a report still queued when it stops, is not sent.
+ * Starts the reporter when the control plane is configured; an engine on its own reports nothing.
+ * Follows live domain events and once per start backfills recent ended turns from SQLite.
  */
 const start: Effect.Effect<
   void,
@@ -295,11 +406,14 @@ const start: Effect.Effect<
   | ProjectService.ProjectService
   | NablaAgentDirectory.NablaAgentDirectory
   | ProviderRegistry.ProviderRegistry
+  | SqlClient.SqlClient
 > = Effect.gen(function* () {
   const config = yield* NablaConfig.NablaConfig;
   if (!config.configured) return;
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
+  const sql = yield* SqlClient.SqlClient;
   const services = yield* Effect.context<
     | ThreadManagement.ThreadManagementService
     | ProjectService.ProjectService
@@ -318,6 +432,28 @@ const start: Effect.Effect<
       Effect.andThen(Effect.sleep(Duration.seconds(5))),
       Effect.forever,
     ),
+  );
+  yield* forkParked(
+    Effect.gen(function* () {
+      yield* Effect.sleep(USAGE_BACKFILL_DELAY);
+      if (!NablaAgentDirectory.hasListed(yield* directory.snapshot)) {
+        yield* directory.changes.pipe(Stream.filter(NablaAgentDirectory.hasListed), Stream.runHead);
+      }
+      const since = DateTime.subtractDuration(yield* DateTime.now, USAGE_BACKFILL_WINDOW);
+      const turns = yield* readRecentEndedTurns(sql, {
+        since,
+        limit: USAGE_BACKFILL_LIMIT,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not read recent provider turns for usage backfill", {
+            error: error.message,
+          }).pipe(Effect.as<ReadonlyArray<EndedProviderTurn>>([])),
+        ),
+      );
+      if (turns.length > 0) {
+        yield* reporter.backfill(turns);
+      }
+    }).pipe(Effect.ignoreCause({ log: true })),
   );
 });
 

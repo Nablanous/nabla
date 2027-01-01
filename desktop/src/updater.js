@@ -22,6 +22,8 @@ const CHANNELS = Object.freeze({
   download: 'updater:download',
   updateAndRestart: 'updater:updateAndRestart',
   install: 'updater:quitAndInstall',
+  restartNow: 'updater:restartNow',
+  cancelRestart: 'updater:cancelRestart',
   dismissJustUpdated: 'updater:dismissJustUpdated',
   status: 'updater:status',
 })
@@ -31,8 +33,8 @@ const DOWNLOAD_STALL_MS = 90_000
 
 // 창에 보내는 스냅숏 — 확인 전 상태 · 사유를 기억하는 내부 칸(`before` · `beforeError`)은 싣지 않는다
 function publicStatus(s) {
-  const { status, current, offered, progress, error, checkedAt, failedAt, disabled, restart, held, releaseNotes, justUpdated } = s
-  return { status, current, offered, progress, error, checkedAt, failedAt, disabled, restart, held, releaseNotes, justUpdated }
+  const { status, current, offered, progress, error, checkedAt, failedAt, disabled, restart, held, resting, releaseNotes, justUpdated } = s
+  return { status, current, offered, progress, error, checkedAt, failedAt, disabled, restart, held, resting, releaseNotes, justUpdated }
 }
 
 const OFFLINE = 'Could not reach the update server. Nabla will try again later.'
@@ -59,6 +61,7 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
   let downloading = false
   let lastProgressAt = 0
   let installing = false
+  let restChoice = null         // 설치 앞에 대화가 쉬기를 기다리는 동안 사람이 고르는 자리(D903 결정 4)
   let handedOver = false        // quitAndInstall 을 불렀다 — 그 뒤의 오류는 설치 실패다
   const pendingFile = path.join(app.getPath('userData'), 'update-pending.json')
   // 시험 정체성 설치본에서만 듣는 손잡이 — 업데이트 관측을 사람 클릭 없이 돌린다. 릴리스판에는 스위치 파일이 없다.
@@ -186,6 +189,7 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
     } else if (state.status === 'downloading') {
       apply({ type: 'restart' })           // 이미 받는 중 — 끝난 뒤 이어서 설치하라는 요청만 얹는다
     } else if (state.status === 'downloaded') {
+      if (installing) return snapshot()
       apply({ type: 'restart' })           // 받아 둔 판 — 지금 시도한다
       install({ confirmed: false }).catch((err) => log.error('update install failed unexpectedly', err))
     }
@@ -245,12 +249,20 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
     return snapshot()
   }
 
+  // 기다리는 화면의 두 단추 — 그 화면이 떠 있을 때만 듣는다(늦은 누름이 다음 설치를 건드리지 않게)
+  function choose(what) {
+    if (restChoice && state.resting) restChoice.choose(what)
+    return snapshot()
+  }
+
   async function install({ confirmed = false } = {}) {
     if (!autoUpdater || state.status !== 'downloaded') return { ok: false, reason: 'No update is ready to install.' }
     if (installing) return { ok: false, reason: 'The update is already being installed.' }
     installing = true
     apply({ type: 'install' })
     const deps = installDeps()
+    const choice = core.createRestChoice()
+    restChoice = choice
     let committed = false         // 되돌리지 않는 단계에 들어섰다 — 그 뒤의 실패는 셸을 다시 띄워야 되돌아온다
     let out
     try {
@@ -258,6 +270,7 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
         ...deps,
         log,
         installerReady,
+        onResting: (waiting) => apply({ type: 'resting', waiting }),
         beginQuit: () => {
           committed = true
           deps.beginQuit()
@@ -268,7 +281,7 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
           log.info('quitAndInstall', { version: state.offered })
           autoUpdater.quitAndInstall(false, true)
         },
-      }, { confirmed })
+      }, { confirmed, choice })
     } catch (err) {
       const { reason: why } = core.classify(err)
       log.error('update install failed', err)
@@ -276,6 +289,8 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
       installing = false
       if (committed && onInstallFailed) onInstallFailed(why)
       return { ok: false, reason: why }
+    } finally {
+      restChoice = null
     }
     if (out.held) {
       installing = false
@@ -285,6 +300,7 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
     if (!out.ok) {
       installing = false
       if (out.missing) apply({ type: 'lost', message: out.reason })
+      else if (out.cancelled) apply({ type: 'install-cancelled', quiet: true })
       else apply({ type: 'install-cancelled', message: out.reason })
     }
     return out
@@ -356,6 +372,8 @@ function createUpdater({ log, testSwitch, isAppSender, send, installDeps, onChan
   ipcMain.handle(CHANNELS.download, guarded(() => download()))
   ipcMain.handle(CHANNELS.updateAndRestart, guarded(() => updateAndRestart()))
   ipcMain.handle(CHANNELS.install, guarded((opts) => install({ confirmed: core.seenList(opts && opts.confirmed) })))
+  ipcMain.handle(CHANNELS.restartNow, guarded(() => choose('now')))
+  ipcMain.handle(CHANNELS.cancelRestart, guarded(() => choose('cancel')))
   ipcMain.handle(CHANNELS.dismissJustUpdated, guarded(() => dismissJustUpdated()))
 
   return {

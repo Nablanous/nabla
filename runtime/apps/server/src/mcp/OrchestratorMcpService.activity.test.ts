@@ -300,25 +300,73 @@ it("readThread preserves caller access errors and prefers activity-run status ov
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
+const activityProjection = {
+  thread: baseThread({
+    threadId: parentThreadId,
+    title: "Parent",
+    instanceId: parentInstanceId,
+    model: "gpt-5.4",
+  }),
+  runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+  visibleTurnItems: [],
+  providerTurns: [],
+  runtimeRequests: [],
+  messages: [],
+  contextTransfers: [],
+  subagents: [],
+  updatedAt: now,
+} as unknown as OrchestrationV2ThreadProjection;
+
+/** `readThread` over these rows of the caller's own thread. */
+const layerActivity = (
+  rows: ReadonlyArray<{ readonly position: number; readonly sourceItemId: TurnItemId }>,
+) =>
+  layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getTimelinePage: (_threadId, options) => {
+            const remaining = rows.filter(
+              (candidate) =>
+                candidate.position > (options.afterPosition ?? -1) &&
+                (options.itemId === undefined || candidate.sourceItemId === options.itemId),
+            );
+            return Effect.succeed({
+              items: remaining.slice(
+                0,
+                options.limit,
+              ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: remaining.length > options.limit,
+              hasEarlier: false,
+            });
+          },
+          getThreadRecords: () => Effect.succeed(activityProjection),
+          getProjectThreadRecords: () => Effect.succeed(activityProjection),
+          getThreadShell: () =>
+            Effect.succeed(activityProjection.thread as unknown as OrchestrationV2ThreadShell),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
 it("readThread pages cut-off text without splitting an emoji across pages", async () => {
   const text = "a😀bc";
   const itemId = TurnItemId.make("turn-item-mcp-reasoning");
-  const projection = {
-    thread: baseThread({
-      threadId: parentThreadId,
-      title: "Parent",
-      instanceId: parentInstanceId,
-      model: "gpt-5.4",
-    }),
-    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
-    visibleTurnItems: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    contextTransfers: [],
-    subagents: [],
-    updatedAt: now,
-  } as unknown as OrchestrationV2ThreadProjection;
   const row = {
     position: 0,
     visibility: "visible",
@@ -342,49 +390,6 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
       item: { ...row.item, text: "x".repeat(600) },
     })),
   ];
-
-  const layer = layerOrchestratorService.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getTimelinePage: (_threadId, options) => {
-            const remaining = rows.filter(
-              (candidate) =>
-                candidate.position > (options.afterPosition ?? -1) &&
-                (options.itemId === undefined || candidate.sourceItemId === options.itemId),
-            );
-            return Effect.succeed({
-              items: remaining.slice(
-                0,
-                options.limit,
-              ) as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
-              totalItems: rows.length,
-              hasMore: remaining.length > options.limit,
-              hasEarlier: false,
-            });
-          },
-          getThreadRecords: () => Effect.succeed(projection),
-          getProjectThreadRecords: () => Effect.succeed(projection),
-          getThreadShell: () =>
-            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
-        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
-        ServerSettings.layerTest(),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([]),
-        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
-        Layer.mock(ProjectService.ProjectService)({}),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-          list: () => Effect.succeed({ tasks: [] }),
-        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
-        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-          list: () => Effect.succeed([]),
-        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
-        NodeCrypto.layer,
-      ),
-    ),
-  );
 
   await Effect.gen(function* () {
     const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -420,7 +425,45 @@ it("readThread pages cut-off text without splitting an emoji across pages", asyn
     });
     expect(first.items).toHaveLength(10);
     expect(first).toMatchObject({ nextPosition: 9, hasMore: true });
-  }).pipe(Effect.provide(layer), Effect.runPromise);
+  }).pipe(Effect.provide(layerActivity(rows)), Effect.runPromise);
+});
+
+it("readThread leaves a problem report's text in the chat that read it", async () => {
+  const tools = [
+    ["claude", "mcp__nabla-engine__nabla_report_read", { id: "rep_1" }],
+    ["antigravity", "call_mcp_tool", { name: "nabla_report_read", arguments: { id: "rep_1" } }],
+    ["other", "mcp__nabla-engine__nabla_reports_list", {}],
+  ] as const;
+  const rows = tools.map(([name, toolName, input], position) => ({
+    position,
+    visibility: "visible",
+    sourceThreadId: parentThreadId,
+    sourceItemId: TurnItemId.make(name),
+    item: {
+      type: "dynamic_tool",
+      runId: activeRunId,
+      status: "completed",
+      title: null,
+      toolName,
+      input,
+      output: { summary: "Tab stops responding" },
+      updatedAt: now,
+    },
+  }));
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const { items } = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+    });
+    expect(items.map(({ text }) => text?.includes("Tab stops responding"))).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    expect(items[0]?.text).toContain("rep_1");
+  }).pipe(Effect.provide(layerActivity(rows)), Effect.runPromise);
 });
 
 it("readThread returns the newest items that fit the response budget", async () => {
@@ -1372,6 +1415,7 @@ it("readThread omits redundant default metadata for in-thread agents while prese
     expect(compact.thread.pinned).toBeUndefined();
     expect(compact.thread.pullRequests).toBeUndefined();
     expect(compact.items[0]?.messageId).toBeUndefined();
+    expect(compact.items[0]?.itemId).toBeUndefined();
     expect(compact.items[0]?.sourceThreadId).toBeUndefined();
     expect(compact.items[0]?.visibility).toBeUndefined();
     expect(compact.items[0]?.status).toBeUndefined();
@@ -1388,5 +1432,164 @@ it("readThread omits redundant default metadata for in-thread agents while prese
 
     // Compact wire JSON is significantly smaller than full legacy JSON.
     expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length * 0.65);
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread gives an item's id only where its text is cut off, and reads on by it", async () => {
+  const now = DateTime.makeUnsafe("2026-10-18T00:00:00Z");
+  const runId = RunId.make("run:itemid:1");
+  const longText = "HEAD-".repeat(120) + "TAIL-END";
+  const shortItemId = TurnItemId.make("item:short");
+  const longItemId = TurnItemId.make("item:long");
+  const subagentItemId = TurnItemId.make("item:subagent");
+  const coordinatorId = NodeId.make("workflow-coordinator-1");
+  const rows = [
+    {
+      position: 0,
+      visibility: "local" as const,
+      sourceThreadId: parentThreadId,
+      sourceItemId: shortItemId,
+      item: {
+        id: shortItemId,
+        threadId: parentThreadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 0,
+        type: "assistant_message" as const,
+        status: "completed" as const,
+        title: null,
+        messageId: MessageId.make("msg:short"),
+        text: "Short answer.",
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 1,
+      visibility: "local" as const,
+      sourceThreadId: parentThreadId,
+      sourceItemId: longItemId,
+      item: {
+        id: longItemId,
+        threadId: parentThreadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 1,
+        type: "assistant_message" as const,
+        status: "completed" as const,
+        title: null,
+        messageId: MessageId.make("msg:long"),
+        text: longText,
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 2,
+      visibility: "local" as const,
+      sourceThreadId: parentThreadId,
+      sourceItemId: subagentItemId,
+      item: {
+        id: subagentItemId,
+        threadId: parentThreadId,
+        runId,
+        nodeId: coordinatorId,
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 2,
+        type: "subagent" as const,
+        status: "running" as const,
+        title: "Workflow coordinator",
+        subagentId: coordinatorId,
+        prompt: "Coordinate workflow",
+        progress: null,
+        result: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+  ];
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "ItemId selective test",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: runId, ordinal: 1, status: "completed" })],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getThreadShell: () =>
+            Effect.succeed({
+              ...projection.thread,
+              pinnedAt: null,
+              blockedOnThreadWait: false,
+              pendingBackgroundTasks: [],
+              pullRequests: [],
+            } as unknown as OrchestrationV2ThreadShell),
+          getTimelinePage: (_id, options) =>
+            Effect.succeed({
+              items: (options.itemId === undefined
+                ? rows
+                : rows.filter((row) => row.sourceItemId === options.itemId)) as never,
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const first = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+    });
+    const [shortItem, truncatedItem, subagentItem] = first.items;
+    expect(shortItem).not.toHaveProperty("itemId");
+    expect(truncatedItem!.itemId).toBe(longItemId);
+    expect(truncatedItem!.nextTextOffset).toBe(500);
+    expect(subagentItem).not.toHaveProperty("itemId");
+    expect(subagentItem!.subagentId).toBe(coordinatorId);
+
+    const rest = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: truncatedItem!.itemId!,
+      textOffset: truncatedItem!.nextTextOffset!,
+    });
+    expect(rest.items).toHaveLength(1);
+    expect((truncatedItem!.text ?? "") + (rest.items[0]!.text ?? "")).toBe(longText);
+    expect(rest.items[0]!.nextTextOffset).toBeUndefined();
+    expect(rest.items[0]!.itemId).toBeUndefined();
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });

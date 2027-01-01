@@ -86,13 +86,17 @@ export function agentRoutineRows(definitions) {
   }).map((r) => {
     const isTeam = r.runner === 'team'
     const activeChat = r.status?.active ? r.status.active_chat || null : null
+    const rawRest = r.status?.rest && typeof r.status.rest === 'object' ? r.status.rest : null
+    const rest = rawRest && typeof rawRest.until === 'string' && rawRest.until.trim()
+      ? { until: rawRest.until.trim(), reason: str(rawRest.reason).trim() }
+      : null
     const schedule = r.trigger?.cron || r.trigger?.once_at || intervalText(r.trigger?.every_minutes) || null
     return {
       id: r.id, name: r.name, kind: r.kind, source: 'nabla', source_ref: r.id, schedule,
       owner: isTeam
         ? { kind: 'team', id: r.owner.team_id, name: r.owner.team_id }
         : { kind: 'agent', id: r.owner.agent_id, name: r.owner.agent_id },
-      enabled: r.enabled === true, next_run: r.status?.next_run,
+      enabled: r.enabled === true, next_run: r.status?.next_run, rest,
       activeRun: r.status?.active,
       activeChat,
       // 지금 도는 회차의 대화, 아니면 마지막 회차의 것
@@ -427,6 +431,11 @@ export function hermesEventText(event) {
       return why ? `Skipped · ${why}` : 'Skipped'
     }
     case 'automation.missed': return 'Missed a scheduled time'
+    case 'automation.resting': return words(e.reason) ? `Resting · ${words(e.reason)}` : 'Resting'
+    case 'automation.rest_ended':
+      if (e.reason === 'turn') return 'Rest ended · new chat turn'
+      if (e.reason === 'todo') return 'Rest ended · to-do changed'
+      return 'Rest ended'
     case 'automation.changed':
       if (e.deleted) return 'Routine deleted'
       // Del · 채팅 에이전트 · MCP 연결(`backend/automations/authoring.py` 의 create · update · restore)이 남기는 표지

@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from starlette.testclient import TestClient
 
-from _chat_engine_world import custom, engine_connection, saved_team, world
+from _chat_engine_world import account, custom, engine_connection, saved_team, world
 from _paths import REPO_ROOT
-from backend import api_auth, approval_policy, atomic_io, chat_engine, connection_keys, filelock, ingress, own_computers
+from backend import api_auth, approval_policy, atomic_io, chat_engine, chat_engine_leads, connection_keys, filelock, ingress, own_computers
 from backend import route_capabilities, setup_requests as requests, storage
 from backend.automations import agent_authoring, authoring, schedule, setup_proposal, store, webhook
 from backend.connect_hooks import HookRequest
@@ -155,6 +155,20 @@ def test_turn_on_shows_the_last_enabled_definition(switch_off):
     requests.approve(ident, card["mark"])
     enabled = {key: value for key, value in saved.items() if key != "turned_off"}
     assert store.definition("morning") == {**enabled, "enabled": True, "setup_request_id": ident}
+
+
+def test_turn_on_marks_what_a_person_lowered_while_it_was_off():
+    existing()
+    wide = {"permission": "auto", "limits": {"runtimeSeconds": 28800}}
+    approve(ask(wide))
+    authoring.turn("morning", False)
+    agent_authoring.update_routine("morning", {"permission": "plan", "limits": {"runtimeSeconds": 900}}, by=None)
+    card = requests.get(ask(wide))
+    assert card["before"]["chat"]["permission"] == card["after"]["chat"]["permission"] == "auto"
+    assert card["raises"] == ["permission", "time_limit"]
+    # 지금 저장된 그대로 켜거나 더 좁히는 청에는 표시가 없다.
+    assert requests.get(ask({}))["raises"] == []
+    assert requests.get(ask({"task": "Read only"}))["raises"] == []
 
 
 @pytest.mark.parametrize("history", ["never", "unreadable", "reused"])
@@ -861,10 +875,31 @@ def test_agent_turn_off_reaches_history_and_the_routines_list(client):
     assert store.read(store.path("state", "morning", "events.json"))[-1] == {
         **off, "event": "automation.changed", "enabled": False}
     listed = client.get("/api/automations/routines", headers=_human_headers(client.app.state.api_auth))
-    assert listed.json()["routines"][0]["turned_off"] == off
+    assert listed.json()["routines"][0]["turned_off"] == {**off, "name": "Codex"}
     assert not requests.list_requests()
     assert "turned_off" not in authoring.turn("morning", True)
     assert "turned_off" not in authoring.turn("morning", False)
+
+
+def test_the_routines_list_names_whoever_turned_a_routine_off(client, root):
+    """끈 이는 담당이 아닐 수 있다. 둘째 계정, 팀 리드, 바깥 앱도 다른 화면에서 쓰는 이름으로 온다. 이름은 저장본에 적지 않고, 모르는 이는 이름 없이 온다."""
+    row, headers = running_in_chat(), _human_headers(client.app.state.api_auth)
+    account("claude-2", root)
+    saved_team("검토", "Review crew")
+    mine = storage.registry_dir() / "roster" / "claude.json"
+    atomic_io.write_json(mine, {**store.read(mine), "name": "Claude at home"})
+    callers = ["basic:claudeAgent", "basic:hub-claude-2", chat_engine_leads.team_agent_id("검토"), "basic:mcp-codex-cli", "deleted-agent"]
+    named = []
+    for by in callers:
+        off = {"by": by, "reason": "Pause", "at": NOW.isoformat()}
+        atomic_io.write_json(store.path("definition", "morning"), {**row, "enabled": False, "turned_off": off})
+        [listed] = client.get("/api/automations/routines", headers=headers).json()["routines"]
+        named.append(listed["turned_off"].pop("name", None))
+        assert listed["turned_off"] == store.definition("morning")["turned_off"] == off
+    assert named == ["Claude at home", "Claude Code (claude-2)", "Review crew", "Codex Cli", None]
+    for broken in ("Pause", {"by": 5}, {}):
+        atomic_io.write_json(store.path("definition", "morning"), {**row, "enabled": False, "turned_off": broken})
+        assert client.get("/api/automations/routines", headers=headers).json()["routines"][0]["turned_off"] == broken
 
 
 @pytest.mark.parametrize("patch", [{}, {"everyMinutes": 30, "task": "Changed"}])
@@ -1075,7 +1110,7 @@ def test_session_reviews_exact_settings_then_approves_or_declines(client):
     card = client.get(path, headers=headers).json()
     assert card.pop("choices") == CHOICES
     assert card.pop("asked_mark") == card["mark"]
-    assert set(card) == {"id", "kind", "change", "state", "turns_on", "mark", "created_at", "expires_at", "by",
+    assert set(card) == {"id", "kind", "change", "state", "turns_on", "mark", "created_at", "expires_at", "by", "by_name",
                          "thread_id", "before", "after", "raises", "warnings", "problem"}
     assert card["warnings"] == []
     assert card["thread_id"] == "thread-1" and card["by"] == "codex" and card["turns_on"]
@@ -1239,6 +1274,56 @@ def test_card_rechecks_the_ceiling_and_never_repairs_an_invalid_request(client, 
     assert blocked["problem"] and blocked["choices"] is blocked["mark"] is blocked["asked_mark"] is None
     assert client.get(url, headers=headers, params={"permission": "plan"}).status_code == 422
     assert [path.read_bytes(), *files()] == snapshot
+
+
+@pytest.mark.parametrize("owner", ["agent", "team"])
+def test_card_keeps_to_the_narrowest_limit_while_the_limits_cannot_be_read(client, root, owner):
+    """사람이 둔 상한은 `engine-agents.json` 에만 있다. 그 파일이 깨진 동안 상한이 없는 것으로 읽으면 plan 에 묶인 담당에게 Auto 를 승인하게 된다."""
+    custom("writer")
+    chat_engine.write_setting("writer", enabled=True, ceiling="plan")
+    saved_team("crew", "Review crew", lead="writer")
+    ident = create(permission="ask", **({"agentId": "writer"} if owner == "agent" else {"agentId": None, "teamId": "crew"}))
+    url, headers = f"{URL}/{ident}", _human_headers(client.app.state.api_auth)
+    assert client.get(url, headers=headers).json()["choices"]["permission"] == ["plan", "ask"]
+    chat_engine.settings_path().write_bytes(b"{")
+    snapshot = files()
+    card = client.get(url, headers=headers).json()
+    assert card["choices"]["permission"] == ["plan", "ask"]
+    for wider in ("edits", "auto"):
+        response = client.post(url + "/approve", headers=headers, json={"seen": card["mark"], "set": {"permission": wider}})
+        assert response.status_code == 422, (wider, response.text)
+    assert files() == snapshot
+
+
+@pytest.mark.parametrize("permission", ["edits", "auto"])
+def test_a_request_above_an_unread_limit_waits_until_the_limit_can_be_read(client, permission):
+    custom("writer")
+    chat_engine.write_setting("writer", enabled=True, ceiling="full")
+    ident = create(agentId="writer", permission=permission)
+    url, headers = f"{URL}/{ident}", _human_headers(client.app.state.api_auth)
+    seen = client.get(url, headers=headers).json()["mark"]
+    settings = chat_engine.settings_path().read_bytes()
+    chat_engine.settings_path().write_bytes(b"{")
+    blocked = client.get(url, headers=headers).json()
+    assert "config/engine-agents.json" in blocked["problem"] and "agent 'writer'" in blocked["problem"]
+    assert blocked["choices"] is blocked["mark"] is None
+    response = client.post(url + "/approve", headers=headers, json={"seen": seen})
+    assert response.status_code == 409 and "config/engine-agents.json" in response.json()["detail"]
+    with pytest.raises(requests.RequestError, match="engine-agents.json") as error:
+        create(agentId="writer", permission=permission, id="evening")
+    assert error.value.status == 422 and files() == [None] * 3
+    chat_engine.settings_path().write_bytes(settings)
+    assert client.post(url + "/approve", headers=headers, json={"seen": seen}).json()["state"] == "applied"
+    assert store.definition("morning")["chat"]["permission"] == permission
+
+
+def test_an_installed_agent_has_no_limit_in_the_unread_file():
+    """설치된 에이전트의 줄에는 사람이 두는 상한이 없다. 그 파일이 깨져도 전과 같이 청하고 승인한다."""
+    chat_engine.settings_path().parent.mkdir(parents=True, exist_ok=True)
+    chat_engine.settings_path().write_bytes(b"{")
+    ident = create()
+    assert requests.get(ident)["choices"]["permission"] == CHOICES["permission"]
+    assert approve(ident)["state"] == "applied" and store.definition("morning")["chat"]["permission"] == "auto"
 
 
 def test_card_revalidates_warnings_for_the_chosen_permission(client):
@@ -1456,6 +1541,18 @@ def test_team_permission_is_rechecked_when_the_leads_ceiling_changes():
     with pytest.raises(requests.RequestError, match="may not run") as error:
         requests.approve(ident, card["mark"])
     assert error.value.status == 409 and files() == [None] * 3
+
+
+@pytest.mark.parametrize("by,name", [("squad--crew", "Review crew"), ("basic:hub-claude-2", "Claude Code (claude-2)"), ("deleted-agent", None)])
+def test_a_request_names_the_agent_that_asked(root, by, name):
+    """승인하는 사람이 읽는 이름이다. 팀 리드와 둘째 계정은 그 id 로 로스터에 없다."""
+    saved_team("crew", "Review crew")
+    account("claude-2", root)
+    ident = requests.ask_create({**BASE, **PATCH}, origin=ORIGIN, by=by, turn_on=True)
+    [listed] = requests.list_requests()
+    card = requests.get(ident)
+    assert (listed["by"], listed.get("by_name"), card.get("by_name")) == (by, name, name)
+    assert approve(ident)["state"] == "applied"
 
 
 def test_turn_on_is_bound_even_if_the_routine_would_stay_on(root):

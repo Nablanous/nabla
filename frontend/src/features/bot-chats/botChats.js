@@ -58,11 +58,11 @@ export function botChatRows(summaries, sessions = null) {
   return rows.sort((a, b) => (ORDER[a.state] - ORDER[b.state]) || (timeOf(b.updatedAt) - timeOf(a.updatedAt)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
-/** Inbox 에 서는 줄인가 - 그 대화의 지시가 사람의 승인을 기다린다. 도는 차례의 권한 요청은 Inbox 의 `Agents waiting for you` 가 이미 보인다 */
+/** Inbox 에 서는 줄인가 - 그 대화의 지시가 사람의 승인을 기다린다. 도는 차례의 권한 요청은 에이전트의 줄로 이미 선다 */
 export const needsApproval = (row) => row?.state === WAITING && row.reason === START_APPROVAL
 
 /** Inbox 의 수 알약에 더하는 값 - 봇 대화의 지시가 사람의 승인을 기다리는 대화 수. 세션 상태만으로 센다(그 까닭은 봇 대화에만 선다).
- *  권한 요청 · 사람 노드로 기다리는 차례는 세지 않는다 - 그것은 Inbox 의 `Agents waiting for you` 가 이미 센다 */
+ *  권한 요청 · 사람 노드로 기다리는 차례는 세지 않는다 - 그것은 에이전트의 줄로 이미 센다 */
 export function waitingBotChats(sessions) {
   if (!isObject(sessions)) return 0
   let n = 0

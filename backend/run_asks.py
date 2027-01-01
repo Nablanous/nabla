@@ -1,6 +1,6 @@
 """도는 run 의 열린 질문(TB4, D617) - 사람 노드(D108)와 엣지 승인 게이트(D109)가 사람을 기다리며 낸 질문 하나씩.
 
-Inbox 의 `Agents waiting for you` 가 이것을 읽는다(`GET /api/runs/active` 의 run 행마다 `asks`). 질문의 글은 러너의
+Inbox 가 이것을 읽는다(`GET /api/runs/active` 의 run 행마다 `asks`). 질문의 글은 러너의
 `approval_required` 사건이 들고(질문마다 `ask_id`, D575), 지금 기다리는 중인지는 러너의 `node_states` 가, 이미 답을 받았는지는
 `TeamRunner.human_question` 이 정한다 - 이 모듈은 셋을 맞대어 읽기만 한다(쓰기 0, 새 사건 0).
 답은 기존 승인 라우트(`POST /api/runs/{run_id}/nodes/{node}/approve` · `reject`, 본문에 그 `ask_id`)가 받고, 러너가 그 답을 노드의

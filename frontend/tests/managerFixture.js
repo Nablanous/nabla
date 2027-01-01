@@ -38,11 +38,12 @@ const listed = (thread_id, title, agent, minutes) => ({ thread_id, title, agent,
 /** 프로젝트 보고 문서 하나(`GET /api/inbox/reports/{id}`) */
 export const reportDoc = (id, over = {}) => {
   const { source, ...rest } = over
+  const sender = source?.sender || { name: GROK.name, service: GROK.service }
   return {
-    schema: 1, id, connection: 'pc-home', personal_agent: `remote:${GROK.id}`, received_at: ago(3 * HOUR), duty: null, title: '2 done, 1 needs you',
+    schema: 1, id, connection: 'pc-home', personal_agent: `remote:${GROK.id}`, sender: { id: `personal:remote:${GROK.id}:${sender.name}`, name: sender.name }, received_at: ago(3 * HOUR), duty: null, title: '2 done, 1 needs you',
     body: 'The checkout form is **done** and its tests pass.\n\nThe API review found one open question about the error format.', links: [], in_reply_to: null, suggested_tasks: [], state: 'unread', notes: [], actions: [],
     source: {
-      kind: 'project', project_id: WEB, project: 'web-app', sender: { name: GROK.name, service: GROK.service }, next: ['Fix the login redirect', 'Update the dependencies after the release'],
+      kind: 'project', project_id: WEB, project: 'web-app', sender, next: ['Fix the login redirect', 'Update the dependencies after the release'],
       facts: { since: ago(27 * HOUR), state: 'ok', counts: { needs_you: 1, failed: 0, done: 2, in_progress: 1 }, needs_you: [listed('t-review', 'Review API errors', 'Code Reviewer', 3)], failed: [],
         done: [listed('t-tests', 'Migrate the test suite to Vitest', 'Development', 60), listed('t-hero', 'Try a shorter hero headline', 'Claude', 90)], in_progress: [listed('t-fix', 'Fix login redirect', 'Bug Fix', 0)], spend: null },
       ...source,

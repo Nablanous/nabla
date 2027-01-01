@@ -1,5 +1,4 @@
 import type { EnvironmentId, EnvironmentMachineKind } from "@nabla-engine/contracts";
-import { PlusIcon } from "lucide-react";
 import { memo } from "react";
 
 import { EnvironmentMachineIcon } from "../components/EnvironmentMachineIcon";
@@ -77,24 +76,17 @@ export interface NablaConnectedEnvironmentsBarProps {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
-  readonly selectedEnvironmentId?: EnvironmentId | null | undefined;
-  readonly onSelectEnvironment?: ((environmentId: EnvironmentId | null) => void) | undefined;
-  readonly onConnectDevice?: (() => void) | undefined;
 }
 
 /**
- * Compact strip of connected device filter chips shown in the sidebar header when 2+ environments
- * are connected. Clicking a device filters the thread list to that machine; clicking it again or
- * clicking All clears the filter. Returns null in single-environment mode.
+ * The names of the connected machines under the Search row, when there are two or more. Inside
+ * Nabla the list is narrowed to one of them in words instead (NablaChatFilters.tsx).
  */
 export const NablaConnectedEnvironmentsBar = memo(function NablaConnectedEnvironmentsBar({
   connectedEnvironmentIds,
   primaryEnvironmentId,
   environmentLabelById,
   environmentMachineById,
-  selectedEnvironmentId = null,
-  onSelectEnvironment,
-  onConnectDevice,
 }: NablaConnectedEnvironmentsBarProps) {
   if (connectedEnvironmentIds.length <= 1) return null;
 
@@ -109,98 +101,23 @@ export const NablaConnectedEnvironmentsBar = memo(function NablaConnectedEnviron
 
   if (entries.length <= 1) return null;
 
-  const interactive = onSelectEnvironment !== undefined;
-
   return (
     <div
       data-testid="nabla-connected-environments"
       data-nabla-connected-environments=""
       role="group"
-      aria-label="Filter threads by device"
+      aria-label="Connected machines"
       className="flex flex-wrap items-center gap-1 px-1 pt-1"
     >
-      {interactive ? (
-        <button
-          type="button"
-          data-testid="nabla-env-filter-all"
-          aria-pressed={selectedEnvironmentId === null}
-          onClick={() => onSelectEnvironment(null)}
-          className={cn(
-            "inline-flex shrink-0 cursor-pointer items-center rounded-sm border px-1.5 py-0.5 text-3xs leading-none font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            selectedEnvironmentId === null
-              ? "border-primary/35 bg-primary/15 text-sidebar-foreground"
-              : "border-border/60 bg-transparent text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-          )}
-        >
-          All
-        </button>
-      ) : null}
-      {entries.map((entry) => {
-        const selected = selectedEnvironmentId === entry.environmentId;
-        if (!interactive) {
-          return (
-            <NablaEnvironmentBadge
-              key={entry.environmentId}
-              variant="chip"
-              label={entry.label}
-              machine={entry.machine}
-              isRemote={entry.isRemote}
-            />
-          );
-        }
-        return (
-          <Tooltip key={entry.environmentId}>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  data-testid={`nabla-env-filter-${entry.environmentId}`}
-                  data-remote={entry.isRemote ? "true" : undefined}
-                  aria-pressed={selected}
-                  aria-label={`Filter by ${entry.label}`}
-                  onClick={() => onSelectEnvironment(selected ? null : entry.environmentId)}
-                  className={cn(
-                    "inline-flex max-w-[112px] shrink-0 cursor-pointer items-center gap-1 rounded-sm border px-1.5 py-0.5 text-3xs leading-none font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    selected
-                      ? "border-primary/40 bg-primary/15 text-sidebar-foreground"
-                      : entry.isRemote
-                        ? "border-primary/20 bg-primary/8 text-sidebar-foreground/85 hover:bg-primary/15"
-                        : "border-border/60 bg-muted/60 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                  )}
-                />
-              }
-            >
-              <EnvironmentMachineIcon
-                kind={entry.machine}
-                aria-hidden
-                className="size-2.5 shrink-0"
-              />
-              <span className="truncate">{entry.label}</span>
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              {entry.isRemote ? `Connected: ${entry.label}` : `This device: ${entry.label}`}
-            </TooltipPopup>
-          </Tooltip>
-        );
-      })}
-      {onConnectDevice ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                data-testid="nabla-env-connect-add"
-                aria-label="Connect another device"
-                onClick={onConnectDevice}
-                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/60 text-sidebar-muted-foreground outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              />
-            }
-          >
-            <PlusIcon aria-hidden className="size-2.5" />
-          </TooltipTrigger>
-          <TooltipPopup side="top">Connect another device</TooltipPopup>
-        </Tooltip>
-      ) : null}
+      {entries.map((entry) => (
+        <NablaEnvironmentBadge
+          key={entry.environmentId}
+          variant="chip"
+          label={entry.label}
+          machine={entry.machine}
+          isRemote={entry.isRemote}
+        />
+      ))}
     </div>
   );
 });

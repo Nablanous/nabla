@@ -269,12 +269,12 @@ def test_set_submodels_on_codex_accepts_gpt_6_1_sol_and_blocks_retired_gpt_5_5(a
 
     from backend import model_catalog
 
-    raw = storage.set_submodels("codex", ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-5.6-terra"])
+    raw = storage.set_submodels("codex", ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-terra"])
     assert raw["submodels"][:2] == ["gpt-6.3-astra", "gpt-6.1-sol"] and "submodel_efforts" not in raw      # 파일에는 고정한 목록만 — 강도는 카탈로그가 채운다
     updated = model_catalog.project_row(raw)
     assert updated["submodel_efforts"]["gpt-6.1-sol"] == ["low", "medium", "high", "xhigh", "max", "ultra"]
     with pytest.raises(ValueError, match="retiring model 'gpt-5.5' is still in submodels"):
-        storage.set_submodels("codex", ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-5.6-terra", "gpt-5.5"])
+        storage.set_submodels("codex", ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.5"])
     # 기본 모델(2026-12-13 부터 gpt-6.3-astra)이 빠진 목록은 쓰지 않는다 - 픽커의 기본 표시와 실제 실행이 갈라지기 때문이다
     with pytest.raises(ValueError, match="default model 'gpt-6.3-astra' is not in submodels"):
         storage.set_submodels("codex", ["gpt-6.1-sol", "gpt-6-astra"])

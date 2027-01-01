@@ -1,5 +1,6 @@
 import type { EnvironmentMachineKind } from "@nabla-engine/contracts";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
@@ -7,6 +8,7 @@ import * as ProcessRunner from "../processRunner.ts";
 
 const DMI_ROOT = "/sys/class/dmi/id";
 const KERNEL_RELEASE_PATH = "/proc/sys/kernel/osrelease";
+const WINDOWS_BIOS_KEY = "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS";
 
 // SMBIOS 3.x System Enclosure types (table 17).
 const DMI_CHASSIS_KINDS: Readonly<Record<string, EnvironmentMachineKind>> = {
@@ -142,6 +144,28 @@ const detectLinuxMachineKind = Effect.fn("detectLinuxMachineKind")(function* () 
   return machineKindFromDmi({ chassisType, sysVendor, productName });
 });
 
+const registryValue = (output: string | null, name: string) =>
+  normalize(output?.match(new RegExp(`^\\s*${name}\\s+REG_\\w+\\s+(.+)$`, "im"))?.[1]);
+
+// Windows writes the same SMBIOS facts into its registry at every start. The enclosure type is a
+// hex number whose top bit only says that the case has a lock.
+const detectWindowsMachineKind = Effect.fn("detectWindowsMachineKind")(function* () {
+  const windowsRoot = yield* Config.String("SystemRoot").pipe(
+    Config.withDefault("C:\\Windows"),
+    Effect.orElseSucceed(() => "C:\\Windows"),
+  );
+  const bios = yield* runProbe({
+    command: `${windowsRoot}\\System32\\reg.exe`,
+    args: ["query", WINDOWS_BIOS_KEY],
+  });
+  const enclosure = registryValue(bios, "EnclosureType");
+  return machineKindFromDmi({
+    chassisType: enclosure === null ? null : String(Number.parseInt(enclosure, 16) & 0x7f),
+    sysVendor: registryValue(bios, "SystemManufacturer"),
+    productName: registryValue(bios, "SystemProductName"),
+  });
+});
+
 export const detectServerEnvironmentMachineKind = Effect.fn("detectServerEnvironmentMachineKind")(
   function* () {
     const platform = yield* HostProcess.Platform;
@@ -150,6 +174,8 @@ export const detectServerEnvironmentMachineKind = Effect.fn("detectServerEnviron
         return yield* detectDarwinMachineKind();
       case "linux":
         return yield* detectLinuxMachineKind();
+      case "win32":
+        return yield* detectWindowsMachineKind();
       default:
         return null;
     }

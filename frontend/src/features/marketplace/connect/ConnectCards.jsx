@@ -8,7 +8,6 @@ import { useAppsById, useRosterById } from '../useApps.js'
 import ConnectCard from './ConnectCard.jsx'
 import { isOpenStage, originWords, requesterLine, stageOf } from './connectModel.js'
 import { useConnectRequests, useShownRows } from './useAppRequests.js'
-import CountTitle from '../../../components/CountTitle.jsx'
 
 const NOW_MS = 30_000          // 남은 시간 표시를 다시 그리는 주기
 const openInInbox = (row) => row.origin.kind !== 'apps_tab' && isOpenStage(stageOf(row))
@@ -35,7 +34,7 @@ function CardList({ rows, where, connectionName }) {
   })
 }
 
-/** Inbox 가 그릴 줄 - 보이는 Inbox 일 때만 읽는다. 비면 Inbox 는 이 구역을 그리지 않는다. */
+/** Inbox 가 그릴 줄 - 보이는 Inbox 일 때만 읽는다. */
 export function useInboxConnectRows(active = true) {
   const requests = useConnectRequests(active)
   // Inbox 를 떠나면(탭이 숨는다) 끝난 카드의 기억을 비운다 - 돌아왔을 때 사람이 할 일이 남은 요청만 보인다
@@ -44,13 +43,11 @@ export function useInboxConnectRows(active = true) {
   return useShownRows(requests.rows, openInInbox, left)
 }
 
-/** Inbox 의 한 구역 - `rows` 는 `useInboxConnectRows` 의 값이고 `agents` 는 개인 에이전트 목록(연결 id 를 이름으로 풀 때 쓴다). */
+/** Inbox 의 카드 - `rows` 는 `useInboxConnectRows` 의 값이고 `agents` 는 개인 에이전트 목록(연결 id 를 이름으로 풀 때 쓴다). */
 export function InboxConnectCards({ rows, agents = [] }) {
-  const waiting = rows.filter((row) => isOpenStage(stageOf(row))).length
   const connectionName = (id) => (agents.find((a) => a.connection === id) || {}).name || id
   return (
     <section aria-label="Apps to connect" data-testid="inbox-app-requests" className="space-y-3">
-      <CountTitle count={waiting}>Apps to connect</CountTitle>
       <CardList rows={rows} where="inbox" connectionName={connectionName} />
     </section>
   )

@@ -106,3 +106,56 @@ def test_a_search_answers_even_when_it_cannot_mark_what_it_found(store, monkeypa
     found = store.search(session, asked)
     store.note_found(session, asked, found)
     assert len(found["results"]) == 1
+
+
+def test_snippet_only_search_does_not_mark_long_memory_used_until_read(store):
+    """D908: 본문이 통째로 보인 짧은 기억은 검색만으로 쓰인 것이 되지만, 긴 기억이 대목만 스친 것은 열었을 때(`read`)만 쓰인 것으로 적는다."""
+    session = _session("r1", PROJECT)
+    short_id = _save(store, session, body="The deploy window opens on Tuesday.").id
+    titled_short_id = _save(store, session, body="Deploy note\n\n" + "Keep the deploy canary at 10%. " * 4).id
+    long_id = _save(store, session, body="Deploy checklist\n\n" + "Verify the deploy dashboard metrics carefully. " * 8).id
+
+    asked = SearchQuery(query="deploy", mode="keyword")
+    found = store.search(session, asked)
+    store.note_found(session, asked, found)
+
+    assert _row(short_id).last_used_at is not None
+    assert _row(titled_short_id).last_used_at is not None
+    assert _row(long_id).last_used_at is None                                  # 긴 기억은 대목만 스쳐 쓰인 것으로 적지 않는다
+
+    store.read(session, long_id)
+    assert _row(long_id).last_used_at is not None                              # 실제로 열었을 때 비로소 쓰인 것으로 적는다
+
+
+def test_existing_last_used_at_prevents_sudden_decay_after_d908(store, clock):
+    """D908 이전에 검색으로 `last_used_at` 이 찍힌 오래된 긴 기억이 이 변경 때문에 한꺼번에 쇠퇴하지 않는다."""
+    session = _session("r1", PROJECT)
+    long_unopened = _save(store, session, body="Legacy architecture guide\n\n" + "Detailed migration notes for cluster alpha. " * 8).id
+    long_opened = _save(store, session, body="Legacy runbook\n\n" + "Detailed recovery steps for cluster alpha. " * 8).id
+    short_active = _save(store, session, body="Cluster alpha uses port 9443.").id
+
+    # D908 이전(day 25)에 검색으로 세 행 모두 `last_used_at` 이 찍혀 있던 상태를 재현한다
+    clock.advance(days=25)
+    stamped_at = store.now()
+    store.mark_used([long_unopened, long_opened, short_active])
+
+    # day 35(생성 후 35일, 이전 사용 표시 후 10일): D908 이후 대목만 스친 검색이 기존 `last_used_at` 을 지우지도, 앞당기지도 않는다
+    clock.advance(days=10)
+    asked = SearchQuery(query="cluster alpha", mode="keyword")
+    found = store.search(session, asked)
+    store.note_found(session, asked, found)
+    assert _row(long_unopened).last_used_at.replace(tzinfo=None) == stamped_at.replace(tzinfo=None)
+    assert _row(short_active).last_used_at.replace(tzinfo=None) == store.now().replace(tzinfo=None)
+    assert store.decay() == {"retired": 0, "task_closed": 0, "purged": 0}      # 기존 행이 한꺼번에 쇠퇴하지 않는다
+
+    # day 50(이전 사용 표시 후 25일): 아직 유예 창 안이라 모두 살아 있고, 이 시점에 연 긴 기억과 검색한 짧은 기억은 시계가 연장된다
+    clock.advance(days=15)
+    assert store.decay() == {"retired": 0, "task_closed": 0, "purged": 0}
+    store.read(session, long_opened)
+    store.note_found(session, asked, store.search(session, asked))
+
+    # day 60(이전 사용 표시 후 35일): 30일 넘게 한 번도 열리지 않은 긴 기억만 폐기(본문은 30일 보존)되고, 연 긴 기억과 짧은 기억은 살아 남는다
+    clock.advance(days=10)
+    assert store.decay()["retired"] == 1
+    assert _row(long_unopened).status == "retired" and _row(long_unopened).purged_at is None
+    assert _row(long_opened).status == "inferred" and _row(short_active).status == "inferred"

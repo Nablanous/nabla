@@ -18,7 +18,7 @@ const studio = (page) => page.getByTestId('builder-studio')
 async function open(page, theme) {
   test.skip(!output, 'Opt-in screenshots - the roster and the team list are stubs')
   mkdirSync(output, { recursive: true })
-  // 스텁이 안 받는 API 는 실제 서버로 가지 않는다 - 레일의 Inbox · Needs you 배지까지 빈 값이다. 로그인 상태만 서버의 것이다. 먼저 걸어 뒤의 스텁이 이긴다
+  // 스텁이 안 받는 API 는 실제 서버로 가지 않는다 - 레일의 배지까지 빈 값이다. 로그인 상태만 서버의 것이다. 먼저 걸어 뒤의 스텁이 이긴다
   await page.route('**/api/**', (route) => (new URL(route.request().url()).pathname.startsWith('/api/auth/') ? route.continue() : route.fulfill({ json: [] })))
   await stubOwnerName(page)
   await stubAgentsTab(page, { roster: HUB_ROSTER, statuses: HUB_STATUSES })

@@ -5,6 +5,7 @@ import {
   PositiveInt,
   PullRequestReviewGuide,
   PullRequestReviewGuideRun,
+  PullRequestChecksState,
   PullRequestState,
   PullRequestUnavailableError,
   ThreadPullRequestLinkSource,
@@ -204,8 +205,13 @@ export const WatchPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
   watching: Schema.Boolean,
   wasWatching: Schema.Boolean,
+  checksState: Schema.optional(PullRequestChecksState),
+  next: Schema.optional(Schema.String),
 });
 export type WatchPullRequestResult = typeof WatchPullRequestResult.Type;
+
+export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
+  "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.";
 
 export const ThreadPullRequestEntry = Schema.Struct({
   ...PullRequestIdentity,
@@ -326,7 +332,7 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it first if needed. Nabla wakes you on failed checks, passed required checks, new comments or reviews, or conflicts. Handle old comments first. Only later ones wake you. After this call, end your turn. The watch stays on after each wake, so do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "Watch an open PR for this thread, linking it first if needed. Nabla wakes you on failed checks, passed required checks, new comments or reviews, or conflicts. Handle old comments first. Only later ones wake you. Follow `next` or end your turn. The watch stays on after each wake, so do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

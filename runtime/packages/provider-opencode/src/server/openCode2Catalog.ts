@@ -35,6 +35,9 @@ const readCatalog = <E>(
           id: model.id,
           name: model.name,
           ...(providerName ? { providerName } : {}),
+          ...(model.capabilities?.input?.length
+            ? { acceptsImages: model.capabilities.input.includes("image") }
+            : {}),
           variants: model.variants.map((variant) => ({ id: variant.id })),
           family: model.family,
           released: model.time.released,

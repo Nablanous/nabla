@@ -237,7 +237,12 @@ function SidebarProviderStack(props: {
     <span className="inline-flex shrink-0 items-center gap-1.5">
       {stack.slice(0, -1).map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
-        const earlier = nablaAgentIdentity(instanceId, entry, props.nablaAgents);
+        const earlier = nablaAgentIdentity(
+          instanceId,
+          entry,
+          props.nablaAgents,
+          props.thread.environmentId,
+        );
         if (earlier !== null) {
           return (
             <AgentFace

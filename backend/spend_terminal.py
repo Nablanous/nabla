@@ -1,6 +1,6 @@
 """터미널에서 제자리로 도는 실행의 비용 문 (D320 HARD RULE · D842) - `nabla run` · `nabla resume` 과, `--here` 이거나 Nabla 가 꺼져 있을 때의 `nabla swarm run` · `nabla evals run`.
 
-서버의 시작이 지나는 것과 **같은 문**(`spend_gate.admit`)이다. 종량 짝이 있으면 아무것도 시작하지 않고 Inbox 의 `Cost approvals` 에 승인 하나를 세운다. 사람이 브라우저에서 승인한 뒤
+서버의 시작이 지나는 것과 **같은 문**(`spend_gate.admit`)이다. 종량 짝이 있으면 아무것도 시작하지 않고 Inbox 에 승인 하나를 세운다. 사람이 브라우저에서 승인한 뒤
 같은 명령을 다시 치면 그 승인의 최대 지출 안에서 돈다. 터미널에는 승인을 누를 자리가 없다 - 에이전트도 셸을 쥐므로 여기서 누를 수 있으면 승인이 아니다.
 
 거절은 stderr 의 `✗` 한 줄과 종료 코드 2 다(`backend/cli.py` 의 `_execute`). 그 줄은 노드의 줄로 읽히지 않는다(불변식 6).

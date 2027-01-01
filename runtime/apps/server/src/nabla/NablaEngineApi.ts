@@ -9,9 +9,11 @@ import {
   type NablaEngineDriver,
   type NablaEngineInstanceState,
   type NablaEngineListing,
+  type NablaEngineUsageLimits,
   type ProviderInstanceConfig,
   type ServerProvider,
 } from "@nabla-engine/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -22,6 +24,7 @@ import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as AntigravityCliSignIn from "./antigravityCliSignIn.ts";
 import * as NablaHttp from "./http.ts";
+import { closedForAll, NablaAccountRoom } from "./NablaAccountRoom.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaEngineRegistry from "./NablaEngineRegistry.ts";
 import { checkedStatus } from "./providerCheck.ts";
@@ -76,10 +79,28 @@ export const statusMessageInNabla = (message: string | null): string | null =>
     ? null
     : message.replace(SETTINGS_OFF_SENTENCE, "$1 is turned off in Agent Hub.$2");
 
+const usageLimitsOf = (
+  limits: ServerProvider["usageLimits"],
+): NablaEngineUsageLimits | undefined => {
+  if (limits === undefined || limits.unavailable !== undefined || limits.windows.length === 0) {
+    return undefined;
+  }
+  return {
+    checkedAt: limits.checkedAt,
+    windows: limits.windows.map((window) => ({
+      id: window.id,
+      label: window.label,
+      usedPercent: window.usedPercent,
+      ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+    })),
+  };
+};
+
 /** Every engine driver and every instance but Nabla's agents, with their state (interface 6c). */
 export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () {
   const settings = yield* (yield* ServerSettingsService.ServerSettingsService).getSettings;
   const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  const closedFor = yield* (yield* NablaAccountRoom).closedFor;
   const registry = yield* (yield* NablaEngineRegistry.NablaEngineRegistry).state;
   const running = yield* (yield* NablaEngineRegistry.NablaRunningInstances).read;
   const agyCli = yield* Effect.serviceOption(AntigravityCliSignIn.AntigravityCliSignIn);
@@ -100,6 +121,9 @@ export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () 
       const provider = providers.find(
         (candidate) => candidate.instanceId === instanceId && candidate.driver === instance.driver,
       );
+      const enabled = resolveProviderInstanceEnabled(instance);
+      const usageLimits = enabled ? usageLimitsOf(provider?.usageLimits) : undefined;
+      const closed = enabled && provider ? closedForAll(provider, closedFor) : undefined;
       return [
         {
           instanceId,
@@ -112,7 +136,7 @@ export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () 
               ? "default"
               : "added",
           displayName: instance.displayName ?? provider?.displayName ?? null,
-          enabled: resolveProviderInstanceEnabled(instance),
+          enabled,
           installed: provider?.installed ?? false,
           version: provider?.version ?? null,
           status: checkedStatus(provider),
@@ -128,6 +152,18 @@ export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () 
           }),
           listed: registry.listed.has(instanceId),
           pendingEnabled: registry.pending.get(instanceId) ?? null,
+          ...(usageLimits !== undefined ? { usageLimits } : {}),
+          ...(closed !== undefined
+            ? {
+                closed: {
+                  why: closed.why,
+                  until:
+                    closed.until === null
+                      ? null
+                      : DateTime.formatIso(DateTime.makeUnsafe(closed.until)),
+                },
+              }
+            : {}),
         },
       ];
     },

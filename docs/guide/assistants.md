@@ -38,6 +38,14 @@ You can follow the work in Nabla. The assistant's chats are under their project 
 
 An assistant can use every agent, team and project on this computer. It can also make a new agent or a routine for you. Both stay off until you turn them on.
 
+## Call it in a channel
+
+In a [channel](chat.md#talk-in-a-channel), or when you write to **People** in a project's room, type `@` and pick an assistant. Then write what you want, for example: *@Duet what is left before the release?*
+
+Nabla cannot wake an assistant that lives in another company's app. It reads your message the next time it contacts Nabla. The list shows when each one last did that, and below your message you see **Not read yet** or the time it was read. For an answer right away, tell the assistant in its own app: *Check Nabla*.
+
+The answer stands in the channel, and everyone in the project can read it. Only you can call your assistants. A call approves nothing, so the assistant still asks you before it starts work.
+
 ## Use more than one computer
 
 Your assistants can work on up to eight of your computers. One of them is the main computer. Work goes there unless you name another one, for example: *Do it on the laptop*.
@@ -81,5 +89,5 @@ In its chat, say *Manage web-app in Nabla*. It tells you the goal and asks you o
 ## Good to know
 
 - Your computer must be on, with Nabla open and signed in to the same Google account.
-- What an assistant reads here goes to the company that runs it, like the rest of your chat with it. That includes memory about you and your projects, but not what belongs to an [organization](people.md).
+- What an assistant reads here goes to the company that runs it, like the rest of your chat with it. That includes memory about you and your projects, but not what belongs to an [organization](people.md). The one exception is a channel where you call it. It gets your message and up to six earlier ones, never one that another person wrote.
 - In most apps, Nabla cannot check that the assistant really asked you. Turn on **Edit files** and **Don't ask** only for an assistant you trust.

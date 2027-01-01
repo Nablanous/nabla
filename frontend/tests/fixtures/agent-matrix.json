@@ -1387,9 +1387,7 @@
           "gpt-6-astra",
           "gpt-6-sol",
           "gpt-6-luna",
-          "gpt-5.6-luna",
-          "gpt-5.6-sol",
-          "gpt-5.6-terra"
+          "gpt-5.6-luna"
         ],
         "submodel_labels": {
           "gpt-6.3-astra": "GPT-6.3 Astra",
@@ -1400,9 +1398,7 @@
           "gpt-6-astra": "GPT-6 Astra",
           "gpt-6-sol": "GPT-6 Sol",
           "gpt-6-luna": "GPT-6 Luna",
-          "gpt-5.6-luna": "GPT-5.6 Luna",
-          "gpt-5.6-sol": "GPT-5.6 Sol",
-          "gpt-5.6-terra": "GPT-5.6 Terra"
+          "gpt-5.6-luna": "GPT-5.6 Luna"
         },
         "submodel_efforts": {
           "gpt-6.3-astra": [
@@ -1475,25 +1471,11 @@
             "high",
             "xhigh",
             "max"
-          ],
-          "gpt-5.6-sol": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
-          ],
-          "gpt-5.6-terra": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
           ]
         },
         "retire_after": {
+          "gpt-5.6-sol": "2026-12-23",
+          "gpt-5.6-terra": "2026-12-23",
           "gpt-5.5": "2026-10-14",
           "gpt-5.4": "2026-08-31",
           "gpt-5.4-mini": "2026-08-31",
@@ -1501,9 +1483,7 @@
         },
         "superseded_by": {
           "gpt-6-sol": "gpt-6.2-sol",
-          "gpt-5.6-luna": "gpt-6-luna",
-          "gpt-5.6-sol": "gpt-6.2-sol",
-          "gpt-5.6-terra": "gpt-6.1-terra"
+          "gpt-5.6-luna": "gpt-6-luna"
         },
         "pricing": null,
         "catalog": {
@@ -1740,56 +1720,36 @@
               "unverified": []
             },
             "gpt-5.6-sol": {
-              "efforts": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "ultra"
-              ],
+              "efforts": null,
               "effort_default": null,
-              "thinking": true,
+              "thinking": null,
               "images": null,
               "context": null,
-              "status": "deprecated",
+              "status": "retired",
               "retires_on": "2026-12-23",
-              "superseded_by": "gpt-6.2-sol",
+              "superseded_by": null,
               "billing_note": null,
               "sources": [
-                "https://developers.openai.com/codex/models",
-                "https://developers.openai.com/codex/config-reference"
+                "https://developers.openai.com/codex/changelog"
               ],
-              "verified": "2026-10-20",
-              "unverified": [
-                "efforts"
-              ]
+              "verified": "2026-12-31",
+              "unverified": []
             },
             "gpt-5.6-terra": {
-              "efforts": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "ultra"
-              ],
+              "efforts": null,
               "effort_default": null,
-              "thinking": true,
+              "thinking": null,
               "images": null,
               "context": null,
-              "status": "deprecated",
+              "status": "retired",
               "retires_on": "2026-12-23",
-              "superseded_by": "gpt-6.1-terra",
+              "superseded_by": null,
               "billing_note": null,
               "sources": [
-                "https://developers.openai.com/codex/models",
-                "https://developers.openai.com/codex/config-reference"
+                "https://developers.openai.com/codex/changelog"
               ],
-              "verified": "2026-10-20",
-              "unverified": [
-                "efforts"
-              ]
+              "verified": "2026-12-31",
+              "unverified": []
             },
             "gpt-5.5": {
               "efforts": null,
@@ -1865,6 +1825,8 @@
         "available": true,
         "availability_reason": "Fixture: available",
         "retiring": {
+          "gpt-5.6-sol": 55,
+          "gpt-5.6-terra": 55,
           "gpt-5.5": -15,
           "gpt-5.4": -59,
           "gpt-5.4-mini": -59,
@@ -1953,9 +1915,7 @@
           "gpt-6-astra",
           "gpt-6-sol",
           "gpt-6-luna",
-          "gpt-5.6-luna",
-          "gpt-5.6-sol",
-          "gpt-5.6-terra"
+          "gpt-5.6-luna"
         ],
         "efforts": [
           "low",

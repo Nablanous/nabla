@@ -254,6 +254,8 @@ ROUTES = (
     Route("GET", "/api/connections/{conn_id}/engine/org/threads", "path", ("chat_engine",), "conn_id"),
     Route("GET", "/api/connections/{conn_id}/engine/org/sessions", "path", ("chat_engine",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/engine/org/messages", "path", ("chat_engine",), "conn_id"),
+    Route("GET", "/api/connections/{conn_id}/engine/org/notices", "path", ("chat_engine",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/engine/org/notices", "path", ("chat_engine",), "conn_id"),
     # 멀티플레이 M3(D678, 포크 계약 4.9) - 조직 스레드의 작업 클레임 도구(`nabla_org_claims` · `nabla_org_claim` · `nabla_org_claim_release`).
     # 처리기가 루프백 · 그 연결의 열쇠 · 능력(`chat_engine_api._connection`)과 조직 스레드(`people_org_context.thread_context`)를 다시 잰다
     Route("GET", "/api/connections/{conn_id}/engine/org/claims", "path", ("chat_engine",), "conn_id"),

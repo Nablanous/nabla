@@ -108,14 +108,14 @@ export function readNablaProjects(input: unknown): ReadonlyArray<NablaProject> |
 /** Nabla's Inbox count and Tasks' live flag for the sidebar rows, else null. */
 export function readNablaViewsBadges(input: unknown): NablaViewsBadges | null {
   if (!isRecord(input) || !isRecord(input.inbox) || !isRecord(input.tasks)) return null;
-  const { count } = input.inbox;
+  const { count, unread } = input.inbox;
   const { live } = input.tasks;
   return typeof count === "number" &&
     Number.isInteger(count) &&
     count >= 0 &&
     count <= MAX_INBOX_COUNT &&
     typeof live === "boolean"
-    ? { inbox: { count }, tasks: { live } }
+    ? { inbox: { count, ...(unread === true ? { unread } : {}) }, tasks: { live } }
     : null;
 }
 

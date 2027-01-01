@@ -228,8 +228,11 @@ def test_catalog_carries_the_live_stack(reg):
     assert all(p["api_key_env"] and p["label"] for p in presets)
     from backend import model_catalog
     cat = model_catalog.load(use_user=False)
-    retired = {c["model"] for c in cat.combos if c.get("status") == "retired"}
-    assert not retired & {p["model"] for p in presets}
+    dsh_providers = {eid: (ep.get("harness_providers") or {}).get("dsh") for eid, ep in cat.endpoints.items()
+                     if (ep.get("harness_providers") or {}).get("dsh")}
+    retired = {(dsh_providers[c["endpoint"]], c["model"]) for c in cat.combos
+               if c.get("endpoint") in dsh_providers and c.get("status") == "retired"}
+    assert retired and not retired & {(p["provider"], p["model"]) for p in presets}
     # 묶음 순서·설명도 코드에서 파생된다
     assert [g["key"] for g in c["groups"]] == [k for k, _ in harness.GROUP_ORDER]
 

@@ -24,14 +24,17 @@ export const claudeSteerPriority = (message: SteerWriter): "now" | "next" =>
 /** How much of another writer's message the notice below repeats; its row in the chat has it all. */
 const NOTICE_WORDS = 200;
 
-/** What the chat says of a message that joined a turn and that Claude had not read at Stop. */
+/** What the chat says when a provider did not confirm reading a steer before its turn was cut. */
 export const unreadSteerNotice = (
   message: SteerWriter & Pick<ProviderAdapterV2TurnMessage, "text">,
+  provider = "Claude",
+  cutBy: "stop" | "restart" = "stop",
 ): { readonly title: string; readonly message: string } => {
+  const before = cutBy === "stop" ? "before Stop" : "before Nabla restarted";
   if (typedByPerson(message)) {
     return {
       title: "Steer delivery not confirmed",
-      message: `Claude did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
+      message: `${provider} did not confirm reading your steer ${before}. It may not have been delivered. Resend it if needed: "${message.text}"`,
     };
   }
   const words = Array.from(nablaMessageWords(message).replace(/\s+/gu, " ").trim());
@@ -39,6 +42,6 @@ export const unreadSteerNotice = (
     words.length > NOTICE_WORDS ? `${words.slice(0, NOTICE_WORDS).join("")}…` : words.join("");
   return {
     title: "Message delivery not confirmed",
-    message: `Claude did not confirm reading this message before Stop. It may not have been delivered: "${start}"`,
+    message: `${provider} did not confirm reading this message ${before}. It may not have been delivered: "${start}"`,
   };
 };

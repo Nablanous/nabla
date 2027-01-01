@@ -80,10 +80,18 @@ def _parse_epoch(v: Any, *, ms: bool = False) -> Optional[datetime]:
 # ── Claude (Anthropic OAuth usage API) ──────────────────────────────
 _CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CLAUDE_LABELS = {"session": "Session (5h)", "weekly_all": "Weekly (all)"}
+_ENGINE_CLAUDE_SOURCE = "Chat engine (Claude SDK)"
+_ENGINE_CLAUDE_MAX_AGE_S = 600.0         # 엔진은 5분마다 읽는다 — 10분 안의 값만 쓴다
+_ENGINE_CLAUDE_READ_INTERVAL_S = 30.0    # 엔진 폴링 직후 중복 `read_engine` 호출을 피한다
 _claude_feed = None
 _claude_feed_lock = Lock()
 _claude_oauth = None  # 마지막 성공한 기본 계정 OAuth 창과 자격 stamp
 _claude_cache_stamp = None  # 기본 OAuth 캐시를 관측한 자격 stamp(실패 포함)
+_engine_claude_lock = Lock()
+_engine_claude_read_lock = Lock()
+_engine_claude_usage: dict[tuple[Path, str], dict[str, Any]] = {}  # (root, instanceId) -> 엔진 관측
+_engine_claude_read_at: tuple[Optional[Path], float] = (None, 0.0)
+_claude_sign_in_at: Optional[datetime] = None
 
 
 def _claude_identity_stamp():
@@ -93,6 +101,292 @@ def _claude_identity_stamp():
         return (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
     except OSError:
         return None
+
+
+def _claude_file_stamp(path: Path):
+    try:
+        st = path.stat()
+        return (str(path.resolve()), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _claude_sign_in(creds_p: Path) -> dict[str, Any]:
+    """자격 파일의 로그인 칸. 없거나 못 읽으면 빈 것이다."""
+    if _blocked_network_path(creds_p):
+        return {}
+    try:
+        st = creds_p.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _PROFILE_MAX_BYTES:
+            return {}
+        creds = json.loads(creds_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = creds.get("claudeAiOauth") if isinstance(creds, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _claude_account_stamp(creds_p: Path, profile_p: Optional[Path] = None) -> tuple[Any, ...]:
+    """엔진의 값을 읽은 로그인의 지문. 프로필이 구독의 자리(조직 · 계정)를 말하면 그것이다 - 토큰을 새로 받아 자격 파일이 다시 쓰여도 같은
+    로그인이다. 모르면 자격 파일의 지문, 토큰의 해시, 메일로 잰다."""
+    email = _read_identity("claude", profile_p)[0] if profile_p is not None else None
+    seat = (_identity_cache.get(f"claude:{_norm(profile_p)}") or (None,) * 4)[3] if email else None
+    if seat is not None:
+        return (_norm(creds_p), seat)
+    token = _claude_sign_in(creds_p).get("accessToken")
+    token_hash = hashlib.sha256(token.encode("utf-8")).digest() if isinstance(token, str) and token else None
+    return (_norm(creds_p), _claude_file_stamp(creds_p), token_hash, email)
+
+
+def _claude_engine_window(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """엔진 목록(`GET /api/nabla/engines`)의 창 하나를 Claude 계약 window 로 정규화한다."""
+    if not isinstance(raw, dict):
+        return None
+    wid = raw.get("id")
+    pct = number(raw.get("usedPercent"))
+    if not isinstance(wid, str) or not wid or pct is None or not 0 <= pct <= 100:
+        return None
+    resets_raw = raw.get("resetsAt")
+    if resets_raw is None:
+        resets_at = None
+    else:
+        parsed = _parse_ts(resets_raw)
+        if parsed is None:
+            return None
+        resets_at = parsed.isoformat()
+    if wid == "five_hour":
+        return {
+            "id": "session", "label": _CLAUDE_LABELS["session"], "percent": pct,
+            "resets_at": resets_at, "severity": _severity_of(pct), "scope_families": [],
+        }
+    if wid == "seven_day":
+        return {
+            "id": "weekly_all", "label": _CLAUDE_LABELS["weekly_all"], "percent": pct,
+            "resets_at": resets_at, "severity": _severity_of(pct), "scope_families": [],
+        }
+    if wid.startswith("seven_day_"):
+        suffix = wid[len("seven_day_"):].strip("_")
+        if not suffix:
+            return None
+        raw_label = raw.get("label")
+        scope_model = None
+        if isinstance(raw_label, str):
+            stripped = raw_label.strip()
+            for prefix in ("Weekly · ", "Weekly - ", "Weekly: "):
+                if stripped.startswith(prefix) and stripped[len(prefix):].strip():
+                    scope_model = stripped[len(prefix):].strip()
+                    break
+        if not scope_model:
+            scope_model = suffix.replace("_", " ").title()
+        known = re.search(r"(?:^|[^a-z])(fable|opus|sonnet|haiku)(?:$|[^a-z])", f"{suffix} {scope_model}", re.IGNORECASE)
+        if known:
+            families = [f"claude-{known.group(1).lower()}"]
+        else:
+            token = re.sub(r"[^a-z0-9]+", "-", suffix.lower()).strip("-")
+            if not token:
+                return None
+            families = [token if token.startswith("claude-") else f"claude-{token}"]
+        return {
+            "id": "weekly_scoped", "label": f"Weekly · {scope_model}", "percent": pct,
+            "resets_at": resets_at, "severity": _severity_of(pct),
+            "scope_model": scope_model, "scope_families": families,
+        }
+    return None
+
+
+def _claude_engine_windows(raw_windows: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_windows, list):
+        return []
+    out = []
+    for raw in raw_windows:
+        win = _claude_engine_window(raw)
+        if win is not None:
+            out.append(win)
+    return out
+
+
+def note_engine_claude_limits(
+    rows: Optional[list[dict[str, Any]]],
+    *,
+    homes: Optional[dict[str, str]] = None,
+    root: Optional[Path] = None,
+) -> None:
+    """채팅 엔진의 목록(`GET /api/nabla/engines`)에서 읽은 Claude 인스턴스 사용량을 기억한다.
+
+    인스턴스 id 로만 짝짓는다(`claudeAgent` · `hub-<에이전트 id>`). 엔진이 닿지 않았거나(`rows is None`)
+    인스턴스가 꺼졌거나 `usageLimits` 가 빠지면 활성 값은 비우되 마지막 `checkedAt` 과 자격 stamp 는 남겨,
+    다른 계정으로 다시 로그인한 직후 엔진이 아직 옛 `checkedAt` 을 돌려줘도 앞 계정의 값이 되살아나지 않게 한다.
+    """
+    global _engine_claude_read_at
+    target_root = storage.root() if root is None else root
+    now_mono = time.monotonic()
+    if rows is None:
+        with _engine_claude_lock:
+            _engine_claude_read_at = (target_root, now_mono)
+            for key, entry in _engine_claude_usage.items():
+                if key[0] == target_root:
+                    entry["active"] = False
+        return
+
+    home_map = homes or {}
+    seen_ids: set[str] = set()
+    prepared: dict[str, dict[str, Any]] = {}
+    default_profile = _identity_sources().get("claude")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        iid = row.get("instanceId")
+        kind = row.get("kind")
+        if row.get("driver") != "claudeAgent" or not isinstance(iid, str):
+            continue
+        if kind == "default" and iid == "claudeAgent":
+            creds_p, profile_p = _claude_creds_path(), default_profile
+        elif kind == "second" and iid in home_map:
+            try:
+                creds_p, profile_p = _claude_source(home_map[iid])
+            except ValueError:
+                continue
+        else:
+            continue
+        seen_ids.add(iid)
+        limits = row.get("usageLimits")
+        usable = (
+            row.get("enabled") is True
+            and row.get("listed") is True
+            and row.get("status") != "disabled"
+            and row.get("auth") != "unauthenticated"
+            and row.get("authEnded") is not True
+            and isinstance(limits, dict)
+            and limits.get("unavailable") is None
+        )
+        if not usable:
+            prepared[iid] = {"active": False}
+            continue
+        checked_at = limits.get("checkedAt")
+        checked_dt = _parse_ts(checked_at)
+        windows = _claude_engine_windows(limits.get("windows"))
+        if checked_dt is None or not windows:
+            prepared[iid] = {"active": False}
+            continue
+        prepared[iid] = {
+            "active": True,
+            "checked_at": checked_at,
+            "checked_dt": checked_dt,
+            "windows": windows,
+            "stamp": _claude_account_stamp(creds_p, profile_p),
+        }
+
+    with _engine_claude_lock:
+        _engine_claude_read_at = (target_root, now_mono)
+        for key, entry in _engine_claude_usage.items():
+            if key[0] == target_root and key[1] not in seen_ids:
+                entry["active"] = False
+        for iid, item in prepared.items():
+            key = (target_root, iid)
+            prev = _engine_claude_usage.get(key)
+            if not item["active"]:
+                if prev is not None:
+                    prev["active"] = False
+                continue
+            if prev is not None and item["checked_dt"] <= prev["checked_dt"]:
+                item["stamp"] = prev["stamp"]
+            _engine_claude_usage[key] = item
+
+
+def _fresh_engine_claude_usage(
+    instance_id: str,
+    creds_p: Path,
+    *,
+    profile_p: Optional[Path] = None,
+    now: Optional[datetime] = None,
+) -> Optional[dict[str, Any]]:
+    """엔진이 10분 안에 읽은 Claude 인스턴스 사용량. 묵었거나 다른 계정으로 로그인했으면 None. `profile_p` 가 없으면 기본 계정의 프로필이다."""
+    key = (storage.root(), instance_id)
+    with _engine_claude_lock:
+        entry = _engine_claude_usage.get(key)
+        if not entry or not entry.get("active"):
+            return None
+        snapshot_entry = {
+            "checked_at": entry["checked_at"],
+            "checked_dt": entry["checked_dt"],
+            "windows": [dict(w) for w in entry["windows"]],
+            "stamp": entry["stamp"],
+        }
+    current = now or datetime.now(timezone.utc)
+    checked_dt = snapshot_entry["checked_dt"]
+    age = (current - checked_dt).total_seconds()
+    if age > _ENGINE_CLAUDE_MAX_AGE_S or age < -60.0:
+        return None
+    if _claude_sign_in_at is not None and checked_dt <= _claude_sign_in_at:
+        return None
+    if _claude_account_stamp(creds_p, profile_p or _identity_sources().get("claude")) != snapshot_entry["stamp"]:
+        return None
+    # 요금제의 이름은 직접 조회와 같은 곳(로그인)에서 읽는다. 엔진의 이름(`authLabel`)을 쓰면 화면이 같은 구독을 둘로 가른다(`usageBar.js` 의 `seatsOf`).
+    sign_in = _claude_sign_in(creds_p)
+    return {
+        "status": "ok",
+        "plan": _plan_text(sign_in.get("subscriptionType")),
+        "plan_detail": _plan_text(sign_in.get("rateLimitTier")),
+        "windows": snapshot_entry["windows"],
+        "quality": "measured",
+        "as_of": snapshot_entry["checked_at"],
+        "error": None,
+        "source": _ENGINE_CLAUDE_SOURCE,
+    }
+
+
+def _refresh_engine_claude_limits(refresh: bool, poll_interval: Optional[int] = None) -> None:
+    """엔진이 구성되어 있으면 목록(`GET /api/nabla/engines`)을 많아야 한 번 읽어 Claude 사용량을 채운다."""
+    from backend import chat_engines, engine_threads
+
+    try:
+        if not engine_threads.configured():
+            return
+    except Exception:  # noqa: BLE001 - 사용량 스냅샷은 예외를 밖으로 던지지 않는다
+        return
+    root = storage.root()
+    min_gap = _FORCE_MIN_INTERVAL if refresh else min(_ENGINE_CLAUDE_READ_INTERVAL_S, _effective_ttl("claude", poll_interval))
+    with _engine_claude_read_lock:
+        with _engine_claude_lock:
+            last_root, last_at = _engine_claude_read_at
+        if last_root == root and (time.monotonic() - last_at) < min_gap:
+            return
+        try:
+            chat_engines.read_engine(timeout=chat_engines.LISTING_TIMEOUT)
+        except Exception:  # noqa: BLE001 - 엔진이 꺼졌거나 느리면 기존 OAuth 경로 그대로 둔다
+            note_engine_claude_limits(None, root=root)
+
+
+def _closed_accounts() -> dict[str, dict[str, Any]]:
+    """엔진이 어느 모델로도 일을 받지 못한다고 한 계정들(D906). 구독이 끝나 거절된 계정은 어느 창에도 나오지 않는다."""
+    from backend import chat_engines
+
+    try:
+        return {} if _mock_sealed() else chat_engines.closed_accounts()
+    except Exception:  # noqa: BLE001 - 사용량 스냅샷은 예외를 밖으로 던지지 않는다
+        return {}
+
+
+def _claude_hub_instances() -> dict[str, str]:
+    """둘째 Claude 계정의 정규화 자격 경로 → 엔진 `hub-<에이전트 id>`. 이름으로만 짝짓는다."""
+    from backend import chat_engines
+
+    out: dict[str, str] = {}
+    try:
+        seconds = chat_engines._accounts(assess_setup=False)[1]
+    except Exception:  # noqa: BLE001
+        return out
+    for row in seconds:
+        if row.get("driver") != "claudeAgent" or row.get("account") != "second" or not row.get("home"):
+            continue
+        members = (row, *(row.get("others") or ()))
+        if not any(m.get("live") for m in members):
+            continue
+        try:
+            out[_source_key("claude", row["home"])] = row["instanceId"]
+        except ValueError:
+            continue
+    return out
 
 
 def accept_claude_rate_limits(data: dict[str, Any], fingerprint: str):
@@ -264,8 +558,11 @@ def _claude_window(lim: dict[str, Any]) -> dict[str, Any]:
 
 
 def claude_usage(force: bool = False) -> dict[str, Any]:
+    engine_val = _fresh_engine_claude_usage("claudeAgent", _claude_creds_path())
     if feed := _fresh_claude_feed():
-        return _merge_claude_feed(feed)
+        return _merge_claude_feed(feed, engine_val)
+    if engine_val is not None:
+        return engine_val
     return _claude_usage_from(_claude_creds_path())
 
 
@@ -273,16 +570,26 @@ def claude_usage(force: bool = False) -> dict[str, Any]:
 _CLAUDE_READER = claude_usage
 
 
-def _merge_claude_feed(feed: dict[str, Any]) -> dict[str, Any]:
-    """feed가 주는 id만 덮고 마지막 OAuth의 다른 창은 관측 시각과 함께 보존한다."""
+def _read_later(value: dict[str, Any], other: dict[str, Any]) -> bool:
+    """`value` 를 `other` 보다 나중에 읽었는가. 읽은 때를 모르는 값은 진다."""
+    at, other_at = _parse_ts(value.get("as_of")), _parse_ts(other.get("as_of"))
+    return at is not None and (other_at is None or at > other_at)
+
+
+def _merge_claude_feed(feed: dict[str, Any], engine: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """feed가 주는 id만 덮고 다른 창은 관측 시각, 출처와 함께 보존한다. 마지막 OAuth와 엔진의 값이 다 있으면 나중에 읽은 쪽이다 - 엔진의 값이
+    새로운 동안에는 직접 묻지 않으므로 앞서 물은 값이 그대로 묵는다."""
     stamp = _claude_identity_stamp()
     # cached_only는 조회 락을 기다리지 않는다. 캐시·OAuth 성공 스냅샷은 튜플째 교체된다.
     previous = (_cache.get("claude") or (None, {}))[1]
     saved = _claude_oauth
-    oauth = saved[1] if saved and saved[0] == stamp else {}
+    rest = saved[1] if saved and saved[0] == stamp else {}
+    if engine is not None and _read_later(engine, rest):
+        rest = engine
     ids = {w["id"] for w in feed["windows"]}
-    kept = [{**w, "as_of": oauth.get("as_of")} for w in oauth.get("windows", []) if w.get("id") not in ids]
-    return {**oauth, **feed, "windows": [*feed["windows"], *kept],
+    kept = [{**w, "as_of": rest.get("as_of"), "source": rest.get("source")}
+            for w in rest.get("windows", []) if w.get("id") not in ids]
+    return {**rest, **feed, "windows": [*feed["windows"], *kept],
             **_carry_failure(previous)}
 
 
@@ -1568,8 +1875,10 @@ def _backoff_kind(val: dict[str, Any]) -> Optional[str]:
 
 def sign_in_changed(vendor: str) -> None:
     """터미널 세션의 락 안에서 불린다 - 조회가 쥐는 락을 잡지 않는다."""
-    global _sign_in_changes
+    global _sign_in_changes, _claude_sign_in_at
     _sign_in_changes += 1
+    if vendor == "claude":
+        _claude_sign_in_at = datetime.now(timezone.utc)
     for key in list(_failure_backoff):
         if vendor in key:
             _failure_backoff.pop(key, None)
@@ -1691,6 +2000,11 @@ def _provider(name: str, fn: Callable[..., dict[str, Any]], refresh: bool, *,
     cache_valid = None
     call = lambda: fn(force=refresh)
     if name == "claude" and fn is _CLAUDE_READER:
+        if engine_val := _fresh_engine_claude_usage("claudeAgent", _claude_creds_path()):
+            if feed := _fresh_claude_feed():
+                return _merge_claude_feed(feed, engine_val)
+            return engine_val
+
         def call():
             global _claude_cache_stamp
             stamp = _claude_identity_stamp()
@@ -1756,6 +2070,11 @@ def window_applies(window: dict, submodel: str | None) -> bool:
     return not scope or bool(model) and scope == model
 
 
+def fresh_for(source: Any) -> float:
+    """담당을 고를 때 그 출처의 값을 신선하다고 보는 나이(초). 채팅 엔진은 5분마다 읽으므로 10분까지다."""
+    return _ENGINE_CLAUDE_MAX_AGE_S if source == _ENGINE_CLAUDE_SOURCE else 120.0
+
+
 def _quota(provider: dict, *, now: datetime | None = None, submodel: str | None = None) -> dict:
     """라우팅에는 신선한 공급자 쿼터만 쓴다. 수동 예산은 account quota가 아니다."""
     account = provider.get("account") or {}
@@ -1770,20 +2089,24 @@ def _quota(provider: dict, *, now: datetime | None = None, submodel: str | None 
     all_windows = live_windows
     windows = [w for w in all_windows if window_applies(w, submodel)]
     as_of = account.get("as_of") or provider.get("as_of")
+    source = account.get("source") or provider.get("source")
     timestamp = _parse_ts(as_of)
     age = max(0, (current - timestamp).total_seconds()) if timestamp else None
-    base_fresh = bool(all_windows and provider.get("status") == "ok" and age is not None and age <= 120)
+    in_time = age is None or age <= fresh_for(source)
+    base_fresh = bool(all_windows and provider.get("status") == "ok" and age is not None and in_time)
     for window in windows:
         observed = _parse_ts(window.get("as_of"))
         if observed is not None:
-            age = max(age or 0, (current - observed).total_seconds())
+            seen = (current - observed).total_seconds()
+            age = max(age or 0, seen)
+            in_time = in_time and seen <= fresh_for(window.get("source") or source)
     known = bool(windows) and provider.get("status") == "ok"
     return {"known": known, "windows": windows, "all_windows": all_windows, "base_fresh": base_fresh,
             "expired_window_count": expired_count,
             "remaining_percent": max(0, 100 - max(w["percent"] for w in windows)) if known else None,
             "as_of": as_of, "stale_seconds": round(age, 1) if age is not None else None,
-            "fresh": bool(known and age is not None and age <= 120),
-            "source": account.get("source") or provider.get("source"), "scope": "shared_provider_account"}
+            "fresh": bool(known and age is not None and in_time),
+            "source": source, "scope": "shared_provider_account"}
 
 
 # ── 계정별 사용량(accounts[]) ───────────────────────────────────────
@@ -2102,6 +2425,13 @@ def _kimi_identity(token: Any) -> Optional[tuple[Optional[str], Optional[str]]]:
     return (sub, user_id) if sub or user_id else None
 
 
+def _claude_seat(doc: dict[str, Any]) -> Optional[tuple[str, str]]:
+    """프로필이 말하는 구독의 자리(조직, 계정). 견주는 데만 쓰고 밖으로 내지 않는다. 하나라도 모르면 None."""
+    acct = doc.get("oauthAccount")
+    ids = [acct.get(key) for key in ("organizationUuid", "accountUuid")] if isinstance(acct, dict) else [None]
+    return (ids[0], ids[1]) if all(isinstance(value, str) and value.strip() for value in ids) else None
+
+
 def _identity_of(vendor: str, doc: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     """(메일, 플랜) — 자격 · 프로필 문서에서 읽히는 것만. 없으면 None 이다."""
     if vendor == "claude":
@@ -2166,7 +2496,10 @@ def _read_identity(vendor: str, p: Path) -> tuple[Optional[str], Optional[str]]:
     except (OSError, ValueError, TypeError, sqlite3.Error):
         doc = None
     found = _identity_of(vendor, doc if isinstance(doc, dict) else {})
-    identity = _kimi_identity(doc.get("access_token")) if vendor == "kimi" and isinstance(doc, dict) else None
+    identity = None
+    if isinstance(doc, dict):
+        identity = (_kimi_identity(doc.get("access_token")) if vendor == "kimi" else
+                    _claude_seat(doc) if vendor == "claude" else None)
     # 토큰 회전은 메일 클레임을 지울 수 있다. 계정 식별값이 같을 때만 마지막 표시값을 잇는다.
     if vendor == "kimi" and not found[0] and hit and identity is not None and identity == hit[3]:
         found = hit[2]
@@ -2323,6 +2656,8 @@ def _window_entry(w: dict[str, Any]) -> dict[str, Any]:
         out["scope_model"] = w["scope_model"]
     if _parse_ts(w.get("as_of")):
         out["as_of"] = w["as_of"]
+        if isinstance(w.get("source"), str) and w["source"]:
+            out["source"] = w["source"]
     if isinstance(w.get("scope_families"), list) and w["scope_families"]:
         out["scope_families"] = list(w["scope_families"])
     for key in ("used", "limit", "remaining"):
@@ -2399,14 +2734,22 @@ def _accounts(providers: dict[str, Any], *, refresh: bool, cached_only: bool,
         rows = registered_accounts.usage_rows()
         generation = _account_generation
         config_key = _norm(_accounts_config_path())
+    asks_claude = not sealed and "claude" not in disabled_set and any(row["vendor"] == "claude" for row in rows)
+    hub_by_source = _claude_hub_instances() if asks_claude else {}
 
     def extra(row: dict[str, Any]) -> dict[str, Any]:
         source = _source_key(row["vendor"], row["path"])
         key = f"acct:{config_key}:{generation}:{row['vendor']}:{row['id']}:{source}"
+        engine_val = None
+        if row["vendor"] == "claude" and (iid := hub_by_source.get(source)):
+            creds_p, profile_p = _claude_source(row["path"])
+            engine_val = _fresh_engine_claude_usage(iid, creds_p, profile_p=profile_p)
         if sealed:
             val: dict[str, Any] = dict(_SEALED)
         elif row["vendor"] in disabled_set:
             val = dict(_DISABLED_PROVIDER)
+        elif engine_val is not None:
+            val = engine_val
         elif cached_only:
             with _account_config_guard:
                 hit = _cache.get(key) if generation == _account_generation else None
@@ -2524,6 +2867,8 @@ def _snapshot(refresh: bool, cached_only: bool) -> dict[str, Any]:
             for name in functions
         }
     else:
+        if not _mock_sealed() and "claude" not in disabled:
+            _refresh_engine_claude_limits(refresh, poll_interval=poll_interval)
         # 공급자끼리 독립이므로 한 곳이 느려도 지연이 순차 합산되지 않는다. 비활성 프로바이더는 호출하지 않는다.
         active = {name: fn for name, fn in functions.items() if name not in disabled}
         providers = {name: dict(_DISABLED_PROVIDER) for name in functions if name in disabled}
@@ -2533,8 +2878,13 @@ def _snapshot(refresh: bool, cached_only: bool) -> dict[str, Any]:
                            for name, fn in active.items()}
                 for name, future in pending.items():
                     providers[name] = dict(future.result())
-    if not _mock_sealed() and "claude" not in disabled and (feed := _fresh_claude_feed()):
-        providers["claude"] = _merge_claude_feed(feed)
+    if not _mock_sealed() and "claude" not in disabled:
+        engine_val = (_fresh_engine_claude_usage("claudeAgent", _claude_creds_path())
+                      if claude_usage is _CLAUDE_READER else None)
+        if feed := _fresh_claude_feed():
+            providers["claude"] = _merge_claude_feed(feed, engine_val)
+        elif engine_val is not None:
+            providers["claude"] = engine_val
     try:
         ledger = usage_ledger.aggregate(agents)
     except Exception:
@@ -2567,6 +2917,7 @@ def _snapshot(refresh: bool, cached_only: bool) -> dict[str, Any]:
         account_rows, accounts = [], []
     accounts += assistant["accounts"]
     by_account = {a["id"]: a for a in accounts}
+    closed = _closed_accounts()
     for agent in agents:
         ident = agent["id"]
         model = (agent.get("engine") or {}).get("model_id")
@@ -2580,6 +2931,8 @@ def _snapshot(refresh: bool, cached_only: bool) -> dict[str, Any]:
                 provider = (providers.get(provider_id) or {}) if account_id == provider_id else by_account.get(account_id) or {}
         except (ValueError, OSError):
             account_id, provider = None, {}
+        if ident in closed and account_id in by_account:
+            by_account[account_id].update(usage_limited=True, resets_at=closed[ident]["until"])
         from backend import default_model
         try:
             node = roster.node_overlay(agent)

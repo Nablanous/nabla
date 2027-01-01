@@ -9,6 +9,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2Run,
+  ORCHESTRATOR_MCP_SAFETY_STOP_NEXT,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -1563,6 +1564,7 @@ it.effect("reports a remote safety stop without an assistant result", () =>
         status: "failed",
         summary: message,
         code: "bioPolicy",
+        next: ORCHESTRATOR_MCP_SAFETY_STOP_NEXT,
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -2315,6 +2317,10 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         runId: parentRunId,
         status: "running",
       });
+      // A Routine's list of open tasks tells more work from a launched task by this title.
+      expect(
+        tasks.filter((task) => task.remoteChild?.title === undefined).map(({ id }) => id),
+      ).toEqual([followUp.taskId]);
 
       // Its run there ends with its own reply, and the parent wakes for it.
       const wakes = (

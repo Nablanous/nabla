@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from backend import roster, usage, usage_ledger, usage_sources
+from backend import agent_profiles, roster, usage, usage_ledger, usage_sources
 from backend.executor.adapters.isolation import cli_home_root
 from backend.main import create_app
 from _optional import needs
@@ -930,3 +931,298 @@ def test_usage_and_isolated_adapters_share_the_selected_native_login(world, monk
         monkeypatch.setattr(isolation, function, lambda source, destination: seen.append(source))
     getattr(isolation, isolated)()
     assert seen and all(p.parent == selected for p in seen)
+
+
+# ── 채팅 엔진의 Claude 사용량(GET /api/nabla/engines) ────────────────────────────
+def _engine_world(tmp_path, monkeypatch, unsealed_usage_snapshot):
+    """고정 시각, 기본 + 둘째 Claude 계정, 429 를 내는 가짜 OAuth, 가짜 엔진 목록을 깐다."""
+    from datetime import timedelta
+    import urllib.error
+    from backend import chat_engines, engine_threads
+    from _chat_engine_world import account, world as chat_world
+
+    root = chat_world(tmp_path, monkeypatch)
+    now = [datetime(2026, 12, 31, 4, 54, 0, tzinfo=timezone.utc)]
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    monkeypatch.setattr(usage, "datetime", FixedDateTime)
+    monkeypatch.setattr(usage.time, "monotonic", lambda: now[0].timestamp())
+    monkeypatch.setattr(usage, "_cache", {})
+    monkeypatch.setattr(usage, "_rate_limit_streaks", {})
+    monkeypatch.setattr(usage, "_rate_limit_pacing", {})
+    monkeypatch.setattr(usage, "_failure_backoff", {})
+    monkeypatch.setattr(usage, "_FORCE_MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(usage, "_claude_creds_path", lambda: tmp_path / "home" / ".claude" / ".credentials.json")
+    default_creds = _claude_creds(tmp_path / "home" / ".claude" / ".credentials.json", "tok-default-a")
+    default_profile = _write(tmp_path / "home" / ".claude.json", {"oauthAccount": {"emailAddress": "first@example.test"}})
+    second_dir = account("claude-2", root)
+    second_creds = _claude_creds(second_dir / ".credentials.json", "tok-second-a")
+    second_profile = _write(second_dir / ".claude.json", {"oauthAccount": {"emailAddress": "second@example.test"}})
+    monkeypatch.setattr(usage, "_identity_sources", lambda: {"claude": default_profile})
+    monkeypatch.setattr(usage, "_official_claude_email", lambda *a, **kw: None)
+    monkeypatch.setattr(usage_ledger, "aggregate", lambda agents: {"by_agent": {}, "by_model": {}, "days": []})
+    for name in ("codex", "kimi", "grok", "antigravity"):
+        monkeypatch.setattr(usage, name + "_usage", lambda force=False: {"status": "no_data", "windows": []})
+    for name in ("cursor", "gemini"):
+        monkeypatch.setattr(usage_sources, name + "_usage", lambda force=False: {"status": "no_data", "windows": []})
+    monkeypatch.setattr(usage_sources, "grok_billing", lambda: {"status": "ok"})
+
+    oauth_calls: list[str] = []
+
+    def fail_429(token):
+        oauth_calls.append(token)
+        raise urllib.error.HTTPError("https://example.invalid", 429, "rate limited", {"Retry-After": "3600"}, None)
+
+    monkeypatch.setattr(usage, "_fetch_claude_usage", fail_429)
+
+    engine_calls: list[tuple[str, str]] = []
+    engine_doc: dict[str, object] = {
+        "drivers": [{"driver": "claudeAgent", "displayName": "Claude", "defaultInstanceId": "claudeAgent", "secondAccounts": True}],
+        "instances": [],
+        "keepAwake": True, "runningKnown": True, "appliedRevision": "r1",
+    }
+    monkeypatch.setattr(engine_threads, "configured", lambda: True)
+
+    def fake_engine_call(method, path, **kwargs):
+        engine_calls.append((method, path))
+        return json.loads(json.dumps(engine_doc))
+
+    monkeypatch.setattr(engine_threads, "_call", fake_engine_call)
+    return SimpleNamespace(
+        root=root, now=now, delta=timedelta, default_creds=default_creds, default_profile=default_profile,
+        second_dir=second_dir, second_creds=second_creds, second_profile=second_profile,
+        oauth_calls=oauth_calls, engine_calls=engine_calls, engine_doc=engine_doc,
+        chat_engines=chat_engines, engine_threads=engine_threads,
+    )
+
+
+def _claude_inst(instance_id: str, checked_at: str, windows: list[dict], *,
+                 kind: str = "default", enabled: bool = True, status: str = "ready",
+                 auth: str = "authenticated", listed: bool = True, auth_label: str = "Claude Max 20x Subscription") -> dict:
+    return {
+        "instanceId": instance_id, "driver": "claudeAgent", "kind": kind, "displayName": None,
+        "enabled": enabled, "installed": True, "version": "2.1.314", "status": status, "checkedAt": checked_at,
+        "message": None, "auth": auth, "authLabel": auth_label, "signInInChat": False,
+        "running": False, "listed": listed, "pendingEnabled": None,
+        "usageLimits": {"checkedAt": checked_at, "windows": windows},
+    }
+
+
+def test_engine_claude_usage_replaces_oauth_and_maps_windows_and_scopes(tmp_path, monkeypatch, unsealed_usage_snapshot):
+    """엔진이 4분 전에 읽은 값으로 기본·둘째 계정을 채우고, OAuth 호출은 0 번이며, 창의 id·scope_families 와 cached_only 약속을 지킨다."""
+    w = _engine_world(tmp_path, monkeypatch, unsealed_usage_snapshot)
+    checked_at = (w.now[0] - w.delta(minutes=4)).isoformat()
+    resets = (w.now[0] + w.delta(days=3)).isoformat()
+    w.engine_doc["instances"] = [
+        _claude_inst("claudeAgent", checked_at, [
+            {"id": "five_hour", "label": "Session", "usedPercent": 20, "resetsAt": resets},
+            {"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets},
+            {"id": "seven_day_sonnet", "label": "Weekly · Sonnet", "usedPercent": 92, "resetsAt": resets},
+            {"id": "monthly_spend", "label": "Monthly spend", "usedPercent": 100},
+        ], kind="default"),
+        _claude_inst("hub-claude-2", checked_at, [
+            {"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets},
+        ], kind="second"),
+    ]
+    snap = usage.snapshot()
+    assert w.oauth_calls == []
+    assert len(w.engine_calls) == 1
+    by = _by_id(snap)
+    assert by["claude"]["status"] == "ok" and by["claude"]["as_of"] == checked_at
+    # 요금제의 이름은 직접 조회와 같은 곳(로그인)의 것이다 - 이름이 둘이면 화면이 같은 구독을 둘로 가른다(`usageBar.js` 의 `seatsOf`).
+    assert by["claude"]["plan"] == by["claude:agent-claude-2"]["plan"] == "max"
+    assert [win["id"] for win in by["claude"]["windows"]] == ["session", "weekly_all", "weekly_scoped"]
+    scoped = by["claude"]["windows"][2]
+    assert scoped["scope_families"] == ["claude-sonnet"] and scoped["scope_model"] == "Sonnet" and scoped["percent"] == 92.0
+    assert by["claude:agent-claude-2"]["status"] == "ok" and by["claude:agent-claude-2"]["as_of"] == checked_at
+    assert by["claude:agent-claude-2"]["windows"][0]["id"] == "weekly_all" and by["claude:agent-claude-2"]["windows"][0]["percent"] == 70.0
+    # 라우팅용 _quota: 4분 된 엔진 값은 10분 안이므로 fresh 이고 모델 범위(Sonnet vs Opus)를 가른다.
+    claude_provider = snap["providers"]["claude"]
+    assert usage._quota(claude_provider, now=w.now[0], submodel="claude-sonnet-5-5")["remaining_percent"] == 8.0
+    assert usage._quota(claude_provider, now=w.now[0], submodel="claude-sonnet-5-5")["fresh"] is True
+    assert usage._quota(claude_provider, now=w.now[0], submodel="claude-opus-5-5")["remaining_percent"] == 30.0
+    assert usage._quota(claude_provider, now=w.now[0], submodel="claude-opus-5-5")["fresh"] is True
+    # cached_only=True 는 엔진도 OAuth 도 부르지 않으면서 엔진 값을 돌려준다.
+    cached = usage.snapshot(cached_only=True)
+    assert len(w.engine_calls) == 1 and w.oauth_calls == []
+    assert _by_id(cached)["claude:agent-claude-2"]["windows"][0]["percent"] == 70.0
+
+
+def test_engine_claude_usage_rejects_stale_disabled_unmatched_and_relogin(tmp_path, monkeypatch, unsealed_usage_snapshot):
+    """10분 초과 · 꺼진 인스턴스 · 짝이 아닌 계정 · 다른 계정 재로그인 · 옛 엔진/꺼진 엔진/probeFailed 는 쓰지 않고 기존 OAuth 경로로 돌아간다."""
+    w = _engine_world(tmp_path, monkeypatch, unsealed_usage_snapshot)
+    checked_at = (w.now[0] - w.delta(minutes=2)).isoformat()
+    resets = (w.now[0] + w.delta(days=2)).isoformat()
+    # 1. 꺼진 인스턴스 · 짝이 아닌 계정(hub-someone-else · added)은 쓰지 않는다.
+    w.engine_doc["instances"] = [
+        _claude_inst("claudeAgent", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}], enabled=False),
+        _claude_inst("hub-claude-2", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}], kind="second", status="disabled"),
+        _claude_inst("hub-other", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 15, "resetsAt": resets}], kind="second"),
+        _claude_inst("extra_claude", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 15, "resetsAt": resets}], kind="added"),
+    ]
+    snap = usage.snapshot()
+    assert _by_id(snap)["claude"]["status"] == "error" and _by_id(snap)["claude:agent-claude-2"]["status"] == "error"
+    assert set(w.oauth_calls) == {"tok-default-a", "tok-second-a"}
+
+    # 2. 정상 엔진 값이 들어온 뒤, 10분을 넘기면 더는 쓰지 않는다(시각 주입).
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    w.engine_doc["instances"] = [
+        _claude_inst("claudeAgent", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}]),
+        _claude_inst("hub-claude-2", checked_at, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}], kind="second"),
+    ]
+    ok_snap = usage.snapshot(refresh=True)
+    assert _by_id(ok_snap)["claude"]["status"] == "ok" and _by_id(ok_snap)["claude:agent-claude-2"]["status"] == "ok"
+    assert w.oauth_calls == []
+
+    # 10분 경계(checked_at 으로부터 10분 1초 뒤): cached_only 도 일반 snapshot 도 묵은 값을 쓰지 않는다.
+    w.now[0] = usage._parse_ts(checked_at) + w.delta(minutes=10, seconds=1)
+    assert _by_id(usage.snapshot(cached_only=True))["claude"]["windows"] == []
+    assert _by_id(usage.snapshot(cached_only=True))["claude:agent-claude-2"]["windows"] == []
+    expired_snap = usage.snapshot(refresh=True)
+    assert _by_id(expired_snap)["claude"]["status"] == "error" and _by_id(expired_snap)["claude:agent-claude-2"]["status"] == "error"
+    assert set(w.oauth_calls) == {"tok-default-a", "tok-second-a"}
+
+    # 3. 다른 계정으로 다시 로그인하면 앞 계정의 값이 남지 않는다(같은 checkedAt 이 다시 와도 재결합하지 않는다).
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    fresh_t1 = (w.now[0] - w.delta(minutes=1)).isoformat()
+    w.engine_doc["instances"] = [
+        _claude_inst("claudeAgent", fresh_t1, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}]),
+        _claude_inst("hub-claude-2", fresh_t1, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}], kind="second"),
+    ]
+    assert _by_id(usage.snapshot(refresh=True))["claude:agent-claude-2"]["status"] == "ok"
+    _claude_creds(w.second_creds, "tok-second-b")
+    _write(w.second_profile, {"oauthAccount": {"emailAddress": "second-b@example.test"}})
+    assert _by_id(usage.snapshot(cached_only=True))["claude:agent-claude-2"]["windows"] == []
+    # 엔진이 아직 새 프로브 전이라 옛 fresh_t1 을 그대로 답해도 새 계정에 씌우지 않는다.
+    after_relogin = usage.snapshot(refresh=True)
+    assert _by_id(after_relogin)["claude:agent-claude-2"]["status"] == "error"
+    assert "tok-second-b" in w.oauth_calls
+    # 엔진이 새 계정으로 다시 읽은 뒤(fresh_t2 > fresh_t1)에는 새 계정의 값을 쓴다.
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    fresh_t2 = w.now[0].isoformat()
+    w.engine_doc["instances"][1] = _claude_inst(
+        "hub-claude-2", fresh_t2, [{"id": "seven_day", "label": "Weekly", "usedPercent": 25, "resetsAt": resets}], kind="second"
+    )
+    new_acct = usage.snapshot(refresh=True)
+    assert _by_id(new_acct)["claude:agent-claude-2"]["status"] == "ok"
+    assert _by_id(new_acct)["claude:agent-claude-2"]["windows"][0]["percent"] == 25.0
+    assert w.oauth_calls == []
+
+    # 터미널 재로그인 신호(`sign_in_changed`)도 앞 계정의 엔진 값을 즉시 끊는다.
+    usage.sign_in_changed("claude")
+    assert _by_id(usage.snapshot(cached_only=True))["claude:agent-claude-2"]["windows"] == []
+
+    # 3b. 메일이 같아도 짝(`hub-<에이전트 id>`)이 없는 별도 폴더 계정은 엔진 값을 빌려 쓰지 않는다.
+    unpaired_dir = tmp_path / "unpaired-claude"
+    _claude_creds(unpaired_dir / ".credentials.json", "tok-unpaired")
+    _write(unpaired_dir / ".claude.json", {"oauthAccount": {"emailAddress": "second-b@example.test"}})
+    usage.save_account_config([{"vendor": "claude", "path": str(unpaired_dir), "label": "Unpaired"}])
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    fresh_t3 = (w.now[0] + w.delta(seconds=10)).isoformat()
+    w.now[0] += w.delta(seconds=15)
+    w.engine_doc["instances"] = [
+        _claude_inst("claudeAgent", fresh_t3, [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}]),
+        _claude_inst("hub-claude-2", fresh_t3, [{"id": "seven_day", "label": "Weekly", "usedPercent": 25, "resetsAt": resets}], kind="second"),
+    ]
+    paired_check = _by_id(usage.snapshot(refresh=True))
+    assert paired_check["claude:agent-claude-2"]["status"] == "ok"
+    assert paired_check["claude:unpaired"]["status"] == "error"
+    assert w.oauth_calls == ["tok-unpaired"]
+
+    # 4. 옛 엔진(usageLimits 없음) · probeFailed(usageLimits 없음) · 꺼진 엔진에서는 지금과 같다.
+    usage.save_account_config([])
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    old_row = _claude_inst("claudeAgent", fresh_t3, [])
+    old_row.pop("usageLimits")
+    w.engine_doc["instances"] = [old_row]
+    assert _by_id(usage.snapshot(refresh=True))["claude"]["status"] == "error"
+    assert "tok-default-a" in w.oauth_calls
+
+    w.oauth_calls.clear()
+    usage._cache.clear()
+    usage._rate_limit_streaks.clear()
+    usage._rate_limit_pacing.clear()
+    from backend.chat_engine import EngineError
+    monkeypatch.setattr(w.engine_threads, "_call", lambda *a, **kw: (_ for _ in ()).throw(EngineError(503, "engine_unreachable", "down")))
+    assert _by_id(usage.snapshot(refresh=True))["claude"]["status"] == "error"
+    assert set(w.oauth_calls) == {"tok-default-a", "tok-second-b"}
+
+
+@pytest.mark.parametrize("asked_minutes_ago, used, left", [(None, 88, 12), (180, 88, 12), (1, 10, 60)])
+def test_the_model_window_beside_a_status_line_is_the_later_reading(tmp_path, monkeypatch, unsealed_usage_snapshot,
+                                                                   asked_minutes_ago, used, left):
+    """상태줄 도우미가 주지 않는 모델 창은 엔진과 직접 조회 가운데 나중에 읽은 값이고, 엔진이 3분 전에 읽은 창은 담당을 고를 때 신선하다."""
+    w = _engine_world(tmp_path, monkeypatch, unsealed_usage_snapshot)
+    ago = lambda minutes: (w.now[0] - w.delta(minutes=minutes)).isoformat()
+    resets = w.now[0] + w.delta(days=3)
+    w.engine_doc["instances"] = [_claude_inst("claudeAgent", ago(3), [
+        {"id": "seven_day", "label": "Weekly", "usedPercent": 41, "resetsAt": resets.isoformat()},
+        {"id": "seven_day_fable", "label": "Weekly · Fable", "usedPercent": 88, "resetsAt": resets.isoformat()}])]
+    usage.accept_claude_rate_limits({"seven_day": {"used_percentage": 40, "resets_at": resets.timestamp()}},
+                                    hashlib.sha256(b"tok-default-a").hexdigest())
+    if asked_minutes_ago is not None:
+        monkeypatch.setattr(usage, "_claude_oauth", (usage._claude_identity_stamp(), {
+            "status": "ok", "plan": "max", "as_of": ago(asked_minutes_ago), "source": "Anthropic OAuth usage API", "windows": [
+                {"id": "weekly_scoped", "label": "Weekly · Fable", "percent": 10, "resets_at": resets.isoformat(),
+                 "scope_model": "Fable", "scope_families": ["claude-fable"]}]}))
+    snap = usage.snapshot()
+    provider = snap["providers"]["claude"]
+    assert [(win["id"], win["percent"]) for win in provider["windows"]] == [("weekly_all", 40), ("weekly_scoped", used)]
+    assert "tok-default-a" not in w.oauth_calls and _by_id(snap)["claude"]["plan"] == "max"
+    quota = usage._quota(provider, now=w.now[0], submodel="claude-fable-5-2")
+    assert (quota["remaining_percent"], quota["fresh"]) == (left, True)
+    monkeypatch.setattr(agent_profiles, "datetime", usage.datetime)
+    for row in (provider, _by_id(snap)["claude"]):
+        summary = agent_profiles.quota_summary(row, "claude-fable-5-2", {"quota": usage._quota(row, submodel="claude-fable-5-2")})
+        assert (summary["remaining_percent"], summary["fresh"]) == (left, True)
+    # 엔진이 더 읽지 못한 채 10분이 지나면 그 창은 신선하지 않다.
+    late = w.now[0] + w.delta(minutes=8)
+    assert usage._quota(provider, now=late, submodel="claude-fable-5-2")["fresh"] is False
+
+
+def test_a_new_token_for_the_same_seat_keeps_the_engine_reading(tmp_path, monkeypatch, unsealed_usage_snapshot):
+    """Claude Code 가 토큰을 새로 받아 자격 파일을 다시 써도 같은 구독이면 엔진의 값이 남고 따로 묻지 않는다. 메일이 같아도 조직이 다르면 남지 않는다."""
+    w = _engine_world(tmp_path, monkeypatch, unsealed_usage_snapshot)
+
+    def seat(organization: str) -> None:
+        for profile, mail in ((w.default_profile, "first@example.test"), (w.second_profile, "second@example.test")):
+            _write(profile, {"oauthAccount": {"emailAddress": mail, "organizationUuid": organization, "accountUuid": "person"}})
+
+    seat("organization-a")
+    checked_at = (w.now[0] - w.delta(minutes=2)).isoformat()
+    window = [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": (w.now[0] + w.delta(days=2)).isoformat()}]
+    w.engine_doc["instances"] = [_claude_inst("claudeAgent", checked_at, window),
+                                 _claude_inst("hub-claude-2", checked_at, window, kind="second")]
+
+    def read() -> list[str]:
+        rows = _by_id(usage.snapshot(refresh=True))
+        return [rows[ident]["status"] for ident in ("claude", "claude:agent-claude-2")]
+
+    assert read() == ["ok", "ok"]
+    _claude_creds(w.default_creds, "tok-default-refreshed")
+    _claude_creds(w.second_creds, "tok-second-refreshed")
+    usage.sign_in_changed("codex")              # 다른 서비스의 로그인도 Claude 의 값을 지우지 않는다
+    assert read() == ["ok", "ok"] and w.oauth_calls == []
+    seat("another-organization")
+    assert read() == ["error", "error"]
+    assert set(w.oauth_calls) == {"tok-default-refreshed", "tok-second-refreshed"}
+    assert "organization" not in json.dumps(usage.snapshot(cached_only=True)["accounts"])

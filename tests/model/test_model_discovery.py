@@ -401,7 +401,7 @@ def test_apply_discovery_never_raises(monkeypatch):
 # ── (d) 통합 — enrich_models 관통 + POST /api/runs effort 게이트 ────
 _CODEX_DISC = {
     "submodels": _CODEX_ORDER,
-    "labels": {"gpt-5.6-sol": "GPT-5.6-Sol", "gpt-5.5": "GPT-5.5"},
+    "labels": {"gpt-5.6-luna": "GPT-5.6-Luna", "gpt-5.5": "GPT-5.5"},
     "efforts": {"gpt-5.6-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
                 "gpt-5.5": ["low", "medium", "high", "xhigh"]},
 }
@@ -427,7 +427,7 @@ def test_enrich_models_carries_discovery(monkeypatch):
     assert codex["submodels"] == _merged_order(codex_subs_before)
     # 표시 이름 - 카탈로그가 적은 이름이 발견한 이름을 이긴다(캐시가 있는 기계에서만 이름이 달라지지 않게, `_merge_entry`).
     # 카탈로그가 이름을 적지 않은 모델은 발견한 이름이 그대로 실린다
-    assert codex["submodel_labels"]["gpt-5.6-sol"] == "GPT-5.6 Sol"
+    assert codex["submodel_labels"]["gpt-5.6-luna"] == "GPT-5.6 Luna"
     assert codex["submodel_labels"]["gpt-5.5"] == "GPT-5.5"
     assert "ultra" in codex["submodel_efforts"]["gpt-5.6-sol"]
     # 기존 계산 필드(availability/efforts)도 그대로 얹힌다
@@ -535,4 +535,4 @@ async def test_registry_models_endpoint_exposes_discovery(app, monkeypatch):
         base = load_models(REGISTRY)
         registry_subs = next(m for m in base if m["id"] == "codex")["submodels"]
         assert codex["submodels"] == _merged_order(registry_subs)
-        assert codex["submodel_labels"]["gpt-5.6-sol"] == "GPT-5.6 Sol" and codex["submodel_labels"]["gpt-5.5"] == "GPT-5.5"
+        assert codex["submodel_labels"]["gpt-5.6-luna"] == "GPT-5.6 Luna" and codex["submodel_labels"]["gpt-5.5"] == "GPT-5.5"

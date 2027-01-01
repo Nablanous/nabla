@@ -193,10 +193,16 @@ function labsThread(): FakeThread {
   };
 }
 
+const LONG_TITLE = "Proposed release verification plan for every harbor the inspection team covers";
+const titledThread: FakeThread = {
+  ...threadWithHistory("long-title", 1, onReviewer),
+  title: LONG_TITLE,
+};
+
 function installAgentEnvironment(): Disposable {
   const stack = new DisposableStack();
   stack.use(
-    installFakeEnvironment([agentThread(), goneThread(), labsThread()], {
+    installFakeEnvironment([agentThread(), goneThread(), labsThread(), titledThread], {
       providers: [CLAUDE_PROVIDER, CODEX_PROVIDER, LOCAL_PROVIDER, REVIEWER_PROVIDER],
       // The registry configures the agent's instance, so a composer can pick it (interface 8).
       settings: {
@@ -463,4 +469,17 @@ it("names the thread's agent in its header as in the sidebar, at the sidebar's s
   expect(Number.parseFloat(getComputedStyle(name.element()).fontSize)).toBeGreaterThanOrEqual(12);
   await userEvent.hover(name);
   await vi.waitFor(() => expect(openPopupText()).toContain("M2 Codex Reviewer · GPT-5.5"));
+});
+
+it("keeps a short agent name whole in the header and cuts the long title beside it", async () => {
+  using _environment = installAgentEnvironment();
+  await using _app = await renderThread("long-title");
+  await page.viewport(900, 700);
+
+  const breadcrumb = page.getByRole("navigation", { name: "Thread breadcrumb" });
+  const name = breadcrumb.getByText("M2 Codex Reviewer", { exact: true });
+  await expect.element(name).toBeVisible();
+  const cut = (element: Element) => element.scrollWidth > element.clientWidth;
+  await vi.waitFor(() => expect(cut(breadcrumb.getByText(LONG_TITLE).element())).toBe(true));
+  expect(cut(name.element())).toBe(false);
 });

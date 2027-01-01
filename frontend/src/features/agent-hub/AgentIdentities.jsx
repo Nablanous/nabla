@@ -2,7 +2,7 @@
 // 목록은 만들지 않는다(서버의 목록 읽기는 기록만 본다) — 신원은 에이전트가 처음 필요할 때(상세 · 바깥 연결) 생기고, `Create identities for all agents` 는 그것을
 // 앞당기는 선택이다. 지워진 에이전트의 신원(orphaned)은 여기에만 보이고 그 줄에서 백업하거나 지운다. 비밀 열쇠는 이 화면에 오지 않는다.
 // 이 구역이 닫힌 세션(계정 세션 — 서버의 host 라우트)에서는 그리지 않는다.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import ActivityIndicator from '../../components/ActivityIndicator.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
@@ -16,7 +16,7 @@ import { studioError } from '../../lib/studioError.js'
 import { useRouteOpen } from '../../lib/useRouteOpen.js'
 import { IdentityBackupDialog, IdentityRestoreDialog, copyText, useTypedConfirm } from './AgentIdentity.jsx'
 
-export default function AgentIdentities() {
+export default function AgentIdentities({ onReady = null }) {
   const open = useRouteOpen('GET', '/api/agent-identities')
   const { ask, el: confirmEl } = useTypedConfirm()
   const [doc, setDoc] = useState(null)
@@ -24,11 +24,19 @@ export default function AgentIdentities() {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState(null)        // { kind: 'backup' | 'restore', subject? }
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const load = useCallback(() => {
     setErr(null)
-    return api.agentIdentities().then(setDoc).catch((e) => setErr({ ...studioError(e, { doing: 'load the identities' }), retry: load }))
+    return api.agentIdentities()
+      .then(setDoc)
+      .catch((e) => setErr({ ...studioError(e, { doing: 'load the identities' }), retry: load }))
+      .finally(() => onReadyRef.current?.())
   }, [])
-  useEffect(() => { if (open) load() }, [open, load])
+  useEffect(() => {
+    if (open) load()
+    else onReadyRef.current?.()
+  }, [open, load])
   if (!open) return null
 
   const createAll = async () => {

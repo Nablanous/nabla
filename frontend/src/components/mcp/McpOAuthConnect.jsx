@@ -5,7 +5,7 @@ import { IconCheck, IconChevronRight, IconCopy, IconLink } from '../icons.jsx'
 import IconButton from '../IconButton.jsx'
 import Notice from '../Notice.jsx'
 import Button from '../ui/Button.jsx'
-import { hostedInviteNote, isSafeAppLink, isSafeOpenLink, mcpHandoffAction } from './mcpApps.js'
+import { VERIFY_CONNECT_MESSAGE, hostedInviteNote, isSafeAppLink, isSafeOpenLink, mcpHandoffAction } from './mcpApps.js'
 
 const COPY_FEEDBACK_MS = 1600
 
@@ -49,6 +49,8 @@ export default function McpOAuthConnect({
   warn = null,
   unverified = null,
   inline = false,
+  verifyMessage = VERIFY_CONNECT_MESSAGE,
+  onStart = null,
   urlFieldTestId = 'connect-url-field',
   urlTestId = 'connect-url',
   stepsTestId = 'connect-steps',
@@ -56,6 +58,7 @@ export default function McpOAuthConnect({
   unverifiedTestId = 'connect-unverified',
   actionTestId = 'connect-primary-action',
   messageTestId = 'connect-message',
+  verifyTestId = 'connect-verify-message',
 }) {
   const action = useMemo(() => mcpHandoffAction(app, mcpUrl), [app, mcpUrl])
   const [copied, setCopied] = useState('')
@@ -74,6 +77,7 @@ export default function McpOAuthConnect({
         await navigator.clipboard.writeText(value)
         setFailed((now) => (now === slot ? '' : now))
         setCopied(slot)
+        onStart?.()
         if (timerRef.current) clearTimeout(timerRef.current)
         timerRef.current = setTimeout(() => setCopied((now) => (now === slot ? '' : now)), COPY_FEEDBACK_MS)
         return true
@@ -102,6 +106,7 @@ export default function McpOAuthConnect({
   const handlePrimary = async () => {
     if (!action) return
     if (action.kind === 'open' && action.link) {
+      onStart?.()
       openExternal(action.link)
       return
     }
@@ -112,8 +117,10 @@ export default function McpOAuthConnect({
     }
     if (action.kind === 'copy-message' && action.copy) {
       const ok = await copy(action.copy.text, 'primary')
-      if (action.appLink) openApp(action.appLink)
-      else if (ok && action.link) openExternal(action.link)
+      if (action.appLink) {
+        onStart?.()
+        openApp(action.appLink)
+      } else if (ok && action.link) openExternal(action.link)
     }
   }
 
@@ -172,6 +179,13 @@ export default function McpOAuthConnect({
           </ol>
           {warn && <Notice tone="warn" surface="plain" title={warnTitle} testId={warnTestId}>{warnWhy}</Notice>}
           {unverified && <p className="text-xs text-dim" data-testid={unverifiedTestId}>{unverified}</p>}
+        </div>
+      )}
+
+      {verifyMessage && action?.kind !== 'copy-message' && (
+        <div className="space-y-1.5" data-testid={`${verifyTestId}-field`}>
+          <div className="group-label">{`Confirm in ${appLabel || app?.name || 'your bot'}`}</div>
+          <CopyLine label="confirmation message" value={verifyMessage} testId={verifyTestId} copied={copied} failed={failed} onCopy={copy} />
         </div>
       )}
 

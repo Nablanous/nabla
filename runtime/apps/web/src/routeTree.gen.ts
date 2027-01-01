@@ -60,7 +60,9 @@ import { Route as ChatNablaSettingsPageRouteImport } from './routes/_chat.nabla.
 import { Route as ChatNablaEnvironmentEnvironmentIdRouteImport } from './routes/_chat.nabla.environment.$environmentId'
 import { Route as ChatNablaEnginesAddRouteImport } from './routes/_chat.nabla.engines.add'
 import { Route as ChatNablaEnginesInstanceIdRouteImport } from './routes/_chat.nabla.engines.$instanceId'
+import { Route as ChatNablaChannelChannelIdRouteImport } from './routes/_chat.nabla.channel.$channelId'
 import { Route as ChatNablaBotChatSessionIdRouteImport } from './routes/_chat.nabla.bot-chat.$sessionId'
+import { Route as ChatNablaCardThreadIdItemIdRouteImport } from './routes/_chat.nabla.card.$threadId.$itemId'
 
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
@@ -324,10 +326,22 @@ const ChatNablaEnginesInstanceIdRoute =
     path: '/nabla/engines/$instanceId',
     getParentRoute: () => ChatRoute,
   } as any)
+const ChatNablaChannelChannelIdRoute =
+  ChatNablaChannelChannelIdRouteImport.update({
+    id: '/nabla/channel/$channelId',
+    path: '/nabla/channel/$channelId',
+    getParentRoute: () => ChatRoute,
+  } as any)
 const ChatNablaBotChatSessionIdRoute =
   ChatNablaBotChatSessionIdRouteImport.update({
     id: '/nabla/bot-chat/$sessionId',
     path: '/nabla/bot-chat/$sessionId',
+    getParentRoute: () => ChatRoute,
+  } as any)
+const ChatNablaCardThreadIdItemIdRoute =
+  ChatNablaCardThreadIdItemIdRouteImport.update({
+    id: '/nabla/card/$threadId/$itemId',
+    path: '/nabla/card/$threadId/$itemId',
     getParentRoute: () => ChatRoute,
   } as any)
 
@@ -378,11 +392,13 @@ export interface FileRoutesByFullPath {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/nabla/bot-chat/$sessionId': typeof ChatNablaBotChatSessionIdRoute
+  '/nabla/channel/$channelId': typeof ChatNablaChannelChannelIdRoute
   '/nabla/engines/$instanceId': typeof ChatNablaEnginesInstanceIdRoute
   '/nabla/engines/add': typeof ChatNablaEnginesAddRoute
   '/nabla/environment/$environmentId': typeof ChatNablaEnvironmentEnvironmentIdRoute
   '/nabla/settings/$page': typeof ChatNablaSettingsPageRoute
   '/nabla/team/$sessionId': typeof ChatNablaTeamSessionIdRoute
+  '/nabla/card/$threadId/$itemId': typeof ChatNablaCardThreadIdItemIdRoute
 }
 export interface FileRoutesByTo {
   '/approve-agent': typeof ApproveAgentRoute
@@ -431,11 +447,13 @@ export interface FileRoutesByTo {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/nabla/bot-chat/$sessionId': typeof ChatNablaBotChatSessionIdRoute
+  '/nabla/channel/$channelId': typeof ChatNablaChannelChannelIdRoute
   '/nabla/engines/$instanceId': typeof ChatNablaEnginesInstanceIdRoute
   '/nabla/engines/add': typeof ChatNablaEnginesAddRoute
   '/nabla/environment/$environmentId': typeof ChatNablaEnvironmentEnvironmentIdRoute
   '/nabla/settings/$page': typeof ChatNablaSettingsPageRoute
   '/nabla/team/$sessionId': typeof ChatNablaTeamSessionIdRoute
+  '/nabla/card/$threadId/$itemId': typeof ChatNablaCardThreadIdItemIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -486,11 +504,13 @@ export interface FileRoutesById {
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/nabla/bot-chat/$sessionId': typeof ChatNablaBotChatSessionIdRoute
+  '/_chat/nabla/channel/$channelId': typeof ChatNablaChannelChannelIdRoute
   '/_chat/nabla/engines/$instanceId': typeof ChatNablaEnginesInstanceIdRoute
   '/_chat/nabla/engines/add': typeof ChatNablaEnginesAddRoute
   '/_chat/nabla/environment/$environmentId': typeof ChatNablaEnvironmentEnvironmentIdRoute
   '/_chat/nabla/settings/$page': typeof ChatNablaSettingsPageRoute
   '/_chat/nabla/team/$sessionId': typeof ChatNablaTeamSessionIdRoute
+  '/_chat/nabla/card/$threadId/$itemId': typeof ChatNablaCardThreadIdItemIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -541,11 +561,13 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/nabla/bot-chat/$sessionId'
+    | '/nabla/channel/$channelId'
     | '/nabla/engines/$instanceId'
     | '/nabla/engines/add'
     | '/nabla/environment/$environmentId'
     | '/nabla/settings/$page'
     | '/nabla/team/$sessionId'
+    | '/nabla/card/$threadId/$itemId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/approve-agent'
@@ -594,11 +616,13 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/nabla/bot-chat/$sessionId'
+    | '/nabla/channel/$channelId'
     | '/nabla/engines/$instanceId'
     | '/nabla/engines/add'
     | '/nabla/environment/$environmentId'
     | '/nabla/settings/$page'
     | '/nabla/team/$sessionId'
+    | '/nabla/card/$threadId/$itemId'
   id:
     | '__root__'
     | '/_chat'
@@ -648,11 +672,13 @@ export interface FileRouteTypes {
     | '/_chat/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/_chat/nabla/bot-chat/$sessionId'
+    | '/_chat/nabla/channel/$channelId'
     | '/_chat/nabla/engines/$instanceId'
     | '/_chat/nabla/engines/add'
     | '/_chat/nabla/environment/$environmentId'
     | '/_chat/nabla/settings/$page'
     | '/_chat/nabla/team/$sessionId'
+    | '/_chat/nabla/card/$threadId/$itemId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1026,11 +1052,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatNablaEnginesInstanceIdRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/nabla/channel/$channelId': {
+      id: '/_chat/nabla/channel/$channelId'
+      path: '/nabla/channel/$channelId'
+      fullPath: '/nabla/channel/$channelId'
+      preLoaderRoute: typeof ChatNablaChannelChannelIdRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/_chat/nabla/bot-chat/$sessionId': {
       id: '/_chat/nabla/bot-chat/$sessionId'
       path: '/nabla/bot-chat/$sessionId'
       fullPath: '/nabla/bot-chat/$sessionId'
       preLoaderRoute: typeof ChatNablaBotChatSessionIdRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/nabla/card/$threadId/$itemId': {
+      id: '/_chat/nabla/card/$threadId/$itemId'
+      path: '/nabla/card/$threadId/$itemId'
+      fullPath: '/nabla/card/$threadId/$itemId'
+      preLoaderRoute: typeof ChatNablaCardThreadIdItemIdRouteImport
       parentRoute: typeof ChatRoute
     }
   }
@@ -1113,11 +1153,13 @@ interface ChatRouteChildren {
   ChatNablaInboxRoute: typeof ChatNablaInboxRoute
   ChatNablaTasksRoute: typeof ChatNablaTasksRoute
   ChatNablaBotChatSessionIdRoute: typeof ChatNablaBotChatSessionIdRoute
+  ChatNablaChannelChannelIdRoute: typeof ChatNablaChannelChannelIdRoute
   ChatNablaEnginesInstanceIdRoute: typeof ChatNablaEnginesInstanceIdRoute
   ChatNablaEnginesAddRoute: typeof ChatNablaEnginesAddRoute
   ChatNablaEnvironmentEnvironmentIdRoute: typeof ChatNablaEnvironmentEnvironmentIdRoute
   ChatNablaSettingsPageRoute: typeof ChatNablaSettingsPageRoute
   ChatNablaTeamSessionIdRoute: typeof ChatNablaTeamSessionIdRoute
+  ChatNablaCardThreadIdItemIdRoute: typeof ChatNablaCardThreadIdItemIdRoute
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
@@ -1131,12 +1173,14 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatNablaInboxRoute: ChatNablaInboxRoute,
   ChatNablaTasksRoute: ChatNablaTasksRoute,
   ChatNablaBotChatSessionIdRoute: ChatNablaBotChatSessionIdRoute,
+  ChatNablaChannelChannelIdRoute: ChatNablaChannelChannelIdRoute,
   ChatNablaEnginesInstanceIdRoute: ChatNablaEnginesInstanceIdRoute,
   ChatNablaEnginesAddRoute: ChatNablaEnginesAddRoute,
   ChatNablaEnvironmentEnvironmentIdRoute:
     ChatNablaEnvironmentEnvironmentIdRoute,
   ChatNablaSettingsPageRoute: ChatNablaSettingsPageRoute,
   ChatNablaTeamSessionIdRoute: ChatNablaTeamSessionIdRoute,
+  ChatNablaCardThreadIdItemIdRoute: ChatNablaCardThreadIdItemIdRoute,
 }
 
 const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)

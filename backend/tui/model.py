@@ -771,7 +771,7 @@ def plan_row_for(rows: Any, thread_id: Optional[str]) -> Optional[dict[str, Any]
 
 # ── 옛 대화(읽기만 - 설계 §8 결정 7) ─────────────────────────────────────────
 def old_chat_rows(rows: Any) -> list[dict[str, Any]]:
-    """`GET /api/chat/sessions` 의 줄 가운데 주인의 옛 대화 - 봇 대화(`operator`, D587)는 Inbox 의 Bot chats 가 자리다."""
+    """`GET /api/chat/sessions` 의 줄 가운데 주인의 옛 대화 - 봇 대화(`operator`, D587)는 Inbox 가 자리다."""
     return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"] and not r.get("operator")] \
         if isinstance(rows, list) else []
 

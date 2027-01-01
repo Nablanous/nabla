@@ -1,4 +1,4 @@
-"""Inbox 의 `Agents waiting for you`(TB4, D617) - 도는 run 이 사람을 기다리면 그 질문이 `GET /api/runs/active` 의 `asks` 로 서고, 사람이 답하면
+"""Inbox 에서 답하는 에이전트의 기다림(TB4, D617) - 도는 run 이 사람을 기다리면 그 질문이 `GET /api/runs/active` 의 `asks` 로 서고, 사람이 답하면
 그 답이 같은 run 의 하류 에이전트에게 가서 run 이 이어진다. 위임 Task 의 run 이면 Task 가 `waiting` 에서 이어 끝나고, 보드의 `run-<id>` 는 그 run 을 품은 일로 풀린다.
 
 실제 실행 관리자 · 러너에 가짜 어댑터(`MockAdapter` - 모델 호출 0)로 잰다.

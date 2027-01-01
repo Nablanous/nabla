@@ -6,7 +6,7 @@ import { api } from '../../api.js'
 import { errorText } from '../../lib/errorText.js'
 import { categoryLabel, changeDetail, statusLabel, subjectContext, verificationBaselineRows, versionLabel } from '../../lib/verificationBaseline.js'
 import { useDecision } from './CostApprovals.jsx'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import { ApprovalActions, Button } from '../ui/index.js'
 
 function ChangesPanel({ doc }) {
@@ -41,11 +41,11 @@ function ChangesPanel({ doc }) {
   )
 }
 
-function VerificationBaselineCard({ doc, showContextLine = false }) {
+function VerificationBaselineCard({ doc }) {
   const d = useDecision()
   const [open, setOpen] = useState(false)
   const locked = d.decided
-  const context = showContextLine ? subjectContext(doc) : ''
+  const context = subjectContext(doc)
   return (
     <article className="card card-raised p-4 space-y-3" data-testid="verification-baseline-card" data-approval-id={doc.id}
       aria-label="Verification baseline changed">
@@ -58,7 +58,7 @@ function VerificationBaselineCard({ doc, showContextLine = false }) {
 
       {open && <ChangesPanel doc={doc} />}
 
-      <ErrorNote error={d.error} textTestId="verification-baseline-error" />
+      <DecisionError error={d.error} textTestId="verification-baseline-error" />
       {d.sent && <p role="status" className="text-sm text-mut" data-testid="verification-baseline-sent">Decision sent.</p>}
 
       <ApprovalActions
@@ -90,7 +90,7 @@ export default function VerificationBaselineApprovals({ rows, error = null }) {
     <section aria-label="Verification baseline approvals" data-testid="inbox-verification-baselines" className="space-y-3">
       <ErrorNote error={error ? errorText(error, { doing: 'read verification baseline approvals' }) : null}
         textTestId="verification-baselines-error" />
-      {pending.map((doc) => <VerificationBaselineCard key={doc.id} doc={doc} showContextLine={pending.length > 1} />)}
+      {pending.map((doc) => <VerificationBaselineCard key={doc.id} doc={doc} />)}
     </section>
   )
 }

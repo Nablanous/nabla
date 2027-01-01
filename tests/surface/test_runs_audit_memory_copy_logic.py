@@ -270,12 +270,24 @@ def test_the_projects_and_tasks_filters_split_the_task_scope(tmp_path):
 
 
 def test_memory_chips_are_words_not_enums(tmp_path):
-    # 검색이 어떻게 맞췄는지(searchModeNote)는 D750 에서 화면과 함께 걷었다 - 남은 것은 칩 글이다
+    # 성격(`memoryNature`)은 category 가 있으면 Decision · Fact · How-to, episodic 이면 Event, 모르는 옛 semantic 기억은 빈 글이다
     out = _js(tmp_path,
-              ("memory", "memoryKindLabel", ["semantic"]), ("memory", "memoryKindLabel", ["episodic"]), ("memory", "memoryKindLabel", ["procedural"]),
-              ("memory", "memoryKindLabel", [None]),
+              ("memory", "memoryNature", [{"kind": "semantic", "category": "decision"}]),
+              ("memory", "memoryNature", [{"kind": "semantic", "category": "fact"}]),
+              ("memory", "memoryNature", [{"kind": "semantic", "category": "procedure"}]),
+              ("memory", "memoryNature", [{"kind": "episodic"}]),
+              ("memory", "memoryNature", [{"kind": "episodic", "category": "decision"}]),
+              ("memory", "memoryNature", [{"kind": "semantic"}]),
+              ("memory", "memoryNature", [{"kind": "semantic", "category": ""}]),
+              ("memory", "memoryNature", [{"category": "other_kind"}]),
+              ("memory", "memoryNature", [{}]),
+              ("memory", "memoryNature", [None]),
+              ("memory", "memoryKindLabel", []),
               ("memory", "memoryStatusLabel", ["confirmed"]), ("memory", "memoryStatusLabel", ["inferred"]), ("memory", "memoryStatusLabel", ["retired"]))
-    assert out == ["Fact", "Event", "Procedural", "", "Confirmed", "Unconfirmed", "Retired"]
+    assert out == ["Decision", "Fact", "How-to", "Event", "Decision", "", "", "Other kind", "", "", None, "Confirmed", "Unconfirmed", "Retired"]
+    filters = _js(tmp_path, *[("memory", "memoryNatureFilter", [value]) for value in ("", "decision", "fact", "procedure", "episodic", "unknown", None)])
+    assert filters == [{"category": "", "kind": ""}, {"category": "decision", "kind": ""}, {"category": "fact", "kind": ""},
+                       {"category": "procedure", "kind": ""}, {"category": "", "kind": "episodic"}, {"category": "", "kind": ""}, {"category": "", "kind": ""}]
 
 
 # ── Runs ────────────────────────────────────────────────────────────────────
@@ -307,7 +319,7 @@ def test_a_run_is_named_by_its_team_and_its_time_never_by_its_id(tmp_path):
 def test_failures_are_one_line_with_the_raw_text_kept_for_details(tmp_path):
     missing = {"$error": {"message": "Run not found", "status": 404}}
     boom = {"$error": {"message": "Traceback: boom at C:\\work\\x.py:12", "status": 500}}
-    cost = {"$error": {"message": "This uses a paid API. Approve its cost in Inbox > Cost approvals, then send it again.", "status": 202, "code": "needs_cost_approval"}}
+    cost = {"$error": {"message": "This uses a paid API. Approve its cost in Inbox, then send it again.", "status": 202, "code": "needs_cost_approval"}}
     held = {"$error": {"message": "run.json is in use by another process — close it or try again in a moment", "status": 409}}
     out = _js(tmp_path,
               ("runs", "failure", [missing, "open the Docs review run from Mar 5, 2020"]),

@@ -19,6 +19,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityCliSignIn from "./antigravityCliSignIn.ts";
 import * as EmbedTicket from "./EmbedTicket.ts";
+import { type ClosedFor, NablaAccountRoom } from "./NablaAccountRoom.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaEngineApi from "./NablaEngineApi.ts";
 import * as NablaEngineRegistry from "./NablaEngineRegistry.ts";
@@ -313,6 +314,170 @@ describe("NablaEngineApi.listEngines", () => {
       const claude = listing.instances.find((instance) => instance.instanceId === claudeAgent);
       expect(claude).toMatchObject({ running: false, pendingEnabled: false });
     }).pipe(Effect.provide(layerWith(Option.none()))),
+  );
+
+  it.effect("says which accounts take no work, and until when, once no model has room", () => {
+    const until = Date.parse("2027-01-01T05:00:00.000Z");
+    const models = ["claude-opus-5-5", "claude-sonnet-5-5"].map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: null,
+    }));
+    const closedFor: ClosedFor = ({ instanceId }, model) => {
+      if (instanceId === codex) return { why: "refused", until: null };
+      if (model === "claude-opus-5-5") return { why: "limit", until: until + 1 };
+      return instanceId === claudeAgent ? { why: "limit", until } : undefined;
+    };
+    return Effect.gen(function* () {
+      const listing = yield* NablaEngineApi.listEngines();
+      const byId = new Map(listing.instances.map(({ instanceId, closed }) => [instanceId, closed]));
+      // The model that has room first decides.
+      expect(byId.get(claudeAgent)).toEqual({ why: "limit", until: "2027-01-01T05:00:00.000Z" });
+      expect(byId.get(codex)).toEqual({ why: "refused", until: null });
+      expect(byId.get(claudeWork)).toBeUndefined();
+    }).pipe(
+      Effect.provideService(NablaAccountRoom, {
+        turnEnded: () => Effect.void,
+        closedFor: Effect.succeed(closedFor),
+      }),
+      Effect.provide(
+        layerWith(
+          Option.none(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([
+              snapshot({ models }),
+              snapshot({ instanceId: claudeWork, models }),
+              snapshot({ instanceId: codex, driver: ProviderDriverKind.make("codex") }),
+            ]),
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect(
+    "includes only checkedAt and usage windows, omitting unavailable or disabled limits",
+    () =>
+      Effect.gen(function* () {
+        const listing = yield* NablaEngineApi.listEngines();
+        const byId = new Map(listing.instances.map((instance) => [instance.instanceId, instance]));
+        expect(byId.get(claudeAgent)?.usageLimits).toEqual({
+          checkedAt: "2026-12-31T04:50:00.000Z",
+          windows: [
+            {
+              id: "five_hour",
+              label: "Session",
+              usedPercent: 18,
+              resetsAt: "2026-12-31T09:00:00.000Z",
+            },
+            {
+              id: "seven_day",
+              label: "Weekly",
+              usedPercent: 70,
+            },
+          ],
+        });
+        expect(byId.get(claudeWork)?.usageLimits).toBeUndefined();
+        expect(byId.get(codex)?.usageLimits).toBeUndefined();
+        expect(byId.get(kimi)?.usageLimits).toBeUndefined();
+
+        const serialized = JSON.stringify(listing);
+        expect(serialized).not.toContain("person@example.com");
+        expect(serialized).not.toContain("org_secret_42");
+        expect(serialized).not.toContain("prof_secret_99");
+        expect(serialized).not.toContain("cred-fingerprint-secret");
+        expect(serialized).not.toContain("resetCredits");
+        expect(serialized).not.toContain("externalUsage");
+        expect(serialized).not.toContain("zeroSpendCap");
+        expect(serialized).not.toContain("windowDurationMins");
+      }).pipe(
+        Effect.provide(
+          layerWith(
+            Option.none(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                snapshot({
+                  auth: {
+                    status: "authenticated",
+                    label: "Claude Max",
+                    email: "person@example.com",
+                    workspaceId: "org_secret_42",
+                    profileId: "prof_secret_99",
+                  },
+                  usageLimits: {
+                    checkedAt: "2026-12-31T04:50:00.000Z",
+                    credentialFingerprint: "cred-fingerprint-secret",
+                    zeroSpendCap: true,
+                    externalUsage: { label: "Dashboard", url: "https://example.invalid" },
+                    resetCredits: {
+                      availableCount: 1,
+                      nextCreditId: "credit-1",
+                    },
+                    windows: [
+                      {
+                        id: "five_hour",
+                        kind: "session",
+                        label: "Session",
+                        usedPercent: 18,
+                        resetsAt: "2026-12-31T09:00:00.000Z",
+                        windowDurationMins: 300,
+                        modelIds: ["claude-sonnet-5-5"],
+                      },
+                      {
+                        id: "seven_day",
+                        kind: "weekly",
+                        label: "Weekly",
+                        usedPercent: 70,
+                        windowDurationMins: 10080,
+                      },
+                    ],
+                  },
+                }),
+                snapshot({
+                  instanceId: claudeWork,
+                  usageLimits: {
+                    checkedAt: "2026-12-31T04:50:00.000Z",
+                    unavailable: { reason: "probeFailed" },
+                    windows: [
+                      {
+                        id: "seven_day",
+                        kind: "weekly",
+                        label: "Weekly",
+                        usedPercent: 70,
+                      },
+                    ],
+                  },
+                }),
+                snapshot({
+                  instanceId: codex,
+                  driver: ProviderDriverKind.make("codex"),
+                  usageLimits: {
+                    checkedAt: "2026-12-31T04:50:00.000Z",
+                    windows: [],
+                  },
+                }),
+                snapshot({
+                  instanceId: kimi,
+                  driver: ProviderDriverKind.make("acpRegistry"),
+                  enabled: false,
+                  usageLimits: {
+                    checkedAt: "2026-12-31T04:50:00.000Z",
+                    windows: [
+                      {
+                        id: "seven_day",
+                        kind: "weekly",
+                        label: "Weekly",
+                        usedPercent: 40,
+                      },
+                    ],
+                  },
+                }),
+              ]),
+            }),
+          ),
+        ),
+      ),
   );
 });
 

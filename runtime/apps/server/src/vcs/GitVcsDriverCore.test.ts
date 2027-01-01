@@ -5799,6 +5799,27 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         ]);
       }),
     );
+
+    it.effect(
+      "reports net file counts from the empty tree on unborn HEAD from a subdirectory",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const pathService = yield* Path.Path;
+          yield* driver.initRepo({ cwd });
+          yield* writeTextFile(cwd, "nested/initial.ts", "// first file\n");
+          yield* git(cwd, ["add", "nested/initial.ts"]);
+          yield* writeTextFile(cwd, "nested/initial.ts", "// edited after staging\n");
+
+          const status = yield* driver.statusDetailsLocal(pathService.join(cwd, "nested"));
+
+          assert.equal(status.isRepo, true);
+          assert.deepStrictEqual(status.workingTree.files, [
+            { path: "nested/initial.ts", insertions: 1, deletions: 0 },
+          ]);
+        }),
+    );
   });
 
   describe("refName operations", () => {

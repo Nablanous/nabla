@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell as Thread } from "@nabla-engine/client-runt
 import type { ComponentProps } from "react";
 
 import { botInsertionPoints, type useNablaBotRows } from "./NablaBotThreadsSection";
+import { NablaOrgOffers } from "./NablaOrgOffers";
 import { NablaOrgRegion } from "./NablaOrgRegion";
 import { nablaWaitingCount } from "./nablaSettledWaiting";
 
@@ -63,6 +64,7 @@ export function nablaChatList(input: {
     section === "active" ? (
       <li key="organization" className="contents" role="presentation">
         <NablaOrgRegion {...org} />
+        <NablaOrgOffers />
       </li>
     ) : (
       org.split &&

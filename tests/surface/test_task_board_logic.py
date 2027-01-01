@@ -2,7 +2,7 @@
 
 단추의 이름과 누름은 한 판정에서 나온다. 서버의 `waiting.where`(`backend/task_board.py` 의 `_waiting_detail` - inbox · team · chat · runs)가 말한 자리를 화면이 열 길이
 있으면 그 자리이고, 없으면 다음 자리(대화의 기다림은 Inbox, 그다음은 그 run)이며, 어디로도 못 가면 단추가 없다. Nabla 의 Chat 화면은 걷었으므로(D654) Tasks 탭은 대화를
-여는 길을 주지 않는다 - 대화에서 난 기다림(봇 대화의 권한 요청 · 사람 노드의 물음)은 그 결정이 서는 Inbox 의 Agents waiting for you 로 간다. 옛 판은 이름(`Open chat`)과
+여는 길을 주지 않는다 - 대화에서 난 기다림(봇 대화의 권한 요청 · 사람 노드의 물음)은 그 결정이 서는 Inbox 로 간다. 옛 판은 이름(`Open chat`)과
 누름(없는 `onOpenChat`)을 따로 지어 누를 수 없는 단추가 그려졌다. 화면 연결은 Playwright `tasks-tab.spec.js` 가 잰다.
 """
 from __future__ import annotations
@@ -104,7 +104,7 @@ def test_a_row_takes_its_face_from_the_saved_team_or_from_who_did_the_work(resul
 
 
 def test_an_engine_wait_goes_to_the_inbox_rows_of_the_chat_engine(result):
-    """엔진 스레드에서 도는 위임 Task 의 기다림(D651 3단계 - 서버의 `waiting.where: engine`)은 Inbox 의 Agents waiting for you(엔진 줄)에서 답한다."""
+    """엔진 스레드에서 도는 위임 Task 의 기다림(D651 3단계 - 서버의 `waiting.where: engine`)은 Inbox 의 엔진 줄에서 답한다."""
     assert result["engine"] == [go("Open in Inbox", "inbox"), None]
 
 

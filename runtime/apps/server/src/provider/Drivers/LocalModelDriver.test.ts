@@ -92,6 +92,7 @@ function makeSoundLabsDescriptor(overrides: {
   readonly alias?: string;
   readonly revision?: number;
   readonly origin?: string;
+  readonly vision?: boolean | null;
   /** What Labs says of a model that can't call tools, and what the person chose it for there. */
   readonly withoutTools?: { readonly role: string; readonly chosenAs?: "agent" | "tool" };
 }): Record<string, unknown> {
@@ -111,6 +112,9 @@ function makeSoundLabsDescriptor(overrides: {
   base.revision = revision;
   base.model_name = `${alias}@r${revision}`;
   base.base_url = `${origin}/serve/${overrides.endpointId}@r${revision}/v1`;
+  if (overrides.vision !== undefined) {
+    Object.assign(base.capabilities as object, { vision: overrides.vision });
+  }
   if (overrides.withoutTools) {
     const { role, chosenAs } = overrides.withoutTools;
     Object.assign(base.capabilities as object, { tool_calling: "none", thinking: null, role });
@@ -177,6 +181,27 @@ describe("LocalModelDiscovery", () => {
       { kind: "llamacpp", baseUrl: `http://127.0.0.1:${port}/v1` },
     ]);
     expect(result.endpointsBySlug.get("local-coder")?.baseUrl).toBe(`http://127.0.0.1:${port}/v1`);
+  });
+
+  it("reports image input on a compatible server only when its list names it", async () => {
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        object: "list",
+        data: [
+          { id: "a", capabilities: ["completion", "vision"] },
+          { id: "b", capabilities: ["completion"] },
+          { id: "c" },
+        ],
+      }),
+    );
+    const { models } = await discoverLocalChatModels({
+      serverKind: "llamacpp",
+      baseUrl: "http://127.0.0.1:9931/v1",
+      apiKey: "",
+    });
+    expect(models.find((model) => model.slug === "a")?.acceptsImages).toBe(true);
+    expect(models.find((model) => model.slug === "b")).not.toHaveProperty("acceptsImages");
+    expect(models.find((model) => model.slug === "c")).not.toHaveProperty("acceptsImages");
   });
 
   it("rejects non-loopback overrides during discovery", async () => {
@@ -379,6 +404,8 @@ describe("LocalModelDiscovery", () => {
     const multi = await discoverLocalChatModels({ serverKind: "auto", baseUrl: "", apiKey: "" });
     expect(multi.labsCatalogVerified).toBe(true);
     expect(multi.models.map((m) => m.slug)).toEqual([ep1Slug, ep2Slug, "ollama:cad-qwen-4b@r7"]);
+    // Ollama names vision whenever a model has it, so a list without it is an answer.
+    expect(multi.models[2]?.acceptsImages).toBe(false);
     expect(
       resolveLocalModelEndpoint(multi.endpointsBySlug, "ollama:cad-qwen-4b@r7").endpoint
         ?.serverKind,
@@ -2394,6 +2421,23 @@ describe("LocalModelDriver on a Nabla agent's instance", () => {
           .pipe(Effect.exit, Effect.map(Exit.isSuccess));
       return { driver, sent, reaches };
     });
+
+  it.effect("carries only explicit Labs vision flags to the bound agent's model", () =>
+    Effect.gen(function* () {
+      const endpointId = "ep_5555555555555555";
+      const list = "http://127.0.0.1:47600/published/v1/endpoints";
+      let published = makeSoundLabsDescriptor({ endpointId, vision: true });
+      const { driver } = yield* bind(list, endpointId, () => Response.json([published]));
+      for (const [index, vision] of [true, false, null].entries()) {
+        published = makeSoundLabsDescriptor({ endpointId, vision, revision: index + 1 });
+        const { models } = yield* driver.snapshot.refresh;
+        expect(models).toHaveLength(1);
+        expect(models[0]?.slug).toBe(endpointId);
+        if (vision === null) expect(models[0]).not.toHaveProperty("acceptsImages");
+        else expect(models[0]?.acceptsImages).toBe(vision);
+      }
+    }).pipe(Effect.scoped),
+  );
 
   it.effect("keeps the agent's one model, follows its new address, and says when it stops", () =>
     Effect.gen(function* () {

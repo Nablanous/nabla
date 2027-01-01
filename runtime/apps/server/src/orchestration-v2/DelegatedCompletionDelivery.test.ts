@@ -14,6 +14,7 @@ import {
   type ModelSelection,
   NodeId,
   type OrchestrationV2Run,
+  ORCHESTRATOR_MCP_SAFETY_STOP_NEXT,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -961,7 +962,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const wake = projection.messages.find((message) => message.id === messageId)!;
       assert.include(wake.text, safetyStop.code);
-      assert.include(wake.text, safetyStop.message);
+      assert.include(wake.text, `${safetyStop.message}\n${ORCHESTRATOR_MCP_SAFETY_STOP_NEXT}`);
     }),
   );
 

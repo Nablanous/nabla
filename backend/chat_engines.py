@@ -27,9 +27,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import time
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -47,6 +49,7 @@ LISTING_TIMEOUT = 2.0                     # 엔진이 `GET /engines` 를 부르�
 FIRST_CHECK_WAIT = 2.5                    # 초 - 첫 로그인 확인을 기다리는 상한(`settle_first_checks`). `LISTING_TIMEOUT` 과 더해도 그 상한 안이다
 OUTSIDE_SIGN_IN_EVERY = 60.0              # 초 - 볼 파일이 없는 CLI 의 밖 로그인을 다시 묻는 간격. 엔진이 로그아웃된 Antigravity 를 다시 묻는 간격(`SIGNED_OUT_FOR_MS`)과 같다
 _FEEDBACK_TTL = 60.0                      # 상태 읽기에는 새 엔진 호출을 넣지 않는다 - 최근 목록 폴링의 답만 쓴다
+_CLOSED_TTL = 600.0                       # 일을 받지 못하는 계정도 최근에 들은 답만 믿는다 - 오래된 답으로 되살아난 계정을 막지 않는다
 HUB_PREFIX = "hub-"
 #: 엔진 드라이버 가운데 기본 instance 가 있는 것(계약 4.8 의 목록) - 엔진의 목록을 아직 못 읽었을 때의 표다. 엔진 `BUILT_IN_DRIVERS` 에서 기본 instance 가
 #: 없는(`hasDefaultInstance: false`) `acpRegistry` 를 뺀 것이고, 엔진이 기본 줄로 받는 드라이버(`NablaEngineRegistry` 의 `DEFAULT_DRIVERS`)와 같다.
@@ -493,8 +496,66 @@ def instance_feedback(doc: dict[str, Any]) -> Optional[dict[str, Any]]:
     return instances.get((agent["instanceId"], driver)) if agent else None
 
 
+#: 엔진이 마지막 목록에서 일을 받지 못한다고 한 계정들(D906) - 엔진이 부르는 이름 → `{why, until}`
+_closed: tuple[Optional[Path], float, dict[str, dict[str, Any]]] = (None, 0.0, {})
+
+
+def closed_accounts() -> dict[str, dict[str, Any]]:
+    """다 찼거나 회사가 거절해 어느 모델로도 일을 받지 못하는 계정들 - 로스터 id → `{why, until}`. 새로 묻지 않고, 들은 지 오래면 빈 것이다."""
+    root, observed, instances = _closed
+    if not instances or root != storage.root() or time.monotonic() - observed > _CLOSED_TTL:
+        return {}
+    return {aid: instances[row["instanceId"]] for aid, row in _accounts(assess_setup=False)[2].items() if row["instanceId"] in instances}
+
+
 def _opt_text(value: Any, limit: int = _TEXT_MAX) -> Optional[str]:
     return chat_engine._text(value, limit) or None if isinstance(value, str) else None
+
+
+def _iso_ts(value: Any) -> Optional[str]:
+    text = _opt_text(value, 40)
+    if not text:
+        return None
+    try:
+        datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return text
+
+
+def _clean_usage_limits(raw: Any) -> Optional[dict[str, Any]]:
+    """엔진 인스턴스의 `usageLimits` 를 검사해 읽은 시각과 유효한 창(id · label · usedPercent · resetsAt)만 남긴다."""
+    if not isinstance(raw, dict) or raw.get("unavailable") is not None:
+        return None
+    checked_at = _iso_ts(raw.get("checkedAt"))
+    raw_windows = raw.get("windows")
+    if checked_at is None or not isinstance(raw_windows, list):
+        return None
+    windows: list[dict[str, Any]] = []
+    for item in raw_windows[:32]:
+        if not isinstance(item, dict):
+            continue
+        wid = _opt_text(item.get("id"), 80)
+        label = _opt_text(item.get("label"), 120)
+        used = item.get("usedPercent")
+        if not wid or not label or isinstance(used, bool) or not isinstance(used, (int, float)):
+            continue
+        if not math.isfinite(used) or not 0 <= used <= 100:
+            continue
+        resets_raw = item.get("resetsAt")
+        if resets_raw is None:
+            resets_at = None
+        else:
+            resets_at = _iso_ts(resets_raw)
+            if resets_at is None:
+                continue
+        entry: dict[str, Any] = {"id": wid, "label": label, "usedPercent": float(used)}
+        if resets_at is not None:
+            entry["resetsAt"] = resets_at
+        windows.append(entry)
+    if not windows:
+        return None
+    return {"checkedAt": checked_at, "windows": windows}
 
 
 def _clean_listing(doc: Any) -> Optional[dict[str, Any]]:
@@ -516,7 +577,8 @@ def _clean_listing(doc: Any) -> Optional[dict[str, Any]]:
         if row.get("kind") not in KINDS or not _ID_RE.fullmatch(row["driver"]):
             continue
         pending = row.get("pendingEnabled")
-        instances.append({
+        usage_limits = _clean_usage_limits(row.get("usageLimits"))
+        inst: dict[str, Any] = {
             "instanceId": row["instanceId"], "driver": row["driver"], "kind": row["kind"], "displayName": _opt_text(row.get("displayName"), 120),
             "enabled": row.get("enabled") is True, "installed": row.get("installed") is True, "version": _opt_text(row.get("version"), 64),
             "status": row.get("status") if row.get("status") in STATUSES else "unknown", "message": _opt_text(row.get("message")),
@@ -525,7 +587,13 @@ def _clean_listing(doc: Any) -> Optional[dict[str, Any]]:
             "authLabel": _opt_text(row.get("authLabel"), 120), "signInInChat": row.get("signInInChat") is True,
             "running": row.get("running") is True, "listed": row.get("listed") is True,
             "pendingEnabled": pending if isinstance(pending, bool) else None,
-        })
+        }
+        if usage_limits is not None:
+            inst["usageLimits"] = usage_limits
+        closed = row.get("closed")
+        if isinstance(closed, dict) and closed.get("why") in ("limit", "refused"):
+            inst["closed"] = {"why": closed["why"], "until": _iso_ts(closed.get("until"))}
+        instances.append(inst)
     applied = doc.get("appliedRevision")
     return {"drivers": drivers, "instances": instances, "keepAwake": doc.get("keepAwake") if isinstance(doc.get("keepAwake"), bool) else None,
             "runningKnown": doc.get("runningKnown") is True, "appliedRevision": applied if isinstance(applied, str) and len(applied) <= 128 else None}
@@ -546,22 +614,26 @@ def read_engine(timeout: float = LISTING_TIMEOUT) -> tuple[Optional[dict[str, An
     """(엔진의 목록, 못 읽은 까닭). 읽었으면 본 드라이버 · 추가 instance 를 기억한다(바뀌었을 때만 쓴다) - 엔진이 닿지 않을 때 `control_listing` 이 그것을 쓴다."""
     from backend import engine_threads
 
-    global _feedback
+    global _closed, _feedback
     root = storage.root()
     try:
         listing = _clean_listing(engine_threads._call("GET", LISTING_PATH, timeout=timeout))
     except EngineError as exc:
-        _feedback = (root, time.monotonic(), {})
+        _feedback = _closed = (root, time.monotonic(), {})
+        _note_usage_limits(None, root)
         return None, exc
     if listing is None:
-        _feedback = (root, time.monotonic(), {})
+        _feedback = _closed = (root, time.monotonic(), {})
+        _note_usage_limits(None, root)
         return None, EngineError(502, "engine_bad_answer", "The chat engine answered in a shape Nabla does not read.")
     _feedback = (root, time.monotonic(), {
         (row["instanceId"], row["driver"]): {key: row[key] for key in ("checkedAt", "status", "installed", "auth", "kind")}
         for row in listing["instances"]
         if row["kind"] in ("default", "second", "harness") and row["enabled"] and row["listed"] and row["checkedAt"]
     })
+    _closed = (root, time.monotonic(), {row["instanceId"]: row["closed"] for row in listing["instances"] if "closed" in row})
     _note_sign_ins([row for row in listing["instances"] if (row["instanceId"], row["driver"]) in _feedback[2]])
+    _note_usage_limits(listing["instances"], root)
     drivers = [d["driver"] for d in listing["drivers"] if d["defaultInstanceId"] == d["driver"]]
     added = [{"instanceId": i["instanceId"], "driver": i["driver"]} for i in listing["instances"] if i["kind"] == "added"]
     known = {"drivers": drivers, "added": added, "names": listing_names(listing), "harnesses": takes_harnesses(listing)}
@@ -605,6 +677,26 @@ def _note_sign_ins(rows: list[dict[str, Any]]) -> None:
         folder = _default_home(vendor) if vendor and row["kind"] == "default" else homes.get(row["instanceId"])
         if vendor and folder:
             ended_sign_ins.note_check(vendor, folder, row["checkedAt"], ended=row["authEnded"])
+
+
+def _note_usage_limits(rows: Optional[list[dict[str, Any]]], root: Path) -> None:
+    """엔진이 읽은 Claude 인스턴스의 사용량 창을 `usage` 에 넘긴다. 엔진이 닿지 않았으면 활성 값을 비운다."""
+    from backend import usage
+
+    if rows is None:
+        usage.note_engine_claude_limits(None, root=root)
+        return
+    claude_rows = [
+        row for row in rows
+        if row["driver"] == "claudeAgent" and row["kind"] in ("default", "second")
+    ]
+    homes = (
+        {s["instanceId"]: s["home"] for s in _accounts(assess_setup=False)[1]
+         if s["driver"] == "claudeAgent" and s["account"] == "second" and s["home"]
+         and any(m["live"] for m in (s, *s.get("others", ())))}
+        if any(r["kind"] == "second" for r in claude_rows) else {}
+    )
+    usage.note_engine_claude_limits(claude_rows, homes=homes, root=root)
 
 
 def listing_names(listing: dict[str, Any]) -> dict[str, str]:

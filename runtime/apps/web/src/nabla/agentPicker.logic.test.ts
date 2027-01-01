@@ -35,7 +35,7 @@ import {
   modelPickerInstanceEntries,
   searchModelPickerAgents,
   selectedAgent,
-  teamShape,
+  teamHint,
   teamSize,
   withAgentDisabledReasons,
   withAgentModeCeiling,
@@ -564,10 +564,14 @@ describe("Agents on the model picker's Agents tab", () => {
       true,
       null,
     ]);
-    expect(teamShape({ ...team, mode: "dynamic" })).toBe("Dynamic · 3 agents");
-    expect(teamShape({ ...team, mode: "workflow" })).toBe("Workflow · 3 agents");
-    expect(teamShape({ ...team, mode: "workflow", memberCount: null })).toBe("Workflow");
-    expect([teamShape(team), teamShape(reviewer)]).toEqual([null, null]);
+    // On hover: who answers and how the team works, each only when Nabla says so.
+    const hint = (agent: NablaEngineAgent, leadName?: string) => teamHint({ agent, leadName });
+    expect(hint({ ...team, mode: "dynamic" }, picked.nablaAgent.leadName)).toBe(
+      "Code reviewer answers · Dynamic",
+    );
+    expect(hint({ ...team, mode: "workflow" })).toBe("Workflow");
+    expect(hint(team, "Code reviewer")).toBe("Code reviewer answers");
+    expect([hint(team), hint(reviewer)]).toEqual([null, null]);
     expect(agentSelection(team)).toEqual({ instanceId: teamId, model: "claude-sonnet-5-5" });
     expect(searchModelPickerAgents(items, "code reviewer").map((item) => item.name)).toEqual([
       "Code reviewer",

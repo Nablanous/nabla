@@ -250,3 +250,100 @@ def test_ledger_append_failure_returns_503_without_blocking_retry_and_success_is
     assert len(on_disk) == 1
     again = client.post(url(), headers={connection_keys.HEADER: key}, json=REPORT)
     assert again.status_code == 200 and again.json() == {"recorded": False}
+
+
+def test_a_delegated_thread_and_delegated_parent_are_recorded_once_as_hashed_atoms(client, root):
+    """맡긴 스레드 id(`:` · `%` 포함 100자+)는 원장의 `_PAYLOAD_IDS` 규칙에 맞게 `_atom(...)`(`h-<40 hex>`)으로 적고,
+    중첩 위임의 부모 id 도 같은 꼴로 보존된다. 같은 턴을 두 번 보내면 한 번만 적힌다."""
+    key = engine_connection()
+    parent_delegated = "thread:delegated-task:command%3Amcp%3A11111111-2222-3333-4444-555555555555%3Adelegate-task%3Alead-helper"
+    child_delegated = "thread:delegated-task:command%3Amcp%3A66666666-7777-8888-9999-aaaaaaaaaaaa%3Adelegate-task%3Agemini-coder"
+    run_id = f"run:thread:{child_delegated}:ordinal:3"
+    attempt_id = f"run-attempt:run:run%3Athread%3A{child_delegated}%3Aordinal%3A3:attempt:1"
+    body = {
+        **REPORT,
+        "threadId": child_delegated,
+        "parentThreadId": parent_delegated,
+        "runId": run_id,
+        "attemptId": attempt_id,
+        "providerTurnId": "provider-turn:synthetic-delegated-1",
+        "instanceId": "nabla-gemini_coder",
+        "driver": "antigravity",
+        "agentId": "gemini_coder",
+        "subagent": True,
+    }
+    first = client.post(url(), headers={connection_keys.HEADER: key}, json=body)
+    assert first.status_code == 200 and first.json() == {"recorded": True}, first.text
+    again = client.post(url(), headers={connection_keys.HEADER: key}, json=body)
+    assert again.status_code == 200 and again.json() == {"recorded": False}, again.text
+    samples = _reported(root)
+    assert len(samples) == 1
+    row = samples[0]
+    payload = row["payload"]
+    child_atom = engine_usage._atom(child_delegated)
+    parent_atom = engine_usage._atom(parent_delegated)
+    assert child_atom.startswith("h-") and len(child_atom) == 42
+    assert parent_atom.startswith("h-") and len(parent_atom) == 42
+    assert row["session_id"] == f"chat:{child_atom}"
+    assert row["turn"] == 3
+    assert payload["thread_id"] == child_atom
+    assert payload["parent_thread_id"] == parent_atom
+    assert row["agent_id"] == "gemini_coder"
+    assert payload["subagent"] is True
+
+    # 보통 UUID 부모를 둔 맡긴 스레드는 부모 id 를 그대로 적는다
+    direct_child = {
+        **body,
+        "threadId": parent_delegated,
+        "parentThreadId": THREAD,
+        "providerTurnId": "provider-turn:synthetic-delegated-2",
+    }
+    second = client.post(url(), headers={connection_keys.HEADER: key}, json=direct_child)
+    assert second.status_code == 200 and second.json() == {"recorded": True}, second.text
+    recorded = _reported(root)[-1]
+    assert recorded["payload"]["thread_id"] == parent_atom
+    assert recorded["payload"]["parent_thread_id"] == THREAD
+
+
+def test_admitted_effort_is_recorded_before_long_ids_and_yielded_by_iter_turns(client, root):
+    """비용 문(`admit`)이 받은 effort 는 사용량 행의 `payload.effort` 에 긴 id 앞에 적히고, `iter_turns` 가 effort · status · seconds 를 함께 낸다."""
+    key = engine_connection()
+    admit = client.post(
+        f"/api/connections/{CONN}/engine/admit",
+        headers={connection_keys.HEADER: key},
+        json={
+            "phase": "turn.start",
+            "transport": "cli",
+            "threadId": THREAD,
+            "runId": REPORT["runId"],
+            "attemptId": "attempt-effort-1",
+            "instanceId": "claudeAgent",
+            "driver": "claudeAgent",
+            "model": "claude-sonnet-5-5",
+            "effort": "xhigh",
+        },
+    )
+    assert admit.status_code == 200 and admit.json().get("decision") == "allow", admit.text
+    report = {**REPORT, "attemptId": "attempt-effort-1", "providerTurnId": "provider-turn:effort-1"}
+    resp = client.post(url(), headers={connection_keys.HEADER: key}, json=report)
+    assert resp.status_code == 200 and resp.json() == {"recorded": True}, resp.text
+
+    # effort 없이 보고된 차례는 payload 에 effort 칸을 두지 않는다
+    plain = {**REPORT, "runId": f"run:thread:{THREAD}:ordinal:9", "attemptId": None, "providerTurnId": "provider-turn:effort-none"}
+    assert client.post(url(), headers={connection_keys.HEADER: key}, json=plain).json() == {"recorded": True}
+
+    samples = _reported(root)
+    assert len(samples) == 2
+    first_payload = samples[0]["payload"]
+    keys = list(first_payload.keys())
+    assert first_payload["effort"] == "xhigh"
+    assert keys.index("effort") < keys.index("thread_id")
+    assert "effort" not in samples[1]["payload"]
+
+    turns = list(engine_usage.iter_turns(None, None, source=engine_usage.snapshot(root)))
+    assert len(turns) == 2
+    assert turns[0]["effort"] == "xhigh"
+    assert turns[0]["status"] == "completed"
+    assert turns[0]["seconds"] == 41.0
+    assert turns[1]["effort"] is None
+

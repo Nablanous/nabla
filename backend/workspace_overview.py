@@ -130,8 +130,8 @@ async def _computer(route: places.Route, row: dict[str, Any], wants: dict[str, b
     if isinstance(answer, dict):
         data = answer["data"] if isinstance(answer.get("data"), dict) else {}
         shown = {"chats": data["chats"]} if wants["chats"] and data.get("chats") else {}
-        if wants["threads"] and "threads" in data:
-            shown["threads"] = data["threads"]
+        if wants["threads"]:
+            shown.update({key: data[key] for key in ("threads", "called") if key in data})      # `called` 는 주인이 채널에서 이 앱을 불렀다는 말이다(D911)
         # 0.7.8은 projects를 무시하고 threads만으로 담당 목록도 보낸다.
         if wants["projects"]:
             shown.update({key: data[key] for key in ("projects", *pc_home_self.PROJECT_CONTEXT) if key in data})

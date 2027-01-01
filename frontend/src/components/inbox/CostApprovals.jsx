@@ -1,8 +1,8 @@
-// 종량 API 비용 승인(Nebula N1b-1) - Inbox 위쪽의 `Cost approvals` 한 구역. 돈이 나가는 시작(Task · Team run · Chat · 노드 대화)은 사람이 여기서 **최대 지출**을 정해
+// 종량 API 비용 승인(Nebula N1b-1) - Inbox 의 비용 카드와 `Active budgets`. 돈이 나가는 시작(Task · Team run · Chat · 노드 대화)은 사람이 여기서 **최대 지출**을 정해
 // 승인해야만 나간다(브라우저 세션만 - 아니면 서버가 `needs: "session"` 403 을 내고 로그인 덮개가 열린다).
 // 견적은 **기대값**이지 상한이 아니다 - 상한은 사람이 적는 최대 지출이고 서버의 요청 층 예약이 그것을 지킨다. 화면은 판정을 다시 짓지 않는다(입력 검증은 보조 -
 // 서버도 같은 판정으로 거절하고, 그 거절 문장을 그대로 보인다). Task 의 지시 · 대상은 바깥 에이전트가 쓴 글이다 - 글로만 그린다(마크다운 · 링크 · HTML 없음).
-// 세 모양: 대기 카드(승인 · 거절) / 승인했지만 시작 전인 Task 카드(철회) / 승인된 대화 예산 목록(`Active budgets` - 접힘, 회수).
+// 답할 것은 대기 카드(승인 · 거절)다. 승인했지만 시작 전인 Task(철회)와 승인된 대화 예산(회수)은 거둘 수 있을 뿐이라 `Active budgets`(`CostBudgets`)에 선다(D900).
 // UI8 - 허락한 짝은 `에이전트 이름 · 모델 이름 · 강도` 로 보인다. 승인이 묶인 정확한 짝(`agent_id / harness / model / effort`)과 id 는 지우지 않고 접힌 Technical details 에 둔다(D320).
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
@@ -10,11 +10,9 @@ import { errorText } from '../../lib/errorText.js'
 import { assigneeLabel, costDecisionError, pairLabel, pairRaw, permissionWord } from '../../lib/inboxCopy.js'
 import { refreshInbox, useLiveRegistry } from '../../lib/liveData.js'
 import { ROLE_LABEL, scopeLabel, sourceLabel, usd, usdMilli } from '../../lib/spend.js'
-import { costBuckets } from '../../lib/waitingDecisions.js'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import { expiresIn, shareTip } from './RunRequestCard.jsx'
 import ApprovalActions from '../ui/ApprovalActions.jsx'
-import CountTitle from '../CountTitle.jsx'
 
 const TICK_MS = 30_000        // 남은 시간 표시를 다시 그리는 주기
 const MAX_USD = 1000          // 승인 하나가 허락할 수 있는 최대 - 서버의 `approved_usd` 상한과 같다
@@ -174,7 +172,7 @@ function PendingCard({ doc, daily, now, roster, models, agents }) {
       <span>Share the result summary with {sharedWith}</span>
     </label>}
 
-    <ErrorNote error={d.error} textTestId="cost-approval-error" />
+    <DecisionError error={d.error} textTestId="cost-approval-error" />
     {d.sent && <p role="status" className="text-sm text-mut" data-testid="cost-approval-sent">Decision sent. Updating the Inbox…</p>}
     <ApprovalActions
       approve={{ testId: 'cost-approval-approve', disabled: !canApprove, busy: d.busy === 'approve',
@@ -226,20 +224,25 @@ function BudgetRow({ doc, now }) {
   </li>
 }
 
-export default function CostApprovals({ approvals, daily = null, error = null, agents = [], active = true }) {
+/** `docs` 는 사람의 답을 기다리는 승인(`costBuckets` 의 `pending`)이다 */
+export default function CostApprovals({ docs, daily = null, error = null, agents = [], active = true }) {
   const now = useNow(active)
   const { roster, models } = useLiveRegistry()
-  const { pending, waiting, budgets } = costBuckets(approvals)
-  if (!pending.length && !waiting.length && !budgets.length && !error) return null
-  const open = pending.length + waiting.length
+  if (!docs.length && !error) return null
   return <section aria-label="Cost approvals" data-testid="inbox-cost-approvals" className="space-y-3">
-    <CountTitle count={open}>Cost approvals</CountTitle>
     <ErrorNote error={error ? errorText(error, { doing: 'read cost approvals' }) : null} textTestId="cost-approvals-error" />
-    {pending.map((doc) => <PendingCard key={doc.approval_id} doc={doc} daily={daily} now={now} roster={roster} models={models} agents={agents} />)}
+    {docs.map((doc) => <PendingCard key={doc.approval_id} doc={doc} daily={daily} now={now} roster={roster} models={models} agents={agents} />)}
+  </section>
+}
+
+/** 이미 허락한 돈(`costBuckets` 의 `waiting` · `budgets`) */
+export function CostBudgets({ waiting, budgets, agents = [], active = true }) {
+  const now = useNow(active)
+  const { roster } = useLiveRegistry()
+  return <section aria-label="Active budgets" data-testid="cost-active-budgets" className="space-y-3">
+    <h2 className="text-base font-medium text-ink">Active budgets</h2>
     {waiting.map((doc) => <WaitingCard key={doc.approval_id} doc={doc} roster={roster} agents={agents} />)}
-    {budgets.length > 0 && <details className="card p-3" data-testid="cost-active-budgets">
-      <summary className="cursor-pointer text-sm text-ink">Active budgets <span className="tabular-nums text-dim">{budgets.length}</span></summary>
-      <ul className="mt-3 space-y-3">{budgets.map((doc) => <BudgetRow key={doc.approval_id} doc={doc} now={now} />)}</ul>
-    </details>}
+    {budgets.length > 0 && <ul className="card p-3 space-y-3">{budgets.map((doc) => <BudgetRow key={doc.approval_id} doc={doc} now={now} />)}</ul>}
+    {!waiting.length && !budgets.length && <p className="text-sm text-mut">No active budgets</p>}
   </section>
 }

@@ -11,7 +11,7 @@ import {
 import { inlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { setNablaEmbedded } from "../nablaEmbedded";
 import { setNablaHost } from "../native/host";
-import { sentOrgMessageOf } from "../orgMessage.logic";
+import { sentOrgMessagesOf } from "../orgMessage.logic";
 import {
   readNablaRoutine,
   readRoutineSetup,
@@ -205,12 +205,9 @@ describe("the calls that saved a Routine", () => {
         routineId: "daily",
         request: { id, threadId: "chat" },
       });
-      expect(sentOrgMessageOf(message)).toEqual({
-        to: "thread:quality",
-        words: "Ready?",
-        state: "delivered",
-        note: "Delivered.",
-      });
+      expect(sentOrgMessagesOf(message)).toEqual([
+        { to: "thread:quality", words: "Ready?", state: "delivered", note: "Delivered." },
+      ]);
     } finally {
       setNablaEmbedded(false);
     }

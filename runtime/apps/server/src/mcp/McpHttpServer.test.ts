@@ -1923,6 +1923,7 @@ it.effect(
       Effect.gen(function* () {
         const orgThreadId = ThreadId.make("thread-org-member");
         const personalThreadId = ThreadId.make("thread-personal");
+        const linkedThreadId = ThreadId.make("thread-from-linked-pc");
         const scopeFor = (
           token: string,
           threadId: ThreadId,
@@ -1952,6 +1953,10 @@ it.effect(
             scopeFor("subagentToken", orgThreadId, new Set(["orchestration", "nabla"]), true),
           ],
           ["taskToken", scopeFor("taskToken", orgThreadId, new Set(["nabla"]))],
+          [
+            "linkedThreadToken",
+            scopeFor("linkedThreadToken", linkedThreadId, new Set(["orchestration", "nabla"])),
+          ],
         ]);
         for (const provider of ["antigravity", "codex", "nabla-code_reviewer"]) {
           const scope = scopeFor(provider, personalThreadId, new Set(["nabla", "orchestration"]));
@@ -1972,6 +1977,14 @@ it.effect(
           capabilities: new Set(["orchestration", "nabla"]),
           issuedAt: 1,
         };
+        const linkedClientScope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "client:linked",
+          thread: undefined,
+          client: { sessionId: "linked", label: "Linked PC", access: "full-access", linked: true },
+          capabilities: new Set(["orchestration", "nabla"]),
+          issuedAt: 1,
+        };
         const requestedTeams: string[] = [];
         const saved: string[] = [];
         const receipt = (id: string, target_agent_id?: string) => {
@@ -1984,6 +1997,7 @@ it.effect(
           });
         };
         let reporting = false;
+        let reviewReports = false;
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const caller = scopes.get("taskToken")!.thread;
         yield* sessions.set({
@@ -2004,14 +2018,32 @@ it.effect(
             McpHttpServer.layerToolSearch,
           ),
         ).pipe(
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (threadId) =>
+                Effect.succeed(
+                  threadId === linkedThreadId
+                    ? {
+                        ...McpToolAccessTestkit.liveThreadShell(threadId),
+                        linkOrigin: {
+                          sessionId: "linked",
+                          label: "Linked PC",
+                          access: "full-access" as const,
+                        },
+                      }
+                    : McpToolAccessTestkit.liveThreadShell(threadId),
+                ),
+            }),
+          ),
           Layer.provide(projectStartLayer),
           Layer.provide(Layer.succeed(NablaOrgDirectory.NablaOrgDirectory, orgDirectory)),
           Layer.provide(Layer.succeed(McpProviderSessions.McpProviderSessions, sessions)),
           Layer.provide(
             Layer.mock(NablaReports.NablaReports)({
               enabled: () => reporting,
+              reviewEnabled: () => reviewReports,
+              hasRead: () => Effect.succeed(false),
               submit: (_, { title }) =>
                 Effect.succeed({
                   report: { id: "rep_1", status: "waiting" as const, title },
@@ -2062,7 +2094,11 @@ it.effect(
             Layer.succeed(McpHttpServer.McpClientAuthenticator, {
               authenticate: (request) =>
                 Effect.succeed(
-                  request.headers.authorization === "Bearer outsideToken" ? clientScope : undefined,
+                  request.headers.authorization === "Bearer outsideToken"
+                    ? clientScope
+                    : request.headers.authorization === "Bearer linkedToken"
+                      ? linkedClientScope
+                      : undefined,
                 ),
             }),
           ),
@@ -2146,10 +2182,42 @@ it.effect(
           "nabla_org_todo_update",
         ];
 
+        const REPORT_REVIEW_NAMES = [
+          "nabla_reports_list",
+          "nabla_report_read",
+          "nabla_report_update",
+        ] as const;
+
         const orgListed = (yield* listedTools("orgToken")).tools;
         expect(orgListed).toEqual(expect.arrayContaining(ORG_NAMES));
         expect(orgListed).not.toContain("nabla_report_problem");
+        for (const name of REPORT_REVIEW_NAMES) {
+          expect(orgListed, `non-admin should hide ${name}`).not.toContain(name);
+        }
         reporting = true;
+        reviewReports = true;
+        for (const token of ["orgToken", "personalToken", "subagentToken", "taskToken"]) {
+          for (const deferred of [true, false]) {
+            expect((yield* listedTools(token, deferred)).tools).toEqual(
+              expect.arrayContaining([...REPORT_REVIEW_NAMES]),
+            );
+          }
+        }
+        for (const blockedToken of ["outsideToken", "linkedToken", "linkedThreadToken"]) {
+          const { tools: blockedTools, rpc: blockedRpc } = yield* listedTools(blockedToken);
+          for (const name of REPORT_REVIEW_NAMES) {
+            expect(blockedTools, `${blockedToken} should hide ${name}`).not.toContain(name);
+          }
+          expect(
+            yield* blockedRpc("tools/call", { name: "nabla_reports_list", arguments: {} }),
+          ).toHaveProperty("error");
+          expect(
+            yield* blockedRpc("tools/call", {
+              name: "nabla_report_read",
+              arguments: { id: "rep_" + "0".repeat(26) },
+            }),
+          ).toHaveProperty("error");
+        }
         const builder = [
           "nabla_build_ask",
           "nabla_build_agent",
@@ -2215,6 +2283,7 @@ it.effect(
           "nabla_build_ask",
           "nabla_inbox_submit",
           "nabla_report_problem",
+          ...REPORT_REVIEW_NAMES,
           "nabla_team_run",
           "nabla_tasks_list",
           "nabla_runs_list",

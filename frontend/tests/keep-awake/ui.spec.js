@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect } from '@playwright/test'
-import { railItem } from '../frame.js'
+import { railItem, waitingMark } from '../frame.js'
 
 const DIST = fileURLToPath(new URL('../../dist/', import.meta.url))
 const LABEL = 'Keep awake while agents work'
@@ -105,7 +105,7 @@ test('installed setting starts on; Running and Waiting hold the indicator until 
   expect((await workCalls(page)).at(-1)).toEqual(['setWorking', true])
   world.runs = [waiting()]
   await poll(page)
-  await expect(railItem(page, 'Needs you')).toBeVisible()                                  // 열지 않은 팝오버 - 항목만 보인다
+  await expect(waitingMark(page)).toBeVisible()
   await expect(indicator(page)).toBeVisible()
   await expect(page.getByTestId('rail-live')).toHaveText('1 waiting for you. Keeping PC awake')
   world.runs = []

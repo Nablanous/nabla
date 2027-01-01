@@ -5,7 +5,7 @@ import TaskFacts from './TaskFacts.jsx'
 import { api } from '../../api.js'
 import { errorText } from '../../lib/errorText.js'
 
-// `write(fn, kind)` - 그 보고의 쓰기 사슬(Inbox 가 쥔다, D600) - 위임도 자동 읽음 · 사람의 쓰기와 같은 차례로 서버에 닿고 답이 같은 차례로 온다
+// `write(fn)` - 그 보고의 쓰기 사슬(Inbox 가 쥔다, D600) - 위임도 자동 읽음 · 메모와 같은 차례로 서버에 닿고 답이 같은 차례로 온다
 const direct = (fn) => fn()
 
 export default function DelegationModal({ preview, reportId, suggestion, onClose, onDelegated, write = direct }) {

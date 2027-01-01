@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from backend import answer_source, api_errors, folder_trust
+from backend import answer_source, api_errors, folder_trust, safepath
 from backend.adapter_trace import InvocationTrace
 from backend.executor.adapters import progress
 from backend.executor.adapters.base import (
@@ -365,7 +365,7 @@ def _perm_args(permission: str) -> list[str]:
     policy") }` — Windows 샌드박스가 셸 프로세스 생성 자체를 막는다. 실팀(run 7c5736f803d8)의
     codex 디버거가 "powershell.exe 및 cmd.exe 실행이 정책상 거부" 로 테스트를 못 돌린 원인이다.
     같은 실측에서 `--sandbox danger-full-access` 는 명령이 돈다. 그래서 win32 의 edits 는
-    샌드박스를 풀되 **승인 정책은 그대로**(`--dangerously-bypass-approvals-and-sandbox` 가 아니다).
+    샌드박스를 푼다(`--dangerously-bypass-approvals-and-sandbox` 가 아니다 - 승인 정책은 부르는 쪽이 `never` 로 적는다, #1874).
     POSIX 는 workspace-write 가 명령을 허용하므로 표 그대로다.
     """
     if permission == "edits" and sys.platform == "win32":
@@ -406,8 +406,7 @@ def _network_flags(permission: str, network: Optional[bool]) -> list[str]:
     if permission == "plan":
         flags += ["-c", f"default_permissions={_NET_PROFILE}",
                   "-c", f"permissions.{_NET_PROFILE}.extends=:read-only",
-                  "-c", f"permissions.{_NET_PROFILE}.network.enabled=true",
-                  "-c", "approval_policy=never"]
+                  "-c", f"permissions.{_NET_PROFILE}.network.enabled=true"]
     elif permission == "edits" and sys.platform != "win32":
         flags += ["-c", "sandbox_workspace_write.network_access=true"]
     return flags
@@ -438,6 +437,113 @@ def _config(home: Path) -> dict[str, Any]:
         return {}
 
 
+_APPROVAL_FLAGS = frozenset({
+    "--full-auto",
+    "--approve-for-me",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+})
+_APPROVAL_VALUE_FLAGS = frozenset({"--ask-for-approval", "--approvals-reviewer"})
+_APPROVAL_CONFIG_KEYS = ("approval_policy", "approvals_reviewer")
+_APPROVAL_CONFIG_RE = re.compile(r"""^\s*["']?(?:approval_policy|approvals_reviewer)["']?\s*[.=]""")
+_PROFILE_CONFIG_RE = re.compile(r"""^\s*["']?profile["']?\s*=\s*(.+)$""")
+_CODEX_VALUE_FLAGS = frozenset({
+    "-m", "--model", "-s", "--sandbox", "-C", "--cd", "-o", "--output-last-message",
+    "--output-schema", "--add-dir", "--color", "--effort", "--verbosity", "--reasoning-summary",
+    "--web-search", "--local-provider", "--service-tier", "--remote", "--remote-auth-token-env",
+    "--env", "--thread-source", "--cyber-access-program", "--enable", "--disable",
+})
+
+
+def _toml_str(raw: str) -> str:
+    try:
+        value = tomllib.loads(f"x = {raw}")["x"]
+        return value if isinstance(value, str) else ""
+    except ValueError:
+        return raw.strip()
+
+
+def _config_sets_approval(home: Path, profile: Optional[str] = None) -> bool:
+    """`config.toml` 과 고른 프로필에 승인 정책·심사자가 적혀 있는가."""
+    cfg = _config(home)
+    if any(key in cfg for key in _APPROVAL_CONFIG_KEYS):
+        return True
+    chosen = profile or (cfg.get("profile") if isinstance(cfg.get("profile"), str) else None)
+    if not chosen:
+        return False
+    profiles = cfg.get("profiles")
+    if isinstance(profiles, dict) and isinstance(profiles.get(chosen), dict):
+        if any(key in profiles[chosen] for key in _APPROVAL_CONFIG_KEYS):
+            return True
+    extra = safepath.child(home, chosen, ".config.toml")
+    if extra is not None:
+        try:
+            layered = tomllib.loads(extra.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            layered = {}
+        if isinstance(layered, dict) and any(key in layered for key in _APPROVAL_CONFIG_KEYS):
+            return True
+    return False
+
+
+def _has_approval_setting(words: list[str], env: dict[str, str]) -> bool:
+    """`exec` 뒤의 인자나 `config.toml` 에 사람이 승인 정책·심사자·우회를 적어 두었는가."""
+    ignore_config = False
+    profile: Optional[str] = None
+    it = iter(words[1:])
+    for word in it:
+        if word == "--":
+            break
+        if word == "--ignore-user-config":
+            ignore_config = True
+            continue
+        if word in _APPROVAL_FLAGS:
+            return True
+        if word in _APPROVAL_VALUE_FLAGS or any(word.startswith(flag + "=") for flag in _APPROVAL_VALUE_FLAGS):
+            return True
+        if word == "-a" or (word.startswith("-a") and not word.startswith("--")):
+            return True
+        if word in ("-c", "--config"):
+            kv = next(it, "")
+        elif word.startswith("--config="):
+            kv = word[len("--config="):]
+        elif word.startswith("-c") and not word.startswith("--"):
+            kv = word[2:].lstrip("=")
+        else:
+            kv = None
+        if kv is not None:
+            if _APPROVAL_CONFIG_RE.match(kv):
+                return True
+            if (match := _PROFILE_CONFIG_RE.match(kv)) is not None:
+                profile = _toml_str(match.group(1))
+            continue
+        if word in ("-p", "--profile"):
+            profile = next(it, None)
+            continue
+        if word.startswith("--profile="):
+            profile = word[len("--profile="):]
+            continue
+        if word.startswith("-p") and not word.startswith("--"):
+            profile = word[2:].lstrip("=")
+            continue
+        if word in _CODEX_VALUE_FLAGS:
+            next(it, None)
+    if ignore_config:
+        return False
+    return _config_sets_approval(Path(env.get("CODEX_HOME") or Path.home() / ".codex"), profile)
+
+
+def exec_policy(argv: list[str], env: dict[str, str]) -> list[str]:
+    """`codex exec` 줄에 승인 정책이 비어 있으면 `-c approval_policy=never` 를 싣는다(#1874).
+
+    사람이 명령이나 `config.toml` 에 승인에 관한 값을 적어 두었으면 그대로 둔다(`--ignore-user-config` 면 `config.toml` 은 보지 않는다).
+    """
+    words = argv[1:]
+    if words[:1] not in (["exec"], ["e"]) or _has_approval_setting(words, env):
+        return list(argv)
+    return [*argv[:2], "-c", "approval_policy=never", *argv[2:]]
+
+
 def without_project(argv: list[str], env: dict[str, str], folder: str | Path, *, screen: bool = False) -> list[str]:
     """프로젝트의 설정 없이 띄우는 명령 - 이 어댑터를 지나지 않는 Codex(터미널 걸음, Studio 와 사람이 더한 줄)의 것이다(D890). `screen` 은 하위 명령이 없는 창이다."""
     words = argv[1:]
@@ -445,11 +551,13 @@ def without_project(argv: list[str], env: dict[str, str], folder: str | Path, *,
             or any(re.match(r"(-c|--config)?=?\s*projects\s*[.=]", word) for before, word in zip(["", *words], words) if before in ("-c", "--config") or word.startswith(("-c", "--config=")))):
         raise folder_trust.FolderTrustError(folder_trust.NO_WAY)
     mine = left_out_args(folder)
-    if screen and "approval_policy" not in _config(Path(env.get("CODEX_HOME") or Path.home() / ".codex")):
-        # 믿지 않는 폴더의 창은 명령마다 묻는다. 물을 사람이 없는 걸음이라 믿는 폴더의 기본과 같게 둔다 - 샌드박스의 기본은 둘이 같다
-        mine += ["-c", 'approval_policy="on-request"']
-    at = 1 if screen else 2
-    return [*argv[:at], *mine, *argv[at:]]
+    if screen:
+        if "approval_policy" not in _config(Path(env.get("CODEX_HOME") or Path.home() / ".codex")):
+            # 믿지 않는 폴더의 창은 명령마다 묻는다. 물을 사람이 없는 걸음이라 믿는 폴더의 기본과 같게 둔다 - 샌드박스의 기본은 둘이 같다
+            mine += ["-c", 'approval_policy="on-request"']
+        return [*argv[:1], *mine, *argv[1:]]
+    with_policy = exec_policy(argv, env)
+    return [*with_policy[:2], *mine, *with_policy[2:]]
 
 
 def project_notes(folder: str | Path, home: Path, room: Optional[int] = None) -> str:
@@ -600,8 +708,9 @@ class CodexCLIAdapter(Adapter):
             # 와 stdin `-` 프롬프트로 재개가 됐다(답 PINEAPPLE, thread_id 동일).
             flags += ["-c", f"sandbox_mode={_sandbox_mode(permission)}", "-c", "approval_policy=never"]
         else:
-            # 실행 권한(D80) — plan=읽기전용 · edits=워크스페이스 쓰기 · full=헤드리스 우회(기본)
-            flags += [*_perm_args(permission), "-o", str(last_msg)]
+            # 실행 권한(D80) — plan=읽기전용 · edits=워크스페이스 쓰기 · full=헤드리스 우회(기본).
+            # edits·plan 도 이어 하는 실행처럼 승인 정책을 적어, 믿지 않은 프로젝트에서 명령마다 물려 거절되지 않게 한다(#1874).
+            flags += [*_perm_args(permission), *([] if permission == "full" else ["-c", "approval_policy=never"]), "-o", str(last_msg)]
             # JSON 노드의 출력 계약을 벤더가 강제하게 한다(D130) — 마지막 메시지가 스키마에 맞는 JSON 이 된다. 엄격한
             # 규칙으로 옮긴다: 2026-09-28 실측(0.155.1), `items` 없는 배열은 400 `invalid_json_schema` 로 턴이 실패한다.
             # 재개는 이 플래그를 안 받는다(`exec resume` 의 인자 목록에 없다).

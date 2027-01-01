@@ -1,5 +1,7 @@
 import {
   NablaMcpAgentKitInput,
+  NablaMcpMemoryWriteInput,
+  NablaMcpOrgMessageSendInput,
   NablaMcpReportProblemInput,
   NablaMcpRoutineCreateInput,
   NablaMcpRoutineUpdateInput,
@@ -8,7 +10,12 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { NablaBuildAgentInput, NablaBuildStep } from "./nablaBuild.ts";
+import {
+  agentInstructions,
+  checkMatchesItem,
+  NablaBuildAgentInput,
+  NablaBuildStep,
+} from "./nablaBuild.ts";
 import {
   isNablaInstanceId,
   isNablaTeam,
@@ -24,8 +31,10 @@ import {
   NablaAgentsSnapshot,
   NablaEmbedTicketRequest,
   NablaMemoryAskRequest,
+  NablaMemoryEntry,
   NablaMemoryEntryRef,
   NablaMemorySearchRequest,
+  NablaMemoryWriteRequest,
   NablaOrgClaimReleaseRef,
   NablaOrgClaimReleaseResponse,
   NablaOrgClaimRequest,
@@ -33,6 +42,9 @@ import {
   NablaOrgClaimsResponse,
   NablaOrgMessageSendRequest,
   NablaOrgMessageSendResponse,
+  NablaOrgNoticesAckRequest,
+  NablaOrgNoticesAckResponse,
+  NablaOrgNoticesResponse,
   NablaOrgSessionsResponse,
   NablaOrgThreadsResponse,
   NablaOverlay,
@@ -177,6 +189,41 @@ it("reads a kit answer from a newer Nabla, and takes at most eight short steps o
         by_hand: ["A program with a window"],
       },
     ],
+    ways: [
+      {
+        shape: "not_yet_known",
+        about: "work with no fixed end",
+        steps: [1],
+        tip: "Decide by how often something changes.",
+        use: [
+          {
+            way: "codex.persistent",
+            name: "Persistent mode",
+            on: "Codex",
+            does: "One session keeps working for hours",
+            how: "Set the effort `persistent` on `gpt-6.3-astra`",
+            avoid: "Looks that mostly find nothing",
+            cost: "More tokens. None while it rests",
+            stop: "Say when to stop",
+            ask_first: true,
+            card: { provider: "codex", model: "gpt-6.3-astra", effort: "persistent" },
+            seen: "Tried in Nabla on 2026-12-31",
+            link: "https://example.com",
+          },
+          {
+            way: "nabla.routine",
+            name: "Routine",
+            on: "Nabla",
+            does: "Runs at set times",
+            how: "Call `nabla_routine_create`",
+            avoid: "Every few minutes",
+            cost: "One run each time",
+            needs: "A person who approves it",
+            note: "It saves a report",
+          },
+        ],
+      },
+    ],
     setup: {
       role: "not_yet_known",
       stakes: "not_yet_known",
@@ -219,6 +266,18 @@ it("reads a kit answer from a newer Nabla, and takes at most eight short steps o
     missing: [{ name: "Blender", get: "blender.org" }],
   };
   expect(decodeKit({ ...kit, swarm }).swarm).toEqual(swarm);
+  const check = {
+    by: "tool",
+    id: "check_quotes",
+    title: "Check quotes",
+    how: "Run check_quotes on the draft.",
+    steps: [1],
+  };
+  const left_out = {
+    note: "Starts without personal skills.",
+    skills: [{ name: "pdf-notes", on: "Claude Code", steps: [1] }],
+  };
+  expect(decodeKit({ ...kit, check, left_out })).toMatchObject({ check, left_out });
 
   const step = "x".repeat(300);
   expect(isKitInput({ work: Array(8).fill(step), access: "edits" })).toBe(true);
@@ -268,6 +327,55 @@ it("takes the step and the short reason of an agent's part, and an older call wi
   }
 });
 
+it("appends non-person check instructions once and matches check ids to card items", () => {
+  const base = {
+    id: "researcher",
+    name: "Researcher",
+    description: "Finds sources.",
+    instructions: "Read the files first.\n",
+  };
+  const toolCheck = {
+    by: "tool" as const,
+    id: "check_quotes",
+    title: "Quotes check",
+    how: "Run check_quotes on the draft before handing it over.",
+  };
+  const once = agentInstructions({ ...base, check: toolCheck });
+  expect(once).toBe(
+    "Read the files first.\n\n## Before you hand it over\nRun check_quotes on the draft before handing it over.",
+  );
+  expect(agentInstructions({ instructions: once, check: toolCheck })).toBe(once);
+  expect(
+    agentInstructions({
+      ...base,
+      check: { by: "person", title: "Only a person can judge tone", how: "Read it yourself." },
+    }),
+  ).toBe(base.instructions);
+  expect(agentInstructions({ ...base })).toBe(base.instructions);
+
+  expect(checkMatchesItem(toolCheck, { id: "studio_tool_check_quotes", kind: "tool" })).toBe(true);
+  expect(checkMatchesItem(toolCheck, { id: "check_quotes", kind: "tool" })).toBe(true);
+  expect(checkMatchesItem(toolCheck, { id: "check_quotes", kind: "skill" })).toBe(false);
+  expect(
+    checkMatchesItem(
+      { by: "skill", id: "review_checklist", title: "Checklist", how: "Run it." },
+      { id: "review_checklist", kind: "skill" },
+    ),
+  ).toBe(true);
+  expect(
+    checkMatchesItem(
+      { by: "program", id: "kicad-cli", title: "KiCad DRC", how: "Run DRC." },
+      { id: "use_kicad_cli", kind: "skill" },
+    ),
+  ).toBe(true);
+  expect(
+    checkMatchesItem(
+      { by: "person", title: "Only a person can judge", how: "Review it." },
+      { id: "anything", kind: "tool" },
+    ),
+  ).toBe(false);
+});
+
 it("keeps a new agent whose id has hyphens or spaces, and refuses one that is no name", () => {
   const plan = (id: string) => ({
     agents: [{ id, name: "Level builder", description: "Builds levels.", instructions: "Build." }],
@@ -305,6 +413,10 @@ const decodeCancel = Schema.decodeUnknownSync(NablaRunCancelResponse);
 const isTeamRunRequest = Schema.is(NablaTeamRunRequest);
 const isRunRequestRef = Schema.is(NablaRunRequestRef);
 const isRunRef = Schema.is(NablaRunRef);
+const decodeOrgNotices = Schema.decodeSync(NablaOrgNoticesResponse);
+const decodeOrgNoticesAck = Schema.decodeSync(NablaOrgNoticesAckResponse);
+const isOrgNoticesAckRequest = Schema.is(NablaOrgNoticesAckRequest);
+const isMcpOrgSend = Schema.is(NablaMcpOrgMessageSendInput);
 
 // The examples in docs/nabla/interface.md, which Nabla implements against.
 const agent = {
@@ -488,7 +600,22 @@ describe("Nabla contract", () => {
       mode: "dynamic",
       workflow: { mode: "workflow" },
     });
-    expect(teamToolArguments("unrelated", { squad: "keep" })).toEqual({ squad: "keep" });
+    expect(
+      teamToolArguments("nabla_memory_read", { id: "mem_123", reason: "Need pricing." }),
+    ).toEqual({
+      entryId: "mem_123",
+      reason: "Need pricing.",
+    });
+    expect(teamToolArguments("nabla_memory_read", { id: "old", entryId: "new" })).toEqual({
+      entryId: "new",
+    });
+    expect(teamToolArguments("nabla_memory_forget", { id: "mem_123" })).toEqual({
+      entryId: "mem_123",
+    });
+    expect(teamToolArguments("unrelated", { squad: "keep", id: "keep" })).toEqual({
+      squad: "keep",
+      id: "keep",
+    });
   });
 
   it("reads a team's optional row fields, and the row whose fields it cannot read", () => {
@@ -501,8 +628,14 @@ describe("Nabla contract", () => {
       teamId: "review-team",
       memberCount: 3,
       leadName: "Reviewer",
+      faces: [
+        { agentId: "codex", harness: "codex" },
+        { agentId: "reviewer", profile_icon: "review" },
+      ],
     };
     const read = decodeOne(team);
+    expect(read?.faces).toEqual(team.faces);
+    expect(decodeOne({ ...team, faces: [{ agentId: "" }] })?.faces).toBeNull();
     expect([read?.kind, read?.teamId, read?.memberCount, read?.leadName]).toEqual([
       "team",
       "review-team",
@@ -787,8 +920,45 @@ describe("Nabla contract", () => {
   it("keeps memory search within Nabla's limit and ids that stay one path segment", () => {
     const search = { threadId: "t", agentId: "basic:claudeAgent", query: "q" };
     expect(isMemorySearch({ ...search, limit: 20 })).toBe(true);
+    expect(isMemorySearch({ ...search, category: "decision", limit: 10 })).toBe(true);
+    expect(isMemorySearch({ ...search, category: "opinion", limit: 10 })).toBe(false);
     expect(isMemorySearch({ ...search, limit: 21 })).toBe(false);
     expect(isMemorySearch({ ...search, limit: 0 })).toBe(false);
+
+    const decodeEntry = Schema.decodeUnknownSync(NablaMemoryEntry);
+    const baseEntry = {
+      id: "mem_1",
+      title: "Title",
+      body: "Body",
+      kind: "personal",
+      tags: ["ops"],
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+      source: "engine:t",
+    };
+    expect(decodeEntry(baseEntry)).not.toHaveProperty("category");
+    expect(decodeEntry({ ...baseEntry, category: "procedure" }).category).toBe("procedure");
+    // Open string on read so a newer Nabla server's category still decodes.
+    expect(decodeEntry({ ...baseEntry, category: "future_kind" }).category).toBe("future_kind");
+
+    const isWireWrite = Schema.is(NablaMemoryWriteRequest);
+    const baseWrite = {
+      threadId: "t",
+      agentId: "basic:claudeAgent",
+      title: "Title",
+      body: "Body",
+      tags: [],
+    };
+    expect(isWireWrite(baseWrite)).toBe(true);
+    expect(isWireWrite({ ...baseWrite, category: "fact", replaces: "mem_old" })).toBe(true);
+    expect(isWireWrite({ ...baseWrite, category: "opinion" })).toBe(false);
+
+    const isToolWrite = Schema.is(NablaMcpMemoryWriteInput);
+    expect(isToolWrite({ title: "Title", body: "Body" })).toBe(false);
+    expect(isToolWrite({ title: "Title", body: "Body", category: "opinion" })).toBe(false);
+    expect(
+      isToolWrite({ title: "Title", body: "Body", category: "decision", replaces: "mem_old" }),
+    ).toBe(true);
 
     const caller = { threadId: "t", agentId: "code_reviewer" };
     expect(isMemoryEntryRef({ ...caller, entryId: "notes/2026" })).toBe(true);
@@ -983,6 +1153,63 @@ describe("Nabla contract", () => {
         note: "Held until the receiving session's owner allows it.",
       }),
     ).toMatchObject({ state: "held" });
+    expect(
+      decodeOrgSend({
+        id: "om_02",
+        to: "thread:t-2",
+        state: "waiting",
+        note: "That session reads it at the start of its next turn. It wakes nobody.",
+      }),
+    ).toMatchObject({ state: "waiting" });
+    expect(
+      decodeOrgSend({
+        id: "om_03",
+        to: "thread:t-2",
+        state: "delivered",
+        deadlineAt: "2026-12-31T05:20:00Z",
+        note: "You are woken once, when all your answers are in or at 05:20 UTC.",
+      }),
+    ).toMatchObject({ state: "delivered", deadlineAt: "2026-12-31T05:20:00Z" });
+    expect(
+      decodeOrgNotices({
+        text: "## Notices from other sessions\n...",
+        ids: ["om_02"],
+        notices: [
+          {
+            id: "om_02",
+            kind: "tell",
+            from: { address: "thread:t-1", agent: "Nabla App" },
+            sentAt: "2026-12-31T04:00:00Z",
+            text: "Rebased dev.",
+          },
+        ],
+      }).notices,
+    ).toHaveLength(1);
+    expect(
+      isOrgNoticesAckRequest({
+        threadId: "t-2",
+        agentId: "basic:claudeAgent",
+        runId: "run-1",
+        ids: ["om_02"],
+      }),
+    ).toBe(true);
+    expect(decodeOrgNoticesAck({ told: 1 })).toEqual({ told: 1 });
+    expect(
+      isMcpOrgSend({
+        kind: "tell",
+        to: "thread:t-2",
+        text: "Rebased dev.",
+        about: "rebase",
+        requestId: "req_1",
+      }),
+    ).toBe(true);
+    expect(
+      isMcpOrgSend({
+        to: "thread:t-2",
+        text: "Missing kind.",
+        requestId: "req_2",
+      }),
+    ).toBe(false);
     expect(
       decodeOrgSend({
         state: "refused",

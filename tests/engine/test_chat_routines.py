@@ -16,10 +16,10 @@ import httpx
 import pytest
 
 from _chat_engine_world import custom
-from _engine_fake import engine_world, nabla_door
+from _engine_fake import Refused, engine_world, nabla_door
 from _paths import REPO_ROOT
-from backend import atomic_io, chat_engine, chat_engine_leads, engine_threads, projects, reports, roster, storage
-from backend.automations import authoring, chat_runs, scheduler as scheduler_module, store
+from backend import atomic_io, chat_engine, chat_engine_leads, engine_threads, optional_modules, projects, reports, roster, storage
+from backend.automations import authoring, chat_runs, schedule, scheduler as scheduler_module, store
 from backend.automations.scheduler import Scheduler
 from backend.chat_engine import EngineError
 from backend.engine_watch import EngineWatch
@@ -106,7 +106,7 @@ async def test_a_round_is_a_new_chat_and_its_last_answer_is_the_report(world):
     assert done['active'] is None and 'active_chat' not in done and 'chat' not in done
     assert (done['last_result'], done['last_thread'], done['last_run'], done['successes']) == ('completed', first, None, 1)
     assert done['completion'] == {'at': world.now.isoformat(), 'result': 'completed', 'thread_id': first}
-    assert done['report'] == {'title': 'Tidy up', 'body': 'Removed the race in the login test.', 'links': []}
+    assert done['report'] == {'title': 'Removed the race in the login test.', 'body': 'Removed the race in the login test.', 'links': []}
     assert [(row['event'], row.get('result')) for row in events()] == [
         ('automation.fired', None), ('automation.completed', 'completed'), ('notify.sent', None)]
     assert {row['round'] for row in events()} == {running['active']} and events()[0]['thread_id'] == first
@@ -140,7 +140,96 @@ async def test_a_routine_can_go_on_in_one_chat(world, conversation):
     await world.tick(14)
     third = world.words()[3][0]                                           # 허락이 달라진 대화를 이어 쓰지 않는다
     assert third != second and world.engine.threads[third]['interactionMode'] == 'plan'
+    assert world.engine.threads[second]['settled'] is True
     assert state()['daily']['count'] == 4 and reasons() == []
+
+
+@pytest.mark.parametrize('conversation', ['same', 'fresh'])
+async def test_a_routine_settles_its_old_chat_only_after_the_new_one_starts(world, conversation):
+    ident = world.routine(conversation=conversation, model='claude-sonnet-5-5')
+    await world.tick(15)
+    [(first, _)] = world.words()
+    world.engine.finish(first, 'One')
+    await world.tick(1)
+    assert world.engine.threads[first]['settled'] is False
+
+    # 새 대화가 거절되면 앞 대화는 치우지 않고 기록도 남긴다
+    authoring.update_with(ident, lambda now, _: ({**authoring.editable(now), 'chat': {**now['chat'], 'permission': 'plan'}}, None))
+    world.engine.instances[0]['models'] = ['claude-opus-5-5']
+    await world.tick(14)
+    assert state()['completion']['reason'] == 'model_not_allowed'
+    assert world.engine.threads[first]['settled'] is False
+    assert [c for c in world.engine.calls if c[1].endswith('/settle')] == []
+    assert engine_threads.read_record(first) is not None
+
+    # 새 대화가 서면 앞 대화를 한 번 치우고 기록을 놓는다
+    world.engine.instances[0]['models'] = ['claude-sonnet-5-5', 'claude-opus-5-5']
+    await world.tick(15)
+    second = world.words()[-1][0]
+    assert second != first and world.engine.threads[first]['settled'] is True
+    assert [c[1] for c in world.engine.calls if c[1].endswith('/settle')] == [f'/api/nabla/threads/{first}/settle']
+    assert engine_threads.read_record(first) is None
+
+
+async def test_a_routine_still_runs_when_settling_the_old_chat_fails(world, caplog):
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(first, _)] = world.words()
+    world.engine.finish(first, 'One')
+    await world.tick(1)
+
+    authoring.update_with(ident, lambda now, _: ({**authoring.editable(now), 'chat': {**now['chat'], 'permission': 'plan'}}, None))
+    world.engine.settle_fail = Refused(404, 'thread_not_found', 'Gone')
+    with caplog.at_level('WARNING', logger='backend.automations.chat_runs'):
+        await world.tick(14)
+    second = world.words()[-1][0]
+    assert second != first and state()['active_chat']['thread_id'] == second
+    assert world.engine.threads[first]['settled'] is False
+    assert engine_threads.read_record(first) is None
+    assert any(first in rec.getMessage() and 'thread_not_found' in rec.getMessage() for rec in caplog.records)
+
+    # 엔진이 치우기 순간에 답하지 않아도 새 회차는 그대로 시작한다
+    world.engine.finish(second, 'Two')
+    await world.tick(1)
+    authoring.update_with(ident, lambda now, _: ({**authoring.editable(now), 'chat': {**now['chat'], 'permission': 'ask'}}, None))
+    world.engine.settle_fail = None
+    real_call = engine_threads._call
+
+    def drop_settle(method, path, **kwargs):
+        if path.endswith('/settle'):
+            raise EngineError(503, 'engine_unreachable', engine_threads.ENGINE_DOWN)
+        return real_call(method, path, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch, caplog.at_level('WARNING', logger='backend.automations.chat_runs'):
+        patch.setattr(engine_threads, '_call', drop_settle)
+        await world.tick(14)
+    third = world.words()[-1][0]
+    assert third != second and state()['active_chat']['thread_id'] == third
+    assert engine_threads.read_record(second) is None
+    assert any(second in rec.getMessage() and 'engine_unreachable' in rec.getMessage() for rec in caplog.records)
+
+
+async def test_conversation_new_never_settles_a_previous_chat(world):
+    world.routine('always-new', conversation='new')
+    await world.tick(15)
+    [(first_new, _)] = world.words()
+    world.engine.finish(first_new, 'One')
+    await world.tick(1)
+    await world.tick(14)
+    assert len(world.words()) == 2 and world.engine.threads[first_new]['settled'] is False
+    assert [c for c in world.engine.calls if c[1].endswith('/settle')] == []
+
+    # same 에서 new 로 바꾼 뒤에도 앞 대화는 치우지 않는다
+    ident = world.routine('switched-to-new', conversation='same')
+    await world.tick(15)
+    kept = world.words()[-1][0]
+    world.engine.finish(kept, 'Kept')
+    await world.tick(1)
+    authoring.update_with(ident, lambda now, _: ({**authoring.editable(now), 'chat': {**now['chat'], 'conversation': 'new', 'permission': 'plan'}}, None))
+    await world.tick(14)
+    assert world.engine.threads[kept]['settled'] is False
+    assert [c for c in world.engine.calls if c[1].endswith('/settle')] == []
+    assert engine_threads.read_record(kept) is None
 
 
 async def test_between_rounds_the_chat_is_the_persons_and_a_round_waits_its_turn(world):
@@ -493,7 +582,7 @@ async def test_editing_or_turning_off_a_routine_leaves_the_round_that_runs_alone
     world.engine.finish(thread, 'Done')
     await world.tick(1)
     assert state()['last_result'] == 'completed' and state()['chat']['thread_id'] == thread
-    assert state()['report'] == {'title': 'Report only', 'body': 'Done', 'links': []}
+    assert state()['report'] == {'title': 'Done', 'body': 'Done', 'links': []}
 
 
 async def test_deleting_a_routine_leaves_the_chat_it_works_in(world):
@@ -648,3 +737,455 @@ async def test_a_chat_block_this_version_does_not_know_is_not_run(world, changes
     for _ in range(2):
         await world.tick(15)
     assert world.engine.threads == {} and reasons() == ['unsupported'] and 'daily' not in state()
+
+
+# ── 쉬기(D907) ────────────────────────────────────────────────────────────────
+def _use_world_clock(world, monkeypatch):
+    import _engine_fake
+
+    monkeypatch.setattr(authoring, 'clock', lambda: world.now)
+    monkeypatch.setattr(_engine_fake, '_now', lambda: world.now.isoformat())
+
+
+def _rest(ident, thread_id, until, reason='Waiting for quota reset'):
+    return chat_engine.routine_update(
+        {'id': chat_engine.CONNECTION_ID},
+        ident,
+        {'threadId': thread_id, 'agentId': 'basic:claudeAgent', 'rest': {'until': until, 'reason': reason}},
+    )
+
+
+async def test_rest_skips_scheduled_rounds_until_wake_time_and_resumes_interval(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=2)
+    ans = _rest(ident, thread, wake.isoformat(), 'Quota resets in two hours')
+    assert ans['warnings'] == []
+    assert ans['routine']['rest'] == {'until': wake.isoformat(), 'reason': 'Quota resets in two hours'}
+    assert state()['active_chat']['thread_id'] == thread and state()['next_run'] == wake.isoformat()
+    assert any(row['event'] == 'automation.resting' and row['until'] == wake.isoformat()
+               and row['reason'] == 'Quota resets in two hours' and row['by'] == 'basic:claudeAgent' for row in events())
+
+    world.engine.finish(thread, 'Nothing to do.')
+    await world.tick(1)
+    assert state()['last_result'] == 'completed' and state()['daily']['count'] == 1 and state()['rest']['until'] == wake.isoformat()
+
+    for mins in (14, 15, 30, 59):
+        await world.tick(mins)
+        assert len(world.words()) == 1 and state()['daily']['count'] == 1 and 'rest' in state()
+
+    await world.tick(1)                                                   # 정확히 wake 시각이다
+    assert len(world.words()) == 2 and state()['daily']['count'] == 2 and 'rest' not in state()
+    assert state()['next_run'] == (wake + 15 * MINUTE).isoformat()
+    world.engine.finish(thread, 'Back to work.')
+    await world.tick(1)
+    await world.tick(14)                                                  # 그 다음부터는 원래 15분 간격이다
+    assert len(world.words()) == 3 and state()['daily']['count'] == 3
+
+
+async def test_rest_wakes_at_next_regular_time_on_new_turn_and_follows_new_rest(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=2)
+    _rest(ident, thread, wake.isoformat(), 'Waiting for answer')          # rest.at == start + 15m
+    world.engine.finish(thread, 'Quiet.')
+    await world.tick(1)                                                   # start + 16m
+
+    # 시작하지 않고 걷힌 차례(startedAt is None)와 쉬기 전 차례(1회차 자신)는 깨우지 않는다
+    assert world.engine.answered_first(thread)['startedAt'] is None
+    await world.tick(14)                                                  # start + 30m (첫 원래 때)
+    assert len(world.words()) == 1 and 'rest' in state()
+
+    # 새 차례가 시작돼도 다음 원래 때(start + 45m) 앞에는 보지도 깨우지도 않는다
+    await world.tick(2)                                                   # start + 32m
+    peeks = 0
+    real_peek = engine_threads.peek
+
+    def counted_peek(tid, *args, **kwargs):
+        nonlocal peeks
+        peeks += 1
+        return real_peek(tid, *args, **kwargs)
+
+    monkeypatch.setattr(engine_threads, 'peek', counted_peek)
+    turn = world.engine.inject(thread, 'Check this now.', created_by='user', source='web')
+    assert turn['startedAt'] == world.now.isoformat()
+    world.engine.finish(thread, 'Noted.')
+    for mins in (5, 7):                                                   # start + 37m, start + 44m
+        await world.tick(mins)
+        assert len(world.words()) == 1 and 'rest' in state() and peeks == 0
+
+    await world.tick(1)                                                   # start + 45m (다음 원래 때)
+    assert peeks == 1 and len(world.words()) == 2 and 'rest' not in state()
+    assert any(row['event'] == 'automation.rest_ended' and row['reason'] == 'turn' for row in events())
+
+    # 새 차례 안에서 다시 쉬게 하면 그 새것을 따른다
+    second_wake = world.now + timedelta(hours=3)
+    _rest(ident, thread, second_wake.isoformat(), 'First pause')
+    world.engine.finish(thread, 'Paused.')
+    await world.tick(1)                                                   # start + 46m
+    await world.tick(4)                                                   # start + 50m
+    world.engine.inject(thread, 'Still hold off.', created_by='user', source='web')
+    third_wake = world.now + timedelta(hours=4)
+    _rest(ident, thread, third_wake.isoformat(), 'Extended pause')        # 새 차례 안에서 rest.at == start + 50m
+    world.engine.finish(thread, 'Extended.')
+    await world.tick(15)                                                  # start + 65m (새 rest.at 뒤 첫 원래 때)
+    assert len(world.words()) == 2 and state()['rest']['until'] == third_wake.isoformat()
+    world.now = third_wake
+    await world.tick(0)
+    assert len(world.words()) == 3 and 'rest' not in state()
+
+
+async def test_rest_wakes_on_open_team_todo_change_in_same_organization(world, tmp_path, monkeypatch):
+    if not optional_modules.present('backend.people_todos'):
+        pytest.skip('people module is absent')
+    _use_world_clock(world, monkeypatch)
+    todos = optional_modules.lazy('backend.people_todos')
+    tenancy_orgs = optional_modules.lazy('backend.tenancy_orgs')
+    org_ctx = optional_modules.lazy('backend.people_org_context')
+
+    crew(world)
+    web = world.project(tmp_path, 'web')
+    api = world.project(tmp_path, 'api')
+    other_proj = world.project(tmp_path, 'other-org-repo')
+    person = 'usr_' + 'a' * 32
+    orgs = tenancy_orgs.for_root(world.root)
+    org1 = orgs.create('Acme', created_by=person)
+    orgs.assign_project(org1.id, web['project_key'])
+    orgs.assign_project(org1.id, api['project_key'])
+    org2 = orgs.create('Beta', created_by=person)
+    orgs.assign_project(org2.id, other_proj['project_key'])
+    org1_fresh = org_ctx.organization(world.root, org1.id)
+    org2_fresh = org_ctx.organization(world.root, org2.id)
+    web_ctx = org_ctx.project_context(world.root, web['project_id'])
+    api_ctx = org_ctx.project_context(world.root, api['project_id'])
+    other_ctx = org_ctx.project_context(world.root, other_proj['project_id'])
+
+    ident = world.routine(team='crew', project_id=web['project_id'], conversation='new')
+    # 쉬기 전 할 일은 깨우지 않는다
+    before_todo, _ = todos.create_todo(world.root, org1_fresh, web_ctx, person_id=person, title='Old work',
+                                       request_id='old', team='crew', now=world.now.timestamp())
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=3)
+    _rest(ident, thread, wake.isoformat(), 'Queue is empty')
+    world.engine.finish(thread, 'Empty.')
+    await world.tick(1)                                                   # start + 16m
+
+    # 다른 팀, 끝낸 줄, 다른 조직의 할 일은 깨우지 않는다
+    later = world.now.timestamp()
+    todos.create_todo(world.root, org1_fresh, web_ctx, person_id=person, title='Other team', request_id='other-team', team='other', now=later)
+    done_row, _ = todos.create_todo(world.root, org1_fresh, web_ctx, person_id=person, title='Already done', request_id='done-one', team='crew', now=later)
+    todos.finish_todo(world.root, org1_fresh, web_ctx, todo_id=done_row['id'], person_id=person, now=later + 1)
+    todos.create_todo(world.root, org2_fresh, other_ctx, person_id=person, title='Other org', request_id='other-org', team='crew', now=later + 1)
+    await world.tick(14)                                                  # start + 30m
+    assert len(world.words()) == 1 and 'rest' in state()
+
+    # 같은 조직의 다른 프로젝트(api)에 이 팀의 열린 할 일이 서면 다음 원래 때(start + 45m)에 깬다
+    await world.tick(2)                                                   # start + 32m
+    todos.create_todo(world.root, org1_fresh, api_ctx, person_id=person, title='Fix API timeout', request_id='new-api', team='crew', now=world.now.timestamp())
+    await world.tick(12)                                                  # start + 44m - 앞에는 깨지 않는다
+    assert len(world.words()) == 1 and 'rest' in state()
+    await world.tick(1)                                                   # start + 45m
+    assert len(world.words()) == 2 and 'rest' not in state()
+    assert any(row['event'] == 'automation.rest_ended' and row['reason'] == 'todo' for row in events())
+
+    # 쉬기 전부터 있던 열린 할 일을 쉬는 중에 고쳐도 다음 원래 때에 깬다
+    second_thread = world.words()[-1][0]
+    _rest(ident, second_thread, (world.now + timedelta(hours=3)).isoformat(), 'Waiting again')
+    world.engine.finish(second_thread, 'Done.')
+    await world.tick(1)                                                   # start + 46m
+    todos.update_todo(world.root, org1_fresh, web_ctx, todo_id=before_todo['id'], base_revision=before_todo['revision'],
+                      title='Old work updated', now=world.now.timestamp())
+    await world.tick(14)                                                  # start + 60m
+    assert len(world.words()) == 3 and 'rest' not in state()
+
+
+async def test_rest_stays_asleep_on_errors_and_checks_once_on_restart(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    _rest(ident, thread, (world.now + timedelta(hours=3)).isoformat(), 'Quiet hours')
+    world.engine.finish(thread, 'Quiet.')
+    await world.tick(1)                                                   # start + 16m
+    await world.tick(4)                                                   # start + 20m
+    world.engine.inject(thread, 'Wake up', created_by='user', source='web')
+    world.engine.finish(thread, 'Replied.')
+
+    # 엔진이 꺼졌거나 peek 이 실패하면 쉬는 채로 둔다
+    world.engine.down = True
+    await world.tick(10)                                                  # start + 30m
+    assert len(world.words()) == 1 and 'rest' in state()
+
+    world.engine.down = False
+    real_peek = engine_threads.peek
+    monkeypatch.setattr(engine_threads, 'peek', lambda *a, **kw: (_ for _ in ()).throw(EngineError(502, 'engine_failed', 'boom')))
+    await world.tick(15)                                                  # start + 45m
+    assert len(world.words()) == 1 and 'rest' in state()
+
+    # 다시 닿으면 다음 원래 때(start + 60m)에 보고 깬다
+    monkeypatch.setattr(engine_threads, 'peek', real_peek)
+    await world.tick(10)                                                  # start + 55m
+    assert len(world.words()) == 1 and 'rest' in state()
+    await world.tick(5)                                                   # start + 60m
+    assert len(world.words()) == 2 and 'rest' not in state()
+
+    # 앱을 다시 켜도(new_scheduler) 쉬는 채이고, 원래 때에 한 번 본다
+    _rest(ident, thread, (world.now + timedelta(hours=3)).isoformat(), 'Resting across restart')
+    world.engine.finish(thread, 'Quiet again.')
+    await world.tick(1)                                                   # start + 61m
+    await world.tick(4)                                                   # start + 65m
+    checks = 0
+    real_called = chat_runs.called
+
+    def counted_called(routine, st):
+        nonlocal checks
+        checks += 1
+        return real_called(routine, st)
+
+    monkeypatch.setattr(chat_runs, 'called', counted_called)
+    world.scheduler = world.new_scheduler()
+    await world.tick(0)
+    assert checks == 0 and 'rest' in state()
+    await world.tick(10)                                                  # start + 75m
+    assert checks == 1 and 'rest' in state() and len(world.words()) == 2
+    await world.tick(1)                                                   # 다음 틱에는 다시 보지 않는다
+    assert checks == 1 and 'rest' in state()
+
+    # 꺼진 사이에 원래 때(start + 90m)가 지났으면 켠 때에 바로 보고 깬다
+    world.engine.inject(thread, 'Before Nabla closed', created_by='user', source='web')
+    world.engine.finish(thread, 'Noted.')
+    world.scheduler = world.new_scheduler()
+    await world.tick(20)                                                  # start + 96m
+    assert checks == 2 and 'rest' not in state() and len(world.words()) == 3
+
+
+async def test_a_look_never_ends_a_rest_that_changed_meanwhile(world, monkeypatch):
+    """들여다보는 사이에 그 대화가 다시 쉬겠다고 하면 새 것을 따른다."""
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    _rest(ident, thread, (world.now + timedelta(hours=2)).isoformat(), 'Waiting')
+    world.engine.finish(thread, 'Quiet.')
+    await world.tick(1)                                                   # start + 16m
+    later = (world.now + timedelta(hours=5)).isoformat()
+
+    def answered_meanwhile(routine, st):
+        _rest(ident, thread, later, 'Waiting longer')
+        return 'turn'
+
+    monkeypatch.setattr(chat_runs, 'called', answered_meanwhile)
+    await world.tick(14)                                                  # start + 30m
+    assert len(world.words()) == 1 and state()['rest']['until'] == state()['next_run'] == later
+    assert not any(row['event'] == 'automation.rest_ended' for row in events())
+
+
+async def test_a_rest_keeps_the_rhythm_of_an_interval(world, monkeypatch):
+    """몇 분마다 도는 Routine 은 쉬겠다고 말한 때가 아니라 원래 돌던 때부터 센다."""
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    looks = []
+    monkeypatch.setattr(chat_runs, 'called', lambda routine, st: looks.append((world.now - world.start) // MINUTE))
+    await world.tick(7)                                                   # start + 22m - 회차가 도는 가운데 쉬겠다고 한다
+    _rest(ident, thread, (world.start + timedelta(minutes=70)).isoformat(), 'Waiting')
+    world.engine.finish(thread, 'Quiet.')
+    for _ in range(8):                                                    # start + 62m 까지 5분마다 틱이 돈다
+        await world.tick(5)
+    assert looks == [32, 47, 62] and len(world.words()) == 1              # 30m · 45m · 60m 뒤의 첫 틱이다
+
+    # 원래 때보다 이르면 쉬지 않는다. 이미 쉬고 있었으면 원래 때로 돌아간다
+    early = _rest(ident, thread, (world.start + timedelta(minutes=74)).isoformat(), 'Almost there')
+    assert early['warnings'] and 'rest' not in state() and state()['next_run'] == (world.start + timedelta(minutes=75)).isoformat()
+
+
+async def test_run_now_edits_and_toggle_end_rest_while_turn_off_leaves_state_untouched(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    world.engine.finish(thread, 'One.')
+    await world.tick(1)
+
+    def put_to_rest():
+        _rest(ident, thread, (world.now + timedelta(hours=3)).isoformat(), 'Hold off')
+        assert 'rest' in state()
+
+    # 1. Run now
+    put_to_rest()
+    regular = (world.start + 30 * MINUTE).isoformat()                     # 지금은 start + 16m 이다
+    started = await world.scheduler.fire(ident)
+    assert started['status'] == 'running' and 'rest' not in state() and state()['next_run'] == regular
+    world.engine.finish(thread, 'Manual run.')
+    await world.tick(1)
+
+    # 2. 이름만 고친 것
+    put_to_rest()
+    chat_engine.routine_update({'id': chat_engine.CONNECTION_ID}, ident,
+                               {'threadId': thread, 'agentId': 'basic:claudeAgent', 'name': 'Tidy up renamed'})
+    assert 'rest' not in state() and state()['next_run'] == regular
+
+    # 3. 일정을 고친 것
+    put_to_rest()
+    chat_engine.routine_update({'id': chat_engine.CONNECTION_ID}, ident,
+                               {'threadId': thread, 'agentId': 'basic:claudeAgent', 'everyMinutes': 20})
+    assert 'rest' not in state() and state()['next_run'] == (world.now + 20 * MINUTE).isoformat()
+
+    # 4. 끄기만 한 것은 상태 파일을 건드리지 않는다
+    put_to_rest()
+    state_path = store.path('state', ident, 'state.json')
+    raw_before = state_path.read_bytes()
+    off = chat_engine.routine_update({'id': chat_engine.CONNECTION_ID}, ident,
+                                     {'threadId': thread, 'agentId': 'basic:claudeAgent', 'turnOff': 'Pausing for maintenance'})
+    assert state_path.read_bytes() == raw_before
+    assert off['routine']['enabled'] is False and off['routine']['rest'] is None
+
+    # 5. 껐다 다시 켜면 쉬는 것이 끝나고 next_run 이 원래 때다
+    authoring.turn(ident, True, now=world.now)
+    assert 'rest' not in state() and state()['next_run'] == (world.now + 20 * MINUTE).isoformat()
+
+
+async def test_a_rest_ends_at_its_time_even_when_no_round_may_start(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same', limits={'daily_runs': 1})
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=2)
+    _rest(ident, thread, wake.isoformat(), 'Waiting')
+    world.engine.finish(thread, 'Quiet.')
+    await world.tick(1)
+    world.now = wake
+    await world.tick(0)
+    assert reasons() == ['daily_cap'] and 'rest' not in state() and state()['next_run'] == (wake + 15 * MINUTE).isoformat()
+
+
+async def test_an_unreadable_state_does_not_stop_an_edit(world):
+    ident = world.routine(conversation='same')
+    store.path('state', ident, 'state.json').write_text('{broken', encoding='utf-8')
+    saved, now_state, _ = authoring.update_with(ident, lambda now, _: ({**authoring.editable(now), 'name': 'Renamed'}, None))
+    assert saved['name'] == 'Renamed' and now_state == {}
+
+
+async def test_unready_round_restores_rest_and_next_run(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    custom('reviewer')
+    chat_engine.set_switches('reviewer', {'enabled': True})
+    world.engine.agent('reviewer')
+    ident = world.routine(agent='reviewer', conversation='new')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=2)
+    _rest(ident, thread, wake.isoformat(), 'Waiting')
+    world.engine.finish(thread, 'One.')
+    await world.tick(1)
+    before = state()
+
+    # 엔진이 아직 에이전트를 등록하지 않아 begin 에서 NotReady 가 나면 untouched 로 rest 와 next_run 이 그대로 돌아온다
+    world.engine.agent('reviewer', registered=False)
+    assert await world.scheduler.fire(ident) == {'status': 'skipped', 'reason': 'agent_checking'}
+    assert state() == before
+
+    world.now = wake
+    await world.tick(0)
+    assert state() == before
+
+    world.engine.down = True
+    await world.tick(0)
+    assert state() == before
+
+    world.engine.down = False
+    world.engine.agent('reviewer', registered=True)
+    await world.tick(1)
+    assert len(world.words()) == 2 and 'rest' not in state()
+
+
+async def test_rest_rejections_and_warnings(world, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    ident = world.routine(conversation='same')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    future = (world.now + timedelta(hours=2)).isoformat()
+    conn = {'id': chat_engine.CONNECTION_ID}
+
+    def refused(routine_id, body, status):
+        with pytest.raises(EngineError) as exc:
+            chat_engine.routine_update(conn, routine_id, body)
+        assert exc.value.status == status
+        return exc.value
+
+    # 다른 대화에서 403, 없는 Routine 404
+    refused(ident, {'threadId': 'other-thread-id', 'agentId': 'basic:claudeAgent', 'rest': {'until': future, 'reason': 'Wait'}}, 403)
+    refused('no-such-routine', {'threadId': thread, 'agentId': 'basic:claudeAgent', 'rest': {'until': future, 'reason': 'Wait'}}, 404)
+
+    # 다른 칸 · turnOn · turnOff 와 함께 422, 만들기도 422
+    for extra in ({'name': 'Renamed'}, {'turnOn': True}, {'turnOff': 'Stopping'}):
+        refused(ident, {'threadId': thread, 'agentId': 'basic:claudeAgent', 'rest': {'until': future, 'reason': 'Wait'}, **extra}, 422)
+    with pytest.raises(EngineError) as exc:
+        chat_engine.routine_create(conn, {'threadId': thread, 'agentId': 'basic:claudeAgent', 'name': 'New', 'task': TASK,
+                                          'everyMinutes': 15, 'runsIn': 'chat', 'rest': {'until': future, 'reason': 'Wait'}})
+    assert exc.value.status == 422
+
+    # 시각 · 까닭 거절(422)
+    for bad_until in ('2027-01-01T14:00:00', 'not-a-time', (world.now - MINUTE).isoformat()):
+        err = refused(ident, {'threadId': thread, 'agentId': 'basic:claudeAgent', 'rest': {'until': bad_until, 'reason': 'Wait'}}, 422)
+        assert '+09:00' in err.message
+    for bad_reason in ('   ', '\u200b', 'line one\nline two', 'a' * 201):
+        refused(ident, {'threadId': thread, 'agentId': 'basic:claudeAgent', 'rest': {'until': future, 'reason': bad_reason}}, 422)
+
+    # 한 번짜리 · webhook · 보고서 Routine 은 422
+    for bad_id, trigger, chat_part in (
+        ('once-chat', {'once_at': (world.now + timedelta(hours=5)).isoformat(), 'timezone': 'UTC'}, {'chat': {}}),
+        ('hook-chat', {'kind': 'webhook', 'timezone': 'UTC'}, {'chat': {}}),
+        ('report-only', {'every_minutes': 15, 'timezone': 'UTC'}, {}),
+    ):
+        doc, errs, _ = authoring.validate({
+            'id': bad_id, 'name': bad_id, 'owner': {'agent_id': 'claude'}, 'trigger': trigger,
+            'task': {'template': TASK}, 'notify': {'when': 'changed'}, **chat_part,
+        }, now=world.now)
+        assert errs == []
+        authoring.create(doc, origin={'kind': 'user'}, now=world.now)
+        refused(bad_id, {'threadId': thread, 'agentId': 'basic:claudeAgent', 'rest': {'until': future, 'reason': 'Wait'}}, 422)
+
+    # 주의 글: 24시간 초과 → 24시간으로 줄임
+    capped = _rest(ident, thread, (world.now + timedelta(hours=30)).isoformat(), 'Long wait')
+    want_cap = (world.now + timedelta(hours=24)).isoformat()
+    assert capped['warnings'] and state()['next_run'] == want_cap and state()['rest']['until'] == want_cap
+
+    # 주의 글: 다음 원래 때보다 이르면 앞의 rest 를 걷고 원래 때로 되돌림
+    earlier = _rest(ident, thread, (world.now + 5 * MINUTE).isoformat(), 'Soon anyway')
+    assert earlier['warnings'] and 'rest' not in state() and earlier['routine']['rest'] is None
+    assert state()['next_run'] == schedule.next_at(store.definition(ident)['trigger'], world.now)
+
+    # 주의 글: 꺼진 Routine 은 아무것도 바꾸지 않음
+    world.engine.finish(thread, 'Done.')
+    await world.tick(1)
+    authoring.turn(ident, False, now=world.now)
+    before_off = state()
+    off_ans = _rest(ident, thread, (world.now + timedelta(hours=2)).isoformat(), 'Off already')
+    assert off_ans['warnings'] and state() == before_off and off_ans['routine']['rest'] is None
+
+
+async def test_rest_works_without_people_module(world, tmp_path, monkeypatch):
+    _use_world_clock(world, monkeypatch)
+    crew(world)
+    project = world.project(tmp_path)
+    ident = world.routine(team='crew', project_id=project['project_id'], conversation='new')
+    await world.tick(15)
+    [(thread, _)] = world.words()
+    wake = world.now + timedelta(hours=2)
+    _rest(ident, thread, wake.isoformat(), 'Nothing pending')
+    world.engine.finish(thread, 'Quiet.')
+    await world.tick(1)
+
+    monkeypatch.setattr(optional_modules, 'present', lambda name: False)
+    await world.tick(14)                                                  # start + 30m: 사람 모듈 없이도 오류 없이 쉰다
+    assert len(world.words()) == 1 and 'rest' in state()
+    world.now = wake
+    await world.tick(0)
+    assert len(world.words()) == 2 and 'rest' not in state()

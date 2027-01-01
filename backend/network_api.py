@@ -6,6 +6,8 @@
   (`connection_keys.ROUTES` 의 `messages` 줄) 전역 토큰으로 온 다리 호출도 처리기가 연결 · 철회 · 능력 · 종류를 다시 잰다(`network_mail.connection`).
 - **사람의 라우트.** 대화에 온 메일을 읽는 것(화면)뿐이다. 연결 열쇠는 이 라우트에 닿지 못한다. 주인의 대화를 Nabla network 에 여닫던 `PUT …/network`(D592)는
   D651 3단계에서 걷었다 - 주인의 대화는 채팅 엔진의 스레드이고 메일 받는 곳이 아니다(`network_mail.resolve`).
+- **채널(D911).** 주인이 채널에서 이 PC 의 비서를 부른 말은 메일이 아니라 방에 있다. `check_inbox` 가 메일과 함께 주고, `send_message` 의 받는 이가 `channel:` 이면 그 방에 답을
+  세운다(`channel_calls`). 원격 앱의 비서는 스레드 도구로 받는다.
 - 본문은 어떤 JSON 이든 받아(`Body(None)` 의 `Any`) 손으로 검증한다 — pydantic 의 422 가 입력을 되비추지 않게. 오류 문장은 영어 고정이다.
 """
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from backend import network_mail, tasks
+from backend import channel_calls, network_mail, tasks
 
 POLL_SECONDS = 0.5           # 기다리는 동안 자격 · 연결을 다시 재는 틱
 READ_FLOOR_SECONDS = 2.0     # 깨움 없이도 메일함을 다시 읽는 바닥 주기(D741) - 같은 프로세스의 새 메일은 `network_mail.ring` 이 곧바로 깨운다
@@ -59,6 +61,8 @@ async def send_message(conn_id: str, request: Request, body: Any = Body(None)):
 
     try:
         conn = await asyncio.to_thread(network_mail.connection, conn_id)
+        if isinstance(body, dict) and channel_calls.addressed(body.get("to")):
+            return await asyncio.to_thread(channel_calls.answer, conn, body)
         out, created = await asyncio.to_thread(network_mail.send, conn, body)
     except tasks.TaskError as exc:
         raise _http(exc) from None
@@ -91,20 +95,22 @@ async def message_status(conn_id: str, ids: Optional[str] = None):
 
 @router.get("/connections/{conn_id}/network/inbox")
 async def peek_inbox(conn_id: str):
-    """다리의 안 읽음 줄 — 자기 메일함의 새 메일 수와 자기 대화들이 다음 차례를 기다리는 메일 수. 상태를 바꾸지 않는다."""
+    """다리의 안 읽음 줄 — 자기 메일함의 새 메일과 채널에서 새로 불린 말의 수, 자기 대화들이 다음 차례를 기다리는 메일 수. 상태를 바꾸지 않는다."""
     try:
         conn = await asyncio.to_thread(network_mail.connection, conn_id)
-        return await asyncio.to_thread(network_mail.counts, conn)
+        counts = await asyncio.to_thread(network_mail.counts, conn)
+        return {**counts, "unread": counts["unread"] + await asyncio.to_thread(channel_calls.waiting, conn)}
     except tasks.TaskError as exc:
         raise _http(exc) from None
 
 
 @router.post("/connections/{conn_id}/network/inbox")
 async def check_inbox(conn_id: str, request: Request, body: Any = Body(None)):
-    """`check_inbox` — `ack` 를 적고 한 묶음을 돌려준다. 비어 있으면 `wait_secs`(최대 30초)까지 기다린다 — 기다리는 동안 매 폴링과 최종 전달 시점에 자격(연결 열쇠 · OAuth grant)과 연결을 다시 잰다(철회 · 회전 시 즉시 401/403, 미전달). 롤백은 이 요청이 새로 넘긴 `delivery` 만 되돌린다."""
+    """`check_inbox` — `ack` 를 적고 한 묶음을 돌려준다. 비어 있으면 `wait_secs`(최대 30초)까지 기다린다 — 기다리는 동안 매 폴링과 최종 전달 시점에 자격(연결 열쇠 · OAuth grant)과 연결을 다시 잰다(철회 · 회전 시 즉시 401/403, 미전달). 롤백은 이 요청이 새로 넘긴 `delivery` 만 되돌린다. 채널에서 불린 말도 함께 준다."""
     recheck = getattr(request.state, "nabla_recheck", None)
     try:
         wait, ack = _inbox_body(body)
+        ack, called = channel_calls.split(ack)
         if recheck is not None:
             refused = await asyncio.to_thread(recheck)
             if refused is not None:
@@ -113,11 +119,12 @@ async def check_inbox(conn_id: str, request: Request, body: Any = Body(None)):
         # 깨움은 첫 읽기 전에 단다 - 첫 읽기와 기다림 사이에 온 메일의 깨움을 놓치지 않게(D741)
         waiter = network_mail.inbox_waiter(conn_id) if wait else None
         try:
+            calls = await asyncio.to_thread(channel_calls.take, conn, called)
             out, delivery_id, owned_ids = await asyncio.to_thread(network_mail.take_inbox, conn, ack, authorize=recheck, return_delivery=True)
             loop = asyncio.get_running_loop()
             deadline = loop.time() + wait
             next_read = loop.time() + READ_FLOOR_SECONDS
-            while waiter is not None and not out["messages"] and loop.time() < deadline:
+            while waiter is not None and not out["messages"] and not calls["messages"] and loop.time() < deadline:
                 if await request.is_disconnected():
                     break
                 try:
@@ -135,6 +142,7 @@ async def check_inbox(conn_id: str, request: Request, body: Any = Body(None)):
                 waiter.event.clear()
                 next_read = loop.time() + READ_FLOOR_SECONDS
                 out, delivery_id, owned_ids = await asyncio.to_thread(network_mail.take_inbox, conn, None, authorize=recheck, return_delivery=True)
+                calls = await asyncio.to_thread(channel_calls.take, conn)
         finally:
             if waiter is not None:
                 network_mail.drop_waiter(conn_id, waiter)
@@ -144,7 +152,7 @@ async def check_inbox(conn_id: str, request: Request, body: Any = Body(None)):
         raise HTTPException(exc.status, exc.detail) from None
     except tasks.TaskError as exc:
         raise _http(exc) from None
-    return out
+    return channel_calls.joined(out, calls)
 
 
 # ── 사람의 라우트 ──────────────────────────────────────────────────────────────────────────

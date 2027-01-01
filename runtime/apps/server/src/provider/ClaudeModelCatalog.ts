@@ -52,7 +52,13 @@ function tryResolveClaudeModelCatalog(
     if (Option.isNone(profile) || Option.isNone(adapter)) return null;
     const model = ModelCatalog.catalogServerModel(resolved, entry);
     models.push({
-      model: { ...model, capabilities: withUltracodeToggle(model.capabilities) },
+      model: {
+        ...model,
+        ...(adapter.value.acceptsImages === undefined
+          ? {}
+          : { acceptsImages: adapter.value.acceptsImages }),
+        capabilities: withUltracodeToggle(model.capabilities),
+      },
       runtime: profile.value.claudeCode ?? {},
       compatibility: adapter.value.claudeCode ?? {},
     });

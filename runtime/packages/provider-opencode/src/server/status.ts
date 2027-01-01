@@ -321,6 +321,10 @@ function markOpenCodeLegacy(
   });
 }
 
+const hasInputModalities = Schema.is(
+  Schema.Struct({ modalities: Schema.Struct({ input: Schema.Array(Schema.String) }) }),
+);
+
 function flattenOpenCodeModels(
   input: Pick<OpenCodeRuntime.OpenCodeInventory, "providerList" | "agents">,
 ): ReadonlyArray<ServerProviderModel> {
@@ -340,12 +344,19 @@ function flattenOpenCodeModels(
 
       const subProvider = nonEmptyTrimmed(provider.name);
       const released = Date.parse(model.release_date);
+      const acceptsImages =
+        typeof model.capabilities?.input?.image === "boolean"
+          ? model.capabilities.input.image
+          : hasInputModalities(model)
+            ? model.modalities.input.includes("image")
+            : undefined;
       entries.push({
         model: {
           slug: `${provider.id}/${model.id}`,
           name,
           ...(subProvider ? { subProvider } : {}),
           isCustom: false,
+          ...(acceptsImages === undefined ? {} : { acceptsImages }),
           capabilities: openCodeCapabilitiesForModel({
             providerID: provider.id,
             model,
@@ -476,6 +487,7 @@ export interface OpenCode2Model extends OpenCodeRelease {
   readonly id: string;
   readonly name: string;
   readonly providerName?: string;
+  readonly acceptsImages?: boolean;
   readonly variants: ReadonlyArray<{ readonly id: string }>;
 }
 
@@ -498,6 +510,7 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.id,
         model.name,
         model.providerName,
+        model.acceptsImages,
         model.variants.map((variant) => variant.id).toSorted(),
         model.family,
         model.released,
@@ -868,6 +881,7 @@ export function openCode2ProviderModels(
             name: model.name,
             ...(subProvider ? { subProvider } : {}),
             isCustom: false,
+            ...(model.acceptsImages === undefined ? {} : { acceptsImages: model.acceptsImages }),
             capabilities: openCode2ModelCapabilities(model),
           },
           release: model,

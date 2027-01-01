@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeURL from "node:url";
 import { ChatAttachmentId, ChatImageAttachment, ProviderInstanceId } from "@nabla-engine/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -279,6 +280,7 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
       yield* TestClock.adjust("5 seconds");
       const failure = yield* Fiber.join(generation);
       assert.equal(failure.detail, "OpenCode did not finish generating in time.");
+      assert.isTrue(Cause.isTimeoutError(failure.cause));
     }),
   );
 });

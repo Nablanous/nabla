@@ -4,16 +4,16 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use futures_util::SinkExt;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -385,18 +385,70 @@ pub fn nabla(root: &std::path::Path, server: &str) -> Command {
     command
 }
 
+/// 끝나야 할 `nabla` 를 기다리는 가장 긴 시간 — 넘기면 시험이 실패한다. 제한이 없으면 시험을 돌리는 작업까지 함께 멈춘다.
+const RUN_LIMIT: Duration = Duration::from_secs(50);
+
+#[track_caller]
 pub fn run(command: &mut Command) -> Output {
-    command.output().expect("run nabla")
+    wait_child(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run nabla"), RUN_LIMIT)
+}
+
+/// 자식이 `limit` 안에 끝나지 않으면 부른 시험의 그 줄에서 실패한다.
+#[track_caller]
+pub fn wait_child(child: Child, limit: Duration) -> Output {
+    match finish(child, limit) {
+        Ok(out) => out,
+        Err(late) => panic!("{late}"),
+    }
+}
+
+/// 자식이 끝나기를 `limit` 까지 기다린다. 넘기면 자식을 거두고, 그때까지 stderr 에 적은 것을 돌려준다.
+pub fn finish(mut child: Child, limit: Duration) -> Result<Output, String> {
+    let deadline = Instant::now() + limit;
+    let stdout = read_all(child.stdout.take().expect("piped stdout"));
+    let stderr = read_all(child.stderr.take().expect("piped stderr"));
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for nabla") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let said = stderr.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+            return Err(format!("nabla did not exit within {limit:?}; stderr so far:\n{}", text(&said)));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let rest = |pipe: mpsc::Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+        pipe.recv_timeout(left).map_err(|_| "nabla exited but something it started still holds its output".to_string())
+    };
+    Ok(Output { status, stdout: rest(stdout)?, stderr: rest(stderr)? })
+}
+
+/// 파이프를 제 스레드에서 끝까지 읽는다 — 아무도 읽지 않으면 많이 적는 자식이 끝나지 못한다.
+fn read_all(mut pipe: impl std::io::Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    rx
 }
 
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
 
-/// 닫힌 포트 — 아무도 듣지 않는 루프백 주소.
+/// 아무도 듣지 않는 루프백 주소. 포트를 붙들되 듣지 않아서 연결은 거절되고, 시험 프로그램이 끝날 때까지 아무도 그 포트를 받지 못한다.
+/// 붙들지 않고 놓아 주면 함께 도는 시험의 가짜 서버가 그 포트를 받아 엉뚱한 답을 한다.
 pub fn closed_url() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    drop(listener);
-    format!("http://{addr}")
+    static HELD: OnceLock<TcpSocket> = OnceLock::new();
+    let held = HELD.get_or_init(|| {
+        let socket = TcpSocket::new_v4().expect("socket");
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
+        socket
+    });
+    format!("http://{}", held.local_addr().expect("addr"))
 }

@@ -169,6 +169,8 @@ export interface McpInvocationScope {
   /** 이 HTTP 요청에서만 공유하는 목록 권한이다. 실행 전에는 스레드를 다시 조회한다. */
   readonly canListActions?: Effect.Effect<boolean>;
   readonly reports?: NablaReports["Service"];
+  /** True when the calling thread was started by a linked computer. */
+  readonly linkedThread?: boolean;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
   /**
@@ -216,6 +218,18 @@ export const canReportProblem = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.thread !== undefined && scope.reports?.enabled() === true;
+};
+
+export const canReviewReports = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.thread !== undefined &&
+    scope.client === undefined &&
+    scope.linkedThread !== true &&
+    scope.capabilities.has("nabla") &&
+    scope.reports?.reviewEnabled() === true
+  );
 };
 
 /**

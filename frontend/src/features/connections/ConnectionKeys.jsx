@@ -6,7 +6,7 @@
 // CLI · 다른 창에서 바뀐 다른 능력 · 허용 목록을 이 화면의 낡은 사본으로 되돌리면 안 된다. 사람 확인(`require_human`)은 서버가 한다: 승인 정책이 켜져 있으면 브라우저 세션만 되고, 이 화면은
 // 브라우저 세션이다. 열린 터미널은 끄는 것으로 죽지 않는다 - 열쇠의 문만 닫히고, 열린 터미널은 사이드바에서 사람이 직접 닫는다.
 // 열쇠 원문은 어디에도 없다: 발급 · 회전은 CLI 의 일이고 여기서는 열쇠가 있는지와 언제 발급됐는지만 보인다.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import ActivityIndicator from '../../components/ActivityIndicator.jsx'
 import FoldRow from '../../components/FoldRow.jsx'
@@ -39,10 +39,12 @@ function isResearchConnection(conn) {
   return Boolean(conn?.can?.research_scan === true || String(conn?.id || '').startsWith('research-scan-'))
 }
 
-export default function ConnectionKeys({ askConfirm }) {
+export default function ConnectionKeys({ askConfirm, onReady = null }) {
   const [rows, setRows] = useState(null)        // null = 읽는 중 · [{conn, key}]
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState('')          // 저장 중인 연결 id
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const load = () => {
     setErr('')
     return api.connections().then(async ({ connections: list = [] }) => {
@@ -50,7 +52,7 @@ export default function ConnectionKeys({ askConfirm }) {
       // 열쇠 상태는 발급 · 회전 시각뿐이다(원문 · 해시는 오지 않는다). 못 읽은 연결은 '열쇠 없음' 으로 보이게 둔다 - 연결 목록 자체는 막지 않는다
       const keys = await Promise.all(live.map((c) => api.connectionKey(c.id).then((r) => r.key).catch(() => null)))
       setRows(live.map((conn, i) => ({ conn, key: keys[i] })))
-    }).catch(() => setErr("Couldn't load connections"))
+    }).catch(() => setErr("Couldn't load connections")).finally(() => onReadyRef.current?.())
   }
   useEffect(() => { load() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 

@@ -1,4 +1,5 @@
 import { ProviderSetupError, TextGenerationError } from "@nabla-engine/contracts";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -317,6 +318,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 new TextGenerationError({
                   operation,
                   detail: "Antigravity text generation timed out.",
+                  cause: new Cause.TimeoutError(),
                 }),
               ),
             onSome: Effect.succeed,

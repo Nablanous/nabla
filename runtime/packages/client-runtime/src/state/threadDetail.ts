@@ -14,6 +14,7 @@ import {
   getUserQueuedThreadRuns,
   type ThreadQueueWorkflowState,
 } from "./threadWorkflows.ts";
+import { withoutContinuedRestartRows } from "./nablaRestartRows.ts";
 import { deriveThreadTurnSubagents, type ThreadTurnSubagents } from "./threadSubagents.ts";
 import {
   deriveUsageLimitNoticeRows,
@@ -358,16 +359,20 @@ export function createEnvironmentThreadDetailAtoms<E>(
     const projectQuestionHistory = createQuestionHistoryProjector();
     let previousRows: OrchestrationV2ThreadProjection["visibleTurnItems"] | null = null;
     let previousNotice: UsageLimitNoticeRows | null = null;
+    let previousRuns: OrchestrationV2ThreadProjection["runs"] | null = null;
     let previous = EMPTY_VISIBLE_TURN_ITEMS;
     return Atom.make((get): OrchestrationV2ThreadProjection["visibleTurnItems"] => {
       const projection = Option.getOrNull(get(threadStateValueAtomFamily(key)).data);
       if (projection === null) return EMPTY_VISIBLE_TURN_ITEMS;
       const rows = projectQuestionHistory(projection);
       const notice = get(usageLimitNoticeRowsAtomFamily(key));
-      if (rows !== previousRows || notice !== previousNotice) {
+      const { runs } = projection;
+      if (rows !== previousRows || notice !== previousNotice || runs !== previousRuns) {
         previousRows = rows;
         previousNotice = notice;
-        previous = withoutUsageLimitNoticeRows(rows, notice);
+        previousRuns = runs;
+        const next = withoutContinuedRestartRows(withoutUsageLimitNoticeRows(rows, notice), runs);
+        if (next === rows || !arrayElementsEqual(previous, next)) previous = next;
       }
       return previous;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-visible-turn-items:${key}`));

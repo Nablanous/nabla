@@ -1,6 +1,7 @@
 // 방의 입력칸(D766) - 글을 보내면 이 프로젝트에 새 세션이 열리고 그 세션이 흐름의 맨 아래에 선다. 방을 떠나지 않는다(D747 의 컴포저와 옛 New session 창을 갈음한다).
 //   · 팀의 방에서는(D780 - `onSay`) 맨 앞의 고르기가 누구에게 보내는가다: `People` 은 이 방의 사람들에게 하는 말이고 에이전트는 그 에이전트의 새 세션이다. 말은 기다리지 않고 곧바로 흐름에 서며
 //     나머지 고르기는 걷힌다. 방마다 마지막에 고른 쪽을 기억한다 - 고른 적이 없으면 이 PC 의 주인은 에이전트, 초대받은 사람은 People 이다. 에이전트를 부를 수 없는 사람에게는 고르기 없이 글칸만 선다.
+//     People 에게 하는 말에서는 `@` 로 비서를 부른다(D911 - `assistants`, 이 PC 의 주인에게만 있다).
 //   · 상대 - Chat 이 돌릴 수 있는 에이전트다(agentTargets.js - 방이 그려진 뒤 한 번 읽고, 낡았으면 글칸에 포커스가 오거나 고르기를 열 때 다시 읽는다). 마지막에 고른 상대를 기억하고, 쓸 수 없는 줄은 까닭과 함께 흐려진다.
 //   · 자리 - Project folder(프로젝트의 첫 클론) · New worktree(엔진이 그 레포에 새 worktree 를 짓는다).
 //   · 조직 프로젝트에서 공유 세션을 열 수 있으면(`canShare`) 누가 보는지를 고른다 - Only me(Chat 의 내 세션) · Everyone here(공유 세션 - 그 에이전트가 해도 되는 일을 함께 고른다).
@@ -10,13 +11,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
-import SavedTeamIcon from '../../components/cards/SavedTeamIcon.jsx'
-import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import AgentsHeaderMenu from '../../components/AgentsHeaderMenu.jsx'
+import Skeleton, { useHold } from '../../components/Skeleton.jsx'
 import { IconCheck, IconUsers } from '../../components/icons.jsx'
 import Button from '../../components/ui/Button.jsx'
 import { extensionSlot } from '../../lib/extensions.js'
 import { plainErrorLine } from '../../lib/plainText.js'
+import { TeamFace } from './AgentFace.jsx'
 import MessageBox, { Unconfirmed } from './MessageBox.jsx'
 import TargetLogo from './TargetLogo.jsx'
 import { firstTarget, lastAgent, lastTo, notSetUp, recipientGroups, recipientNote, rememberAgent, rememberTo, usable, useChatTargets } from './agentTargets.js'
@@ -29,6 +30,7 @@ const SEEN_BY = [{ value: 'private', label: 'Only me' }, { value: 'shared', labe
 const MAY = [{ value: 'plan', label: 'Plan only' }, { value: 'edits', label: 'Edit files' }]
 const NO_SHARED_AGENTS = 'No agents available for shared sessions.'
 const CHANGED = 'The account changed. Select an agent again to continue.'
+const NONE = []
 
 const check = (on) => <IconCheck size={14} className={on ? 'text-ink' : 'invisible'} />
 
@@ -62,10 +64,10 @@ function useSharedAgents(wanted, owner) {
 }
 
 /** `onStart(body, key)` 는 엔진 세션을 여는 모델의 동작(없으면 멤버 - 공유 세션만 연다), `onStarted(answer)` · `onShared(detail, {navigated})` 는 만들어진 뒤다.
- *  `onSay(글)` 은 이 방의 사람들에게 하는 말이다(D780 - 기다리지 않는다. 없으면 말할 수 없는 방이다). `offline` 이면 상대의 PC 가 꺼져 있어 보내지 못한다 - 쓰던 글은 그대로 남는다.
+ *  `onSay(글, 부른 비서들의 id)` 는 이 방의 사람들에게 하는 말이다(D780 - 기다리지 않는다. 없으면 말할 수 없는 방이다). `offline` 이면 상대의 PC 가 꺼져 있어 보내지 못한다 - 쓰던 글은 그대로 남는다.
  *  `onFirstPrompt(글, 주소)` 은 그 첫 글이다(제목 제안). `claims` 는 조직 프로젝트의 맡은 일 칸이 여는 길 `{onOpenThread, canOpenThread, onOpenShared}` 이고 없으면 그 칸이 없다.
  *  `warm` 이 참이 되면(방이 그려졌고 Chat 이 답한다) 상대 목록을 미리 읽어 누구에게 맡기는지 처음부터 보인다 */
-export default function RoomComposer({ projectId, folderId = projectId, teamAgent, projectName = '', orgId = null, canShare = false, warm = false, focusKey = null, offline = false, onStart = null, onStarted, onShared, onSay = null, onFirstPrompt = () => {}, claims = null }) {
+export default function RoomComposer({ projectId, folderId = projectId, teamAgent, projectName = '', orgId = null, canShare = false, shareReady = true, engineReady = true, warm = false, focusKey = null, offline = false, onStart = null, onStarted, onShared, onSay = null, assistants = NONE, onFirstPrompt = () => {}, claims = null }) {
   const { ClaimField, agentGroups, billingNote } = extensionSlot('team')
   const host = useHostApi()
   const computer = useHomeComputer()?.computer || ''    // 이 방이 본인의 다른 컴퓨터에 있으면 그 이름
@@ -114,9 +116,9 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
   const level = levelOf(mate)
   const refused = mate?.permissions[level] || ''
 
-  const send = async (retry = request.uncertain) => {
+  const send = async (retry = request.uncertain, called = NONE) => {
     const prompt = text.trim()
-    if (people) { onSay(prompt); setText(''); return }
+    if (people) { onSay(prompt, called); setText(''); return }
     setBusy(true); setError('')
     try {
       const claim = claiming ? gate.current : null
@@ -155,7 +157,7 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
   const loading = [{ id: 'loading', label: 'Loading agents', disabled: true }]
   const logo = (t) => {
     if (t.kind !== 'team') return t.kind === 'specialized' ? <AgentAvatar agentRef={t.id} size={16} /> : <TargetLogo target={t} />
-    return !computer && t.teamId ? <SavedTeamIcon teamId={t.teamId} size={20} /> : <TeamIcon size={20} />
+    return <TeamFace teamId={t.teamId} name={t.name} size={20} />
   }
   const chatItems = targets.rows === null ? loading : targets.rows.map((t) => ({
     id: t.id, kind: t.kind, leadName: t.leadName, label: t.name, checked: !people && t.id === target?.id, disabled: !usable(t), title: t.refusal?.message ? plainErrorLine(t.refusal.message) : [t.providerName, t.accountName].filter(Boolean).join(' · ') || undefined,
@@ -169,7 +171,9 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
     { id: 'people', kind: 'people', label: projectName ? 'Everyone in ' + projectName : 'Everyone here', checked: people, leading: <IconUsers size={16} />, testId: 'room-people-item', onSelect: () => { setError(''); turnTo('people') } }
   ) : null
   const groups = agentGroups(mates, team.billing)
-  const mateItems = team.rows === null ? loading : (groups ? groups.flatMap((g) => g.agents) : mates).map(mateItem)
+  // 조직의 방은 아래에서 Teams · Agents · People 로 나눈다. 그 밖의 방에서는 과금 묶음의 머리가 선다(D612)
+  const mateItems = team.rows === null ? loading : !groups ? mates.map(mateItem)
+    : groups.flatMap((g) => [...(!orgId && groups.length > 1 ? [{ type: 'heading', id: g.key, label: g.label }] : []), ...g.agents.map(mateItem)])
   const items = shared ? mateItems : chatItems
   const recipients = !orgId ? items : recipientGroups(items, peopleItem).flatMap(({ name, rows }) => [
     { type: 'heading', id: name, label: name },
@@ -184,6 +188,9 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
   ])
   const face = shared ? mate && <AgentAvatar agentRef={mate.id} size={16} /> : agent && logo(agent)
   const name = people ? 'People' : (shared ? mate?.name : agent?.name) || (reselect ? 'Select an agent' : 'Agent')
+  const wantsTargets = wanted || warm || !!focusKey
+  // 상대의 이름은 방을 읽고 목록을 읽은 뒤에 온다 - 그만큼 기다려 이름이 바뀌며 옆 단추를 밀지 않게 한다
+  const picksReady = useHold(shareReady && (people || (shared ? team.rows !== null : (engineReady && (!wantsTargets || targets.rows !== null || !!agent)))), 2500)
   const cost = shared && owner && mate && team.billing ? billingNote(team.billing.get(mate.id)) : ''
 
   const retryLine = (line, again, testId) => (
@@ -201,11 +208,11 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
         <ClaimField orgId={orgId} projectId={folderId} disabled={busy} gate={gate} onOpenThread={claims?.onOpenThread || null} canOpenThread={claims?.canOpenThread || null}
           onOpenShared={claims?.onOpenShared || null} onClose={() => setClaiming(false)} />
       )}
-      <MessageBox label={people ? `Message people in ${projectName || 'this project'}` : `New session in ${projectName || 'this project'}`} placeholder={people ? 'Message people here' : 'Ask an agent to work here'}
+      <MessageBox label={people ? `Message people in ${projectName || 'this project'}` : `New session in ${projectName || 'this project'}`} placeholder={!people ? 'Ask an agent to work here' : assistants.length ? 'Message people here or @ an assistant' : 'Message people here'}
         value={text} busy={busy} focusKey={focusKey} testId="room-composer" retry={!people && request.uncertain ? 'Opens the session if it already started' : ''}
         ready={!offline && (people || (shared ? team.rows === null || (!!mate && !refused) : targets.rows === null ? !reselect : !!target))}
-        onFocus={touch} onChange={(next) => { edit(); setWanted(true); setText(next) }} onSend={() => send()} note={note}
-        bar={asks && (
+        onFocus={touch} onChange={(next) => { edit(); setWanted(true); setText(next) }} onSend={(called) => send(undefined, called)} assistants={people ? assistants : NONE} note={note}
+        bar={asks && (picksReady ? (
           <>
             <AgentsHeaderMenu variant="secondary" size="sm" align="left" aria-label={`${onSay ? 'Send to' : 'Agent'}: ${name}`} menuLabel={onSay ? 'Send to' : 'Agent'} disabled={busy} testId="room-agent"
               onOpenChange={(open) => { if (open) touch() }} long={!!orgId} items={recipients}
@@ -215,7 +222,9 @@ export default function RoomComposer({ projectId, folderId = projectId, teamAgen
             {!people && owner && canShare && <Pick label="Who can see it" value={kind} options={SEEN_BY} onChange={(next) => { edit(); setKind(next) }} disabled={busy} testId="room-audience" />}
             {!people && orgId && ClaimField && claims && <Button size="sm" aria-expanded={claiming} disabled={busy} onClick={() => setClaiming((on) => !on)} data-testid="room-claim">Working on</Button>}
           </>
-        )} />
+        ) : (
+          <span className="inline-flex h-7 items-center" aria-hidden="true"><Skeleton className="h-5 w-36 rounded-md" /></span>
+        ))} />
     </div>
   )
 }

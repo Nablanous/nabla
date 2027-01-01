@@ -64,6 +64,7 @@ import {
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { redactDiagnosticError, redactDiagnosticText } from "../nabla/diagnosticLog.ts";
+import { invalidateGitConfigSnapshot, readGitConfigLastValue } from "../nabla/gitConfigSnapshot.ts";
 import { NO_HOOKS_ARGS } from "../nabla/nablaGitHooks.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -1241,7 +1242,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
       // Outside the process permit: resolving the repository may itself need one.
       (execution) =>
-        input.writesSharedConfig ? withSharedConfigLock(input.cwd, execution) : execution,
+        input.writesSharedConfig
+          ? invalidateGitConfigSnapshot.pipe(
+              Effect.andThen(withSharedConfigLock(input.cwd, execution)),
+            )
+          : execution,
     );
 
   const checkoutCache = yield* makeWorktreeCheckoutCache({
@@ -1953,23 +1958,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     refName: string,
   ) {
-    const branchPushRemote = yield* runGitStdout(
-      "GitVcsDriver.resolvePushRemoteName.branchPushRemote",
-      cwd,
-      ["config", "--get", `branch.${refName}.pushRemote`],
-      true,
-    ).pipe(Effect.map((stdout) => stdout.trim()));
-    if (branchPushRemote.length > 0) {
-      return branchPushRemote;
-    }
-
-    const pushDefaultRemote = yield* runGitStdout(
-      "GitVcsDriver.resolvePushRemoteName.remotePushDefault",
-      cwd,
-      ["config", "--get", "remote.pushDefault"],
-      true,
-    ).pipe(Effect.map((stdout) => stdout.trim()));
-    return pushDefaultRemote.length > 0 ? pushDefaultRemote : null;
+    return (
+      (yield* readConfigValue(cwd, `branch.${refName}.pushRemote`)) ??
+      (yield* readConfigValue(cwd, "remote.pushDefault"))
+    );
   });
 
   const resolvePushRemoteName = Effect.fn("resolvePushRemoteName")(function* (
@@ -3042,7 +3034,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               .join(hostPlatform === "win32" ? ";" : ":"),
           } satisfies NodeJS.ProcessEnv;
           if (fastReview) {
-            // ?? ???? ?? ?? ???? ???. ?? ????? add? ????.
+            // The copy keeps the time of the index, so Git reads only files that may have changed since.
             yield* copyIndexTime(indexPath, tempIndexPath);
             yield* runGit(
               "GitVcsDriver.prepareCommitContext.reviewAdd",
@@ -3117,7 +3109,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               detail: "Could not check the changes. Review them and try again.",
             });
           }
-          // HEAD? ??? ????? ID???? ??? ??? ??? ?? ??? ????.
+          // Each entry keeps the modes and object ids of HEAD and the staged tree: what was reviewed.
           let reviewedEntries: GitVcsDriver.GitPreparedCommitContext["reviewedEntries"];
           if (rawReview) {
             const raw = rawReview;
@@ -4275,11 +4267,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const readEmptyTreeHash = Effect.fn("readEmptyTreeHash")(function* (cwd: string) {
+    // Git recognizes /dev/null on every OS; NUL is prefixed with the subdirectory on Windows.
     const stdout = yield* runGitStdout("GitVcsDriver.review.emptyTree", cwd, [
       "hash-object",
       "-t",
       "tree",
-      (yield* HostProcess.Platform) === "win32" ? "NUL" : "/dev/null",
+      "/dev/null",
     ]);
     return stdout.trim();
   });
@@ -5047,9 +5040,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const readConfigValue: GitVcsDriver.GitVcsDriver["Service"]["readConfigValue"] = (cwd, key) =>
-    runGitStdout("GitVcsDriver.readConfigValue", cwd, ["config", "--get", key], true).pipe(
-      Effect.map((stdout) => stdout.trim()),
-      Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : null)),
+    readGitConfigLastValue(
+      cwd,
+      key,
+      execute,
+      runGitStdout("GitVcsDriver.readConfigValue", cwd, ["config", "--get", key], true).pipe(
+        Effect.map((stdout) => stdout.trim()),
+        Effect.map((trimmed) => (trimmed.length > 0 ? trimmed : null)),
+      ),
     );
 
   // Git never waits for .git/config.lock, and git run outside Nabla, such as an agent's, can hold it.

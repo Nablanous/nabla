@@ -417,6 +417,31 @@ it("pauses only approval for two seconds after each revision and keeps the notic
   expect(decide.mock.calls).toEqual([[latest, "approve"]]);
 });
 
+it("still says that the settings changed when a failed read came in between", async () => {
+  const first = { ...pending(), revision: 0 };
+  const { setup, tell } = setupSource(first);
+  using _nabla = nablaWith(OFF, THIS_PC, setup);
+  await using screen = await render(setupCard());
+  using _timers = fakeTimers();
+  const approve = () =>
+    card()
+      .getByRole("button", { name: /^Approve/ })
+      .element();
+  const comeBack = async (next: unknown) => {
+    await act(() => tell({ state: "failed" }));
+    expect(screen.container.textContent).toContain("Retry");
+    await act(() => tell(next));
+  };
+  await comeBack({ ...first });
+  expect(approve()).toBeEnabled();
+  expect(screen.container.textContent).not.toContain("Settings changed");
+  await comeBack({ ...first, revision: 1 });
+  expect(screen.container.textContent).toContain("Settings changed. Review again");
+  expect(approve()).toBeDisabled();
+  await act(() => vi.advanceTimersByTime(2000));
+  expect(approve()).toBeEnabled();
+});
+
 it("shows unchanged access and timing once when turning on, including the workspace for edits", async () => {
   const first = pending(false);
   const same = (key: string, value: string) => ({
@@ -1186,6 +1211,21 @@ it("locks the batch in order and never substitutes a newer request or saved cons
   await act(() => remaining.click());
   expect(nabla.turnOn.mock.calls).toEqual([["monday"]]);
   expect(c.decide).not.toHaveBeenCalled();
+});
+
+it("marks the row that changed behind a failed read, and none that only came back", async () => {
+  const { rows, setup, a, b, first, second } = batch();
+  using _nabla = nablaWith(null, THIS_PC, setup);
+  await using screen = await render(group(rows));
+  const comeBack = async (row: typeof a, next: unknown) => {
+    await act(() => row.tell({ state: "failed" }));
+    await act(() => row.tell(next));
+  };
+  await comeBack(a, { ...first });
+  expect(screen.container.textContent).not.toContain("Settings changed");
+  await comeBack(b, { ...second, revision: 1 });
+  const notice = page.getByText("Settings changed. Review again").element();
+  expect(notice.closest("li")?.textContent).toContain(second.routine.name);
 });
 
 it("restarts the review delay when rows grow, shrink or change even if the first row stays", async () => {

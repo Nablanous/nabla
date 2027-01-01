@@ -128,9 +128,9 @@ def chat(tmp_path, monkeypatch):
 def test_the_guides_that_are_read_never_point_to_one_that_is_not_here(chat):
     for name in ("build_agent", "build_team", "build_squad", "build_workflow", "build_capability"):
         text = chat_engine.skills_read(name)["body"]
-        assert "## 작업 절차" in text and "{mcp_servers}" not in text and "{fields}" not in text and "{kinds}" not in text, name
-        assert not any(f"`{absent}`" in text for absent in ("build_swarm", "build_tools", "build_tests")), name
-    for name in ("build_swarm", "build_tools", "build_tests"):
+        assert "## 작업 절차" in text and not any(mark in text for mark in ("{mcp_servers}", "{fields}", "{kinds}", "{shapes}", "{ways}")), name
+        assert not any(f"`{absent}`" in text for absent in ("build_swarm", "build_tools", "build_tests", "ways_to_work")), name
+    for name in ("build_swarm", "build_tools", "build_tests", "ways_to_work"):
         with pytest.raises(EngineError) as refused:
             chat_engine.skills_read(name)
         assert (refused.value.status, str(refused.value)) == (404, "This edition of Nabla cannot do what that skill is for")

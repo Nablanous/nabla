@@ -59,6 +59,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -395,6 +396,27 @@ const makeHarness = (
   // The thread API's receipt reads can be made to miss once: a retry that reads before the first
   // call with its command commits.
   const receiptMiss = { armed: false };
+  const beforeNextSettle: { run: (() => Effect.Effect<void, never>) | undefined } = {
+    run: undefined,
+  };
+  const layerApiThreads = Layer.effect(
+    ThreadManagement.ThreadManagementService,
+    Effect.gen(function* () {
+      const service = yield* ThreadManagement.ThreadManagementService;
+      return ThreadManagement.ThreadManagementService.of({
+        ...service,
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            if (command.type === "thread.settle" && beforeNextSettle.run !== undefined) {
+              const hook = beforeNextSettle.run;
+              beforeNextSettle.run = undefined;
+              yield* hook();
+            }
+            return yield* service.dispatch(command);
+          }),
+      });
+    }),
+  ).pipe(Layer.provide(layerThreads));
   const layerApiReceipts = Layer.effect(
     CommandReceiptStore.CommandReceiptStoreV2,
     Effect.gen(function* () {
@@ -412,6 +434,12 @@ const makeHarness = (
     }),
   ).pipe(Layer.provide(layerReceipts));
   let liveAgents = agents;
+  const layerProjections = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+  const layerRecovery = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(layerOrchestrator, layerProjections, layerSettings, IdAllocator.layer),
+    ),
+  );
   const layerApi = NablaThreadApi.layer.pipe(
     Layer.provide(
       Layer.mock(NablaControlPlane.NablaControlPlane)({
@@ -436,14 +464,15 @@ const makeHarness = (
     Layer.provideMerge(taskThreads.pipe(Layer.provide(layerFiles))),
     Layer.provide(
       Layer.mergeAll(
-        layerThreads,
+        layerApiThreads,
         layerLaunch,
         layerOrchestratorMcp,
         layerProjects,
         layerProviders,
         layerSettings,
         layerApiReceipts,
-        ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+        layerProjections,
+        layerRecovery,
         Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
           getEnvironmentId: Effect.succeed(environmentId as never),
         }),
@@ -466,6 +495,9 @@ const makeHarness = (
     },
     missNextReceipt: () => {
       receiptMiss.armed = true;
+    },
+    beforeNextSettle: (hook: () => Effect.Effect<void, never>) => {
+      beforeNextSettle.run = hook;
     },
   };
 };
@@ -508,6 +540,7 @@ const withApi = <A, E>(
     readonly listAgents: (rows: typeof agents) => Effect.Effect<void>;
     readonly setRemote: ReturnType<typeof makeHarness>["setRemote"];
     readonly missNextReceipt: () => void;
+    readonly beforeNextSettle: (hook: () => Effect.Effect<void, never>) => void;
   }) => Effect.Effect<A, E, EventSink.EventSinkV2>,
   taskThreads?: Parameters<typeof makeHarness>[1],
   settings?: Parameters<typeof makeHarness>[2],
@@ -529,6 +562,7 @@ const withApi = <A, E>(
           directory.replace({ revision: "agents-2", agents: rows, installed: [] }),
         setRemote: harness.setRemote,
         missNextReceipt: harness.missNextReceipt,
+        beforeNextSettle: harness.beforeNextSettle,
       });
     }).pipe(Effect.provide(harness.layer));
   });
@@ -1329,6 +1363,345 @@ describe("NablaThreadApi", () => {
         ).toMatchObject({ status: 409, code: "command_reused" });
         expect(
           yield* refusalOf(api.archive("thread-gone", { commandId: commandId(), archived: true })),
+        ).toMatchObject({ status: 404, code: "thread_not_found" });
+      }),
+    ),
+  );
+
+  it.effect(
+    "settles an idle thread once per commandId and rejects reused ids or missing threads",
+    () =>
+      withApi(({ api, threads, folders }) =>
+        Effect.gen(function* () {
+          const first = yield* api.create(
+            createRequest(folders, { message: { messageId: uuid(), text: "Round one." } }),
+          );
+          const firstId = ThreadId.make(first.threadId);
+          const [run] = (yield* threads.getThreadRecords(firstId, ["runs"])).runs;
+          yield* writeEvents(first.threadId, [
+            {
+              type: "run.updated",
+              payload: { ...run!, status: "completed", completedAt: yield* DateTime.now },
+            },
+          ]);
+
+          const settleId = commandId();
+          expect(yield* api.settle(first.threadId, { commandId: settleId })).toEqual({
+            threadId: first.threadId,
+            settled: true,
+            replayed: false,
+          });
+          const settledShell = yield* threads.getThreadShell(firstId);
+          expect(settledShell?.settledOverride).toBe("settled");
+          expect(settledShell?.settledAt).not.toBeNull();
+
+          // A retry with the same commandId replays without touching settledAt.
+          yield* TestClock.adjust("5 minutes");
+          expect(yield* api.settle(first.threadId, { commandId: settleId })).toEqual({
+            threadId: first.threadId,
+            settled: true,
+            replayed: true,
+          });
+          expect((yield* threads.getThreadShell(firstId))?.settledAt).toEqual(
+            settledShell?.settledAt,
+          );
+
+          // A fresh commandId on an already settled thread does nothing and answers settled: false.
+          const secondSettleId = commandId();
+          expect(yield* api.settle(first.threadId, { commandId: secondSettleId })).toEqual({
+            threadId: first.threadId,
+            settled: false,
+            replayed: false,
+          });
+          const afterAgain = yield* threads.getThreadShell(firstId);
+          expect(afterAgain?.settledAt).toEqual(settledShell?.settledAt);
+          expect(afterAgain?.updatedAt).toEqual(settledShell?.updatedAt);
+
+          // Reusing a settled commandId on another thread or for another command is 409 command_reused.
+          const other = yield* api.create(createRequest(folders, { title: "Other" }));
+          expect(
+            yield* refusalOf(api.settle(other.threadId, { commandId: settleId })),
+          ).toMatchObject({ status: 409, code: "command_reused" });
+          expect(
+            yield* refusalOf(api.archive(first.threadId, { commandId: settleId, archived: true })),
+          ).toMatchObject({ status: 409, code: "command_reused" });
+
+          // Unknown and deleted threads are 404 thread_not_found.
+          expect(
+            yield* refusalOf(api.settle("thread-gone", { commandId: commandId() })),
+          ).toMatchObject({ status: 404, code: "thread_not_found" });
+          yield* threads.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make(commandId()),
+            threadId: ThreadId.make(other.threadId),
+          });
+          expect(
+            yield* refusalOf(api.settle(other.threadId, { commandId: commandId() })),
+          ).toMatchObject({ status: 404, code: "thread_not_found" });
+        }),
+      ),
+  );
+
+  it.effect("leaves threads a person is holding untouched and answers settled: false", () =>
+    withApi(({ api, threads, folders, beforeNextSettle }) =>
+      Effect.gen(function* () {
+        const makeIdle = (title: string) =>
+          Effect.gen(function* () {
+            const created = yield* api.create(
+              createRequest(folders, { title, message: { messageId: uuid(), text: title } }),
+            );
+            const id = ThreadId.make(created.threadId);
+            const [run] = (yield* threads.getThreadRecords(id, ["runs"])).runs;
+            yield* writeEvents(created.threadId, [
+              {
+                type: "run.updated",
+                payload: { ...run!, status: "completed", completedAt: yield* DateTime.now },
+              },
+            ]);
+            return { threadId: created.threadId, id, run: run! };
+          });
+
+        // 1. Running turn.
+        const running = yield* api.create(
+          createRequest(folders, {
+            title: "Running",
+            message: { messageId: uuid(), text: "Still working." },
+          }),
+        );
+        const runningId = ThreadId.make(running.threadId);
+        expect(yield* api.settle(running.threadId, { commandId: commandId() })).toEqual({
+          threadId: running.threadId,
+          settled: false,
+          replayed: false,
+        });
+        expect((yield* threads.getThreadShell(runningId))?.settledOverride).toBeNull();
+
+        // 2. Queued turn — including an automatic routine-queued run that thread.settle would cancel.
+        const queued = yield* api.create(
+          createRequest(folders, {
+            title: "Queued",
+            message: { messageId: uuid(), text: "First round." },
+          }),
+        );
+        const queuedId = ThreadId.make(queued.threadId);
+        const sentQueued = yield* api.send(queued.threadId, {
+          commandId: commandId(),
+          messageId: uuid(),
+          sender: "person",
+          text: "Queued follow-up.",
+          mode: "queue",
+          routine: { id: "tidy-up" },
+        });
+        const [firstRun, secondRun] = (yield* threads.getThreadRecords(queuedId, ["runs"])).runs;
+        expect(secondRun?.id).toBe(sentQueued.runId);
+        yield* writeEvents(queued.threadId, [
+          {
+            type: "run.updated",
+            payload: { ...firstRun!, status: "failed", completedAt: yield* DateTime.now },
+          },
+          {
+            type: "run.updated",
+            payload: { ...secondRun!, status: "queued", queueHeld: true },
+          },
+        ]);
+        expect(yield* api.settle(queued.threadId, { commandId: commandId() })).toEqual({
+          threadId: queued.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const queuedAfter = yield* threads.getThreadRecords(queuedId, ["runs"]);
+        expect(queuedAfter.thread.settledOverride).toBeNull();
+        expect(queuedAfter.runs.find((r) => r.id === secondRun!.id)?.status).toBe("queued");
+
+        // 3a. Waiting for a person's approval (live request).
+        const approval = yield* makeIdle("Approval");
+        yield* writeEvents(approval.threadId, [
+          {
+            type: "runtime-request.updated",
+            payload: yield* pendingRequest("req:approval", "command", {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session-1"),
+            }),
+          },
+        ]);
+        expect(yield* api.settle(approval.threadId, { commandId: commandId() })).toEqual({
+          threadId: approval.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const approvalAfter = yield* threads.getThreadRecords(approval.id, ["runtimeRequests"]);
+        expect(approvalAfter.thread.settledOverride).toBeNull();
+        expect(approvalAfter.runtimeRequests[0]?.status).toBe("pending");
+
+        // 3b. Waiting for a person's answer (async user_input question, which thread.settle would cancel).
+        const question = yield* makeIdle("Question");
+        yield* writeEvents(question.threadId, [
+          {
+            type: "runtime-request.updated",
+            payload: yield* pendingRequest("req:question", "user_input", { type: "message" }),
+          },
+        ]);
+        expect(yield* api.settle(question.threadId, { commandId: commandId() })).toEqual({
+          threadId: question.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const questionAfter = yield* threads.getThreadRecords(question.id, ["runtimeRequests"]);
+        expect(questionAfter.thread.settledOverride).toBeNull();
+        expect(questionAfter.runtimeRequests[0]?.status).toBe("pending");
+
+        // 3c. Waiting for a delegated subagent's approval.
+        const lead = yield* makeIdle("Lead");
+        const memberId = ThreadId.make("thread:member-settle");
+        const leadThread = (yield* threads.getThreadRecords(lead.id, ["runs"])).thread;
+        yield* writeEvents(memberId, [
+          {
+            type: "thread.created",
+            payload: {
+              ...leadThread,
+              id: memberId,
+              title: "Member",
+              lineage: {
+                rootThreadId: lead.id,
+                parentThreadId: lead.id,
+                relationshipToParent: "subagent",
+              },
+            },
+          },
+          {
+            type: "runtime-request.updated",
+            payload: yield* pendingRequest("req:member-approval", "command", {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session-2"),
+            }),
+          },
+        ]);
+        expect(yield* api.settle(lead.threadId, { commandId: commandId() })).toEqual({
+          threadId: lead.threadId,
+          settled: false,
+          replayed: false,
+        });
+        expect((yield* threads.getThreadShell(lead.id))?.settledOverride).toBeNull();
+
+        // 4. Pinned by the person.
+        const pinned = yield* makeIdle("Pinned");
+        yield* threads.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make(commandId()),
+          threadId: pinned.id,
+        });
+        const pinnedBefore = yield* threads.getThreadShell(pinned.id);
+        expect(pinnedBefore?.pinnedAt).not.toBeNull();
+        expect(yield* api.settle(pinned.threadId, { commandId: commandId() })).toEqual({
+          threadId: pinned.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const pinnedAfter = yield* threads.getThreadShell(pinned.id);
+        expect(pinnedAfter?.pinnedAt).toEqual(pinnedBefore?.pinnedAt);
+        expect(pinnedAfter?.settledOverride).toBeNull();
+
+        // 5. Snoozed by the person until the future; once the snooze wakes, it can settle.
+        const snoozed = yield* makeIdle("Snoozed");
+        const now = yield* DateTime.now;
+        const wakeAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+        yield* threads.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(commandId()),
+          threadId: snoozed.id,
+          snoozedUntil: wakeAt,
+        });
+        const snoozedBefore = yield* threads.getThreadShell(snoozed.id);
+        expect(snoozedBefore?.snoozedUntil).not.toBeNull();
+        expect(yield* api.settle(snoozed.threadId, { commandId: commandId() })).toEqual({
+          threadId: snoozed.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const snoozedAfter = yield* threads.getThreadShell(snoozed.id);
+        expect(snoozedAfter?.snoozedUntil).toEqual(snoozedBefore?.snoozedUntil);
+        expect(snoozedAfter?.settledOverride).toBeNull();
+
+        yield* TestClock.adjust("2 hours");
+        expect(yield* api.settle(snoozed.threadId, { commandId: commandId() })).toEqual({
+          threadId: snoozed.threadId,
+          settled: true,
+          replayed: false,
+        });
+        expect((yield* threads.getThreadShell(snoozed.id))?.settledOverride).toBe("settled");
+
+        // 5b. Brought back from Settled by the person.
+        yield* threads.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(commandId()),
+          threadId: snoozed.id,
+          reason: "user",
+        });
+        expect(yield* api.settle(snoozed.threadId, { commandId: commandId() })).toEqual({
+          threadId: snoozed.threadId,
+          settled: false,
+          replayed: false,
+        });
+        expect((yield* threads.getThreadShell(snoozed.id))?.settledOverride).toBe("active");
+
+        // 6. Archived thread: short-circuits without recording a rejected receipt.
+        const archived = yield* makeIdle("Archived");
+        yield* api.archive(archived.threadId, { commandId: commandId(), archived: true });
+        const archivedBefore = yield* threads.getThreadShell(archived.id);
+        const archivedSettleId = commandId();
+        expect(yield* api.settle(archived.threadId, { commandId: archivedSettleId })).toEqual({
+          threadId: archived.threadId,
+          settled: false,
+          replayed: false,
+        });
+        expect(yield* api.settle(archived.threadId, { commandId: archivedSettleId })).toEqual({
+          threadId: archived.threadId,
+          settled: false,
+          replayed: false,
+        });
+        const archivedAfter = yield* threads.getThreadShell(archived.id);
+        expect(archivedAfter?.archivedAt).toEqual(archivedBefore?.archivedAt);
+        expect(archivedAfter?.settledOverride).toBeNull();
+
+        // 7. A race where the engine itself refuses thread.settle reads as settled: false,
+        //    and retrying that commandId replays settled: false; a concurrent delete is still 404.
+        const raced = yield* makeIdle("Raced");
+        const racedSettleId = commandId();
+        beforeNextSettle(() =>
+          api
+            .send(raced.threadId, {
+              commandId: commandId(),
+              messageId: uuid(),
+              sender: "person",
+              text: "Wait, keep this open.",
+              mode: "queue",
+            })
+            .pipe(Effect.ignore),
+        );
+        expect(yield* api.settle(raced.threadId, { commandId: racedSettleId })).toEqual({
+          threadId: raced.threadId,
+          settled: false,
+          replayed: false,
+        });
+        expect((yield* threads.getThreadShell(raced.id))?.settledOverride).toBeNull();
+        expect(yield* api.settle(raced.threadId, { commandId: racedSettleId })).toEqual({
+          threadId: raced.threadId,
+          settled: false,
+          replayed: true,
+        });
+
+        const deletedInRace = yield* makeIdle("Deleted in race");
+        beforeNextSettle(() =>
+          threads
+            .dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(commandId()),
+              threadId: deletedInRace.id,
+            })
+            .pipe(Effect.ignore),
+        );
+        expect(
+          yield* refusalOf(api.settle(deletedInRace.threadId, { commandId: commandId() })),
         ).toMatchObject({ status: 404, code: "thread_not_found" });
       }),
     ),
@@ -2657,23 +3030,27 @@ describe("NablaThreadApi", () => {
           instanceId: null,
           truncated: false,
           threads: [
+            // No provider took these two prompts of a person's, so a restart holds them for them.
             {
               threadId: running.threadId,
               activeRunId: running.runId,
               status: "running",
               pendingRequestCount: 0,
+              resumes: false,
             },
             {
               threadId: starting.threadId,
               activeRunId: starting.runId,
               status: "starting",
               pendingRequestCount: 0,
+              resumes: false,
             },
             {
               threadId: asking.threadId,
               activeRunId: asking.runId,
               status: "waiting",
               pendingRequestCount: 1,
+              resumes: true,
             },
           ].toSorted((left, right) => (left.threadId < right.threadId ? -1 : 1)),
         });
@@ -2807,7 +3184,13 @@ describe("Nabla thread API routes", () => {
       const answer = {
         instanceId: "start-7",
         threads: [
-          { threadId: "thread-1", activeRunId: "run-1", status: "running", pendingRequestCount: 0 },
+          {
+            threadId: "thread-1",
+            activeRunId: "run-1",
+            status: "running",
+            pendingRequestCount: 0,
+            resumes: true,
+          },
         ],
         truncated: false,
       } as const;
@@ -3099,6 +3482,53 @@ describe("Nabla thread API routes", () => {
         expect((yield* post(engineId, refusedBody)).status).toBe(400);
       }
       expect(archived).toHaveLength(1);
+    }),
+  );
+
+  it.effect("settles a thread only with the embed secret, direct loopback and a commandId", () =>
+    Effect.gen(function* () {
+      const settled: Array<readonly [string, unknown]> = [];
+      const client = yield* serveRoutes({
+        settle: (threadId, request) =>
+          Effect.sync(() => {
+            settled.push([threadId, request]);
+            return { threadId, settled: true, replayed: false };
+          }),
+      });
+      const engineId = "thread:project:p%2F1:t 1";
+      const body = { commandId: `nabla:${"b".repeat(40)}` };
+      const post = (
+        payload: unknown,
+        transform: (
+          req: HttpClientRequest.HttpClientRequest,
+        ) => HttpClientRequest.HttpClientRequest = withSecret,
+      ) =>
+        client.execute(
+          HttpClientRequest.post(`/api/nabla/threads/${encodeURIComponent(engineId)}/settle`).pipe(
+            transform,
+            HttpClientRequest.bodyJsonUnsafe(payload),
+          ),
+        );
+
+      // Requests without the secret or through a proxy are rejected before reaching the service.
+      expect((yield* post(body, (req) => req)).status).toBe(401);
+      expect(
+        (yield* post(body, (req) =>
+          req.pipe(withSecret, HttpClientRequest.setHeaders({ "x-forwarded-for": "203.0.113.9" })),
+        )).status,
+      ).toBe(403);
+      expect(settled).toHaveLength(0);
+
+      const answered = yield* post(body);
+      expect(answered.status).toBe(200);
+      expect(answered.headers["cache-control"]).toBe("no-store");
+      expect(yield* answered.json).toEqual({ threadId: engineId, settled: true, replayed: false });
+      expect(settled).toEqual([[engineId, body]]);
+
+      for (const refusedBody of [{}, { commandId: "nabla:short" }, { ...body, extra: 1 }]) {
+        expect((yield* post(refusedBody)).status).toBe(400);
+      }
+      expect(settled).toHaveLength(1);
     }),
   );
 

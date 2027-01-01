@@ -280,6 +280,51 @@ describe("acpRegistrySnapshotReadiness", () => {
     ).toBe("unknown");
   });
 
+  it("applies an ACP image restriction to default, custom and live models only while reported", () => {
+    const probe = acpRegistryProbeResult(identity.instanceId, {
+      sessionId: "test-session",
+      initializeResult: { protocolVersion: 1 },
+      sessionSetupResult: {},
+      modelConfigId: undefined,
+    });
+    const snapshot = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ agentId: "test-agent", customModels: ["custom"] }),
+      checkedAt: "2026-08-13T10:00:00.000Z",
+      inspection: { status: "ready", agentId: "test-agent", version: null, distribution: "local" },
+      probe: { probe, promptImage: false, slashCommands: [], skills: [] },
+    });
+    expect(snapshot.models.map((model) => [model.slug, model.acceptsImages])).toEqual([
+      ["default", false],
+      ["custom", false],
+    ]);
+    const live = applyAcpRegistryLiveConfiguration(
+      snapshot,
+      {
+        models: [{ id: "live", name: "Live", description: null }],
+        currentModelId: "live",
+        configOptions: [],
+      },
+      ["custom"],
+    );
+    expect(live.models.map((model) => [model.slug, model.acceptsImages])).toEqual([
+      ["live", false],
+      ["custom", false],
+    ]);
+    const updated = applyAcpRegistryLiveConfiguration(
+      live,
+      {
+        models: [],
+        currentModelId: null,
+        configOptions: [],
+        promptImage: true,
+      },
+      ["custom"],
+    );
+    expect(updated.models).toHaveLength(2);
+    for (const model of updated.models) expect(model).not.toHaveProperty("acceptsImages");
+  });
+
   it("overlays live configuration without dropping probe-owned session capabilities", () => {
     const provider = buildCheckedAcpRegistrySnapshot({
       ...identity,
@@ -906,7 +951,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       id,
       result: {
         protocolVersion: 1,
-        agentCapabilities: {},
+        agentCapabilities: { promptCapabilities: { image: false } },
         authMethods: [],
         agentInfo: { name: process.argv[3] ?? "fake", version: process.argv[4] ?? "1.5.9" },
       },
@@ -997,6 +1042,9 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       );
       yield* instance.snapshot.refresh;
       yield* Fiber.join(probed);
+      expect(
+        (yield* instance.snapshot.getSnapshot).models.map((model) => model.acceptsImages),
+      ).toEqual([false, false]);
       yield* coordinator.publishLiveConfiguration(
         identity.instanceId,
         normalizeAcpRegistryLiveConfiguration([], undefined, {

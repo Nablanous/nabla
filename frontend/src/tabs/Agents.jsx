@@ -43,7 +43,7 @@ import { usePersonalConnections } from '../features/agent-hub/usePersonalConnect
 import { primeCatalog } from '../features/agent-hub/connect/useCatalog.js'
 import { keepHermesAnswer } from '../features/agent-hub/connect/hermesAnswer.js'
 import { askAnswer } from '../lib/lastAnswers.js'
-import { CLOUD_BY_ID, CONNECT, appBehindName, offWord, personalAccountSubtitle, personalList as personalRowsOf, shownPersonal, stateWord } from '../features/agent-hub/personalServices.js'
+import { CLOUD_BY_ID, CONNECT, appBehindName, contactWord, offWord, personalAccountSubtitle, personalList as personalRowsOf, shownPersonal, stateWord } from '../features/agent-hub/personalServices.js'
 import HermesConnectCard from '../features/agent-hub/connect/HermesConnectCard.jsx'
 import { ConnectLogo, ConnectModal } from '../features/agent-hub/connect/ConnectParts.jsx'
 import { isReviewDisabled } from '../lib/models.js'
@@ -107,6 +107,7 @@ export default function Agents({ active = true, visible = active, selection = nu
   const connections = usePersonalConnections(active)
   const [connecting, setConnecting] = useState(null)
   const [hermesConnect, setHermesConnect] = useState(null)
+  const [hermesLoaded, setHermesLoaded] = useState(false)
   const [hermesConnectOpen, setHermesConnectOpen] = useState(false)
   useEffect(() => {
     if (!active || !personalOn) return undefined
@@ -115,9 +116,16 @@ export default function Agents({ active = true, visible = active, selection = nu
     api.hermesConnectStatus({ cachedOnly: true }).then((data) => {
       keepHermesAnswer(data, asked)
       if (!stale) setHermesConnect(data)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => { if (!stale) setHermesLoaded(true) })
     return () => { stale = true }
   }, [active, personalOn])
+  // 클라우드 자리와 개요 줄이 같이 자리를 잡도록 연결 읽기를 잠깐 기다리되, 연결 응답이 오래 멈추면(1.5초) 하네스 줄을 먼저 보인다
+  const [connectionsTimedOut, setConnectionsTimedOut] = useState(false)
+  useEffect(() => {
+    if (!active || !personalOn || connections.loaded) return undefined
+    const timer = setTimeout(() => setConnectionsTimedOut(true), 1500)
+    return () => clearTimeout(timer)
+  }, [active, personalOn, connections.loaded])
   // 다음 화면(Providers)의 설치 표를 읽어 둔다 - 이 화면의 답이 먼저 오도록 잠깐 뒤에
   useEffect(() => {
     if (!active) return undefined
@@ -126,6 +134,13 @@ export default function Agents({ active = true, visible = active, selection = nu
   }, [active])
   const personalKnown = Array.isArray(personal.rows) && !personal.error
   const personalSettled = personalKnown && !personal.pending
+  // 첫 읽기가 끝난 뒤에는 포커스 재조회가 돌아도 Personal Agents 묶음을 다시 숨기지 않는다
+  const [personalInitialized, setPersonalInitialized] = useState(false)
+  const personalDoneNow = (personalSettled || Boolean(personal.error)) && (connections.loaded || connectionsTimedOut) && (hermesLoaded || connectionsTimedOut)
+  useEffect(() => {
+    if (personalOn && !personalInitialized && personalDoneNow) setPersonalInitialized(true)
+  }, [personalOn, personalInitialized, personalDoneNow])
+  const personalReady = !personalOn || personalInitialized || personalDoneNow
   const personalList = personalOn ? personalRowsOf(personal.rows, connections, personalKnown) : []
   // 홈의 Personal Agents 묶음 - 클라우드 비서의 자리(Grok Bot · dot · Muse · Duet · Gemini), 자리가 없는 원격 앱, 하네스 개인 에이전트의 차례다. 붙은 비서는 제 자리에 선다(D873)
   const personalShown = shownPersonal(personalList)
@@ -477,17 +492,29 @@ export default function Agents({ active = true, visible = active, selection = nu
   const hasHermesPersonal = personalShown.some((entry) => entry.row?.service === 'hermes' || entry.key === 'hermes')
   const personalRows = personalShown.filter((entry) => matches(personalName(entry), entry.card.kind, entry.service?.maker, entry.pcCaller?.account_label, connections.connections?.[entry.key]?.account_label)).map((entry) => {
     const account = personalAccountSubtitle(entry, connections, personalShown)
-    const subtitle = account ? agentOuterName(account, '') : appBehindName(entry)
+    const accountText = account ? agentOuterName(account, '') : ''
+    const subtitle = accountText || appBehindName(entry)
     const displayEntry = entry.row || entry.pcCaller ? entry : { ...entry, connectionService: connections.connections?.[entry.key]?.service }
-    const { lamp } = entry.card
+    const { lamp, lastContactAt } = entry.card
     const quiet = lamp.tone === 'unknown'
-    const word = quiet ? offWord(entry) : lamp.on && subtitle ? '' : lamp.label
+    const contact = contactWord(lastContactAt)
+    const word = quiet ? offWord(entry) : lamp.tone === 'warn' ? lamp.label : contact
+    const tipState = quiet ? stateWord(entry) : lamp.tone === 'warn' ? lamp.label : contact
+    const stateEl = !word ? null : accountText && !quiet && lamp.tone !== 'warn' ? (
+      <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
+        <span className="truncate" data-testid="hub-card-subtitle">{accountText}</span>
+        <span aria-hidden="true">·</span>
+        <StateWord tone="idle" className="shrink-0" data-testid="personal-agent-state">{word}</StateWord>
+      </span>
+    ) : (
+      <StateWord tone={quiet ? 'idle' : lamp.tone === 'warn' ? 'warn' : 'idle'} className={word === CONNECT ? 'text-blue' : ''} data-testid="personal-agent-state">{word}</StateWord>
+    )
     return (
       <HubCard key={entry.key} testId="personal-agent-card" data-personal-agent={entry.card.key} data-status={entry.card.state} data-hub-item={`personal:${entry.key}`}
         face={<PersonalFace entry={displayEntry} size={HUB_FACE} />} title={personalName(entry)} subtitle={subtitle}
         label={account && subtitle ? `${personalName(entry)} (${subtitle})` : personalName(entry)} quiet={quiet}
-        state={word ? <StateWord tone={quiet ? 'idle' : lamp.tone} className={word === CONNECT ? 'text-blue' : ''} data-testid="personal-agent-state">{word}</StateWord> : null}
-        titleAttr={cardTip(personalName(entry), subtitle || 'Bot', stateWord(entry))}
+        state={stateEl}
+        titleAttr={cardTip(personalName(entry), subtitle || 'Bot', tipState)}
         menuItems={entry.service ? [
           { id: 'connect', label: lamp.on ? 'Connection setup…' : 'Connect…', onSelect: () => setConnecting(entry.service.id) },
           { id: 'agent-page', label: 'Open agent page', testId: `personal-agent-open-${entry.card.key}`, onSelect: () => select({ kind: 'personal', id: entry.key }) },
@@ -679,7 +706,7 @@ export default function Agents({ active = true, visible = active, selection = nu
     agentRows, personalRows, detail, overlays,
     loading: roster === null && !err, error: err, retry: () => loadRoster(),
     problems,
-    rosterIds: ids, personalOn: personalOn && (personalList.length > 0 || personalRows.length > 0), engineOn, agentsEmpty,
+    rosterIds: ids, personalOn: personalOn && (personalList.length > 0 || personalRows.length > 0), personalReady, engineOn, agentsEmpty,
     guard, isDirty: () => detailDirty.current, clearDirty: () => { detailDirty.current = false }, searching,
     actions: {
       rescan, newAgent: openNewAgent, makeAgent: (model) => setCreating({ localModel: model.ref }),

@@ -265,6 +265,14 @@ const fullAccessLinkedClient: McpInvocationContext.McpInvocationScope = {
   client: { ...fullAccessClient.client!, linked: true },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const reportReader: McpInvocationContext.McpInvocationScope = {
+  ...fullAccess,
+  reports: {
+    hasRead: ({ id }: { readonly id: ThreadId }) => Effect.succeed(id === fullAccessThreadId),
+  } as unknown as NonNullable<McpInvocationContext.McpInvocationScope["reports"]>,
+};
+// The same service, asked for a chat that has read none.
+const otherChat = { ...supervised, reports: reportReader.reports! };
 
 it.each(["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] as const)(
   "keeps the relay filter separate from existing OAuth clients at %s",
@@ -383,6 +391,17 @@ it.effect.each([
   ["writes_environment", plan, {}, "capability_denied"],
   ["writes_environment", fullAccessClient, {}, "ran"],
   ["writes_environment", supervisedClient, {}, "capability_denied"],
+
+  ["reads", reportReader, {}, "ran"],
+  ["reads_as_caller", reportReader, {}, "ran"],
+  ["acts_as_caller", reportReader, {}, "capability_denied"],
+  ["writes", reportReader, {}, "capability_denied"],
+  ["writes_with_capability", reportReader, {}, "capability_denied"],
+  ["writes_threads", reportReader, {}, "capability_denied"],
+  ["starts_threads", reportReader, {}, "capability_denied"],
+  ["writes_environment", reportReader, {}, "capability_denied"],
+  ["acts_as_caller", otherChat, {}, "ran"],
+  ["writes", otherChat, {}, "ran"],
 ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
   call(tool, scope, args).pipe(
     Effect.map((outcome) => expect(outcome).toBe(expected)),
@@ -394,6 +413,22 @@ it.effect.each([
       ),
     ),
   ),
+);
+
+it.effect("has no action for a chat that has read a problem report", () =>
+  Effect.gen(function* () {
+    const canAct = (scope: McpInvocationContext.McpInvocationScope) =>
+      McpToolAccess.canListActions.pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+          }),
+        ),
+      );
+    expect(yield* canAct(fullAccess)).toBe(true);
+    expect(yield* canAct(reportReader)).toBe(false);
+  }),
 );
 
 it("refuses a declaration or handlers layer that only wears another's fields", () => {
@@ -496,6 +531,7 @@ it.effect.each([
   ["writes", ended, { environmentId: box }, "parent_not_active"],
   ["writes", supervised, { environmentId: box }, "writes in environment-box"],
   ["writes_with_capability", readOnlyClient, { environmentId: box }, "capability_denied"],
+  ["writes_with_capability", reportReader, { environmentId: box }, "capability_denied"],
   [
     "starts_threads",
     plan,

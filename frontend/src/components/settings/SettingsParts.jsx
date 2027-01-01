@@ -1,9 +1,10 @@
 // Settings 칸의 부품(D670) - 옛 설정 모달(components/SettingsModal.jsx)에서 절마다 쓰던 부품이 여기 남았다. 칸과 절의 배치는 SettingsPane.jsx 이고, 절의 목록은 sections.js 다.
 // 옛 모달의 Usage accounts 는 Agent Hub 의 Providers 화면(features/agent-hub/connect/UsageAccounts.jsx), Members 는 조직 창, 멤버의 설정은 칸의 멤버 판으로 옮겼다.
 // Design assistant 절과 Usage polling 의 설명 글은 설계 어시스턴트 확장의 슬롯(lib/extensions.js 의 `assistant`, 멤버 `settings`)이 낸다 - 이 파일은 그 확장을 이름으로 부르지 않는다(C1-33).
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import { IconCheck } from '../icons.jsx'
+import { soon } from '../Skeleton.jsx'
 import InfoTip from '../InfoTip.jsx'
 import StateWord from '../StateWord.jsx'
 import { useAsk } from '../AskBox.jsx'
@@ -275,7 +276,7 @@ function normalizeEmbeddingCfg(d) {
 
 // 뜻으로 찾기(D798) - Saved memories · Your notes 와 같은 묶음의 한 줄이다. 켤 때만 주소 · 모델 · 키의 줄이 서고, 저장 줄은 저장할 것이 생겼을 때만 선다.
 // 바깥 서버의 모델은 비용 상한이 지켜지는 동안 멈춰 있다(Nebula N1b-1) - 고른 것은 그대로 두고 `Paused` 와 서버가 말한 까닭을 보인다
-export function MemoryEmbeddingSettings({ active = true }) {
+export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
   const [cfg, setCfg] = useState(null)
   const [waiting, setWaiting] = useState(0)      // 켰지만 아직 뜻으로 찾지 못하는 기억의 수 - 서버가 뒤에서 채운다
   const [provider, setProvider] = useState('none')
@@ -287,6 +288,8 @@ export function MemoryEmbeddingSettings({ active = true }) {
   const [saved, setSaved] = useState(false)
   const [localEmbeds, setLocalEmbeds] = useState([])
   const { askConfirm, askEl } = useAsk()
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   const syncFrom = (raw) => {
     const next = normalizeEmbeddingCfg(raw)
@@ -300,12 +303,14 @@ export function MemoryEmbeddingSettings({ active = true }) {
 
   useEffect(() => {
     let live = true
-    api.memoryEmbeddings()
+    const embedReq = api.memoryEmbeddings()
       .then((d) => { if (live) syncFrom(d) })
       .catch((e) => { if (live) setErr(errorText(e, { doing: 'load search by meaning' })) })
-    api.discoverLocalModels()
+    const localReq = api.discoverLocalModels()
       .then((d) => { if (live) setLocalEmbeds(modelsOf(d).filter(canBeMemory)) })
       .catch(() => {})
+    // 이 컴퓨터의 모델을 찾는 일은 몇 초가 걸리기도 한다 - 잠깐만 기다린다
+    Promise.all([embedReq, soon(localReq)]).then(() => { if (live) onReadyRef.current?.() })
     return () => { live = false }
   }, [])
   const on = cfg?.status?.enabled === true
@@ -475,12 +480,14 @@ export function MemoryEmbeddingSettings({ active = true }) {
 
 // 에이전트가 세션마다 곁에 두는 짧은 노트(core 블록, D546) - 접힌 줄은 누구의 어떤 노트인가만 말하고, 펴면 본문이 보인다. 지우기는 확인한 뒤다. 만들고 고치는 일은
 // 에이전트의 도구와 `/api/memory/core` 의 몫이다. 노트가 없으면 묶음이 서지 않는다
-export function AgentNotes({ active = true }) {
+export function AgentNotes({ active = true, onReady = null }) {
   const [blocks, setBlocks] = useState(null)
   const [err, setErr] = useState(null)
   const [deleting, setDeleting] = useState(null)
   const [places, setPlaces] = useState({})      // `ws_` → 조직 이름 - 같은 이름의 노트가 어느 Workspace 의 것인지 가른다. Workspace 노트가 있을 때만 읽는다(Free 에는 없다)
   const { askConfirm, askEl } = useAsk()
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   // 주인의 이름은 서버가 준 것(Chat 의 에이전트 · 개인 에이전트, D798) → 이미 읽어 둔 로스터 → id 를 사람 말로 푼 것(`humanizeId`)이다(D742). 이름이 같은 다른
   // 에이전트가 있으면 뒤에 id 를 붙인다 - 두 줄이 화면에서도 지우기 단추의 접근성 이름에서도 같아져 엉뚱한 주인의 노트(와 그 이력)를 지우지 않게
   const roster = useLiveRegistry().roster
@@ -491,7 +498,10 @@ export function AgentNotes({ active = true }) {
   ]), [roster, blocks])
   const ownerName = (id) => owners.get(id)?.label || humanizeId(id)
   const load = useCallback(() => {
-    api.memoryCoreBlocks().then((d) => { setBlocks(Array.isArray(d?.blocks) ? d.blocks : []); setErr(null) }).catch((e) => setErr(errorText(e, { doing: "load your agents' notes" })))
+    api.memoryCoreBlocks()
+      .then((d) => { setBlocks(Array.isArray(d?.blocks) ? d.blocks : []); setErr(null) })
+      .catch((e) => setErr(errorText(e, { doing: "load your agents' notes" })))
+      .finally(() => onReadyRef.current?.())
   }, [])
   useEffect(() => { if (active) load() }, [active, load])
   const placed = !!blocks?.some((b) => b.workspace_id)
@@ -546,7 +556,7 @@ export function AgentNotes({ active = true }) {
 // Settings › Agent access 의 팀 상한(D701 · 설계 D15 - 옛 자리는 Agent Hub › Agent Teams 구역 머리). Chat 의 에이전트가 청할 수 있는 팀 run 의 가장 넓은 권한
 // (Plan · Auto-edit, `PUT /api/engine/team-limits`)이다. 엔진이 구성된 판에서 목록을 읽은 뒤에만 선다. Auto-edit 로 넓히는 고르기는 먼저 묻고(좁히기는 묻지 않는다), 저장은
 // 고르는 즉시라 미저장 칸이 없다. 값 · 문구 · 확인은 features/agent-hub/engineTeams.js 의 같은 판정이고 쓰기의 답은 공용 저장소(`setEngineTeams`)로 같은 값을 나눈다
-export function EngineTeamLimitRow({ active = true }) {
+export function EngineTeamLimitRow({ active = true, onReady = null }) {
   const engine = useEngineStatus(active)
   const on = active && isConfigured(engine.status)
   const teams = useEngineTeams(on)
@@ -554,6 +564,13 @@ export function EngineTeamLimitRow({ active = true }) {
   const { askConfirm, askEl } = useAsk()
   const [pending, setPending] = useState(null)
   const [err, setErr] = useState('')
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+  const engineSettled = engine.phase === 'ready' || engine.phase === 'failed'
+  const teamsSettled = !on || teams.phase === 'ready' || teams.phase === 'failed'
+  useEffect(() => {
+    if (!active || (engineSettled && teamsSettled)) onReadyRef.current?.()
+  }, [active, engineSettled, teamsSettled])
   if (!access) return null
   const value = pending ?? access.maxPermission ?? ''
   const choose = async (next) => {

@@ -204,3 +204,57 @@ test('an unpacked app counts as whole only with the file that is packed last', (
   assert.ok(extract > 0 && whole > extract && move > whole, `unpack, then look for the order, then move: ${[extract, whole, move]}`)
   assert.match(macro(code, 'customInstall'), /nsExec::Exec \/TIMEOUT=\d+ `"\$INSTDIR\\resources\\python\\python\.exe" -X utf8 -B "\$INSTDIR\\resources\\app\\backend\\install_finish\.py" finish "\$INSTDIR\\resources"`/)
 })
+
+// 손으로 연 설치 프로그램도 0.7.12 이상인 떠 있는 앱을 곱게 닫는다(D903). 제거기에는 넣지 않고, 앱 안의 갱신(${isUpdated})과 0.7.12 앞의 판에서는 돌지 않으며,
+// 코드 3(사람이 닫지 않기로 함)이면 설치를 멈추고, 그 밖에는 상류의 두 줄(IS_POWERSHELL_AVAILABLE · _CHECK_APP_RUNNING)로 이어 간다.
+test('customCheckAppRunning asks an installed 0.7.12+ app to close before the upstream running-app check, and only in the installer', () => {
+  const hook = trimmed(macro(code, 'customCheckAppRunning'))
+  const callAt = hook.indexOf('!insertmacro closeAppForInstall')
+  const psAt = hook.indexOf('!insertmacro IS_POWERSHELL_AVAILABLE')
+  const upstreamAt = hook.indexOf('!insertmacro _CHECK_APP_RUNNING')
+  assert.ok(callAt > 0 && psAt === callAt + 2 && upstreamAt === psAt + 1,
+    `closeAppForInstall stands inside !ifndef BUILD_UNINSTALLER immediately before the two upstream lines: ${JSON.stringify(hook)}`)
+  assert.equal(hook[callAt - 1], '!ifndef BUILD_UNINSTALLER')
+  assert.equal(hook[callAt + 1], '!endif')
+
+  const close = macro(code, 'closeAppForInstall')
+  assert.ok(close, 'installer.nsh defines closeAppForInstall')
+  assert.match(code, /!ifndef BUILD_UNINSTALLER\n!macro closeAppForInstall\b[\s\S]*?!macroend\n!endif/, 'closeAppForInstall is excluded from the uninstaller')
+  const closeLines = trimmed(close)
+  assert.ok(closeLines.includes('${ifNot} ${isUpdated}'), 'skips when the in-app updater launched the installer')
+  assert.ok(closeLines.includes('GetDLLVersion "$INSTDIR\\${APP_EXECUTABLE_FILENAME}" $R1 $R2'), 'reads the installed executable version')
+  // LogicLib 는 a or b and c 를 (a or b) and c 로 읽으므로 major · minor · patch 갈래를 나눈다
+  assert.ok(!closeLines.some((line) => /^\$\{orIf\}/.test(line)), 'never mixes LogicLib orIf/andIf precedence in the version check')
+  assert.ok(closeLines.includes('${if} $R3 > 0') && closeLines.includes('${elseif} $R4 > 7') && closeLines.includes('${elseif} $R4 = 7') && closeLines.includes('${if} $R5 >= 12'),
+    'runs only for versions >= 0.7.12')
+  assert.ok(closeLines.includes('SendMessage $0 ${WM_SETTEXT} 0 "STR:Waiting for ${PRODUCT_NAME} to finish..."'), 'updates the banner text while waiting')
+  assert.ok(closeLines.includes('SendMessage $0 ${WM_SETTEXT} 0 "STR:$(installing)"'), 'restores the banner text afterwards')
+  assert.ok(closeLines.includes('ExecWait \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --close-for-install\' $R0'), 'waits on --close-for-install')
+  const quitIdx = closeLines.indexOf('${if} $R0 = 3')
+  assert.ok(quitIdx > 0 && closeLines.slice(quitIdx, quitIdx + 12).includes('Quit'), 'exit code 3 stops the installer with Quit')
+  assert.equal(closeLines.at(-1), 'ClearErrors', 'clears the error flag when handing on')
+  const pushed = closeLines.filter((line) => line.startsWith('Push ')).map((line) => line.slice(5))
+  const popped = closeLines.slice(-1 - pushed.length, -1)
+  assert.ok(pushed.length >= 6, `saves its registers: ${pushed}`)
+  assert.deepEqual(popped, pushed.map((reg) => `Pop ${reg}`).reverse(), 'restores every saved register in reverse order')
+  for (const reg of new Set([...close.matchAll(/\$([0-9]|R[0-9])/g)].map((m) => `$${m[1]}`))) {
+    assert.ok(pushed.includes(reg), `register ${reg} is written without being saved`)
+  }
+})
+
+test('electron-builder still provides the banner lines, installing label and executable name that closeAppForInstall uses',
+  { skip: !TEMPLATES && 'app-builder-lib is not installed (npm ci in desktop)' }, () => {
+    const section = fs.readFileSync(path.join(TEMPLATES, 'installSection.nsh'), 'utf8')
+    for (const line of [
+      'FindWindow $0 "#32770" "" $hwndparent',
+      'FindWindow $0 "#32770" "" $hwndparent $0',
+      'GetDlgItem $0 $0 1000',
+      'SendMessage $0 ${WM_SETTEXT} 0 "STR:$(installing)"',
+    ]) {
+      assert.ok(section.includes(line), `installSection.nsh changed: missing ${line}`)
+    }
+    const messages = fs.readFileSync(path.join(TEMPLATES, 'messages.yml'), 'utf8')
+    assert.match(messages, /^installing:$/m)
+    const common = fs.readFileSync(path.join(TEMPLATES, 'common.nsh'), 'utf8')
+    assert.match(common, /^!define APP_EXECUTABLE_FILENAME /m)
+  })

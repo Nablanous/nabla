@@ -3,7 +3,7 @@
 
 // 서버가 종량 시작을 승인 없이 열지 않을 때 시작 호출자(Chat · Team · Runs · 노드 대화)가 보는 문장 - `api.js` 의 J 가 202 `needs_cost_approval` 에 붙인다.
 // 화면은 이 문장으로 "Inbox 를 열라" 단추를 붙일 자리를 알아본다(`isCostApprovalText`).
-export const COST_APPROVAL_MESSAGE = 'This uses a paid API. Approve its cost in Inbox > Cost approvals, then send it again.'
+export const COST_APPROVAL_MESSAGE = 'This uses a paid API. Approve its cost in Inbox, then send it again.'
 
 export const isCostApprovalText = (text) => typeof text === 'string' && text.includes(COST_APPROVAL_MESSAGE)
 
@@ -52,7 +52,7 @@ const CODE_TEXT = {
   needs_cost_approval: COST_APPROVAL_MESSAGE,
   cost_bound_unavailable: "Nabla cannot cap what this would spend, so it won't send. Use a subscription login or a model with a measured output cap (Settings › Spend).",
   daily_cap_reached: "Today's spend cap does not have room for this.",
-  estimate_grew: 'The estimate grew since this was approved. Approve the new estimate in Inbox > Cost approvals.',
+  estimate_grew: 'The estimate grew since this was approved. Approve the new estimate in Inbox.',
 }
 export const costCodeText = (code) => CODE_TEXT[code] || ''
 

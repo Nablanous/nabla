@@ -1,6 +1,6 @@
-"""Inbox 의 `Agents waiting for you`(TB4, D617)의 화면 판정(`frontend/src/lib/agentsWaiting.js`) - node 로 불러 잰다.
+"""Inbox 에서 답하는 에이전트의 기다림(TB4, D617)의 화면 판정(`frontend/src/lib/agentsWaiting.js`) - node 로 불러 잰다.
 
-줄은 공용 활동 저장소의 기다리는 노드와 승인 대기열에서만 나오고, 권한 요청은 대기열의 줄 하나로만 센다(레일 Needs you 와 같은 규칙). Inbox 의 수에 더하는 수 ·
+줄은 공용 활동 저장소의 기다리는 노드와 승인 대기열에서만 나오고, 권한 요청은 대기열의 줄 하나로만 센다(같은 기다림이 두 번 서지 않는다). Inbox 의 수에 더하는 수 ·
 `Open in Tasks` 의 ref 가 여기서 정해진다(그 수의 뜻 글을 달던 레일 Inbox 항목은 D660 에서 엔진 사이드바의 줄이 됐다).
 """
 from __future__ import annotations
@@ -121,14 +121,13 @@ def test_engine_requests_become_rows_and_odd_ones_are_dropped(tmp_path):
     command = rows[0]
     assert command["kind"] == "engine" and command["run_id"] is None and command["node"] is None
     assert command["name"] == "Code reviewer" and command["task_id"] == TASK_ID
-    assert command["engine"] == {"threadId": THREAD, "requestId": "req:command:1", "kind": "command", "title": "Run a command", "appName": "", "detail": "npm test",
+    assert command["engine"] == {"threadId": THREAD, "requestId": "req:command:1", "agentId": "code_reviewer", "kind": "command", "title": "Run a command", "appName": "", "detail": "npm test",
                                  "answer": "approve", "undelivered": False, "questions": [], "caller": {"kind": "task", "label": "Fix the login redirect"}}
     assert rows[1]["task_id"] is None and rows[1]["name"] == "Claude Code" and rows[1]["engine"]["answer"] == "questions"
     odd = rows[3]
     assert odd["engine"]["answer"] == "none" and odd["engine"]["kind"] == "" and odd["engine"]["title"] == ""
     assert odd["engine"]["caller"] == {"kind": None, "label": ""} and odd["name"] == "Agent" and odd["task_id"] is None
-    assert js(tmp_path, ("engineRequestRows", [None]), ("engineRequestRows", [{"requests": [COMMAND]}]), ("engineRequestCount", [[COMMAND, QUESTIONS, None]]),
-              ("engineRequestCount", [None])) == [[], [], 2, 0]
+    assert js(tmp_path, ("engineRequestRows", [None]), ("engineRequestRows", [{"requests": [COMMAND]}])) == [[], []]
 
 
 def test_engine_rows_sit_after_permissions_and_count_in_the_inbox_pill(tmp_path):

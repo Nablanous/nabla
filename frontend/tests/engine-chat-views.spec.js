@@ -17,8 +17,8 @@
 //   python scripts/browser_tests.py engine-chat-views.spec.js
 import { test, expect } from '@playwright/test'
 import { stubAdoptAll } from './adoptAll.js'
-import { engineDraft, engineStatus, engineSurface, engineViewsReady, managedStatus, runtimeCalls, runtimeGo, runtimeWaits, stubEngineChat } from './engineFixture.js'
-import { openInbox, openTasks, pickTab, quietBotChats, rail } from './frame.js'
+import { engineDraft, engineStatus, engineSurface, engineViewsReady, hostValue, managedStatus, runtimeCalls, runtimeGo, runtimeRows, runtimeShows, runtimeWaits, stubEngineChat } from './engineFixture.js'
+import { openInbox, openTasks, pickTab, quietBotChats, quietInbox, rail } from './frame.js'
 
 const HOUR = 3_600_000
 const urlOf = (route) => new URL(route.request().url())
@@ -83,6 +83,21 @@ test('from the palette the Inbox opens in Chat on the runtime\'s page, with no h
   expect(calls.embed).toBe(1)
 })
 
+test('an assistant that writes into a chat wears its own face there', async ({ page }) => {
+  await page.route('**/api/personal-agents*', (route) => route.fulfill({ json: { personal_agents: [{ id: 'mine', name: 'My helper', service: 'muse', connection: 'bot-7', status: 'active' }] } }))
+  await openEngine(page)
+  const drawn = page.getByTestId('fake-runtime-drawn')
+  const face = async (address, name) => {
+    await page.evaluate((props) => window.__fakeRuntime.draw('assistantIcon', props), { address, name, size: 20 })
+    return drawn.locator('[data-logo]')
+  }
+  // 이름을 아는 비서는 연결 id 로, 사람이 이름을 붙인 연결은 비서의 목록으로 안다. 모르는 비서와 비서가 아닌 앱은 이름의 머리글자다
+  await expect(await face('pa:claude-duet', 'Claude Duet')).not.toHaveAttribute('data-logo', 'monogram')
+  await expect(await face('pa:bot-7', 'My helper')).not.toHaveAttribute('data-logo', 'monogram')
+  await expect(await face('pa:bot-8', 'Night owl')).toHaveText('NO')
+  await expect(await face('chat:phone', 'Phone')).toHaveText('P')
+})
+
 test('leaving Chat for another tab or for Settings turns off a microphone that still listens', async ({ page }) => {
   await openEngine(page)
   const hushed = () => runtimeCalls(page, 'hush').then((asked) => asked.length)
@@ -98,7 +113,8 @@ test('leaving Chat for another tab or for Settings turns off a microphone that s
   await expect.poll(hushed).toBe(first + 2)
 })
 
-test('from another screen the Chat rail item counts the conversations that wait for an answer, without the ones Needs you already counts', async ({ page }) => {
+test('the Chat rail item counts what waits for an answer while the sidebar with the Inbox row is out of sight, and each thing once', async ({ page }) => {
+  await quietInbox(page)
   await page.route('**/api/engine/requests', (route) => route.fulfill({ json: { requests: [
     { threadId: 'thread-task', requestId: 'req-1', kind: 'permission', title: 'Run a command', detail: 'git status', answer: 'approve', agent: { name: 'Codex' }, caller: { kind: 'task', key: 'task-1', label: 'Tidy up' } },
   ] } }))
@@ -106,13 +122,19 @@ test('from another screen the Chat rail item counts the conversations that wait 
   const chat = page.getByTestId('rail-chat')
   const count = chat.getByTestId('tab-badge')
   await runtimeWaits(page, ['thread-mine', 'thread-task'])
+  await expect.poll(async () => (await hostValue(page, 'badges')).inbox).toEqual({ count: 1, unread: false })
+  await expect(count).toHaveCount(0)                                                                // 사이드바의 Inbox 줄과 대화의 줄이 말한다
+  await runtimeRows(page, false)
+  await expect(count).toHaveAttribute('data-count', '2')                                            // 접으면 이 자리가 유일하다
+  await runtimeShows(page, 'thread-mine')
+  await expect(count).toHaveAttribute('data-count', '1')                                            // 지금 보는 대화의 물음은 화면에 있다
+  await runtimeRows(page, true)
   await expect(count).toHaveCount(0)
   await page.getByTestId('rail-agents').click()
-  await expect(count).toHaveAttribute('data-count', '1')
-  await expect(chat).toHaveAccessibleDescription('1 waiting for you')
-  await expect(page.getByTestId('needs-you-trigger')).toBeVisible()
+  await expect(count).toHaveAttribute('data-count', '2')
+  await expect(chat).toHaveAccessibleDescription('2 waiting for you')
   await runtimeWaits(page, ['thread-task'])
-  await expect(count).toHaveCount(0)
+  await expect(count).toHaveAttribute('data-count', '1')                                            // Inbox 가 이미 세는 대화다
 })
 
 test('with focus in a Nabla view the palette and Settings keys are Nabla\'s, once per press; in the runtime\'s own field the palette key is the runtime\'s', async ({ page }) => {
@@ -154,29 +176,28 @@ test('with focus in a Nabla view the palette and Settings keys are Nabla\'s, onc
   await expect(palette).toHaveCount(0)
 })
 
-test('inside the runtime\'s page an empty Inbox offers one neutral button, and its list starts as far below the bar as Tasks does', async ({ page }) => {
+test('inside the runtime\'s page an empty Inbox offers one neutral button, the news it finds has its row, and Tasks starts below the bar', async ({ page }) => {
   let reports = []
   await page.route('**/api/inbox/reports**', (route) => route.fulfill({ json: { reports, total: reports.length } }))
   await openEngine(page)
-  const top = async (scope, tab, target) => (await target.boundingBox()).y - (await scope.getByTestId(tab).boundingBox()).y
-  await pickTab(page, 'Tasks')
-  const tasks = engineSurface(page, 'tasks')
-  await expect(tasks.getByTestId('tasks-scope')).toBeVisible()
-  const tasksTop = await top(tasks, 'tasks-tab', tasks.getByTestId('tasks-scope'))
   await pickTab(page, 'Inbox')
   const inbox = engineSurface(page, 'inbox')
-  const filter = inbox.getByRole('combobox', { name: 'Filter reports' })
   const refresh = inbox.getByTestId('inbox-empty-detail').getByRole('button')
   await expect(refresh).toHaveText('Refresh inbox')
   await expect(refresh).toHaveClass(/(^|\s)btn-secondary(\s|$)/)
   await expect(refresh).not.toHaveClass(/btn-primary/)
-  await expect(filter).toHaveCount(0)
-  reports = [{ id: 'rpt_1', personal_agent: 'jason', duty: 'brief', title: 'Morning brief', body_preview: 'Three calls today.', body_truncated: false,
-    state: 'read', received_at: '2026-11-04T01:30:00Z', connection: 'conn-1' }]
+  await expect(inbox.getByTestId('inbox-list')).toHaveCount(0)
+  reports = [{ id: 'rpt_1', sender: { id: 'personal:jason', name: 'Jason' }, personal_agent: 'jason', duty: 'brief', title: 'Morning brief', body_preview: 'Three calls today.',
+    body_truncated: false, state: 'read', received_at: '2026-11-04T01:30:00Z', connection: 'conn-1' }]
   await refresh.click()
-  await expect(filter).toBeVisible()
-  expect(tasksTop).toBe(12)
-  expect(await top(inbox, 'inbox-tab', filter)).toBe(tasksTop)
+  await expect(inbox.getByTestId('news-row')).toContainText('JasonMorning brief')
+  // Inbox 의 목록은 막대에 붙어 서고, Tasks 의 머리는 막대 아래 12px 에서 시작한다
+  const below = async (scope, tab, target) => (await target.boundingBox()).y - (await scope.getByTestId(tab).boundingBox()).y
+  expect(await below(inbox, 'inbox-tab', inbox.getByTestId('inbox-list'))).toBe(0)
+  await pickTab(page, 'Tasks')
+  const tasks = engineSurface(page, 'tasks')
+  await expect(tasks.getByTestId('tasks-open-runs')).toBeVisible()
+  expect(await below(tasks, 'tasks-tab', tasks.getByTestId('tasks-open-runs'))).toBe(12)
 })
 
 /** 로그인 청을 붙들어 칸이 뜨는 중인 채로 연다 - `release()` 가 풀면 런타임이 선다 */
@@ -402,8 +423,8 @@ test('with Chat not able to start, Inbox and Tasks open as full panes with the 5
   await openTasks(page)
   expect((await page.getByTestId('tasks-tab').locator('header').boundingBox()).height).toBe(52)
   await expect(rail(page).locator('[data-rail-tab][aria-current="page"]')).toHaveCount(0)                    // 전체 화면의 Tasks 도
-  const [index, board] = [await page.getByTestId('tasks-project-index').boundingBox(), await page.getByTestId('tasks-board').boundingBox()]
-  expect(index.x + index.width).toBeLessThanOrEqual(board.x + 1)                                 // 프로젝트 목록은 본문 왼쪽 칸이다
+  await expect(page.getByTestId('tasks-project-index')).toHaveCount(0)
+  await expect(page.getByTestId('tasks-board')).toBeVisible()
   expect(calls.embed).toBe(0)
   expect(await runtimeCalls(page)).toEqual([])
 })

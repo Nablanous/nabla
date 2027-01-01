@@ -453,6 +453,11 @@ select.input option, select.inp option { background: var(--color-panel); color: 
 .composer-picks .btn-secondary:hover, .composer-picks [aria-expanded="true"] { color: var(--color-ink); }
 .composer-pick { min-width: 0; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-note { padding: 0 0.875rem 0.625rem; }
+/* `@` 뒤에 서는 비서의 목록(D911 - useCallNames.jsx) - 글칸 위에 뜨고 포커스는 글칸에 남는다 */
+.composer:has(> .call-names) { position: relative; }
+.call-names { position: absolute; z-index: 20; left: -1px; bottom: calc(100% + 0.375rem); width: min(24rem, calc(100% + 2px)); max-height: 15rem; overflow-y: auto; }
+.call-names-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-names-fact { flex: none; margin-left: auto; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
 
 /* 단추의 덧칠(D742) - 단추는 쉴 때 면도 테두리도 그림자도 없이 아이콘과 글자만 표면 위에 선다. 포인터 · 키보드 포커스 · 열린 메뉴에서만 그 뒤로 옅은 둥근 면이
    부드럽게(`--dur-fast`) 나타나 누를 수 있음을 알린다. 면은 색 토큰이 아니라 아래 면에 얹는 덧칠이다 - 밝은 판은 검정의 몇 %(연회색), 어두운 판은 흰빛의 몇 %(반투명 면)라
@@ -1092,13 +1097,22 @@ summary.flex:not(.settings-summary, .list-none)::after { margin-left: auto; }
 .room-message[data-cont] .room-message-face { padding-top: 0; }
 .room-message[data-cont] .room-message-actions { top: 0; }
 .room-said { font-size: var(--text-base); line-height: var(--text-base--line-height); color: var(--color-ink); white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--radius-sm); }
+.room-said[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
 .room-said a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* 비서를 부른 말(D911) - 이름은 굵기와 옅은 면으로 도드라지고, 그 밑에 읽었는지가 선다. 답은 Markdown 이고, 바로 위에 없는 말의 답이면 그 말이 한 줄로 앞선다 */
+.room-called { padding: 0 0.1875rem; border-radius: var(--radius-sm); background-color: var(--color-hover); font-weight: 500; }
+.room-calls { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin-top: 0.25rem; }
+.room-call { display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.room-call-state { color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.room-said[data-answer] { white-space: normal; }
+.room-said[data-answer] .markdown { line-height: inherit; }
+.room-quote { margin: 0.125rem 0 0.25rem; padding-left: 0.5rem; border-left: 2px solid var(--color-line2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
 .room-message[data-sending] .room-said { animation: room-sending 0s 0.6s forwards; }
 @keyframes room-sending { to { opacity: 0.6; } }
 .room-message-face { display: inline-flex; padding-top: 0.125rem; }
 .room-message-head { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
-.room-message-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: 1.25rem; font-weight: 500; color: var(--color-ink); }
-.room-message-with { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; align-self: center; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.room-message-name { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: 1.25rem; font-weight: 500; color: var(--color-ink); }
+.room-message-with { display: inline-flex; align-items: center; gap: 0.25rem; flex: 0 1 auto; min-width: 0; align-self: center; white-space: nowrap; overflow: hidden; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
 .room-message-meta { min-width: 0; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
 .room-message-time { flex: none; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
 /* 머리의 오른쪽 끝 - 상태 낱말(D786)과 시각. 방을 훑으면 볼 일이 한 세로줄에 선다 */
@@ -1136,6 +1150,7 @@ summary.flex:not(.settings-summary, .list-none)::after { margin-left: auto; }
   order: -1; display: flex; align-items: center; gap: 0.5rem; width: 100%; min-width: 0; max-width: var(--content-w);
   margin: 0 auto 0.25rem; font-size: var(--text-xs); color: var(--color-mut);
 }
+.room-work > button { flex: 1 1 0%; min-width: 0; }
 @container (max-width: 32rem) {
   .room-work[data-several] > button:not(:first-child) { flex: none; }
   .room-work[data-several] > button:not(:first-child) :is(.truncate, time) { display: none; }
@@ -1170,6 +1185,45 @@ summary.flex:not(.settings-summary, .list-none)::after { margin-left: auto; }
 .room-asked[data-by="agent"] { align-self: stretch; max-width: 100%; padding: 0; background: none; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
 .room-answered { min-width: 0; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-ink); overflow-wrap: anywhere; }
 .room-turn-meta { font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+/* 옆 칸의 조직 메시지 - 차례를 연 말, 접은 줄, 보낸 상태 한 줄이 같은 32px 얼굴 선에 선다 */
+.room-turn-mails { display: flex; flex-direction: column; gap: 0.5rem; }
+.room-turn-mail { display: grid; grid-template-columns: 2rem minmax(0, 1fr); column-gap: 0.75rem; min-width: 0; }
+.room-turn-mail .room-message-name, .room-panel .room-message-name { max-width: 100%; }
+.room-mail-status { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; min-width: 0; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); }
+.room-mail-status-face { display: inline-flex; flex: none; justify-content: center; width: 2rem; margin-right: 0.25rem; color: var(--color-dim); }
+.room-mail-status-to { flex: 0 1 auto; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--color-ink); }
+.room-mail-status-fact { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-mut); }
+.room-panel .talk-agents { padding-inline: 0; }
+.room-panel .room-message:hover, .room-panel .room-message:focus-within { --row-bg: var(--color-bg); background-color: transparent; }
+.room-panel .room-said { font-size: var(--text-sm); line-height: var(--text-sm--line-height); }
+
+/* ── Chat 의 채널(D910) ── 방의 흐름을 빌려 대화로 세운다. 남의 말은 얼굴과 이름이 있는 글, 내 말은 오른쪽의 옅은 말풍선이고, 이어진 에이전트끼리의 말은 한 줄로 접힌다.
+   말은 누르는 것이 아니라 읽는 글이라 포인터가 와도 면이 서지 않는다 */
+.talk { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.talk-list, .talk-agents-said { display: flex; flex-direction: column; gap: 0.125rem; }
+.talk-list { margin: 0 -0.75rem; }
+.talk .room-message:hover, .talk .room-message:focus-within { --row-bg: var(--color-bg); background-color: transparent; }
+.talk .room-message[data-mine] { display: flex; flex-direction: row-reverse; align-items: flex-end; column-gap: 0.5rem; }
+.talk .room-message[data-mine] > .min-w-0 { max-width: 80%; }
+.talk .room-message[data-mine] .room-message-name, .talk .room-message[data-mine]:not([data-cont]) .room-message-face { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.talk .room-message[data-mine] .room-message-face { order: 2; align-self: center; padding: 0; }
+.talk .room-message[data-mine] .room-message-head { justify-content: flex-end; padding: 0 0.25rem 0.25rem; }
+.talk .room-message[data-mine] .room-said { width: fit-content; max-width: 100%; margin-left: auto; padding: 0.625rem 0.875rem; border-radius: var(--radius-2xl); background-color: var(--color-panel2); }
+.talk .room-message[data-mine] .room-message-actions { position: static; align-self: center; padding: 0; background: none; }
+.talk .room-message[data-mine] :is(.room-unsent, .room-calls) { justify-content: flex-end; }
+.talk .room-message[data-mine] .room-calls { padding: 0 0.25rem; }
+.talk-agents { padding: 0.125rem 0.75rem; }
+.talk-agents-line {
+  display: flex; align-items: center; gap: 0.5rem; width: calc(100% + 1rem); min-height: 2rem; margin-inline: -0.5rem; padding: 0.25rem 0.5rem; border-radius: var(--radius-lg);
+  font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-mut); text-align: left; transition: background-color var(--dur-fast);
+}
+.talk-agents-line:hover { background-color: var(--color-panel2); }
+/* 얼굴 둘이 말의 얼굴 자리(32px)를 채운다 - 이름이 남의 말의 글과 한 선에 선다 */
+.talk-agents-faces { display: inline-flex; flex: none; justify-content: center; width: 2rem; margin-right: 0.25rem; }
+.talk-agents-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-agents-count { flex: none; color: var(--color-dim); font-variant-numeric: tabular-nums; }
+.talk-agents-said { margin: 0 -0.75rem; }
+.talk-head { display: inline-flex; align-items: center; gap: 0.5rem; }
 
 /* ── 실행의 대화(D790) ── 왼쪽은 일하는 에이전트의 목록, 오른쪽은 고른 에이전트의 대화다. 자리가 760px 에 못 미치면 목록은 머리의 이름 단추(`.session-pick`)로 들어간다 */
 .sessions { container: sessions / inline-size; display: flex; width: 100%; height: 100%; min-height: 0; background-color: var(--color-bg); }
@@ -1179,11 +1233,11 @@ summary.flex:not(.settings-summary, .list-none)::after { margin-left: auto; }
 .session-state { display: inline-flex; align-items: center; gap: 0.375rem; }
 .session { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .session-head { display: flex; align-items: center; gap: 0.625rem; flex: none; min-height: 3rem; padding: 0.375rem 0.75rem 0.375rem 1.25rem; }
-.session-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; color: var(--color-ink); }
+.session-name { flex: 0 0 auto; max-width: max(45%, 100% - 16rem); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); line-height: var(--text-sm--line-height); font-weight: 500; color: var(--color-ink); }
 .session-pick { display: none; align-items: center; gap: 0.25rem; margin-left: -0.25rem; padding: 0.25rem; border-radius: var(--radius-lg); }
 .session-pick:hover, .session-pick[aria-expanded="true"] { background-color: var(--btn-hover); }
 .session-pick > svg { flex: none; color: var(--color-dim); }
-.session-who { display: flex; gap: 0.5rem; flex: 0 2 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
+.session-who { display: flex; gap: 0.5rem; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--text-xs); line-height: var(--text-xs--line-height); color: var(--color-dim); }
 .session-flow { display: flex; flex-direction: column; gap: 1.5rem; width: 100%; max-width: calc(var(--content-w) + 2.5rem); margin-inline: auto; padding: 0.5rem 1.25rem 2rem; }
 .session-turn { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
 .session-round { display: flex; align-items: center; gap: 0.75rem; font-size: var(--text-xs); line-height: var(--text-xs--line-height); font-weight: 400; color: var(--color-dim); }
@@ -1266,7 +1320,8 @@ button.work-row:hover { background-color: var(--color-panel2); }
 .room-note { padding: 0.375rem var(--inset-row); }
 .room-job { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.125rem 0.25rem var(--inset-row); font-size: var(--text-sm); line-height: 1.25rem; }
 .room-filter { flex: none; margin-bottom: 0.25rem; font-size: var(--text-xs); }
-.room-nav-host { margin: 0 0 0.375rem var(--inset-row); }
+.room-nav-host { margin: 0 0 0.375rem var(--inset-row); min-width: 0; max-width: calc(100% - var(--inset-row)); }
+.room-nav-host > button { max-width: 100%; }
 /* 목록은 구르는 칸이라 그 폭을 넘는 메뉴는 잘린다 - 긴 컴퓨터 이름은 메뉴 안에서 줄인다 */
 .room-nav-host > [role="dialog"] { width: calc(var(--split-nav-w) - 2 * (var(--inset-sidebar) + var(--inset-row))); }
 .room-hidden { margin-top: 0.5rem; font-size: var(--text-sm); line-height: var(--text-sm--line-height); color: var(--color-mut); }
@@ -1735,10 +1790,10 @@ select.input.kit-select[data-set], select.input.kit-select:focus { color: var(--
 .edge-loop-text { font-family: var(--font-mono); font-size: var(--text-2xs); fill: var(--color-mut); }
 
 /* 캔버스 머리(D552) — 점 격자 위에 판 없이 뜨는 한 줄. 누름을 받지 않는다(캔버스 옮기기 · 상자 고르기가 그 아래에서 된다) */
-.canvas-header-panel { pointer-events: none; }
+.canvas-header-panel { pointer-events: none; max-width: calc(100% - 2rem); }
 .canvas-header { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
 /* 팀 이름 - 제목이라 UI 글꼴의 500 본문색이다(D710 · D769 - 이름은 고정폭이 아니고 제목은 순검정이 아니다) */
-.canvas-header-name { font-weight: 500; font-size: var(--text-sm); color: var(--color-ink); max-width: 32ch; }
+.canvas-header-name { flex: 0 1 auto; font-weight: 500; font-size: var(--text-sm); color: var(--color-ink); min-width: 0; max-width: min(64ch, 100%); }
 
 /* 확대 · 축소 · 화면 맞춤 · Key — 28px 아이콘 단추의 세로 묶음(§6.2 · §8.4).
    `@xyflow/react/dist/style.css` 가 지연 청크로 뒤에 로드돼도 우선순위가 뒤집히지 않게 `.react-flow` 하위 선택자로 명시도를 높인다. */

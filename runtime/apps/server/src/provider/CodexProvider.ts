@@ -365,6 +365,9 @@ function parseCodexModelListResponse(
     name: formatCodexModelName(model.displayName),
     isCustom: false,
     ...(model.isDefault ? { isDefault: true } : {}),
+    ...(model.inputModalities === undefined
+      ? {}
+      : { acceptsImages: model.inputModalities.includes("image") }),
     capabilities: mapCodexModelCapabilities(model),
   }));
 }

@@ -27,7 +27,7 @@ from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Optional
 
-from backend import audit, pa_wake, tasks
+from backend import audit, channel_calls, pa_wake, tasks
 from backend import pa_wake_http as http
 from backend.optional_modules import lazy
 
@@ -179,9 +179,9 @@ class WakeService:
             _log.warning("A wake answer could not be recorded (%s)", type(exc).__name__)
 
     def _on_audit(self, target: Any, row: dict[str, Any]) -> None:      # noqa: ARG002 — 파일 경로는 쓰지 않는다
-        """원장의 덧붙이기(구독 스레드) — Task 의 행이면 그 연결을 다시 쓴다. 연결이 행에 없으면 Task 를 읽어 찾는다."""
+        """원장의 덧붙이기(구독 스레드) — Task 의 행이거나 채널에서 불린 줄(D911)이면 그 연결을 다시 쓴다. 연결이 행에 없으면 Task 를 읽어 찾는다."""
         kind = row.get("kind") if isinstance(row, dict) else None
-        if not isinstance(kind, str) or not kind.startswith(("task.", "task_")):
+        if not isinstance(kind, str) or not (kind.startswith(("task.", "task_")) or kind == channel_calls.CALLED):
             return
         conn_id = row.get("connection")
         if not isinstance(conn_id, str):

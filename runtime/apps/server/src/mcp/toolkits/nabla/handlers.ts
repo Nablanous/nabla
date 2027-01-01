@@ -6,6 +6,8 @@ import {
   NablaEvalRef,
   type NablaMcpAgent,
   NablaMcpFailure,
+  type NablaMcpMemoryRow,
+  type NablaMemoryEntry,
   NablaMemoryEntryRef,
   NablaRoutineProposalsRequest,
   NablaRoutineRef,
@@ -34,7 +36,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { buildHandlers } from "./buildTools.ts";
 import { makeNetworkHandlers } from "./networkTools.ts";
 import { makeOrgHandlers } from "./orgTools.ts";
-import { reportProblem } from "./reportTools.ts";
+import { reportProblem, reportRead, reportsList, reportUpdate } from "./reportTools.ts";
 import { NablaToolkit } from "./tools.ts";
 
 const DEFAULT_SEARCH_LIMIT = 10;
@@ -80,6 +82,9 @@ const decodeRunRequestRef = Schema.decodeUnknownEffect(NablaRunRequestRef);
 const decodeRunRef = Schema.decodeUnknownEffect(NablaRunRef);
 
 const requireNabla = McpInvocationContext.requireMcpCapability("nabla");
+
+const inboxLine = (text: string, limit: number) =>
+  text.trim().length > 0 && !/[\r\n\u2028\u2029]/u.test(text) && Array.from(text).length <= limit;
 
 const invalidId = (field: string) =>
   new NablaMcpFailure({
@@ -268,6 +273,19 @@ const requestTeamRun = McpToolAccess.actsAsCaller(
 const isLockedMemory = (error: NablaControlPlane.NablaControlPlaneError) =>
   error._tag === "NablaControlPlaneHttpError" && error.code === "locked";
 
+/** A search is for picking an entry. When and where it was saved comes with reading it. */
+const memoryRow = ({
+  createdAt: _createdAt,
+  source,
+  tags,
+  ...entry
+}: NablaMemoryEntry): NablaMcpMemoryRow => ({
+  ...entry,
+  ...(tags.length === 0 ? {} : { tags }),
+  // Notes may share a title; their file tells them apart.
+  ...(entry.kind === "note" ? { source } : {}),
+});
+
 const readMemory = Effect.fn("NablaToolkit.readMemory")(function* (ref: NablaMemoryEntryRef) {
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
   const { entry, note } = yield* controlPlane.memoryRead(ref);
@@ -301,14 +319,24 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
       return { agents: agents.filter((agent) => !isNablaTeam(agent)).map(listed) };
     }),
   ),
-  nabla_memory_search: McpToolAccess.reads(({ query, limit }) =>
+  nabla_memory_search: McpToolAccess.reads(({ query, category, limit }) =>
     Effect.gen(function* () {
       const { threadId, agentId } = yield* callerOrClientOf();
       const controlPlane = yield* NablaControlPlane.NablaControlPlane;
       const { entries, locked, note } = yield* controlPlane
-        .memorySearch({ threadId, agentId, query, limit: limit ?? DEFAULT_SEARCH_LIMIT })
+        .memorySearch({
+          threadId,
+          agentId,
+          query,
+          ...(category === undefined ? {} : { category }),
+          limit: limit ?? DEFAULT_SEARCH_LIMIT,
+        })
         .pipe(Effect.mapError(fromControlPlane));
-      return { entries, ...(locked === undefined ? {} : { locked }), note: memoryNote(note) };
+      return {
+        entries: entries.map(memoryRow),
+        ...(locked === undefined ? {} : { locked }),
+        note: memoryNote(note),
+      };
     }),
   ),
   nabla_memory_read: McpToolAccess.reads(({ entryId, reason }) =>
@@ -323,7 +351,7 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
       );
     }),
   ),
-  nabla_memory_write: McpToolAccess.writes(({ title, body, tags, kind }) =>
+  nabla_memory_write: McpToolAccess.writes(({ title, body, category, tags, kind, replaces }) =>
     Effect.gen(function* () {
       const { threadId, agentId, outsideClient } = yield* callerOrClientOf();
       if (outsideClient && kind !== undefined && kind !== "personal") {
@@ -333,16 +361,19 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
         });
       }
       const controlPlane = yield* NablaControlPlane.NablaControlPlane;
-      return yield* controlPlane
+      const { entry, replaces: replaced } = yield* controlPlane
         .memoryWrite({
           threadId,
           agentId,
           title,
           body,
+          category,
           tags: tags ?? [],
           ...(kind === undefined ? {} : { kind }),
+          ...(replaces === undefined ? {} : { replaces }),
         })
         .pipe(Effect.mapError(fromControlPlane));
+      return { entry, ...(replaced === undefined ? {} : { replaces: replaced }) };
     }),
   ),
   nabla_memory_forget: McpToolAccess.writes(({ entryId }) =>
@@ -440,12 +471,37 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
     }),
   ),
   nabla_report_problem: reportProblem,
-  nabla_inbox_submit: McpToolAccess.actsAsCaller(({ title, body, reportKey }) =>
+  nabla_reports_list: reportsList,
+  nabla_report_read: reportRead,
+  nabla_report_update: reportUpdate,
+  nabla_inbox_submit: McpToolAccess.actsAsCaller(({ title, body, reportKey, question, choices }) =>
     Effect.gen(function* () {
       const caller = yield* callerOf();
+      if (
+        (question !== undefined && !inboxLine(question, 200)) ||
+        (choices !== undefined &&
+          (question === undefined ||
+            choices.length < 2 ||
+            choices.length > 4 ||
+            choices.some((choice) => !inboxLine(choice, 60)) ||
+            new Set(choices.map((choice) => choice.trim())).size !== choices.length))
+      ) {
+        return yield* new NablaMcpFailure({
+          code: "invalid_request",
+          message:
+            "Ask one question (up to 200 characters) with 2-4 distinct choices (up to 60 each) or none.",
+        });
+      }
       const controlPlane = yield* NablaControlPlane.NablaControlPlane;
       return yield* controlPlane
-        .inboxSubmit({ ...caller, title, body, reportKey })
+        .inboxSubmit({
+          ...caller,
+          title,
+          body,
+          reportKey,
+          ...(question !== undefined ? { question } : {}),
+          ...(choices !== undefined ? { choices } : {}),
+        })
         .pipe(Effect.mapError(fromControlPlane));
     }),
   ),
@@ -572,9 +628,13 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
         .pipe(Effect.mapError(fromControlPlane));
       if ("request" in result) return result;
       const next =
-        fields.turnOff === undefined
-          ? ROUTINE_UPDATED_NEXT
-          : "The routine is off now. A run already in progress continues.";
+        fields.turnOff !== undefined
+          ? "The routine is off now. A run already in progress continues."
+          : fields.rest !== undefined
+            ? result.routine.rest
+              ? `Resting until ${result.routine.rest.until}; a new turn in this chat or a changed to-do of its team ends it.`
+              : "The routine is not resting; see the warnings."
+            : ROUTINE_UPDATED_NEXT;
       return { ...result, next };
     }),
   ),

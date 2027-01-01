@@ -1,4 +1,7 @@
-import type { EnvironmentThreadShell } from "@nabla-engine/client-runtime/state/models";
+import {
+  type EnvironmentThreadShell,
+  resolveThreadProviderStack,
+} from "@nabla-engine/client-runtime/state/models";
 import { isThreadWorking } from "@nabla-engine/client-runtime/state/thread-inbox";
 import { resolveSettledThreadTimestamp } from "@nabla-engine/client-runtime/state/thread-sort";
 import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
@@ -11,19 +14,26 @@ import {
 import { useMatches, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ChevronDownIcon, ChevronsUpDownIcon, MonitorIcon } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useId } from "react";
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useId,
+} from "react";
 
 import { hasUnseenCompletion, resolveSidebarRowStatus } from "../components/Sidebar.logic";
+import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
 import { Badge } from "../components/ui/badge";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../components/ui/menu";
 import { useSidebar } from "../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { cn } from "../lib/utils";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentScope } from "../state/session";
-import { usePrimaryEnvironmentId } from "../state/environments";
 import { AgentFace } from "./AgentFace";
-import { nablaThreadAgent, nablaTeamStart } from "./agentNames";
+import { nablaRowTeam, nablaThreadAgent } from "./agentNames";
 import { useNablaEmbedded } from "./nablaEmbedded";
 import {
   activeNablaOrgs,
@@ -34,7 +44,9 @@ import {
 import {
   type NablaOrgSplit,
   type NablaOrgView,
+  nablaAwayHomes,
   nablaOrganizationById,
+  nablaOrgEntries,
   nablaOrgNeedYou,
   nablaOrgNeedYouInScope,
   nablaOrgRunningCount,
@@ -42,7 +54,7 @@ import {
   resolveNablaOrgScope,
   scopedNablaTeamSessions,
 } from "./nablaOrgThreads.logic";
-import { NablaRowStatus } from "./NablaRowStatus";
+import { NablaRowEnd, NablaRowStatus } from "./NablaRowStatus";
 import {
   NablaQuietContent,
   nablaQuietRowClass,
@@ -52,6 +64,13 @@ import {
 import { NablaRowTime } from "./NablaRowTime";
 import { NablaRunningArc } from "./NablaRunningArc";
 import { nablaSettledRowState } from "./nablaSettledWaiting";
+import {
+  NablaChatRowContent,
+  nablaChatRowClass,
+  NablaRowFace,
+  resolveNablaRowAgentName,
+  resolveNablaRowDriverKind,
+} from "./NablaSidebarThreadRow";
 import { NablaState } from "./NablaStateWord";
 import { NablaThreadFace } from "./NablaThreadFace";
 import { nablaThreadNeedsPerson, nablaThreadState, type NablaStateWords } from "./nablaThreadState";
@@ -86,6 +105,7 @@ const waitsOnMe = (thread: EnvironmentThreadShell): boolean =>
 
 type RegionProps = {
   nablaAgentsByEnvironment: ReadonlyMap<string, ReadonlyArray<NablaEngineAgent>>;
+  providerEntriesByEnvironment: ReadonlyMap<string, ReadonlyMap<string, SidebarProviderEntry>>;
   activeThread: ScopedThreadRef | null;
   shelf?: {
     kind: "working" | "snoozed" | "settled";
@@ -328,6 +348,7 @@ function MenuItemLabel({ name, count }: { name: string; count: number }) {
 function OrgRegion({
   split,
   nablaAgentsByEnvironment,
+  providerEntriesByEnvironment,
   activeThread,
   shelf,
   onOpenThread,
@@ -356,18 +377,8 @@ function OrgRegion({
   const several = view.orgs.organizations.length > 1;
   const scopeLabel = nablaOrgScopeLabel(view.orgs, view.scope);
   const sessions = scopedNablaTeamSessions(view);
-  const away = (view.orgs.away ?? [])
-    .filter((row) => view.scope === null || row.orgId === view.scope)
-    .filter(
-      (row, index, rows) =>
-        !row.problem ||
-        rows.findIndex((item) => item.orgId.split("/")[0] === row.orgId.split("/")[0]) === index,
-    );
-  const awayCount = away.reduce(
-    (n, row) => n + row.threads.length + Number(Boolean(row.problem)),
-    0,
-  );
-  const empty = split.regionThreads.length + sessions.length + awayCount === 0;
+  const away = nablaAwayHomes(split, useConnectedEnvironmentIds());
+  const empty = split.regionThreads.length + sessions.length + away.length === 0;
   const closeMobileSheet = () => {
     if (isMobile) setOpenMobile(false);
   };
@@ -378,9 +389,12 @@ function OrgRegion({
       : projectName;
   const threadRow = (thread: EnvironmentThreadShell) => {
     const entry = split.entryFor(thread);
-    const agents = nablaAgentsByEnvironment.get(thread.environmentId);
-    const agent = agents && nablaThreadAgent(thread, undefined, agents);
-    const lead = agent?.teamName ? agent : null;
+    const providers = providerEntriesByEnvironment.get(thread.environmentId);
+    const agent = nablaThreadAgent(
+      thread,
+      providers,
+      nablaAgentsByEnvironment.get(thread.environmentId),
+    );
     const project = entry ? projectLine(entry.orgId, entry.projectName) : "";
     const ref = scopeThreadRef(thread.environmentId, thread.id);
     const wake = shelf?.kind === "snoozed";
@@ -394,13 +408,10 @@ function OrgRegion({
       active:
         activeThread?.threadId === thread.id && activeThread.environmentId === thread.environmentId,
       title: thread.title,
-      detail: lead ? [lead.name, lead.teamName, project].join(", ") : project,
-      lead,
-      face: lead ? (
-        <AgentFace agent={lead} size={shelf && shelf.kind !== "working" ? 20 : 32} />
-      ) : (
-        <NablaThreadFace thread={thread} size={20} />
-      ),
+      detail: [agent?.name, agent?.teamName, project].filter(Boolean).join(", "),
+      agent,
+      providers,
+      project,
       onClick: () => {
         closeMobileSheet();
         onOpenThread(thread);
@@ -409,18 +420,9 @@ function OrgRegion({
     };
   };
 
-  const openRow = (thread: EnvironmentThreadShell, onClick?: () => void) => {
-    const state = nablaThreadState(resolveSidebarRowStatus(thread));
-    return (
-      <RegionRow
-        key={rowKey(thread)}
-        {...threadRow(thread)}
-        {...(onClick && { onClick })}
-        unread={state === null && hasUnseenCompletion(thread)}
-        state={state}
-      />
-    );
-  };
+  const openRow = (thread: EnvironmentThreadShell, onClick?: () => void) => (
+    <ThreadRow key={rowKey(thread)} {...threadRow(thread)} {...(onClick && { onClick })} />
+  );
   if (shelf) {
     if (!shelf.rows.length) return null;
     return (
@@ -428,14 +430,22 @@ function OrgRegion({
         {shelf.divided ? (
           <div role="separator" className="mx-2 my-1 h-px bg-sidebar-border" />
         ) : null}
-        <ul onKeyDown={moveRowFocus} className="flex flex-col gap-px">
+        <ul onKeyDown={moveRowFocus} className={ROWS}>
           {shelf.rows.map((thread) => {
             if (shelf.kind === "working") return openRow(thread);
             const state = nablaSettledRowState(resolveSidebarRowStatus(thread));
+            const { agent, ...row } = threadRow(thread);
             return (
               <PutAwayRow
                 key={rowKey(thread)}
-                {...threadRow(thread)}
+                {...row}
+                face={
+                  agent?.teamName ? (
+                    <AgentFace agent={agent} size={20} />
+                  ) : (
+                    <NablaThreadFace thread={thread} size={20} />
+                  )
+                }
                 word={shelf.kind === "settled" ? "Settled" : "Snoozed"}
                 end={
                   state !== null ? (
@@ -454,8 +464,6 @@ function OrgRegion({
     );
   }
 
-  const loaded = new Map(split.openThreads.map((thread) => [rowKey(thread), thread]));
-
   return (
     <section
       aria-label="Organization threads"
@@ -468,68 +476,80 @@ function OrgRegion({
           id={listId}
           aria-label={`Organization threads: ${scopeLabel}`}
           onKeyDown={moveRowFocus}
-          className="flex flex-col gap-px pb-1"
+          className={cn(ROWS, "pb-1")}
         >
           {split.regionThreads.map((thread) => openRow(thread))}
-          {away.map((home) =>
-            home.problem ? (
+          {away.map(({ home, rows, problem }) => [
+            problem ? (
               <li
                 key={home.orgId}
                 className="list-none px-2.5 py-1.5 text-xs text-sidebar-muted-foreground"
               >
-                {home.problem === "offline"
+                {problem === "offline"
                   ? `${home.computer} is offline`
-                  : home.problem === "connect"
+                  : problem === "connect"
                     ? `Connect to ${home.computer} in Workspace`
-                    : home.problem === "update"
+                    : problem === "update"
                       ? `Update Nabla on ${home.computer}`
                       : `Can't reach ${home.computer}`}
               </li>
-            ) : (
-              home.threads.map(({ threadId, title, projectName }) => {
-                const open = () => {
-                  closeMobileSheet();
-                  void navigate(nablaOrgThreadTarget(home, threadId));
-                };
-                // The host's message names the thread only. Who runs it and how it stands is known
-                // once this client has loaded it from that computer.
-                const thread = loaded.get(
-                  rowKey({ environmentId: home.environmentId, id: threadId }),
-                );
-                return thread ? (
-                  openRow(thread, open)
-                ) : (
-                  <RegionRow
-                    key={JSON.stringify([home.orgId, threadId])}
-                    active={false}
-                    title={title}
-                    detail={projectLine(home.orgId, projectName)}
-                    face={<MonitorIcon className="size-4" />}
-                    state={null}
-                    onClick={open}
-                  />
-                );
-              })
-            ),
-          )}
-          {sessions.map((session) => (
-            <RegionRow
-              key={`session:${session.id}`}
-              active={activeSessionId === session.id}
-              title={session.title}
-              detail={`${session.person.name} · ${session.agent.name} · ${projectLine(session.orgId, session.projectName)}`}
-              state={SESSION_STATE[session.state]}
-              muted={session.state === "done"}
-              face={<Initials session={session} />}
-              onClick={() => {
+            ) : null,
+            ...rows.map(({ named, thread }) => {
+              const open = () => {
                 closeMobileSheet();
-                void navigate({
-                  to: "/nabla/team/$sessionId",
-                  params: { sessionId: session.id },
-                });
-              }}
-            />
-          ))}
+                void navigate(nablaOrgThreadTarget(home, named.threadId));
+              };
+              // The host's message names the thread only. Who runs it and how it stands is known
+              // once this client has loaded it from that computer.
+              return thread ? (
+                openRow(thread, open)
+              ) : (
+                <RegionRow
+                  key={JSON.stringify([home.orgId, named.threadId])}
+                  active={false}
+                  label={[named.title, projectLine(home.orgId, named.projectName)]}
+                  face={<MonitorIcon className="size-5 text-sidebar-muted-foreground" />}
+                  name={home.computer}
+                  end={null}
+                  title={named.title}
+                  note={<Quiet>{projectLine(home.orgId, named.projectName)}</Quiet>}
+                  onClick={open}
+                />
+              );
+            }),
+          ])}
+          {sessions.map((session) => {
+            const { shown, word } = SESSION_STATE[session.state];
+            const work = `${session.agent.name} · ${projectLine(session.orgId, session.projectName)}`;
+            return (
+              <RegionRow
+                key={`session:${session.id}`}
+                active={activeSessionId === session.id}
+                label={[session.title, `${session.person.name} · ${work}`, word]}
+                muted={session.state === "done"}
+                face={<Initials session={session} />}
+                name={session.person.name}
+                end={
+                  <NablaRowEnd>
+                    {shown ? (
+                      <NablaState state={shown} />
+                    ) : (
+                      <NablaRowTime timestamp={session.updatedAt} />
+                    )}
+                  </NablaRowEnd>
+                }
+                title={session.title}
+                note={<Quiet>{work}</Quiet>}
+                onClick={() => {
+                  closeMobileSheet();
+                  void navigate({
+                    to: "/nabla/team/$sessionId",
+                    params: { sessionId: session.id },
+                  });
+                }}
+              />
+            );
+          })}
           {empty ? <EmptyRegion split={split} scopeLabel={scopeLabel} /> : null}
         </ul>
       ) : null}
@@ -595,20 +615,32 @@ function moveRowFocus(event: KeyboardEvent<HTMLUListElement>) {
   rows[next]?.focus();
 }
 
-// 동료 세션의 상태: 도는 것은 도는 호, 제 사람을 기다리는 것은 조용한 낱말이다(내가 할 일이 아니다).
-// 쉬는 세션과 끝난 세션은 행의 접근 이름만 말하고, 끝난 행은 흐려진다.
-const SESSION_STATE: Record<NablaTeamSession["state"], RegionRowState> = {
-  running: "running",
-  waiting: { word: "Waiting" },
-  idle: { word: "Idle", quiet: true },
-  done: { word: "Done", quiet: true },
+// A teammate's session: the arc while it runs, and a quiet word while it waits for its own person,
+// since that is not mine to do. One that rests or is done shows its time and says its state in the
+// row's name alone; the done one is dimmed.
+const SESSION_STATE: Record<
+  NablaTeamSession["state"],
+  { readonly word: string; readonly shown?: NablaStateWords | "running" }
+> = {
+  running: { word: "Working", shown: "running" },
+  waiting: { word: "Waiting", shown: { word: "Waiting" } },
+  idle: { word: "Idle" },
+  done: { word: "Done" },
 };
+
+/** The thread list's gap between two rows. */
+const ROWS = "flex flex-col gap-px";
+
+/** A row's third line when it is words alone. */
+const Quiet = ({ children }: { readonly children: string }) => (
+  <span className="min-w-0 truncate">{children}</span>
+);
 
 function Initials({ session }: { session: NablaTeamSession }) {
   return (
     <span
       aria-hidden
-      className="flex size-5 items-center justify-center rounded-full bg-card text-3xs ring-1 ring-sidebar-border ring-inset font-medium uppercase leading-none text-sidebar-foreground"
+      className="flex size-7 items-center justify-center rounded-full bg-card text-3xs ring-1 ring-sidebar-border ring-inset font-medium uppercase leading-none text-sidebar-foreground"
     >
       {session.person.initials}
     </span>
@@ -643,8 +675,6 @@ function rowHandlers(onClick: RowProps["onClick"], onMenu: RowProps["onMenu"]) {
 interface RowProps {
   readonly active: boolean;
   readonly title: string;
-  readonly detail: string;
-  readonly face: ReactNode;
   readonly onClick: () => void;
   /** Settle, snooze, pin, rename, archive; teammates' rows have no menu. */
   readonly onMenu?: (position: { x: number; y: number }) => void;
@@ -665,12 +695,6 @@ function useRowAction({ thread, onAction }: ThreadAction) {
   };
 }
 
-function ThreadStatus({ state, ...action }: ThreadAction & { state: RegionRowState }) {
-  const onSettle = useRowAction(action);
-  if (!onSettle && !state) return null;
-  return <NablaRowStatus thread={action.thread} state={state} onSettle={onSettle} />;
-}
-
 /** My thread that is put away: one quiet line, whose organization is in its name. */
 function PutAwayRow({
   word,
@@ -682,7 +706,13 @@ function PutAwayRow({
   face,
   end,
   ...action
-}: RowProps & ThreadAction & { readonly word: "Settled" | "Snoozed"; readonly end: ReactNode }) {
+}: RowProps &
+  ThreadAction & {
+    readonly detail: string;
+    readonly face: ReactNode;
+    readonly word: "Settled" | "Snoozed";
+    readonly end: ReactNode;
+  }) {
   const restore = useRowAction(action);
   return (
     <li className="list-none">
@@ -720,94 +750,99 @@ function PutAwayRow({
   );
 }
 
-/** A row's state; `quiet` keeps the word to the row's accessible name. */
-type RegionRowState = "running" | (NablaStateWords & { readonly quiet?: boolean }) | null;
-
+/** An organization's chat: the thread list's own row, so a chat looks the same in either place. */
 function RegionRow({
   active,
-  title,
-  detail,
-  state,
-  lead,
-  unread = false,
+  label,
   muted = false,
-  face,
+  unread = false,
   onClick,
   onMenu,
-  thread,
-  onAction,
+  ...content
 }: RowProps &
-  Partial<ThreadAction> & {
-    readonly lead?: ReturnType<typeof nablaThreadAgent>;
-    readonly state: RegionRowState;
-    /** Finished since it was last opened: the title is bold, as in the thread list. */
-    readonly unread?: boolean;
+  Omit<ComponentProps<typeof NablaChatRowContent>, "marks" | "titleBusy" | "titleInput"> & {
+    /** Its accessible name, in parts. */
+    readonly label: ReadonlyArray<string | null | undefined>;
     readonly muted?: boolean;
   }) {
-  const word = state === "running" ? "Working" : state?.word;
-  const started = thread && lead ? nablaTeamStart(thread, lead) : null;
   return (
-    <li className="list-none">
+    <li
+      className="list-none py-0.5"
+      data-nabla-thread-item=""
+      data-nabla-two-lines={content.note === null ? "" : undefined}
+    >
       <div
         {...rowHandlers(onClick, onMenu)}
         role="button"
         tabIndex={0}
-        data-nabla-org-row
+        data-nabla-org-row=""
+        data-nabla-thread-row=""
+        data-active={active ? "true" : undefined}
         aria-current={active ? "page" : undefined}
-        aria-label={[title, started, detail, unread ? "Done" : word].filter(Boolean).join(", ")}
-        className={cn(
-          "group/sidebar-row flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          // 스레드 목록의 열린 행과 같은 판: 밝은 판에서는 흰 행이 흰 사이드바에 묻히지 않게 가는 테를 두른다.
-          active &&
-            "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-          muted && "opacity-70",
-        )}
+        aria-label={label.filter(Boolean).join(", ")}
+        className={cn(nablaChatRowClass(active), muted && "opacity-70")}
       >
-        <span className="flex w-8 shrink-0 items-center justify-center">{face}</span>
-        {lead && thread ? (
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 truncate text-sm font-medium">{lead.name}</span>
-              <ThreadStatus thread={thread} onAction={onAction} state={state} />
-            </span>
-            <span className="flex min-w-0 items-center gap-1.5 text-xs">
-              <span className={cn("min-w-0 truncate", unread && "font-semibold")}>{title}</span>
-              <span className="max-w-[45%] shrink-0 truncate text-sidebar-muted-foreground">
-                {started ?? lead.teamName}
-              </span>
-            </span>
-          </span>
-        ) : (
-          <>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span
-                className={cn(
-                  "truncate text-sm text-sidebar-foreground",
-                  unread ? "font-semibold" : "font-medium",
-                )}
-              >
-                {title}
-              </span>
-              <span className="truncate text-xs text-sidebar-muted-foreground">{detail}</span>
-            </span>
-            {thread ? (
-              <ThreadStatus thread={thread} onAction={onAction} state={state} />
-            ) : (
-              <NablaState state={state !== "running" && state?.quiet ? null : state} />
-            )}
-          </>
-        )}
+        <NablaChatRowContent {...content} unread={unread && !active} />
       </div>
     </li>
   );
 }
 
+/** My thread, open. Below its title stands its team, or its project where no team answers. */
+function ThreadRow({
+  agent,
+  detail,
+  onAction,
+  project,
+  providers,
+  thread,
+  ...row
+}: RowProps &
+  ThreadAction & {
+    readonly agent: ReturnType<typeof nablaThreadAgent>;
+    readonly detail: string;
+    readonly project: string;
+    readonly providers: ReadonlyMap<string, SidebarProviderEntry> | undefined;
+  }) {
+  const onSettle = useRowAction({ thread, onAction });
+  const instanceId = resolveThreadProviderStack(thread).at(-1)!;
+  const entry = providers?.get(instanceId) ?? null;
+  const name = resolveNablaRowAgentName(instanceId, entry, agent, thread.runtime?.providerName);
+  const state = nablaThreadState(resolveSidebarRowStatus(thread));
+  const unread = state === null && hasUnseenCompletion(thread);
+  const word = state === "running" ? "Working" : state?.word;
+  const note = agent?.teamName ? nablaRowTeam(agent.teamName, thread.title) : project;
+  return (
+    <RegionRow
+      {...row}
+      label={[thread.title, detail, unread ? "Done" : word]}
+      unread={unread}
+      face={
+        <NablaRowFace
+          agent={agent}
+          name={name}
+          driverKind={resolveNablaRowDriverKind(instanceId, entry, agent)}
+          entry={entry}
+        />
+      }
+      name={name}
+      end={<NablaRowStatus thread={thread} state={state} onSettle={onSettle} />}
+      note={note ? <Quiet>{note}</Quiet> : null}
+    />
+  );
+}
+
 /** Beside an organization thread's title: `<organization> · <project>` (interface 6). */
-export function NablaThreadOrgBadge({ threadId }: { threadId: string }) {
+export function NablaThreadOrgBadge({ threadRef }: { threadRef: ScopedThreadRef }) {
   const embedded = useNablaEmbedded();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const orgs = activeNablaOrgs(useNablaOrgs());
   if (!embedded || orgs === null) return null;
-  const entry = orgs.threads.find((thread) => thread.threadId === threadId);
+  const { environmentId, threadId } = threadRef;
+  const entry = nablaOrgEntries(orgs, primaryEnvironmentId).entryFor({
+    id: threadId,
+    environmentId,
+  });
   const organization = entry
     ? orgs.organizations.find((candidate) => candidate.id === entry.orgId)
     : undefined;

@@ -9,7 +9,7 @@ import { humanizeId } from '../lib/format.js'
 import { actionFacts, askedFolder, askedRows, describeAction } from '../lib/inboxCopy.js'
 import { useLiveRegistry } from '../lib/liveData.js'
 import ClampedText from './ClampedText.jsx'
-import ErrorNote from './inbox/ErrorNote.jsx'
+import { DecisionError } from './inbox/ErrorNote.jsx'
 import ApprovalActions from './ui/ApprovalActions.jsx'
 
 const CATEGORY = { delete: 'Delete', external_send: 'External send', payment: 'Payment', credential_use: 'Credentials',
@@ -75,7 +75,7 @@ export default function PermissionCard({ approval }) {
         <ApprovalActions approve={{ label: 'Allow', busy: busy?.kind === 'allow', onClick: () => decide('allow') }}
           reject={{ label: 'Deny', busy: busy?.kind === 'deny', onClick: () => decide('deny') }} />
       ) : <div role="status" className="text-mut">{humanizeId(state)}</div>}
-      <ErrorNote error={err ? errorText(err, { doing: 'send your answer' }) : null} />
+      <DecisionError error={err ? errorText(err, { doing: 'send your answer' }) : null} />
       {facts.length > 0 && (
         <details className="text-xs" data-testid="permission-technical-details">
           <summary className="cursor-pointer select-none text-mut hover:text-ink">Technical details</summary>

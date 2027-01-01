@@ -224,6 +224,8 @@ def in_project(state: str, agent: str, argv: list[str], env: dict[str, str], fol
     if state not in folder_trust.LEFT_OUT:
         if agent == "claude":
             return claude_cli.holding(argv), env
+        if agent == "codex" and not screen:
+            return codex_cli.exec_policy(argv, env), env
         # Gemini CLI 는 제가 모르는 폴더에서 `-p` 로는 시작하지도 않는다(0.74.1, 종료 코드 55). 믿는다는 답을 그대로 건넨다
         return argv, {**env, "GEMINI_CLI_TRUST_WORKSPACE": "true"} if (agent, state) == ("gemini", "trusted") else env
     if agent == "claude":

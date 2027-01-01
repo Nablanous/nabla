@@ -13,7 +13,6 @@ import {
   type MessageId,
   type RunId,
   type ThreadId,
-  nablaOrgMessageFrame,
   nablaRoutineOf,
 } from "@nabla-engine/contracts";
 import { resolveUserMessagePresentation } from "@nabla-engine/client-runtime/user-message";
@@ -36,6 +35,7 @@ import { shownText } from "../../nabla/builder/buildItem";
 import { useNablaQueueDockSlot } from "../../nabla/nablaComposerQueueDock";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
 import { NablaRoutineLink, scheduledMessageLabel } from "../../nabla/NablaRoutineLink";
+import { receivedOrgMessageOf } from "../../nabla/orgMessage.logic";
 import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
@@ -118,11 +118,11 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection) : null;
-  // What other sessions of an organization sent is not the person's to send, edit or put first
-  // (Nabla D899): the agent reads it by itself, and the chat shows it then.
+  // What other agents sent is not the person's to send, edit or put first (Nabla D899, D909): the
+  // agent reads it by itself, and the chat shows it then.
   const waiting = workflow?.queuedRuns ?? [];
   const orgMessages = insideNabla
-    ? waiting.filter(({ message }) => message != null && nablaOrgMessageFrame(message) !== null)
+    ? waiting.filter(({ message }) => message != null && receivedOrgMessageOf(message) !== null)
     : [];
   const queued =
     orgMessages.length === 0 ? waiting : waiting.filter((entry) => !orgMessages.includes(entry));

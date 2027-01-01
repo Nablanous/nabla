@@ -195,3 +195,83 @@ def test_a_malformed_request_is_refused(threads, bad):
     with pytest.raises(chat_engine.EngineError) as caught:
         chat_engine_start.begin(ENGINE, bad)
     assert caught.value.status == 400
+
+
+# ── 루틴 틀 · 태그 전용 낱말은 빼고 뜻 있는 말만 남긴다 ──────────────────────
+def test_routine_chat_skips_repeating_template_words_and_keeps_dynamic_ones(memdb, monkeypatch, tmp_path):
+    """루틴 스레드는 회차마다 되풀이되는 틀의 낱말을 추천하지 않는다. 틀에 없는 새 낱말(파일 · 함수 이름)은 남긴다."""
+    from backend.automations import store as automation_store
+
+    keys = {str(tmp_path / "repo"): PROJECT_KEY}
+    monkeypatch.setattr(projects, "key_for_path", lambda path: keys.get(str(path)))
+    records = {
+        "t-routine-plain": {"workspace": {"path": str(tmp_path / "repo")}, "caller": {"kind": "routine", "key": "r-missing"}},
+        "t-routine-tpl": {"workspace": {"path": str(tmp_path / "repo")}, "caller": {"kind": "routine", "key": "r-ops"}},
+    }
+    monkeypatch.setattr(engine_threads, "read_record", lambda thread: records.get(thread))
+    monkeypatch.setattr(engine_threads, "configured", lambda: False)
+    template = "Every 30 minutes check standup-digest and inspect triage-board for updates."
+    monkeypatch.setattr(automation_store, "definition",
+                        lambda rid: {"id": rid, "task": {"template": template}} if rid == "r-ops" else None)
+
+    _save("t-routine-tpl", "The standup-digest and triage-board track nightly runs.")
+    _save("t-routine-tpl", "brief.py owns note_found startup hints.")
+
+    # 1) 루틴 정의를 찾지 못해도 caller.kind == routine 이면 낱말을 추천하지 않고 수와 검색 안내만 준다
+    plain = _told("t-routine-plain", "Check standup-digest and brief.py")
+    assert "2 about this project" in plain and _words(plain) == [] and "When the work depends on" in plain
+
+    # 2) 루틴의 반복 틀 그대로 오면 틀의 낱말은 모두 빠진다
+    exact = _told("t-routine-tpl", template)
+    assert "2 about this project" in exact and _words(exact) == []
+
+    # 3) 틀 뒤에 새 정보가 붙으면 틀의 낱말은 빼고 파일 · 함수 이름만 뽑는다
+    with_extra = _told("t-routine-tpl", template + "\nAlso inspect brief.py and note_found.")
+    assert _words(with_extra) == ["brief.py", "note_found"]
+
+
+def test_tag_only_words_are_never_hinted_while_prose_and_identifiers_are(threads):
+    """기억의 본문이 아니라 꼬리표(tags 열 · #tag · [tag] 표지)에만 있는 낱말은 말하지 않고, 파일 · 함수 · 고유 이름은 긴 지시문 뒤에서도 뽑는다."""
+    store = default_store()
+    caller = _run("r1", PROJECT)
+    store.write(caller, WriteRequest(scope="task", task_id=PROJECT, body="Deployments run on Tuesdays.", tags=["ops-digest", "release-tag"]))
+    store.write(caller, WriteRequest(scope="task", task_id=PROJECT, body="[ops-digest] Rollbacks use blue-green. #release-tag", tags=["ops-digest", "release-tag"]))
+    store.write(caller, WriteRequest(scope="task", task_id=PROJECT, body="Check brief.py and note_found for Bluebird deploys.", tags=["brief"]))
+
+    assert _words(_told("t-new", "Check ops-digest and release-tag status")) == []
+    # 앞부분에 64개가 넘는 일반 지시 낱말이 깔려 있어도 뒤쪽 파일 이름 · 함수 이름 · 고유 이름은 놓치지 않는다
+    preamble = " ".join(f"fillerword{i}" for i in range(80))
+    said = _words(_told("t-new", f"{preamble} Please inspect brief.py and note_found for Bluebird."))
+    assert {"brief.py", "note_found", "bluebird"} <= set(said)
+
+
+def test_unknown_routine_drops_repeated_template_sentences_and_korean_boilerplate(threads):
+    """루틴 표지가 없는 자리에서도 여러 기억에 되풀이된 틀 문장과 지시 틀 낱말은 빼고, 사람이 쓴 뜻 있는 말은 그대로 뽑는다."""
+    repeated_line = "Check standup-digest and sync triage-board before filing."
+    _save("t-repo", f'Run episode: "{repeated_line}" Result: PR 101 merged.')
+    _save("t-repo", f'Run episode: "{repeated_line}" Result: PR 102 merged.')
+    _save("t-repo", "Billing invoices use Stripe in brief.py with note_found.")
+    _save("t-repo", "Save a team-record after each round in store.py.")
+    _save("t-repo", "너는 항상 규칙을 지킨다. 회차마다 상태를 보고한다.")
+
+    # 여러 기억에 되풀이된 틀 문장만 있으면 뽑히지 않는다
+    assert _words(_told("t-new", repeated_line)) == []
+    # 루틴 지시 글에 반복되는 합성 낱말(`team-record`)은 뽑히지 않고 파일 이름만 뽑힌다
+    assert _words(_told("t-new", "Write a team-record for store.py")) == ["store.py"]
+    # 같은 프롬프트에 새 문장이 붙으면 틀 문장의 말은 빠지고 새 말만 뽑힌다
+    assert _words(_told("t-new", f"{repeated_line}\nWhy did Stripe fail in brief.py?")) == ["stripe", "brief.py"]
+    # 한국어 지시 틀(너는 · 지킨다 · 회차 · 상태 · 보고)은 빠지고 파일 · 함수 이름은 그대로 뽑힌다
+    ko_said = _words(_told("t-new", "너는 구현 담당이다. 규칙을 지킨다. 매 회차 상태를 보고한다. brief.py 의 note_found 를 고쳐줘"))
+    assert ko_said == ["brief.py", "note_found"]
+
+
+def test_a_korean_request_hints_what_to_look_for_and_not_what_to_do(threads):
+    """한국어로 시킨 말에서는 이름씨만 말한다 — 말끝으로 끝난 말(`해주고` · `있게` · `없으면` · `올려줘`)과 한 글자 낱말(`로` · `과`)은 기억에 드물게 나와도 찾을 거리가 아니다."""
+    # 찾을 이름씨는 홀로 적는다 — PostgreSQL 은 토씨가 붙은 말(`비서도`)에서 이름씨를 가르지 않는다
+    _save("t-repo", "채널 화면 하나를 비서 둘이 읽는다. 판을 올려줘 라고 하면 출시 노트과 함께 낸다.")
+    _save("t-repo", "답이 없으면 다시 묻지 말고 쉰다. 읽을 수 있게 짧게 적어 해주고 끝낸다. 하던 일 로 돌아간다.")
+
+    said = _words(_told("t-new", "채널은 비서를 부를 수 있게 해주고, 답할 것이 없으면 말고, 하던 출시 과 로 올려줘"))
+    assert set(said) == {"채널", "비서", "출시"}
+    # 이름씨는 말끝과 같은 글자로 끝나도 남고, `하다` 가 붙은 말은 앞의 이름씨로 남는다
+    assert set(_words(_told("t-new", "화면을 고치고 출시하고 나서 알려줘"))) == {"화면", "출시"}

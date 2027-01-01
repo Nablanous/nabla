@@ -38,6 +38,8 @@ function engineTurnKey(row) {
 // 세 조회(run · 터미널 · 엔진의 차례)의 `Promise.allSettled` 결과 → 도는 일. 200 과 그 목록이 온 쪽만 센다 — 오류 답(엔진의 503 · 504)과 실패한 요청은
 // `unknown` 이다. 모두 실패하면 던진다. `engineUnchecked` 는 백엔드가 확인하지 못한 엔진의 차례 수다(엔진 화면에서 직접 연 대화 · 묶음 밖 - D659 7). 켜진
 // 엔진이 그 수를 말하지 않으면 하나로 본다(0 은 "물었고 확인하지 못한 것이 없다" 일 때만이다).
+// 엔진이 다시 뜬 뒤 스스로 이어진다고 말한 대화(`resumes`, D903)는 끊길 차례(`engineTurns`)가 아니라 쉬었다 가는 차례(`enginePauses`)다 — 업데이트는 그것 때문에
+// 멈추지 않고, 끝내기는 앱을 다시 열 때까지 쉬므로 묻는다. 말하지 않는 옛 엔진의 차례는 끊길 차례다.
 function countWork([runs, terms, engine]) {
   if ([runs, terms, engine].every((r) => r.status === 'rejected')) throw runs.reason
   const ok = (r, key) => r.status === 'fulfilled' && r.value.status === 200 && r.value.json && Array.isArray(r.value.json[key])
@@ -52,13 +54,15 @@ function countWork([runs, terms, engine]) {
   // 꺼져 있는 동안 업데이트가 영영 막힌다. 감독하는 엔진이 답하지 않은 것은 여전히 백엔드의 503 · 504 라 `unknown` 이다
   const unowned = Boolean(said) && said.engine === 'unowned'
   const turns = said && !unowned ? said.threads : []
+  const goesOn = (row) => Boolean(row && row.engine && row.engine.resumes === true)
   const unchecked = !said || unowned || said.engine === 'off' ? 0 : Number.isInteger(said.unchecked) && said.unchecked >= 0 ? said.unchecked : 1
   return {
     serverRuns: all.filter((r) => r.source !== 'cli').map((r) => r.run_id),
     cliRuns: all.filter((r) => r.source === 'cli').length,
     terminals: terminals.length,
     terminalIds: terminals.map((t) => t.id),
-    engineTurns: turns.map(engineTurnKey),
+    engineTurns: turns.filter((row) => !goesOn(row)).map(engineTurnKey),
+    enginePauses: turns.filter(goesOn).map(engineTurnKey),
     engineUnchecked: unchecked,
     unknown,
   }
@@ -80,9 +84,14 @@ function seedDir(seed) {
 // 어떤 경우에도 정착한다 — 응답 머리를 받은 뒤 상대가 소켓을 닫으면 'end' 도 req 의 'error' 도 오지 않으므로(Node 의 응답은
 // 'aborted' 로 파괴될 뿐이다) 전체 요청에 시간 상한 신호를 걸고 응답의 닫힘도 본다. Origin 을 싣지 않는다 — CLI · curl 과 같은 갈래로
 // 가드를 지난다(D117).
-function request(port, route, { method = 'GET', timeoutMs = 2000, connectMs = 0, token } = {}) {
+function request(port, route, { method = 'GET', timeoutMs = 2000, connectMs = 0, token, body } = {}) {
   return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body)
     const headers = route.startsWith('/api/') && token ? { Authorization: `Bearer ${token}` } : {}
+    if (payload !== null) {
+      headers['Content-Type'] = 'application/json'
+      headers['Content-Length'] = Buffer.byteLength(payload)
+    }
     const req = http.request({ host: '127.0.0.1', port, path: route, method, headers, signal: AbortSignal.timeout(timeoutMs) }, (res) => {
       let body = ''
       res.setEncoding('utf8')
@@ -104,7 +113,8 @@ function request(port, route, { method = 'GET', timeoutMs = 2000, connectMs = 0,
       req.on('socket', (socket) => (socket.connecting ? socket.once('connect', connected) : connected()))
       req.on('close', connected)
     }
-    req.end()
+    if (payload !== null) req.end(payload)
+    else req.end()
   })
 }
 
@@ -386,6 +396,11 @@ function startBackend({ code, root, port, log, extraEnv = {} }) {
     return false
   }
 
+  // 업데이트 끄기 앞에 도는 대화가 하던 걸음(명령 · 도구)을 마치기를 기다린다(D903 결정 4). stopRuns 와 같은 길 · 같은 자격이다.
+  const restStart = (seconds) => apiRequest('/api/engine/rest', { method: 'POST', timeoutMs: 5000, body: { seconds } })
+  const restStatus = () => apiRequest('/api/engine/rest', { method: 'GET', timeoutMs: 3000 })
+  const restCancel = () => apiRequest('/api/engine/rest', { method: 'DELETE', timeoutMs: 5000 })
+
   // 서버가 검증한 Supabase 인증 출처(D507) — 창의 Google 로그인 주소를 시스템 브라우저로 열기 전에 셸이 그 호스트를 이것과 정확히 맞춘다(`signin.js`). 상태는 토큰 호출자에게만 이 칸을 싣는다.
   // 부를 때마다 읽는다(백엔드가 다시 떴을 수 있다). 못 읽으면 null 이고 셸은 아무것도 열지 않는다.
   async function authOrigin() {
@@ -418,7 +433,7 @@ function startBackend({ code, root, port, log, extraEnv = {} }) {
     }
   }
 
-  return { child, instance, port, origin, logFile, accessToken, waitPage, waitReady, stop, killTree, isAlive, onExit, busyWork, stopRuns, authOrigin, planAuthOrigin, connectRelayOrigin }
+  return { child, instance, port, origin, logFile, accessToken, waitPage, waitReady, stop, killTree, isAlive, onExit, busyWork, stopRuns, restStart, restStatus, restCancel, authOrigin, planAuthOrigin, connectRelayOrigin }
 }
 
-module.exports = { tailSince, startBackend, getJson, holdsPort, descendants, endProcess, engineTurnKey, countWork, runsLeft }
+module.exports = { tailSince, startBackend, request, getJson, holdsPort, descendants, endProcess, engineTurnKey, countWork, runsLeft }

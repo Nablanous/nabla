@@ -16,7 +16,7 @@ export const CLI_DEFAULT = 'CLI default'
 const waiting = (task) => obj(task).status === 'requested' && obj(obj(task).approval).state === 'pending'
 export const isRunRequestTask = (task) => obj(obj(task).source).kind === 'run_request'
 
-/** Inbox 의 `Tasks to approve` 카드 - 바깥에서 시작한 일이 시작 승인을 기다린다. 팀 실행 요청은 제 카드(`Team runs to approve`)가 따로라 뺀다. */
+/** Inbox 의 시작 승인 카드 - 바깥에서 시작한 일이 시작 승인을 기다린다. 팀 실행 요청은 제 카드가 따로라 뺀다. */
 export const isStartApproval = (task) => obj(task).start_approval === true && waiting(task) && !isRunRequestTask(task)
 
 /** 승인 창이 여는 Task - 시작 승인과 personal 봇의 팀 실행 요청 둘 다. */

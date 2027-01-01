@@ -120,6 +120,34 @@ const makeHarness = (input: {
     ),
   );
   const service = TextGeneration.make.pipe(
+    Effect.tap(() =>
+      NablaAgentDirectory.NablaAgentDirectory.use((directory) =>
+        directory.replace({
+          revision: "agents-1",
+          agents: [
+            {
+              instanceId: agent,
+              agentId: "code_reviewer",
+              name: "Code reviewer",
+              description: "",
+              accentColor: null,
+              baseDriver: agentDriver,
+              homePath: null,
+              model: null,
+              allowedModels: [],
+              effort: null,
+              runtimeModeCeiling: null,
+              delegatable: false,
+              enabled: true,
+              builtIn: false,
+              revision: 1,
+              refusal: null,
+            },
+          ],
+          installed: [],
+        }),
+      ),
+    ),
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -300,6 +328,7 @@ describe("text generation through the cost door", () => {
         yield* operation(service, toLocal, "generateThreadTitle");
 
         // The door sees a local call, and the ready Codex and Claude never see the words.
+        expect(harness.requests[0]?.agentId).toBe("code_reviewer");
         expect(harness.requests.map((sent) => [sent.transport, sent.endpoint])).toEqual([
           ["local", LOOPBACK_GENERATOR],
         ]);

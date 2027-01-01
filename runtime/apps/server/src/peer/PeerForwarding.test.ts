@@ -4,6 +4,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  MessageId,
+  NodeId,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
@@ -11,9 +13,11 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@nabla-engine/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -79,23 +83,136 @@ const usersThread = ThreadId.make("thread:box-users-own");
  * Every send and wait is recorded.
  */
 const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
-  const base = { ...liveThreadShell(boxThread, { runtimeMode: "auto" }), projectId: boxProject };
+  const now = DateTime.makeUnsafe("2026-10-18T00:00:00Z");
+  const base = {
+    ...liveThreadShell(boxThread, { runtimeMode: "auto" }),
+    projectId: boxProject,
+    latestRunId: boxRun,
+  };
   const linked = Ref.get(linkSession).pipe(
     Effect.map((sessionId) => ({ ...base, linkOrigin: { sessionId, label: "Nabla · Laptop" } })),
   );
   const users = { ...liveThreadShell(usersThread, { runtimeMode: "auto" }), projectId: boxProject };
   const run = (status: OrchestrationV2Run["status"]) =>
-    ({ id: boxRun, status }) as unknown as OrchestrationV2Run;
+    ({
+      id: boxRun,
+      threadId: boxThread,
+      ordinal: 1,
+      providerInstanceId: base.modelSelection.instanceId,
+      modelSelection: base.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("msg:box:0"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    }) as unknown as OrchestrationV2Run;
+  const timelineRows = [
+    {
+      position: 0,
+      visibility: "local" as const,
+      sourceThreadId: boxThread,
+      sourceItemId: TurnItemId.make("item:box:short"),
+      item: {
+        id: TurnItemId.make("item:box:short"),
+        threadId: boxThread,
+        runId: boxRun,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 0,
+        type: "assistant_message" as const,
+        status: "completed" as const,
+        title: null,
+        messageId: MessageId.make("msg:box:short"),
+        text: "Remote short reply.",
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 1,
+      visibility: "local" as const,
+      sourceThreadId: boxThread,
+      sourceItemId: TurnItemId.make("item:box:long"),
+      item: {
+        id: TurnItemId.make("item:box:long"),
+        threadId: boxThread,
+        runId: boxRun,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 1,
+        type: "assistant_message" as const,
+        status: "completed" as const,
+        title: null,
+        messageId: MessageId.make("msg:box:long"),
+        text: "REMOTE-".repeat(90) + "DONE",
+        attachments: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 2,
+      visibility: "local" as const,
+      sourceThreadId: boxThread,
+      sourceItemId: TurnItemId.make("item:box:sub"),
+      item: {
+        id: TurnItemId.make("item:box:sub"),
+        threadId: boxThread,
+        runId: boxRun,
+        nodeId: NodeId.make("box-workflow"),
+        providerThreadId: null,
+        providerTurnId: null,
+        ordinal: 2,
+        type: "subagent" as const,
+        status: "running" as const,
+        title: "Workflow",
+        subagentId: NodeId.make("box-workflow"),
+        prompt: "Run workflow",
+        progress: null,
+        result: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+  ];
   const shellOf = (threadId: ThreadId): Effect.Effect<OrchestrationV2ThreadShell | null> =>
     threadId === boxThread ? linked : Effect.succeed(threadId === usersThread ? users : null);
   const projectionOf = (threadId: ThreadId) =>
     shellOf(threadId).pipe(
-      Effect.map((thread) => ({ thread, runs: [run("running")], runtimeRequests: [] }) as never),
+      Effect.map(
+        (thread) =>
+          ({
+            thread,
+            runs: [run("running")],
+            providerTurns: [],
+            runtimeRequests: [],
+            messages: [],
+            contextTransfers: [],
+            subagents: [],
+          }) as never,
+      ),
     );
   return Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadShell: shellOf,
     getProjectThreadRecords: (input) => projectionOf(input.threadId),
     getThreadRecords: (threadId) => projectionOf(threadId),
+    getTimelinePage: (_threadId, options) =>
+      Effect.succeed({
+        items: (options.itemId === undefined
+          ? timelineRows
+          : timelineRows.filter((row) => row.sourceItemId === options.itemId)) as never,
+        totalItems: timelineRows.length,
+        hasMore: false,
+        hasEarlier: false,
+      }),
     listProjectThreads: () => linked.pipe(Effect.map((shell) => [shell] as never)),
     getShellSnapshot: () => linked.pipe(Effect.map((shell) => ({ threads: [shell] }) as never)),
     sendToThread: (input) =>
@@ -404,6 +521,39 @@ it.effect("an agent here works on a linked environment's threads within its own 
         projectId: boxProject,
         threads: [{ threadId: boxThread, runtimeMode: "auto" }],
       });
+      const listedThreads = (
+        threads.structuredContent as { readonly threads: ReadonlyArray<Record<string, unknown>> }
+      ).threads;
+      expect("latestRunId" in listedThreads[0]!).toBe(false);
+
+      // The box answers in full, and an item keeps its id only to read on by.
+      const remoteRead = yield* a.call("thread:laptop-full", "engine_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        view: "activity",
+      });
+      expect(remoteRead.isError).toBe(false);
+      const remoteItems = (
+        remoteRead.structuredContent as { readonly items: ReadonlyArray<Record<string, unknown>> }
+      ).items;
+      expect("itemId" in remoteItems[0]!).toBe(false);
+      expect(remoteItems[1]!.itemId).toBe("item:box:long");
+      expect(remoteItems[1]!.nextTextOffset).toBe(500);
+      expect("itemId" in remoteItems[2]!).toBe(false);
+      expect(remoteItems[2]!.subagentId).toBe("box-workflow");
+      const remoteRest = yield* a.call("thread:laptop-full", "engine_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        view: "activity",
+        itemId: remoteItems[1]!.itemId as string,
+        textOffset: remoteItems[1]!.nextTextOffset as number,
+      });
+      expect(remoteRest.isError).toBe(false);
+      const restItem = (
+        remoteRest.structuredContent as { readonly items: ReadonlyArray<Record<string, unknown>> }
+      ).items[0]!;
+      expect(`${remoteItems[1]!.text}${restItem.text}`).toBe("REMOTE-".repeat(90) + "DONE");
+      expect("itemId" in restItem).toBe(false);
 
       // A full-access agent here is held to the link's `auto` there, which
       // the box's `auto` thread is within.

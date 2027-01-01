@@ -131,7 +131,7 @@ class Service:
             return bool(note)
         except cli_api.ApiError as exc:
             if exc.status == 403 and decision == "accept":
-                raise _web(exc, "Inbox › Agents waiting for you") from None
+                raise _web(exc, "Inbox") from None
             if exc.status != 400 or not note:
                 raise
         self.client.post(path, {"decision": decision})
@@ -179,12 +179,12 @@ class Service:
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     def approve_plan(self, thread_id: str, revision: int, plan_hash: str) -> dict[str, Any]:
-        """계획 승인(사람 확인 문 - 사람이 본 판 · 지문에 묶인다). 승인 정책이 켜졌으면(403) Inbox 의 Design plans 에서 승인한다."""
+        """계획 승인(사람 확인 문 - 사람이 본 판 · 지문에 묶인다). 승인 정책이 켜졌으면(403) Inbox 에서 승인한다."""
         try:
             res = self.client.post(f"/api/engine/design/plans/{_q(thread_id)}/approve", {"revision": revision, "planHash": plan_hash})
         except cli_api.ApiError as exc:
             if exc.status == 403:
-                raise _web(exc, "Inbox › Design plans") from None
+                raise _web(exc, "Inbox") from None
             raise
         return res if isinstance(res, dict) else {}
 
@@ -194,7 +194,7 @@ class Service:
             res = self.client.post(f"/api/engine/design/plans/{_q(thread_id)}/reject", {"revision": revision, "planHash": plan_hash})
         except cli_api.ApiError as exc:
             if exc.status == 403:
-                raise _web(exc, "Inbox › Design plans") from None
+                raise _web(exc, "Inbox") from None
             raise
         return res if isinstance(res, dict) else {}
 

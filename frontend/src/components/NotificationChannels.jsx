@@ -3,7 +3,7 @@
 // 마다(`AlertSubscription`)이고 기본은 꺼짐이다. 브라우저의 run 알림(사이드바의 Allow run notifications)과는 다른 것이다.
 // 지우기 확인은 줄 안의 두 단추다 — 확인 상자를 이 모달 안에 그리면 설정 창의 Tab 가두기가 상자까지 돈다.
 // 글은 사람 말이다(ui-overhaul S59) — 저장 자리는 `Saved on this computer`, 전송 결과의 날 분류(`rate_limited` 따위)는 짧은 문장으로, 시각은 `fmtWhen`, 오류는 `errorText` 한 줄 + Details.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { errorText } from '../lib/errorText.js'
 import { fmtWhen } from '../lib/format.js'
@@ -96,13 +96,21 @@ function ChannelRow({ ch, busy, onAction }) {
   )
 }
 
-export default function NotificationChannels() {
+export default function NotificationChannels({ onReady = null }) {
   const [data, setData] = useState(null)
   const [err, setErr] = useState(null)               // `errorText` 의 { line, detail }
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [draft, setDraft] = useState(EMPTY)
-  const load = () => { setErr(null); return api.notifications().then(setData).catch((e) => setErr(errorText(e, { doing: 'load the channels' }))) }
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+  const load = () => {
+    setErr(null)
+    return api.notifications()
+      .then(setData)
+      .catch((e) => setErr(errorText(e, { doing: 'load the channels' })))
+      .finally(() => onReadyRef.current?.())
+  }
   useEffect(() => { load() }, [])
 
   // 응답이 늘 전체 목록이라 그대로 갈아 끼운다. 시험 전송은 결과 한 줄을 알린다. `doing` 은 실패 한 줄의 동사다

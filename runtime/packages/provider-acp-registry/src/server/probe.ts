@@ -217,6 +217,7 @@ export interface AcpRegistryAvailableCommands {
 }
 
 export interface AcpRegistryLiveConfiguration {
+  readonly promptImage?: boolean | undefined;
   readonly models: ReadonlyArray<AcpRegistryProbeModel>;
   readonly currentModelId: string | null;
   readonly configOptions: AcpRegistryProbeResult["configOptions"];
@@ -408,6 +409,7 @@ interface AcpRegistryManagementInput extends AcpRegistryConfigurationProbeInput 
 }
 
 export interface AcpRegistryConfigurationProbeResult {
+  readonly promptImage?: boolean | undefined;
   readonly probe: AcpRegistryProbeResult;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
@@ -628,6 +630,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
       ),
     );
     return {
+      promptImage: result.started.initializeResult.agentCapabilities?.promptCapabilities?.image,
       probe: acpRegistryProbeResult(
         input.instanceId,
         result.started,

@@ -29,7 +29,9 @@ export default function PersonalProjects({ entry, connections, active = true }) 
   const { managers } = useProjectManagers(active)
   const { projects } = useLiveProjects(active)
   const mine = (managers || []).filter((manager) => manages(manager, entry))
-  const first = managing(entry, connections) === 'ready' && projects?.[0]
+  // 정기적으로 Nabla 를 살피는 일은 사용자가 고른 비서 하나에게만 권한다 — 이미 맡은 비서가 있으면 다른 비서마다 권하지 않는다
+  const someoneChosen = (managers || []).length > 0
+  const first = !someoneChosen && managing(entry, connections) === 'ready' && projects?.[0]
   if (!managers || !(mine.length || first)) return null
   return (
     <div className="settings-group" data-testid="personal-agent-projects">

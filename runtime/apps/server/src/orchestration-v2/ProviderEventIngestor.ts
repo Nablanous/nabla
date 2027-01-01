@@ -33,6 +33,7 @@ import {
 } from "../telemetry/ProviderUsageAnalytics.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { NablaAccountRoom } from "../nabla/NablaAccountRoom.ts";
 import {
   defaultNablaMemoryLifecycle,
   type ActiveTurnToken,
@@ -40,6 +41,8 @@ import {
   NABLA_MEMORY_CHECKPOINT_TITLE,
   type TurnSettlementPreview,
 } from "../nabla/NablaMemoryLifecycle.ts";
+import { waitsForReading } from "../nabla/mailboxSteer.ts";
+import { fromAnotherAgent, steerNoticeEvent } from "../nabla/stoppedChat.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -267,6 +270,7 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const accountRoom = yield* NablaAccountRoom;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
 
@@ -643,19 +647,39 @@ export const layer: Layer.Layer<
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
               });
               if (
-                item?.type !== "user_message" ||
+                (item?.type !== "user_message" && !waitsForReading(item)) ||
+                item.runId !== input.event.runId ||
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
-              return [
+              const { delivery, driver, runId } = input.event;
+              if (item.type === "notification") {
+                return [
+                  yield* makeDomainEvent(input, {
+                    type: "turn-item.updated",
+                    threadId: item.threadId,
+                    payload: {
+                      ...item,
+                      status: input.event.status,
+                      completedAt: occurredAt,
+                      updatedAt: occurredAt,
+                    },
+                    runId: item.runId,
+                    nodeId: item.nodeId,
+                    occurredAt,
+                  }),
+                ];
+              }
+              const events = [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
                   threadId: item.threadId,
                   payload: {
                     ...item,
+                    ...(delivery === "unread" ? { unreadAtStop: true } : {}),
                     status: input.event.status,
                     completedAt: input.event.status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
@@ -665,6 +689,19 @@ export const layer: Layer.Layer<
                   occurredAt,
                 }),
               ];
+              // Run end owns unread agent steers. Claude reports other proven drops itself.
+              if (
+                delivery === "unknown" ||
+                (delivery === "unread" && driver !== "claudeAgent" && !fromAnotherAgent(item))
+              ) {
+                events.push(
+                  yield* makeDomainEvent(
+                    input,
+                    steerNoticeEvent(idAllocator.derive, item, runId, driver, occurredAt),
+                  ),
+                );
+              }
+              return events;
             }
             case "background_work.updated":
               return [];
@@ -928,23 +965,33 @@ export const layer: Layer.Layer<
           },
           (effect, input) =>
             effect.pipe(
-              Effect.tap((storedEvents) =>
-                Effect.gen(function* () {
-                  if (
-                    storedEvents.length === 0 ||
-                    input.event.type !== "turn.terminal" ||
-                    input.event.status !== "failed" ||
-                    input.event.failure.class !== "usage_limit"
-                  )
-                    return;
-                  const instance = yield* instances.getInstance(input.providerInstanceId);
-                  if (!instance?.snapshot.refreshUsage) return;
-                  yield* instance.snapshot.refreshUsage.pipe(
+              // Nabla: refreshes the usage after a limit, and learns which accounts are closed.
+              Effect.tap((storedEvents) => {
+                if (input.event.type !== "turn.terminal") return Effect.void;
+                // A failure is stored unless its run is gone. A completed turn often stores nothing.
+                if (storedEvents.length === 0 && input.event.status === "failed") {
+                  return Effect.void;
+                }
+                return accountRoom
+                  .turnEnded({
+                    instanceId: input.providerInstanceId,
+                    event: input.event,
+                    instance: instances.getInstance(input.providerInstanceId),
+                    run:
+                      input.runId === undefined
+                        ? Effect.undefined
+                        : projections
+                            .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
+                            .pipe(
+                              Effect.map(({ runs }) => runs[0]),
+                              Effect.orElseSucceed(() => undefined),
+                            ),
+                  })
+                  .pipe(
                     Effect.ignoreCause({ log: true }),
                     Effect.forkIn(scope, { startImmediately: true }),
                   );
-                }),
-              ),
+              }),
               Effect.flatMap((storedEvents) =>
                 Effect.gen(function* () {
                   if (input.event.type !== "app_thread.created") return storedEvents;

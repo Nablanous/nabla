@@ -33,7 +33,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
-from backend import agent_faces, atomic_io, chat_engine, chat_harness_agents, filelock, roster, safepath, storage
+from backend import agent_faces, atomic_io, chat_engine, chat_harness_agents, filelock, roster, safepath, storage, text_clean
 from backend.chat_engine import EngineError
 
 # ── 이름과 상한 ────────────────────────────────────────────────────────────────
@@ -78,7 +78,18 @@ THREADS_PATH = "/api/nabla/threads"
 TARGETS_PATH = "/api/nabla/targets"
 STATUS_PATH = "/api/nabla/threads/status"
 ACTIVE_PATH = "/api/nabla/threads/active"
+REST_PATH = "/api/nabla/restart-pause"
+OPEN_CARDS_PATH = "/api/nabla/open-cards"
+OPEN_CARDS_DISMISS_PATH = "/api/nabla/open-cards/dismiss"
 ATTACHMENTS_PATH = "/api/nabla/attachments"
+
+#: Inbox 에 서는 계획 · 질문 카드의 상한(D912, 계약 6a 와 같은 수). 어느 도구의 카드가 답을 기다리는지는 엔진이 고르고 여기서는 이름의 꼴만 본다
+_OPEN_CARD_TOOL_RE = re.compile(r"nabla_[a-z_]{1,48}")
+OPEN_CARD_NAMES_MAX = 8
+OPEN_CARD_NAME_CHARS = 80
+OPEN_CARD_QUESTION_CHARS = 200
+#: 부른 에이전트가 이름 대신 id 만 적을 수 있는 카드
+_OPEN_CARDS_BY_ID = frozenset({"nabla_change_agents", "nabla_build_test"})
 
 #: 엔진 run 의 낱말(설계 §4.7) - 도는 것 · 답은 끝났고 남긴 일(체크포인트 · 뒤에서 도는 명령)을 기다리는 것 · 끝난 것. 사람의 답을 기다리는지는 낱말이 아니라
 #: 기다리는 요청의 수(`pendingRequestCount`)가 말한다
@@ -1078,6 +1089,19 @@ def interrupt(thread_id: str, *, caller_key: Optional[str] = None, run_id: Optio
     return {"runId": _opt_text(doc, "runId", chat_engine._RUN_RE), "status": _opt_text(doc, "status")}
 
 
+def settle(thread_id: str, *, caller_key: Optional[str] = None, request_key: Optional[str] = None) -> dict[str, Any]:
+    """치우기(`POST …/settle`) - 쉬는 대화를 치운다(사람이 쓰는 대화 · 이미 치운 대화 · 보관된 대화면 `settled: False` 로 그대로 둔다). 답 `{threadId, settled, replayed}`."""
+    request_key = _check_request_key(request_key)
+    _origin_and_secret()
+    _, step = _new_step(thread_id, caller_key=caller_key, kind="settle", sender=None, request_key=request_key, message=False,
+                        fingerprint=_step_fingerprint(kind="settle"))
+    doc = _call("POST", f"{THREADS_PATH}/{thread_id}/settle", body={"commandId": step["command_id"]})
+    if doc.get("threadId") not in (None, thread_id) or not isinstance(doc.get("settled"), bool):
+        raise _bad("the settle state")
+    _notify(thread_id)
+    return {"threadId": thread_id, "settled": doc["settled"], "replayed": doc.get("replayed") is True}
+
+
 def answer(thread_id: str, request_id: str, *, caller_key: Optional[str] = None, decision: Optional[str] = None,
            feedback: Optional[str] = None, answers: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """요청 하나에 답한다(`POST …/requests/{requestId}` - `runtime-request.respond`). 같은 요청의 같은 답(낱말 · 한마디 · 답 글)은 같은 걸음이다(다시 보내면
@@ -1228,7 +1252,8 @@ def _active_row(row: Any) -> bool:
     return (isinstance(tid, str) and bool(tid.strip()) and len(tid) <= 512
             and isinstance(row.get("status"), str) and row["status"] in THREAD_STATUSES
             and (row.get("activeRunId") is None or isinstance(row.get("activeRunId"), str))
-            and isinstance(count, int) and not isinstance(count, bool) and count >= 0)
+            and isinstance(count, int) and not isinstance(count, bool) and count >= 0
+            and isinstance(row.get("resumes", False), bool))
 
 
 def _unrecorded(thread_id: str) -> dict[str, Any]:
@@ -1335,6 +1360,29 @@ def active_threads(watched: Any = ()) -> dict[str, Any]:
         if managed is None:
             return {"engine": UNOWNED, "threads": [], "unchecked": 0}
         raise
+
+
+#: 업데이트 앞의 쉼(D903) - 쉬지 않는다 · 하던 걸음이 끝나기를 기다린다 · 다 쉬었거나 기다릴 만큼 기다렸다
+REST_STATES = ("off", "resting", "rested")
+REST_SECONDS = (5, 300)
+
+
+def rest(method: str, seconds: Optional[int] = None) -> dict[str, Any]:
+    """앱이 다시 뜨기 앞에 도는 대화를 걸음 사이에서 쉬게 한다(D903 결정 4) - `POST` 는 쉬기 시작(`seconds` 까지 기다린다), `GET` 은 지금, `DELETE` 는 그만 쉬고
+    잇기다. 답 `{state, waiting, paused, until}` 의 `waiting` 은 아직 걸음(명령 · 도구) 가운데 있는 대화, `paused` 는 쉬는 대화의 수다.
+
+    감독의 엔진이 없으면 끊길 대화가 없고, 감독하지 않는 엔진(상주판)은 앱이 다시 떠도 끝나지 않는다 - 둘 다 묻지 않고 `off` 다."""
+    from backend import chat_engine_supervisor
+
+    if chat_engine_supervisor.view() is None or not chat_engine_supervisor.engine_process_alive():
+        return {"state": "off", "waiting": 0, "paused": 0, "until": None}
+    doc = _call(method, REST_PATH, body=({} if seconds is None else {"seconds": seconds}) if method == "POST" else None)
+    if doc.get("state") not in REST_STATES:
+        raise _bad("whether the chats rest")
+    for key in ("waiting", "paused"):
+        if not isinstance(doc.get(key), int) or isinstance(doc[key], bool) or doc[key] < 0:
+            raise _bad(key)
+    return {"state": doc["state"], "waiting": doc["waiting"], "paused": doc["paused"], "until": _opt_text(doc, "until")}
 
 
 #: 스레드 상태 줄의 낱말 - run 의 낱말에 run 이 없는 스레드의 `idle` 을 더한 닫힌 목록이다(포크 계약 6a 의 Status words). 그 밖의 낱말은 쉼이 아니다
@@ -1729,3 +1777,82 @@ def person_thread(*, thread_id: str, command: str, message_id: Optional[str], ta
         return _created(_call("POST", THREADS_PATH, body=body, timeout=CREATE_TIMEOUT), thread_id)
     except EngineError as exc:
         raise _private(exc, home=target.body.get("homePath"), workspace=workspace.get("path")) from None
+
+
+# ── 대화에 묻힌 계획 · 질문 카드(D912, 계약 6a 「Waiting plan and question cards」) ──────────
+def _open_card_text(value: Any, limit: int) -> str:
+    """엔진이 넘긴 카드의 글(제목 · 이름 · 질문) - 보이지 않는 글자를 걷고, 자르기 전에 비밀 꼴을 가린다."""
+    if not isinstance(value, str):
+        return ""
+    stripped, _ = text_clean.strip(value)
+    collapsed = " ".join(stripped.split())
+    if not collapsed:
+        return ""
+    return chat_engine.redact_secrets(collapsed)[:limit].rstrip()
+
+
+def _open_card_row(row: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(row, dict):
+        return None
+    item_id, thread_id, tool, shown_at = row.get("itemId"), row.get("threadId"), row.get("tool"), row.get("shownAt")
+    if (not isinstance(item_id, str) or not _MESSAGE_RE.fullmatch(item_id)
+            or not isinstance(thread_id, str) or not _MESSAGE_RE.fullmatch(thread_id)
+            or not isinstance(tool, str) or not _OPEN_CARD_TOOL_RE.fullmatch(tool) or not isinstance(shown_at, str) or not shown_at.strip()):
+        return None
+    instance_id = row.get("instanceId")
+    clean_instance = instance_id if isinstance(instance_id, str) and chat_engine._INSTANCE_RE.fullmatch(instance_id) else None
+    raw_names = row.get("names")
+    names = [cleaned for raw in (raw_names if isinstance(raw_names, list) else [])[:OPEN_CARD_NAMES_MAX]
+             if (cleaned := _open_card_text(raw, OPEN_CARD_NAME_CHARS))]
+    raw_count = row.get("count")
+    count = raw_count if type(raw_count) is int and raw_count >= 0 else len(names)
+    question = _open_card_text(row.get("question"), OPEN_CARD_QUESTION_CHARS) if tool == "nabla_build_ask" else ""
+    return {
+        "itemId": item_id,
+        "threadId": thread_id,
+        "threadTitle": _open_card_text(row.get("threadTitle"), TITLE_MAX),
+        "instanceId": clean_instance,
+        "tool": tool,
+        "names": names,
+        "count": count,
+        "question": question or None,
+        "shownAt": shown_at.strip()[:64],
+        "wroteAfter": row.get("wroteAfter") is True,
+    }
+
+
+def open_cards() -> list[dict[str, Any]]:
+    """`GET /api/nabla/open-cards` - 5분 넘게 답을 받지 못한 Chat 의 계획 · 질문 카드와 보낸 이(`sender`). 엔진이 꺼졌거나 옛 판(404)이면 빈 목록이 아니라 오류를 던진다."""
+    try:
+        doc = _call("GET", OPEN_CARDS_PATH)
+    except EngineError as exc:
+        if exc.status in (404, 405, 501):
+            raise EngineError(503, "engine_outdated", "Chat needs an update to list waiting cards.") from None
+        raise
+    rows = doc.get("cards")
+    if not isinstance(rows, list):
+        raise _bad("the waiting cards")
+    cards = [card for row in rows if (card := _open_card_row(row)) is not None]
+    if not cards:
+        return []
+    from backend import inbox_senders
+
+    senders = inbox_senders.Senders()
+    for card in cards:
+        if card["tool"] in _OPEN_CARDS_BY_ID:
+            card["names"] = [senders.called(name) for name in card["names"]]
+        card["sender"] = senders.for_instance(card["instanceId"])
+    return cards
+
+
+def dismiss_open_card(item_id: Any) -> dict[str, Any]:
+    """`POST /api/nabla/open-cards/dismiss` - Inbox 에서만 카드를 내린다(에이전트를 깨우지 않는다)."""
+    if not isinstance(item_id, str) or not _MESSAGE_RE.fullmatch(item_id):
+        raise _invalid("itemId must be the card item id")
+    try:
+        doc = _call("POST", OPEN_CARDS_DISMISS_PATH, body={"itemId": item_id})
+    except EngineError as exc:
+        if exc.status in (404, 405, 501):
+            raise EngineError(503, "engine_outdated", "Chat needs an update to dismiss waiting cards.") from None
+        raise
+    return {"ok": True, "dismissed": doc.get("dismissed") is True}

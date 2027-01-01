@@ -10,7 +10,6 @@ import {
   ProviderDriverKind,
   RuntimeMode,
 } from "@nabla-engine/contracts";
-import { useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 
 import { Fragment, useEffect, useRef, useState } from "react";
@@ -32,6 +31,7 @@ import { replyShown, type Shown } from "../inlineCard/inlineCard.logic";
 import { type InlineCardCopy, useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { type InlineCardLook, NablaInlineCard } from "../inlineCard/NablaInlineCard";
 import { useNablaAgents } from "../nablaAgents";
+import { useChatRouter } from "../native/chatRouter";
 import { createNablaAgentOpener } from "../openAgent";
 import { listsAgentForChat } from "../openAgent.logic";
 import { AgentItems } from "./AgentApps";
@@ -96,6 +96,15 @@ const selectionOf = ({ model, effort, runtimeMode, kept, unsupported }: Registra
   skipped: [],
 });
 const readItems = (key: string) => readLocalStorageValue(key, NO_ITEMS, SavedItems);
+
+function onceCallback(fn: () => void) {
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    fn();
+  };
+}
 
 // 등록 응답을 놓쳐도 원문은 저장하지 않는다. 대화에 남은 제안과 승인한 선택을 합쳐 저장본과 대조한다.
 async function restoreRegistration(
@@ -316,6 +325,13 @@ function textsOf(
         ...(agent.apps ?? []).map((app) => `${app.name} (${app.id})`),
       ],
     },
+    ...(agent.check
+      ? [{ title: section(copy.checks), text: [agent.check.title, agent.check.how] }]
+      : []),
+    {
+      title: section(copy.notIncluded),
+      text: [copy.notIncludedNote, ...(agent.leftOut?.length ? [agent.leftOut.join(", ")] : [])],
+    },
     { title: section(copy.instructions), text: agent.instructions },
     ...(agent.items ?? []).flatMap((item) =>
       item.selected && item.template
@@ -374,7 +390,7 @@ export function AgentCard(props: {
     props.input.agents,
     copy.loadFailed,
   );
-  const router = useRouter();
+  const router = useChatRouter();
   const openAgent = createNablaAgentOpener(router, {
     waitForAgent: true,
     fresh: true,
@@ -482,14 +498,12 @@ export function AgentCard(props: {
           unsupported,
         };
         mark("saving", pending);
-        let recorded = false;
-        const onRegistered = () => {
+        const onRegistered = onceCallback(() => {
           storeItems((previous) => ({
             ...previous,
             [agent.id]: selectionOf(pending),
           }));
-          recorded = true;
-        };
+        });
         const receipt = await registerAgent(
           builder,
           {
@@ -504,7 +518,7 @@ export function AgentCard(props: {
           onRegistered,
         );
         // 이전 호스트는 목록 갱신을 마친 뒤에만 결과를 돌려준다.
-        if (!recorded) onRegistered();
+        onRegistered();
         card.review(agent.id, { receipt });
       });
     }
@@ -706,6 +720,8 @@ export function AgentCard(props: {
       away={card.computer !== null}
       parent={displayOf(each).action}
       items={each.items}
+      check={each.agent.check}
+      leftOut={each.agent.leftOut}
       catalog={catalog}
       connections={connections}
       registered={each.registered || each.unconfirmed}
@@ -753,6 +769,7 @@ export function AgentCard(props: {
           save={create}
           texts={texts}
           look={{ ...lookOf(single), ...saving() }}
+          loading={loading}
           shown={statusOf(single)}
           onSendReply={sendReply}
           result={launch?.result}
@@ -791,6 +808,7 @@ export function AgentCard(props: {
             : {}),
         }}
         partiallySaved={saved > 0}
+        loading={loading}
         shown={registered && !card.problem ? { status: "succeeded" } : undefined}
         onSendReply={sendReply}
       >

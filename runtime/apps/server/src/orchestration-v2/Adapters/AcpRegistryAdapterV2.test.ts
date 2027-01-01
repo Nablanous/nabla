@@ -1555,18 +1555,24 @@ describe("AcpRegistryAdapterV2", () => {
           theirs: process.env.THEIRS,
           trusts: process.env.GEMINI_CLI_TRUST_WORKSPACE,
         };
+        const { modes, ...answer } = JSON.parse(hello);
         const lines = require("node:readline").createInterface({ input: process.stdin });
         lines.on("line", (line) => {
           const { id, method, params } = JSON.parse(line);
           if (method === "session/new") seen.meta = params._meta;
-          if (method === "session/prompt") seen.heard = true;
+          if (method === "session/load") seen.loaded = params.sessionId;
+          if (method === "session/set_mode") modes.currentModeId = params.modeId;
+          if (method === "session/prompt") {
+            seen.heard = true;
+            seen.mode = modes?.currentModeId;
+          }
           require("node:fs").writeFileSync(log, JSON.stringify(seen));
           const [plugin] = seen.meta?.pluginDirs ?? [];
           const hook = { event: "pre_tool_use", disabled: false, sourceDir: plugin + "/hooks" };
-          const answer = JSON.parse(hello);
           const result = method === "initialize"
             ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [], ...answer }
-            : method === "session/new" ? { sessionId: "s" }
+            : method === "session/new" ? { sessionId: "s", modes }
+            : method === "session/load" ? { modes }
             : method === "_x.ai/hooks/list" && !answer._meta.withoutHooks
               ? { result: { hooks: [hook] } }
               : method === "session/prompt" ? { stopReason: "end_turn" }
@@ -1586,7 +1592,17 @@ describe("AcpRegistryAdapterV2", () => {
         commandPath: string,
         hello: Record<string, unknown>,
         runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
-        { answer, say }: { readonly answer?: string; readonly say?: string } = {},
+        {
+          answer,
+          say,
+          turns,
+        }: {
+          readonly answer?: string;
+          readonly say?: string;
+          readonly turns?: ReadonlyArray<
+            Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "runtimeMode" | "interactionMode">
+          >;
+        } = {},
       ) {
         const log = path.join(directory, `${(started += 1)}.json`);
         const adapter = yield* makeAcpRegistryAdapterV2({
@@ -1628,6 +1644,32 @@ describe("AcpRegistryAdapterV2", () => {
         const seen = fileSystem
           .readFileString(log)
           .pipe(Effect.map((text) => JSON.parse(text) as Record<string, unknown>));
+        if (turns !== undefined) {
+          const now = yield* DateTime.now;
+          const modes = [];
+          for (const [index, access] of turns.entries()) {
+            yield* runtime.startTurn(
+              makeTurnInput({
+                ...thread,
+                providerThread,
+                instanceId,
+                now,
+                ordinal: index + 1,
+                runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                  ...runtimePolicy,
+                  ...access,
+                }),
+              }),
+            );
+            const terminal = yield* runtime.events.pipe(
+              Stream.filter((event) => event.type === "turn.terminal"),
+              Stream.runHead,
+            );
+            assert.equal(Option.getOrThrow(terminal).status, "completed");
+            modes.push((yield* seen).mode);
+          }
+          return { ...(yield* seen), modes };
+        }
         if (say === undefined) return yield* seen;
         const ended = yield* runtime.events.pipe(
           Stream.filter((event) => event.type === "turn.terminal"),
@@ -1702,6 +1744,33 @@ describe("AcpRegistryAdapterV2", () => {
       assert.deepEqual(full, { heard: true });
       const other = yield* start("my-agent", gemini, "approval-required", { answer: "none", say });
       assert.deepEqual(other, { heard: true });
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect.each([true, false])("asks after Gemini reloads in Supervised (Plan: %s)", (plan) =>
+    Effect.gen(function* () {
+      const { start } = yield* addedAgents;
+      const full = { runtimeMode: "full-access", interactionMode: "default" } as const;
+      const supervised = { runtimeMode: "approval-required", interactionMode: "default" } as const;
+      const hello = {
+        agentInfo: { name: "gemini-cli", version: "0.74.1" },
+        agentCapabilities: { loadSession: true },
+        modes: {
+          currentModeId: "yolo",
+          availableModes: ["default", "yolo", "plan"].map((id) => ({ id, name: id })),
+        },
+      };
+      const { modes, loaded, args } = yield* start("gemini", hello, "full-access", {
+        turns: [
+          full,
+          ...(plan ? [{ ...full, interactionMode: "plan" } as const] : []),
+          supervised,
+          supervised,
+        ],
+      });
+      assert.equal(loaded, "s");
+      assert.include(args as ReadonlyArray<string>, "--policy");
+      assert.deepEqual(modes, ["yolo", ...(plan ? ["plan"] : []), "default", "default"]);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 

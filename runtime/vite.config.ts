@@ -266,6 +266,8 @@ export default defineConfig({
       "typescript/require-array-sort-compare": "off",
       "typescript/restrict-template-expressions": "off",
       "typescript/unbound-method": "off",
+      // Vite+ 1.12 enables this by default; keep the existing lint rule set unchanged.
+      "vite-plus/vitest-matcher-types": "off",
       "eslint/no-restricted-imports": [
         "error",
         { paths: [...RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS] },

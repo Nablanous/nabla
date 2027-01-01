@@ -1,13 +1,16 @@
 import { openStudioTeam } from './studio.js'
-// 격리 mock에서 실제 대기열·세션·카드·레일 Needs you 팝오버·실행 재개를 잰다. 실모델 호출은 없다.
+// 격리 mock에서 실제 대기열·세션·Inbox 의 카드·실행 재개를 잰다. 실모델 호출은 없다.
 import { test, expect } from './nablaTest.js'
 import { readToken, authHeaders, withApprovalAdmin } from './auth.js'
 import { removeTeam } from './cleanup.js'
 import { openAgentTeams } from './agentHub.js'
-import { openRailPopover } from './frame.js'
+import { openInbox, waitingMark } from './frame.js'
 
-/** 레일 Needs you 항목을 눌러 팝오버의 몸통(`needs-you`)을 돌려준다 - 목록은 팝오버를 열어야 보인다 */
-const openNeedsYou = async (page) => (await openRailPopover(page, 'Needs you')).getByTestId('needs-you')
+/** Inbox 를 열어 사람을 기다리는 에이전트의 구역을 돌려준다 */
+async function openWaiting(page) {
+  await openInbox(page)
+  return page.getByTestId('inbox-agents-waiting')
+}
 
 test.use({ storageState: { cookies: [], origins: [] } })
 test.describe.configure({ mode: 'serial' })
@@ -60,15 +63,12 @@ async function finish(page, id, expected) {
   return (await (await page.request.get(`/api/runs/${id}`)).json())
 }
 
-test('tool request appears in the rail Needs you popover; one-click Allow resumes the real mock run', async ({ page }) => {
+test('a tool request is counted on the rail and waits in the Inbox; one-click Allow resumes the real mock run', async ({ page }) => {
   await page.goto('/')
   const id = await start(page, { query: '#approval-tool', permission: 'plan' })
-  const sidebar = await openNeedsYou(page)
-  await expect(sidebar).toBeVisible()
-  await expect(sidebar.getByTestId('needs-you-item')).toHaveCount(1)
-  await sidebar.getByTestId('needs-you-item').click()
-  const list = page.getByRole('dialog', { name: 'Pending actions' })
-  const card = list.getByTestId('permission-card')
+  await expect(waitingMark(page)).toBeVisible()
+  const card = (await openWaiting(page)).getByTestId('permission-card')
+  await expect(card).toHaveCount(1)
   await expect(card).toContainText('Delete file')                                       // 도구는 사람 말이다 - 날 이름(`delete_file`)과 서버 id 는 접힌 Technical details 에 있다
   await expect(card).toContainText('via Mock Files')
   await expect(card.getByTestId('permission-arguments')).toContainText('Path')          // 앱의 도구에 보내는 것이 칸마다 선다
@@ -89,14 +89,13 @@ test('tool request appears in the rail Needs you popover; one-click Allow resume
   const run = await finish(page, id, 'completed')
   expect(run.mock_run).toBe(true)
   expect(run.node_executions[0].approvals[0].decision.by).toBe('session')
-  await expect(list.getByText('No pending actions')).toBeVisible()
+  await expect(card).toHaveCount(0)
 })
 
 test('Deny prevents a headless node from starting and fails without retry', async ({ page }) => {
   await page.goto('/')
   const id = await start(page, { permission: 'full' })
-  await (await openNeedsYou(page)).getByTestId('needs-you-item').click()
-  const card = page.getByRole('dialog', { name: 'Pending actions' }).getByTestId('permission-card')
+  const card = (await openWaiting(page)).getByTestId('permission-card')
   await expect(card).toContainText('Node start')
   await expect(card).toContainText('Start with full access')                            // 권한은 날 줄(`Permission: full`)이 아니라 문장에 실린다
   await expect(card.getByTestId('permission-arguments')).toHaveText('Requestapproval test')      // 맡긴 일이 선다. 에이전트의 지시문이 아니다
@@ -109,7 +108,7 @@ test('Deny prevents a headless node from starting and fails without retry', asyn
   expect(run.call_executions || []).toHaveLength(0)
 })
 
-test('unattached CLI requests open from the rail Needs you popover and can be denied with a token', async ({ page }) => {
+test('unattached CLI requests wait in the Inbox and can be denied with a token', async ({ page }) => {
   // CLI 하트비트와 서버의 미부착 요청은 같은 대기다. 게이트 행으로 다시 세면 안 된다.
   await page.route('**/api/runs/active', (route) => route.fulfill({ json: { runs: [
     { run_id: 'test-cli', source: 'cli', nodes: { worker: { state: 'waiting', reason: 'awaiting_permission' } } },
@@ -122,16 +121,16 @@ test('unattached CLI requests open from the rail Needs you popover and can be de
   expect(response.ok()).toBe(true)
   const item = await response.json()
   expect(item.run_id).toBeNull()
-  const sidebar = await openNeedsYou(page)
-  await expect(sidebar.getByTestId('needs-you-item')).toHaveCount(1)
-  await sidebar.getByTestId('needs-you-item').click()
-  const card = page.getByRole('dialog', { name: 'Pending actions' }).getByTestId('permission-card')
+  const waiting = await openWaiting(page)
+  const card = waiting.getByTestId('permission-card')
+  await expect(card).toHaveCount(1)
+  await expect(waiting.getByTestId('agent-waiting-card')).toHaveCount(0)
   await expect(card).toContainText('Publish report')
   await expect(card).toContainText('git push')
   await expect(card).toContainText('External send')
   const denied = await page.request.post(`/api/approvals/${item.id}/deny`, { headers: authHeaders() })
   expect(denied.ok()).toBe(true)
-  await expect(page.getByRole('dialog', { name: 'Pending actions' }).getByText('No pending actions')).toBeVisible()
+  await expect(card).toHaveCount(0)
 })
 
 test('Build uses the tool approval card and stopping cancels its wait', async ({ page }) => {
@@ -154,12 +153,11 @@ test('Build uses the tool approval card and stopping cancels its wait', async ({
   runIds.push(run_id)
   const bar = page.getByTestId('approvals-bar')
   await expect(bar.getByTestId('permission-card')).toContainText('Delete file')
-  await expect((await openNeedsYou(page)).getByTestId('needs-you-item')).toHaveCount(1)
-  await page.keyboard.press('Escape')                                                    // 목록만 확인하고 팝오버를 닫는다
+  await expect(waitingMark(page)).toBeVisible()                                          // 팀을 보는 동안에도 레일의 Chat 항목이 센다
   await page.request.post(`/api/runs/${run_id}/stop`)
   const run = await finish(page, run_id, 'stopped')
   expect(run.node_executions[0].approvals[0].state).toBe('cancelled')
   await expect(bar).toBeHidden()
 })
 
-// Chat 의 턴 안에 같은 승인 카드가 서고 Deny 가 그 턴을 끝내던 시험은 Nabla 의 Chat 화면과 함께 걷었다(D654 - 같은 카드는 Inbox · Needs you · Runs 에 선다)
+// Chat 의 턴 안에 같은 승인 카드가 서고 Deny 가 그 턴을 끝내던 시험은 Nabla 의 Chat 화면과 함께 걷었다(D654 - 같은 카드는 Inbox · Runs 에 선다)

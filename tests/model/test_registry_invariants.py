@@ -465,12 +465,14 @@ def test_the_2026_10_19_refresh_keeps_what_its_evidence_says():
     assert haiku["tiers"] == [{"prompt_tokens_over": 100000, "input_per_mtok": 0.5, "output_per_mtok": 2.5,
                                "cached_input_per_mtok": 0.05}]                                     # 100k 초과 구간(2026-10-28 조사)
 
-    # Codex: 그때의 일곱 이름은 하나도 지우지 않았다. 기본은 2026-12-13 에 gpt-6.1-sol 에서 gpt-6.3-astra(벤더 목록의 첫 항목)로 옮겼고
-    # 강도는 medium 그대로다 - 순서 · 새 이름은 `test_model_catalog.test_the_2026_12_13_refresh_is_in_the_catalog` 가 잠근다
+    # Codex: 그때의 일곱 이름 중 새 실행에서 거절되는 sol · terra 만 2026-12-31 에 retired(2026-12-23)로 옮겼다. 기본은 2026-12-13 에
+    # gpt-6.1-sol 에서 gpt-6.3-astra(벤더 목록의 첫 항목)로 옮겼고 강도는 medium 그대로다 - 순서 · 새 이름은 `test_model_catalog` 가 잠근다
     codex = BY_ID["codex"]
     assert codex["cli_model"] == codex["default_submodel"] == codex["submodels"][0] == "gpt-6.3-astra"
     assert codex["default_effort"] == "medium" and "medium" in codex["submodel_efforts"]["gpt-6.3-astra"]
-    assert {"gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"} <= set(codex["submodels"])
+    assert {"gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"} <= set(codex["submodels"])
+    assert {"gpt-5.6-sol": "2026-12-23", "gpt-5.6-terra": "2026-12-23"}.items() <= codex["retire_after"].items()
+    assert not {"gpt-5.6-sol", "gpt-5.6-terra"} & set(codex["submodels"])
     assert entry_problems(codex) == []
 
     # Antigravity: 그때 CLI 가 낸 13개 중 제거 예고가 지난 GPT-OSS 만 목록에서 빠졌다(2026-12-13 에 retired). 기본은 Gemini 4 Hydrogen (High) 다

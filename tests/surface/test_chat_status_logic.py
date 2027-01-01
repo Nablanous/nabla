@@ -110,6 +110,38 @@ def test_starting_text_switches_on_its_boundary_and_no_thinking_word_is_left(tmp
     assert "Thinking" not in code and "thinkingText" not in code and "CLOCK_AFTER_SECONDS" not in code
 
 
+ELAPSED = [
+    # (초, 기본, compact)
+    (-5, "0s", "0s"),
+    (0, "0s", "0s"),
+    (59, "59s", "59s"),
+    (59.9, "59s", "59s"),
+    (60, "1m 0s", "1m"),
+    (5 * 60 + 7, "5m 7s", "5m"),
+    (59 * 60 + 59, "59m 59s", "59m"),
+    (3600, "1h 0m", "1h 0m"),
+    (3 * 3600 + 5 * 60 + 12, "3h 5m", "3h 5m"),
+    (23 * 3600 + 59 * 60 + 59, "23h 59m", "23h 59m"),
+    (24 * 3600, "1d 0h", "1d 0h"),
+    (2 * 86400 + 3 * 3600, "2d 3h", "2d 3h"),
+    (2 * 86400 + 3 * 3600 + 59 * 60 + 59, "2d 3h", "2d 3h"),
+]
+
+
+def test_elapsed_text_uses_hours_and_days_past_an_hour(tmp_path):
+    """한 시간 아래는 지금과 같고, 한 시간부터는 시·분, 하루부터는 일·시다. compact 는 1분 이상 한 시간 아래에서 초를 뺀다."""
+    calls = (
+        [("elapsedText", [s]) for s, _, _ in ELAPSED]
+        + [("elapsedText", [s, {"compact": True}]) for s, _, _ in ELAPSED]
+        + [("elapsedText", [None]), ("elapsedText", ["bad"]), ("elapsedText", [5 * 60 + 7, 1])]
+    )
+    got = _js(tmp_path, *calls)
+    n = len(ELAPSED)
+    assert got[:n] == [plain for _, plain, _ in ELAPSED]
+    assert got[n:2 * n] == [short for _, _, short in ELAPSED]
+    assert got[2 * n:] == ["0s", "0s", "5m 7s"]
+
+
 def test_the_status_line_walks_from_starting_to_thinking_to_a_tool(tmp_path):
     """한 턴의 바탕 줄: 보냄 → (3초) 이름이 붙는다 → 첫 노드(보일 줄 없음) → 도구 → 다시 생각(보일 줄 없음). 시계는 글에 붙지 않는다."""
     walk = [
@@ -400,7 +432,7 @@ def test_effort_names_and_the_tail_line(tmp_path):
     assert names == ["Low", "Medium", "High", "Extra high", "Max", "Minimal", "None", "Ultracode", "", "", "High"]
     assert got[len(efforts):len(efforts) + len(tails)] == [
         "Sonnet 5.5 · High · 12s", "Opus 5.5 · Extra high · 1m 5s", "1s", "Sonnet 5.5", "7s", "", "Max"]
-    assert got[-4:] == ["12s", "1s", "", "60m 0s"]
+    assert got[-4:] == ["12s", "1s", "", "1h 0m"]
 
 
 # ── 8. Details 의 칸 ─────────────────────────────────────────────────────────

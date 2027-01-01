@@ -1,4 +1,4 @@
-// 종량 API 비용 문의 화면(Nebula N1b-1) - Inbox 의 `Cost approvals` · Settings › Spend · 연결 시험의 비용 창 · 시작 호출자(Chat · Team · Runs · 노드 대화)가 받는 202.
+// 종량 API 비용 문의 화면(Nebula N1b-1) - Inbox 의 비용 카드와 `Active budgets` · Settings › Spend · 연결 시험의 비용 창 · 시작 호출자(Chat · Team · Runs · 노드 대화)가 받는 202.
 //
 // ⚠️ 격리 mock 인스턴스에서만 돈다(`NABLA_MOCK_E2E=1` + 그 인스턴스의 `NABLA_ROOT`). mock 인스턴스에서 비용 문은 기본으로 가만히 있다(어댑터가 돈을 쓸 수 없다) -
 // 백엔드를 `NABLA_SPEND_GATE=on` 으로 띄우면 Task 문 · 진단 문(연결 시험)은 살아나고, 시작 문(run · chat)은 mock 공장이 `spends_money=False` 를 밝혀 여전히 열려 있다.
@@ -24,14 +24,14 @@ import { decideLater } from './approvalWindow.js'
 import { removeChatSession, removeModel } from './cleanup.js'
 import { selectTeam, openAgentHub, openAgentTeams, openBaseAgent } from './agentHub.js'
 import { chooseWay, openAdvanced, openCreateAgent } from './addAgent.js'
-import { openInbox as openInboxView, openSettingsSection, pickTab, quietBotChats } from './frame.js'
+import { needRow, needRows, openInbox as openInboxView, openNeed, openSettingsSection, pickTab, quietBotChats, quietRow } from './frame.js'
 
 const MOCK = process.env.NABLA_MOCK_E2E === '1'
 const ROOT = process.env.NABLA_ROOT || ''
 const PAID = 'e2e-paid'
 const UNBOUNDED = 'e2e-unbounded'
 const PAID_MODEL = 'paid-e2e-1'
-const COST_MESSAGE = 'This uses a paid API. Approve its cost in Inbox > Cost approvals, then send it again.'
+const COST_MESSAGE = 'This uses a paid API. Approve its cost in Inbox, then send it again.'
 const DONE = ['rejected', 'withdrawn', 'completed', 'failed', 'stopped']
 const stamp = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
 // Agent Hub › Add agent ▾ › Create agent… › API model › Custom - 접힌 Advanced(Agent ID · Server address · 단가)까지 열어 폼을 돌려준다
@@ -119,7 +119,7 @@ async function openSettings(page) {
 }
 const costCard = (page, approvalId) => page.locator(`[data-testid="cost-approval-card"][data-approval-id="${approvalId}"]`)
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page) })
 
 test.describe('the metered-API cost gate screens (isolated mock instance with NABLA_SPEND_GATE=on)', () => {
@@ -160,7 +160,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
 
   test.beforeEach(() => { test.skip(!gateOn, 'The instance did not hold the paid Task for approval - start the backend with NABLA_SPEND_GATE=on') })
 
-  // ── Inbox › Cost approvals ────────────────────────────────────────────────────────────────────────────
+  // ── Inbox ────────────────────────────────────────────────────────────────────────────
   test('a paid Task waits as a card with its estimate, its models and today\'s budget - and nothing runs', async ({ page }) => {
     const seeded = await delegate('card')
     try {
@@ -170,15 +170,15 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
       await page.goto('/')
       const win = page.getByTestId('start-approval-window')
       await expect(win.getByTestId('start-approval-task')).toHaveText(seeded.task)
-      await expect(win.getByTestId('start-approval-cost-wait')).toHaveText('Approve its cost under Cost approvals to start it.')
+      await expect(win.getByTestId('start-approval-cost-wait')).toHaveText('Approve its API cost first.')
       await expect(win.getByTestId('start-conditions')).toBeVisible()                           // 서버의 start_view 를 읽었다
       await expect(win.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled()
       await decideLater(page, 1)
       await openInboxView(page)
-      const section = page.getByTestId('inbox-cost-approvals')
+      await expect(needRow(page, `cost:${seeded.approvalId}`)).toBeVisible()
+      await expect(needRows(page)).toHaveCount(1)                                                // 비용의 답이 시작도 정한다 - 한 일을 두 줄로 묻지 않는다
       const card = costCard(page, seeded.approvalId)
       await expect(card).toBeVisible()
-      await expect(section.getByRole('heading', { level: 2 })).toContainText('Cost approvals')
       await expect(card).toHaveAttribute('data-scope', 'task')
       await expect(card.getByRole('heading', { level: 3 })).toHaveText('Paid API cost for this task')
       await expect(card.locator('.chip')).toHaveCount(0)
@@ -316,6 +316,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
         return route.fulfill({ json: doc })
       })
       await openInbox(page, 1)
+      await quietRow(page, 'budgets').click()                                                   // 답할 것이 아니라 거둘 수 있는 것이다
       const card = costCard(page, seeded.approvalId)
       await expect(card).toBeVisible()
       await expect(card).toHaveAttribute('data-state', 'approved')
@@ -372,6 +373,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     ]
     await page.route('**/api/spend/approvals?*', (route) => route.fulfill({ json: { approvals: rows, daily: { day: '2026-10-20', cap_usd: 5, spent_usd: 5, reserved_usd: 0, remaining_usd: 0 }, policy: {} } }))
     await openInbox(page)
+    await openNeed(page, `cost:${rows[0].approval_id}`)
     const none = costCard(page, rows[0].approval_id)
     await expect(none.getByRole('heading', { level: 3 })).toHaveText('Paid API cost for this chat')
     await expect(none.getByTestId('cost-approval-no-room')).toContainText("Today's cap has no room for this")
@@ -379,13 +381,14 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     await expect(none.getByTestId('cost-approval-reject')).toBeEnabled()
     await expect(none.getByTestId('cost-approval-budget-note')).toHaveText('This budget covers the whole conversation until it runs out, expires or you revoke it.')
     await expect(none.getByTestId('cost-approval-budget-note')).toBeVisible()                   // 문장은 100자 안의 한 줄 - 숨기지 않는다
+    await openNeed(page, `cost:${rows[1].approval_id}`)
     const old = costCard(page, rows[1].approval_id)
     await expect(old).toContainText('Expired')
     await expect(old.getByTestId('cost-approval-approve')).toBeDisabled()
     await expect(old.getByTestId('cost-approval-reject')).toBeEnabled()
   })
 
-  test('approved conversation budgets are listed collapsed under Active budgets and can be revoked', async ({ page }) => {
+  test('approved conversation budgets are listed under Active budgets and can be revoked', async ({ page }) => {
     const approvalId = 'spa_' + 'c'.repeat(24)
     const row = {
       approval_id: approvalId, scope: 'chat_session', state: 'approved', seq: 0, pair: {}, pairs: [], chat_id: 'chat-e2e-2', expired: false, not_started: false,
@@ -399,12 +402,12 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     await page.route('**/api/spend/approvals?*', (route) => route.fulfill({ json: { approvals: revoked ? [inUse] : [row, inUse, diagnostic], daily: { day: '2026-10-20', cap_usd: 5, spent_usd: 0.15, reserved_usd: 0.35, remaining_usd: 4.5 }, policy: {} } }))
     await page.route(`**/api/spend/approvals/${approvalId}/reject`, (route) => { revoked += 1; return route.fulfill({ json: { ...row, state: 'withdrawn' } }) })
     await openInbox(page)
+    const budgets = quietRow(page, 'budgets')
+    await expect(budgets).toHaveText('Active budgets2')
     const list = page.getByTestId('cost-active-budgets')
-    await expect(list).toBeVisible()
-    await expect(list.locator('summary')).toHaveText('Active budgets 2')
-    await expect(list.getByTestId('cost-active-budget').first()).toBeHidden()                   // 접혀 있다
-    await expect(page.getByTestId('cost-approval-card')).toHaveCount(0)
-    await list.locator('summary').click()
+    await expect(list).toHaveCount(0)                                                           // 답할 것이 아니라서 고르기 전에는 서지 않는다
+    await expect(needRows(page)).toHaveCount(0)
+    await budgets.click()
     const item = list.locator(`[data-testid="cost-active-budget"][data-approval-id="${approvalId}"]`)
     await expect(item).toContainText('Chat')
     await expect(item).toContainText('Approved $0.50')
@@ -417,7 +420,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     await expect(running.getByTestId('cost-approval-revoke')).toHaveCount(0)
     await item.getByTestId('cost-approval-revoke').click()
     await expect(item).toHaveCount(0)
-    await expect(list.locator('summary')).toHaveText('Active budgets 1')
+    await expect(budgets).toHaveText('Active budgets1')
     expect(revoked).toBe(1)
   })
 
@@ -446,7 +449,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     const run = page.getByTestId('run-request-card')
     await expect(run).toBeVisible()
     await expect(run.getByTestId('run-request-node')).toHaveCount(1)                            // 상세가 읽혔는데도
-    await expect(run.getByTestId('run-request-cost-wait')).toHaveText('Approve its cost under Cost approvals first.')
+    await expect(run.getByTestId('run-request-cost-wait')).toHaveText('Approve its API cost first.')
     await expect(run.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled()
     await expect(run.getByRole('button', { name: 'Reject', exact: true })).toBeEnabled()
     await expect(run.getByRole('button', { name: 'Withdraw', exact: true })).toBeEnabled()
@@ -568,7 +571,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
     const report = (await made.json()).report
     try {
       await openInbox(page)
-      await page.getByTestId('report-row').filter({ hasText: report.title }).click()
+      await page.getByTestId('news-row').filter({ hasText: report.title }).click()
       await page.getByTestId('report-detail').getByRole('button', { name: 'Delegate…' }).click()
       const preview = page.getByTestId('delegation-preview')
       await expect(preview).toContainText('Review the complete request.')
@@ -887,7 +890,7 @@ test.describe('the metered-API cost gate screens (isolated mock instance with NA
   // ── 시작 호출자의 202 ────────────────────────────────────────────────────────────────────────────────
   // 서버가 비용 승인을 기다리는 시작에 주는 응답 - `RunRefused.body()`: HTTP 202, `detail` · `code` + 승인 카드의 칸 + `status`
   const WAIT = {
-    detail: 'This run uses a paid API. Approve the cost in Inbox > Cost approvals, then start it again', code: 'needs_cost_approval', status: 'needs_cost_approval',
+    detail: 'This run uses a paid API. Approve the cost in Inbox, then start it again', code: 'needs_cost_approval', status: 'needs_cost_approval',
     approval_id: 'spa_' + '9'.repeat(24), estimate: { usd_milli: 250, basis: 'assumed_tokens', peak_applied: false }, pairs: [],
     daily: { day: '2026-10-20', cap_usd: 5, spent_usd: 0, reserved_usd: 0, remaining_usd: 5 }, reason: 'no_approval',
   }

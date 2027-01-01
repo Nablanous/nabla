@@ -5,7 +5,7 @@
 // 데스크톱 셸의 웹 뷰는 frame.js 의 `fakeShell`(chat-browser-tabs.spec.js 의 fakeBrowser 와 같은 꼴)로 대신하고, 덮개 호출(`overlay` true / false)만 읽는다.
 // 가림 자체는 이 스펙이 못 잰다(Playwright 의 스크린샷은 네이티브 뷰를 안 찍는다) - desktop/scripts/browser-smoke.mjs 가 시험판에서 잰다.
 import { test, expect } from './nablaTest.js'
-import { accountItem, fakeShell, openAccountMenu, openRailPopover, pickTab, quietDecisions, rail, railItem, railTabNames, shellCalls, shellRow, signedIn } from './frame.js'
+import { accountItem, fakeShell, openAccountMenu, openRailPopover, pickTab, rail, railItem, railTabNames, shellCalls, shellRow, signedIn } from './frame.js'
 
 // 주 탭은 다섯이다 - Inbox · Tasks 는 레일을 떠나 Chat 의 엔진 사이드바의 줄이 됐다(D660 6). 위에서 아래 차례다 - Workspace 는 위 주 탭 nav 의 Routines 바로 아래다
 const TABS = ['Chat', 'Agent Hub', 'Routines', 'Workspace']
@@ -361,29 +361,15 @@ test.describe('AF1 review P2 - tooltip', () => {
 })
 
 // ── 팝오버 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-// 아래 묶음의 팝오버(Needs you · 계정)는 레일 오른쪽에 열리고 사용률 고리는 가운데의 큰 창(D724)을 연다 - 셋은 한 번에 하나다. 항목 이름 · testid 는 PRD §4.5 의 표 그대로다.
+// 아래 묶음의 팝오버(Terminals · 계정)는 레일 오른쪽에 열리고 사용률 고리는 가운데의 큰 창(D724)을 연다 - 셋은 한 번에 하나다. 항목 이름 · testid 는 PRD §4.5 의 표 그대로다.
 const usageItem = (page) => railItem(page, /^Subscription usage/)
 const usagePopover = (page) => page.getByTestId('usage-popover')
 
-/** `/api/runs/active` · `/api/approvals` 를 스텁한다. 사람을 기다리는 노드 하나 + (선택) 도구 승인 하나. `state.runs` 를 바꾸면 다음 읽기에 반영된다. */
-async function stubWaiting(page, { approval = false } = {}) {
-  const run = {
-    run_id: 'rl-1', structure_id: 'rl', structure_name: 'Rail team', mode: 'org', query: 'q', calls: 1, elapsed: 4,
-    active_nodes: [], busy_agents: [], agents: [], done_nodes: 0, total_nodes: 1, says: [],
-    nodes: { worker: { state: 'waiting', ...(approval ? { reason: 'awaiting_permission' } : {}) } }, waiting: ['worker'],
-  }
-  const state = { runs: [run] }
-  await page.route('**/api/runs/active', (route) => route.fulfill({ json: { runs: state.runs } }))
-  await page.route('**/api/approvals?state=pending', (route) => route.fulfill({
-    json: approval && state.runs.length ? [{ id: 'rl-approval', run_id: 'rl-1', node: 'worker', agent: 'codex', state: 'pending', categories: ['delete'], action: { tool: 'delete_file' } }] : [],
-  }))
-  // Inbox 의 안 읽은 보고 · 시작 전 Task 도 Needs you 의 수에 든다 - 이 인스턴스의 데이터 뿌리를 다른 스펙이 같이 쓰므로 0 으로 고정한다
-  await page.route('**/api/inbox/reports?*', (route) => route.fulfill({ json: { reports: [], total: 0 } }))
-  await page.route('**/api/tasks?*', (route) => route.fulfill({ json: { tasks: [], total: 0 } }))
-  await quietDecisions(page)
-  // 기다리는 handoff 도 Inbox 의 요청 수로 Needs you 에 든다 - D654 부터 대화가 청한 것까지 세므로(다른 스펙이 남긴 것) 같이 비운다
-  await page.route((url) => url.pathname === '/api/agent-handoffs', (route) => (route.request().method() === 'GET'
-    ? route.fulfill({ json: { handoffs: [] } }) : route.fallback()))
+/** 에이전트가 열어 둔 터미널을 스텁한다 - 하나라도 있으면 레일에 `Terminals` 항목이 선다. `state.terminals` 를 바꾸면 다음 읽기에 반영된다 */
+async function stubTerminals(page, terminals = [{ id: 'rl-shell', label: 'Rail shell', opened_by: 'codex', alive: true, idle_for: 60 }]) {
+  const state = { terminals }
+  await page.route((url) => url.pathname === '/api/terminals', (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ json: { terminals: state.terminals } }) : route.fallback()))
   return state
 }
 
@@ -416,14 +402,14 @@ test.describe('Rail popovers', () => {
   })
 
   test('Tab past the edge of a dialog popover closes it and returns to the trigger, and the account menu keeps its entries out of the Tab order', async ({ page }) => {
-    await stubWaiting(page)
+    await stubTerminals(page)
     await page.goto('/')
-    const trigger = railItem(page, 'Needs you')
-    const pop = await openRailPopover(page, 'Needs you')
+    const trigger = railItem(page, 'Terminals')
+    const pop = await openRailPopover(page, 'Terminals')
     await page.keyboard.press('Shift+Tab')                              // 첫 요소에서 거꾸로 - 본문의 엉뚱한 곳으로 튀지 않는다
     await expect(pop).toHaveCount(0)
     await expect(trigger).toBeFocused()
-    const again = await openRailPopover(page, 'Needs you')
+    const again = await openRailPopover(page, 'Terminals')
     for (let i = 0; i < 12 && (await again.count()) > 0; i += 1) await page.keyboard.press('Tab')   // 마지막 요소 다음의 Tab
     await expect(again).toHaveCount(0)
     await expect(trigger).toBeFocused()
@@ -484,36 +470,8 @@ test.describe('Rail popovers', () => {
   })
 })
 
-// ── AF1 review P2 - 팝오버가 있어야 재는 셋 ───────────────────────────────────────────────────────────────────────────────────────────
+// ── AF1 review P2 - 팝오버가 있어야 재는 둘 ───────────────────────────────────────────────────────────────────────────────────────────
 test.describe('AF1 review P2 - popover', () => {
-  test('a window opened from the popover body keeps the popover open: Esc closes the window first, a second Esc the popover', async ({ page }) => {
-    await stubWaiting(page, { approval: true })
-    await page.goto('/')
-    const pop = await openRailPopover(page, 'Needs you')
-    await pop.getByTestId('needs-you-item').first().click()              // 도구 승인 줄 - Pending actions 창이 열린다
-    const dialog = page.getByRole('dialog', { name: 'Pending actions' })
-    await expect(dialog).toBeVisible()
-    // 창은 body 로 portal 된 DOM 이라 팝오버 밖이지만 팝오버의 안쪽으로 센다 - 창 안을 눌러도 팝오버가 닫히지 않고 창이 사라지지도 않는다
-    await dialog.getByRole('heading', { name: 'Pending actions' }).click()
-    await expect(dialog).toBeVisible()
-    await expect(pop).toBeVisible()
-    await dialog.getByTestId('permission-card').first().click()
-    await expect(dialog).toBeVisible()
-    await expect(pop).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
-    await expect(pop).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(pop).toHaveCount(0)
-    // 창의 배경을 눌러 창만 닫는 길도 팝오버를 닫지 않는다
-    const second = await openRailPopover(page, 'Needs you')
-    await second.getByTestId('needs-you-item').first().click()
-    await expect(dialog).toBeVisible()
-    await page.mouse.click(5, 5)
-    await expect(dialog).toHaveCount(0)
-    await expect(second).toBeVisible()
-  })
-
   test('a press on a label outside the popover keeps the focus the label gave its control', async ({ page }) => {
     await page.goto('/')
     await page.evaluate(() => {
@@ -529,22 +487,22 @@ test.describe('AF1 review P2 - popover', () => {
   })
 
   test('removing the item while the pointer is on its tooltip closes the tooltip and the next hover waits again', async ({ page }) => {
-    const state = await stubWaiting(page)
+    const state = await stubTerminals(page)
     await frozenClock(page)
     await page.goto('/')
-    const needs = railItem(page, 'Needs you')
-    await expect(needs).toBeVisible()
+    const terminals = railItem(page, 'Terminals')
+    await expect(terminals).toBeVisible()
     await page.waitForLoadState('networkidle').catch(() => {})          // 첫 읽기가 다 와서 레일 아래 묶음이 섰다(늦은 구독 계정 화살표가 항목을 밀지 않는다)
-    await needs.hover()
+    await terminals.hover()
     await page.clock.runFor(300)
-    await expect(tip(page)).toContainText('Needs you')
+    await expect(tip(page)).toContainText('Terminals')
     const card = await tip(page).boundingBox()
     await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2)   // 포인터가 툴팁 카드 위에 있다
     await page.clock.runFor(200)
     await expect(tip(page)).toHaveCount(1)
-    state.runs = []                                                     // 기다리던 run 이 끝났다 - 다음 읽기에 항목이 사라진다
+    state.terminals = []                                                // 에이전트가 터미널을 닫았다 - 다음 읽기에 항목이 사라진다
     await page.clock.runFor(3100)
-    await expect(needs).toHaveCount(0)
+    await expect(terminals).toHaveCount(0)
     await expect(tip(page)).toHaveCount(0)                              // 카드는 항목과 함께 사라졌다
     // 사라진 지 500ms 가 넘은 뒤의 호버는 다시 차갑다 - 남은 상태 때문에 바로 뜨지 않는다
     await page.clock.runFor(700)
@@ -557,48 +515,9 @@ test.describe('AF1 review P2 - popover', () => {
   })
 })
 
-// ── AF2 review P2 (review-225) - 팝오버 몸통이 연 창 안의 포커스 ─────────────────────────────────────────────────────────────────────────────
-// Needs you 의 Pending actions 창(aria-modal)에서 Allow 를 키보드로 누르면 승인이 끝나 단추가 사라지고 포커스가 문서로 떨어진다. 팝오버의 포커스 복구가
-// 그 순간 팝오버 루트(창 뒤)를 잡으면 다음 Tab 이 창 밖으로 나간다 - 창이 떠 있는 동안 복구는 그 창의 대화상자가 받는다.
-test.describe('AF2 review P2 - focus inside a window opened from a popover', () => {
-  test('finishing a keyboard approval in Pending actions keeps the focus in the window, not on the popover behind it', async ({ page }) => {
-    const errors = watchErrors(page)
-    const state = await stubWaiting(page, { approval: true })
-    await page.route('**/api/approvals/rl-approval/allow', async (route) => {
-      state.runs = []                                                   // 승인이 끝났다 - 기다림도 사라진다
-      await route.fulfill({ json: { id: 'rl-approval', run_id: 'rl-1', node: 'worker', agent: 'codex', state: 'allowed', categories: ['delete'], action: { tool: 'delete_file' } } })
-    })
-    await page.goto('/')
-    const pop = await openRailPopover(page, 'Needs you')
-    const row = pop.getByTestId('needs-you-item').first()
-    await row.focus()
-    await page.keyboard.press('Enter')                                  // 키보드로 Pending actions 창을 연다
-    const dialog = page.getByRole('dialog', { name: 'Pending actions' })
-    await expect(dialog).toBeVisible()
-    const allow = dialog.getByRole('button', { name: 'Allow', exact: true })
-    for (let i = 0; i < 8 && !(await allow.evaluate((el) => el === document.activeElement)); i += 1) await page.keyboard.press('Tab')
-    await expect(allow).toBeFocused()
-    await page.keyboard.press('Enter')                                  // 키보드 승인
-    await expect(allow).toHaveCount(0)                                  // 승인이 끝나 Allow 가 사라졌다 - 포커스가 문서로 떨어지는 순간
-    await page.waitForTimeout(300)                                      // 복구가 도는 프레임들을 지나 보낸다
-    const inside = () => dialog.evaluate((el) => el.contains(document.activeElement))
-    expect(await inside()).toBe(true)                                   // 포커스는 창 안에 있다
-    await expect(pop).not.toBeFocused()                                 // 창 뒤의 팝오버 루트가 아니다
-    await page.keyboard.press('Tab')
-    expect(await inside()).toBe(true)                                   // 다음 Tab 도 창 안에서 돈다(창 뒤의 줄로 나가지 않는다)
-    await expect(dialog).toBeVisible()
-    await expect(pop).toBeVisible()
-    // 창을 닫으면 팝오버가 다시 복구를 맡는다 - Esc 한 번이 창만 닫는다
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
-    await expect(pop).toBeVisible()
-    expect(errors).toEqual([])
-  })
-})
-
 // ── 낮은 창 · 키 · 포커스 넘기기 (PRD §4.6 · §4.7) ─────────────────────────────────────────────────────────────────────────────────────────
 // 진짜 상태 항목은 서버 상태에 달려 있어, 높이 셈과 포커스 넘기기에는 32px 단추를 레일에 직접 꽂아 흉내 낸다(React 밖의 DOM 이라 다시 그려도 건드리지 않는다).
-// 꽂은 단추도 `data-rail-item` 이라 레일의 키 이동 · 포커스 넘기기가 진짜 항목처럼 다룬다. 진짜 항목이 더 서지 않게 기다리는 run 은 비운다.
+// 꽂은 단추도 `data-rail-item` 이라 레일의 키 이동 · 포커스 넘기기가 진짜 항목처럼 다룬다. 진짜 항목이 더 서지 않게 터미널은 비운다.
 const PLUG = 'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg'
 
 /** 아래 묶음 맨 위(진짜 상태 항목이 서는 자리)에 단추 n 개를 꽂는다. 문서 순서로 `plug 0` ... `plug n-1`. */
@@ -621,11 +540,10 @@ const plugNav = (page, count) => page.evaluate(([n, cls]) => {
   }
 }, [count, PLUG])
 
-/** 기다리는 run 이 없는 상태로 연다 - 진짜 `Needs you` 항목이 서지 않는다. 사용률 응답(인스턴스의 것)이 아래 묶음에 계정 줄을 더해 탭 목록의 높이를 바꾸므로
+/** 열린 터미널이 없는 상태로 연다 - 진짜 `Terminals` 항목이 서지 않는다. 사용률 응답(인스턴스의 것)이 아래 묶음에 계정 줄을 더해 탭 목록의 높이를 바꾸므로
  *  그 답이 그려진 뒤에 돌려준다 - 앱이 처음 설 때의 요청 차례가 바뀌어도 높이를 재는 시험 한가운데에서 목록이 줄지 않게 */
 async function openQuiet(page) {
-  const state = await stubWaiting(page)
-  state.runs = []
+  await stubTerminals(page, [])
   const usage = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/usage')
   await page.goto('/')
   await expect(railItem(page, 'Chat')).toBeVisible()

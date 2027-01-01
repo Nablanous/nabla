@@ -769,7 +769,7 @@ def _start_words(doc: dict[str, Any]) -> str:
     return "asks you in its own chat before a task starts; follow it in Tasks"
 
 
-def _connection_line(doc: dict[str, Any]) -> str:
+def _connection_line(doc: dict[str, Any], *, last_contact: Optional[str] = None, show_contact: bool = False) -> str:
     from backend import connection_reach
 
     allow = doc.get("allow") or {}
@@ -809,11 +809,13 @@ def _connection_line(doc: dict[str, Any]) -> str:
         if key is not None:
             parts.append("connection key issued" + (f" {key['issued_at']}" if key["issued_at"] else "")
                          + (f", rotated {key['rotated_at']}" if key["rotated_at"] else ""))
+    if show_contact:
+        parts.append(f"last contact {last_contact}" if last_contact else "no contact yet")
     return f"{doc.get('id')}{state}\n  " + "\n  ".join(parts)
 
 
 def _cmd_connections_list(args) -> int:
-    from backend import tasks
+    from backend import connection_contact, tasks
 
     rows = tasks.list_connections()
     if args.json:
@@ -822,7 +824,8 @@ def _cmd_connections_list(args) -> int:
     if not rows:
         print("No connections. Create one with `nabla connections add <id> --agent <agent-id>`.")
         return 0
-    print("\n".join(_connection_line(r) for r in rows))
+    contacts = connection_contact.last_contacts([r["id"] for r in rows if isinstance(r.get("id"), str)])
+    print("\n".join(_connection_line(r, last_contact=contacts.get(r.get("id")), show_contact=True) for r in rows))
     return 0
 
 
@@ -1547,6 +1550,114 @@ def _cmd_agents_identity_show(args) -> int:
     return nostr_identity_cli.cmd_show(args)
 
 
+def _resolve_team_id(ref: str) -> str:
+    """팀 id 나 저장된 이름으로 팀 id 를 찾는다. 못 찾으면 KeyError, 이름이 겹치면 ValueError."""
+    raw = ref.strip()
+    if not raw:
+        raise KeyError(ref)
+    if storage.get_structure(raw) is not None:
+        return raw
+    entries = storage._load_all_structures()
+    exact = [
+        tid for tid, item in entries.items()
+        if isinstance((item.get("struct") or {}).get("meta"), dict)
+        and str(item["struct"]["meta"].get("name") or "").strip() == raw
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise ValueError(f"more than one team is named '{raw}'; use the team id ({', '.join(sorted(exact))})")
+    folded = raw.casefold()
+    ci = [
+        tid for tid, item in entries.items()
+        if isinstance((item.get("struct") or {}).get("meta"), dict)
+        and str(item["struct"]["meta"].get("name") or "").strip().casefold() == folded
+    ]
+    if len(ci) == 1:
+        return ci[0]
+    if len(ci) > 1:
+        raise ValueError(f"more than one team matches '{raw}'; use the team id ({', '.join(sorted(ci))})")
+    raise KeyError(ref)
+
+
+def _format_team_review(doc: dict[str, Any]) -> str:
+    period_id = (doc.get("period") or {}).get("id") or "7d"
+    days = "last 30 days" if period_id == "30d" else "last 7 days"
+    name = (doc.get("team") or {}).get("name") or (doc.get("team") or {}).get("id") or "Team"
+    now = doc.get("now") or {}
+    before = doc.get("before") if isinstance(doc.get("before"), dict) else None
+
+    lines = [f"{name}, {days}"]
+    body: list[str] = []
+
+    prs = now.get("pull_requests")
+    if prs is not None:
+        b_prs = before.get("pull_requests") if before else None
+        tail = f" ({b_prs} before)" if b_prs is not None else ""
+        body.append(f"  {'Pull requests merged':<22}{prs}{tail}")
+
+    hours = now.get("hours")
+    if hours is not None and (now.get("turns") or 0) > 0:
+        b_hours = before.get("hours") if before else None
+        tail = f" ({b_hours:.1f} h before)" if b_hours is not None else ""
+        body.append(f"  {'Time worked':<22}{hours:.1f} h{tail}")
+
+    rounds = now.get("rounds")
+    if isinstance(rounds, dict):
+        started = rounds.get("started", 0)
+        quiet = rounds.get("quiet")
+        text = f"{started}, {quiet} found nothing" if quiet is not None else str(started)
+        b_rounds = before.get("rounds") if before and isinstance(before.get("rounds"), dict) else None
+        if b_rounds is not None and b_rounds.get("started") is not None:
+            text += f" ({b_rounds['started']} before)"
+        body.append(f"  {'Rounds':<22}{text}")
+
+    active_people = [p for p in (now.get("people") or []) if isinstance(p, dict) and (p.get("turns") or 0) > 0][:5]
+    if active_people:
+        has_tokens = (now.get("tokens") or 0) > 0
+        parts = [
+            f"{p.get('name')} {int(round(float(p.get('share') or 0) * 100))}%"
+            if has_tokens
+            else f"{p.get('name')} {p.get('turns')} turns"
+            for p in active_people
+        ]
+        body.append(f"  {'Work':<22}{', '.join(parts)}")
+
+    changes = doc.get("changes") or []
+    if changes:
+        body.append("  Suggested changes")
+        for change in changes:
+            body.append(f"    {change.get('title')}: {change.get('fact')}")
+
+    if not body:
+        body.append("  No activity in this period.")
+    lines.extend(body)
+    return "\n".join(lines)
+
+
+def _cmd_teams_review(args) -> int:
+    from backend import team_review
+
+    try:
+        team_id = _resolve_team_id(args.team)
+        doc = team_review.review(team_id, period=args.period)
+    except KeyError:
+        _eprint(f"✗ team not found: {args.team}")
+        return 2
+    except ValueError as exc:
+        _eprint(f"✗ {exc}")
+        return 2
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError, OSError):
+        pass
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False, indent=2))
+        return 0
+    print(_format_team_review(doc))
+    return 0
+
+
 def _route_summary(doc: dict[str, Any]) -> str:
     action = doc.get("action") or "none"
     choice = doc.get("choice") or {}
@@ -2170,6 +2281,17 @@ def _add_agents(sub: argparse._SubParsersAction) -> None:
     ais.set_defaults(fn=_cmd_agents_identity_show)
 
 
+def _add_teams(sub: argparse._SubParsersAction) -> None:
+    # 팀 점검(D914) - 저장한 팀의 기록을 서버 없이 셈한다. 무거운 모듈은 실행할 때만 읽는다
+    pt = sub.add_parser("teams", help="inspect saved teams: review")
+    tsub = pt.add_subparsers(dest="teams_cmd", required=True, metavar="{review}")
+    tr = tsub.add_parser("review", help="measure what a saved team did over a period and suggest changes")
+    tr.add_argument("team", help="team id or name")
+    tr.add_argument("--period", choices=("7d", "30d"), default="7d", help="period to review (default: 7d)")
+    tr.add_argument("--json", action="store_true", help="print the review document (JSON) to stdout")
+    tr.set_defaults(fn=_cmd_teams_review)
+
+
 def _add_route(sub: argparse._SubParsersAction) -> None:
     # 라우터·정책(OR4) — 서브파서를 만들 때 라우터·프로필 모듈을 읽지 않는다(G11).
     proute = sub.add_parser("route", help="recommend an agent, model, effort and workflow for a task kind")
@@ -2268,30 +2390,28 @@ def _add_report(sub: argparse._SubParsersAction) -> None:
 def _next_report(client, accepted=False):
     from urllib.parse import urlencode
 
+    from backend import optional_modules
+
+    if not optional_modules.present("backend.report_triage"):
+        client.get("/api/service/reports?" + urlencode({"state": "new"}))
+        return None
+    from backend import report_triage
+
     # 사람이 받은 것은 아직 이슈가 없는 planned 이고, 검토자가 받은 것은 판정이 적힌 new 다.
-    states, best = ["new", "planned"] if accepted else ["new"], None
-    params = {"state": states.pop(0)}
-    while True:
-        page = client.get("/api/service/reports?" + urlencode(params))
-        for item in page["reports"]:
-            triage, review = item.get("triage"), item.get("review")
-            clear = triage and triage.get("suspicious") is False
-            if accepted:
-                # 사람이 받지 않았는데 지금 의심스러우면 이슈를 적을 수 없다. 뒤의 신고를 막지 않게 건너뛴다.
-                if (not review or review["verdict"] != "accept" or item["issue"]
-                        or not (clear or review["by"] == "person")):
-                    continue
-            elif not clear or review or item["kind"] != "bug":
-                continue
-            # 같은 수면 먼저 읽은 최근 신고를 남긴다. 설치 대수와 신고자의 긴급도는 순서에 쓰지 않는다.
-            if best is None or item["accounts"] > best["accounts"]:
-                best = {k: item[k] for k in ("id", "receipt", "version", "accounts", "triage", *(["review"] if accepted else []))}
-        if page["next"]:
-            params["after"] = page["next"]
-        elif states:
-            params = {"state": states.pop(0)}
-        else:
-            return best
+    states = ["new", "planned"] if accepted else ["new"]
+    rows = []
+    for state in states:
+        params = {"state": state}
+        seen = set()
+        while True:
+            page = client.get("/api/service/reports?" + urlencode(params))
+            rows.extend(page["reports"])
+            cursor = page["next"]
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+            params["after"] = cursor
+    return report_triage.next_report(rows, accepted=accepted)
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -2372,6 +2492,7 @@ _COMMANDS = {
     "projects": _add_projects,
     "worktrees": _add_worktrees,
     "agents": _add_agents,
+    "teams": _add_teams,
     "route": _add_route,
     "db": _add_db,
     "tenancy": _add_tenancy,

@@ -2754,7 +2754,136 @@ describe("AcpAdapterV2", () => {
   );
 
   it.live.each([
+    { plan: ["full-access", "approval-required"], exit: "approval-required" },
+    { plan: ["full-access"], exit: "approval-required" },
+    { plan: ["full-access"], exit: "auto-accept-edits" },
+    { plan: ["approval-required"], exit: "approval-required" },
+    { plan: ["approval-required"], exit: "approval-required", category: "collaboration_mode" },
+    { plan: ["full-access"], exit: "full-access", expected: "code" },
+    { plan: ["full-access"], exit: "approval-required", category: "collaboration_mode" },
+    { plan: ["full-access"], exit: "approval-required", policy: "mode", expected: "ask" },
+    { plan: ["full-access"], exit: "approval-required", policy: "option", expected: "ask" },
+    { plan: ["full-access"], exit: "approval-required", retry: true },
+  ] as const)("uses current access on leaving Plan %j", (scenario) =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-plan-access");
+      const threadId = ThreadId.make("thread-acp-plan-access");
+      const policy = "policy" in scenario ? scenario.policy : undefined;
+      let rejectRestore = "retry" in scenario;
+      const modes: Array<unknown> = [];
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          asksInDefaultModeOnly: policy === undefined,
+          sessionModeForPolicy: ({ runtimeMode }) =>
+            policy === "mode" && runtimeMode !== "full-access" ? "ask" : undefined,
+          sessionConfigForPolicy: ({ runtimeMode }) =>
+            policy === "option" && runtimeMode !== "full-access"
+              ? [{ id: "mode", value: "ask" }]
+              : [],
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            environment: {
+              NABLAENGINE_ACP_INITIAL_MODE: "code",
+              NABLAENGINE_ACP_MODE_OPTION_CATEGORY:
+                "category" in scenario ? scenario.category : "mode",
+            },
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              setMode: (mode) => {
+                if (rejectRestore && mode === "default") {
+                  rejectRestore = false;
+                  return Effect.fail(EffectAcpErrors.AcpRequestError.internalError("Retry mode"));
+                }
+                return runtime.setMode(mode);
+              },
+              prompt: (payload, options) =>
+                Effect.gen(function* () {
+                  const config = yield* runtime.getConfigOptions;
+                  modes.push(config.find((option) => option.id === "mode")?.currentValue);
+                  return yield* runtime.prompt(payload, options);
+                }),
+            }),
+          }),
+        },
+      });
+      const access = (
+        runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
+        interactionMode: "default" | "plan" = "default",
+      ) =>
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode,
+          interactionMode,
+          cwd: process.cwd(),
+        });
+      const initial = access("full-access");
+      const thread = {
+        threadId,
+        modelSelection: { instanceId, model: "default" },
+        runtimePolicy: initial,
+      };
+      const runtime = yield* adapter.openSession({
+        ...thread,
+        providerSessionId: ProviderSessionId.make("session-acp-plan-access"),
+      });
+      const providerThread = yield* runtime.ensureThread(thread);
+      const now = yield* DateTime.now;
+      const exit = access(scenario.exit);
+      const turns = [initial, ...scenario.plan.map((mode) => access(mode, "plan")), exit, exit];
+      if (rejectRestore) turns.push(exit);
+      for (const [index, runtimePolicy] of turns.entries()) {
+        const start = runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal: index + 1,
+          }),
+        );
+        if (runtimePolicy === exit && rejectRestore) {
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(start)));
+          assert.isFalse(rejectRestore);
+          continue;
+        }
+        yield* start;
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+        );
+        assert.equal(Option.getOrThrow(terminal).status, "completed");
+      }
+      const expected = "expected" in scenario ? scenario.expected : "default";
+      assert.deepEqual(modes, [
+        "code",
+        ...scenario.plan.map(() => "architect"),
+        expected,
+        expected,
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live.each([
     { modeIds: "plain", environment: {}, planModeId: "architect", buildModeId: "ask" },
+    {
+      modeIds: "plain with a fixed ceiling",
+      environment: {},
+      planModeId: "architect",
+      buildModeId: "ask",
+      capped: true,
+    },
+    {
+      modeIds: "Copilot URL with a fixed ceiling",
+      environment: { NABLAENGINE_ACP_COPILOT_MODES: "1" },
+      planModeId: "https://agentclientprotocol.com/protocol/session-modes#plan",
+      buildModeId: "https://agentclientprotocol.com/protocol/session-modes#agent",
+      capped: true,
+    },
     {
       modeIds: "Copilot URL",
       environment: { NABLAENGINE_ACP_COPILOT_MODES: "1" },
@@ -2773,7 +2902,7 @@ describe("AcpAdapterV2", () => {
     },
   ])(
     "refreshes ACP prompt instructions and native mode when the interaction mode changes ($modeIds mode ids)",
-    ({ environment, planModeId, buildModeId }) =>
+    ({ environment, planModeId, buildModeId, capped }) =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const selfInvocation = yield* resolveSelfInvocation();
@@ -2806,7 +2935,8 @@ describe("AcpAdapterV2", () => {
         });
         const policy = (interactionMode: "default" | "plan") =>
           ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-            runtimeMode: "full-access",
+            runtimeMode: capped ? "auto-accept-edits" : "full-access",
+            ...(capped ? { maxRuntimeMode: "auto-accept-edits" as const } : {}),
             interactionMode,
             cwd: process.cwd(),
           });

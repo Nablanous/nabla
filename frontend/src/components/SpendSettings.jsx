@@ -11,6 +11,7 @@ import ErrorLine from './ErrorLine.jsx'
 import InfoTip from './InfoTip.jsx'
 import MeasureCap from './MeasureCap.jsx'
 import Modal, { ModalHeader } from './Modal.jsx'
+import Skeleton, { useHold } from './Skeleton.jsx'
 import { SwitchRow } from './Switch.jsx'
 import { IconCheck, IconChevronDown } from './icons.jsx'
 import { humanizeId } from '../lib/format.js'
@@ -136,13 +137,18 @@ function MeasureList({ agents, onMeasure }) {
 }
 
 // Chat 의 한 차례가 요금제의 한도에 닿으면 다음 구독으로 잇는가(D849, 서버 `chat_next_plan` - 기본 켬). 종량 API 로는 옮기지 않는다
-function NextPlan() {
+function NextPlan({ onReady = null }) {
   const [on, setOn] = useState(null)              // null 이면 읽는 중
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const load = () => {
     setErr(null)
-    api.settings().then((s) => setOn(s?.chat_next_plan !== false)).catch((e) => setErr(errorText(e, { doing: 'load this setting' })))
+    api.settings()
+      .then((s) => setOn(s?.chat_next_plan !== false))
+      .catch((e) => setErr(errorText(e, { doing: 'load this setting' })))
+      .finally(() => onReadyRef.current?.())
   }
   useEffect(() => { load() }, [])
   const save = async (next) => {
@@ -186,7 +192,12 @@ export default function SpendSettings() {
   const touched = useRef(false)                 // 사람이 칸을 고쳤다 - 그 뒤 도착한 읽기는 칸의 글을 덮지 않는다(서버 값만 갱신한다)
   // 오늘 Del 이 쓴 돈(D581) - 보이기만 한다. `spend_gate.daily_view` 가 싣고 그 보기를 내는 `/api/spend/approvals` 의 `daily` 로 읽는다(`/api/spend/today` 는 장부의 합계만이다)
   const [delSpent, setDelSpent] = useState(null)
-  const loadDel = () => api.spendApprovals({ limit: 1 }).then((d) => setDelSpent(Number.isFinite(d?.daily?.del_usd) ? d.daily.del_usd : null)).catch(() => setDelSpent(null))
+  const [delReady, setDelReady] = useState(false)
+  const [nextPlanReady, setNextPlanReady] = useState(false)
+  const loadDel = () => api.spendApprovals({ limit: 1 })
+    .then((d) => setDelSpent(Number.isFinite(d?.daily?.del_usd) ? d.daily.del_usd : null))
+    .catch(() => setDelSpent(null))
+    .finally(() => setDelReady(true))
   const loadToday = () => { loadDel(); return api.spendToday().then(setToday).catch(() => setToday(null)) }
   const loadAgents = () => api.spendAgents().then((d) => setAgents(Array.isArray(d?.agents) ? d.agents : []))
   const load = () => {
@@ -250,62 +261,71 @@ export default function SpendSettings() {
   }
 
   const shrinkCount = confirm?.shrinks?.length || 0
+  // 첫 읽기가 다 끝날 때까지 아래 구역(Billing declarations 등)을 숨겨 늦게 서는 한도 양식이 아래를 밀지 않게 한다
+  const initialReady = useHold(nextPlanReady && delReady && (policy !== null || err !== null) && (agents !== null || billingErr !== null))
   // 한도는 설정 줄 하나에 칸 하나다(D713 - 옛 두 칸 격자는 카드 밖에 떠 있었다). 저장 단추는 카드 아래 오른쪽(`.settings-actions`)이다
   return <section className="space-y-5" data-testid="spend-settings" aria-label="Spend">
-    <NextPlan />
-    <div className="space-y-2">
-      <h3 className="text-base font-medium text-ink">Limits and approvals</h3>
-      {policy?.scope && <ScopeLine scope={policy.scope} />}
-      {err && <ErrorLine text={err.line} raw={err.detail} onRetry={load} textTestId="spend-error" />}
-      {!policy && !err && <ActivityIndicator label="Loading spend settings" className="text-sm text-dim" />}
+    {!initialReady && (
+      <div className="space-y-3 py-2" data-testid="settings-section-loading" aria-hidden="true">
+        <Skeleton className="h-20 w-full rounded-xl" />
+      </div>
+    )}
+    <div className="space-y-5" hidden={!initialReady}>
+      <NextPlan onReady={() => setNextPlanReady(true)} />
+      <div className="space-y-2">
+        <h3 className="text-base font-medium text-ink">Limits and approvals</h3>
+        {policy?.scope && <ScopeLine scope={policy.scope} />}
+        {err && <ErrorLine text={err.line} raw={err.detail} onRetry={load} textTestId="spend-error" />}
+        {!policy && !err && <ActivityIndicator label="Loading spend settings" className="text-sm text-dim" />}
 
-      {policy && form && <>
-        <div className="settings-group">
-          {today && <div className="settings-row block text-sm text-mut">
-            <p data-testid="spend-today">
-              Today ({today.day}): {usd(today.spent_usd)} spent, {usd(today.reserved_usd)} reserved, {usd(today.remaining_usd)} left of {usd(today.cap_usd)}</p>
-            {delSpent > 0 && <p className="mt-0.5 text-xs" data-testid="spend-today-del">
-              Del also spent {usd(delSpent)} today, outside this cap</p>}
-          </div>}
-          {FIELDS.map((f) => <label key={f.key} className="settings-row">
-            <span className="settings-row-text">
-              <span className="settings-row-title">{f.label}</span>
-              {problems[f.key] && <span className="text-xs text-err" data-testid={`${f.test}-problem`}>{problems[f.key]}</span>}
-            </span>
-            <input type="number" inputMode="decimal" className="inp w-28 shrink-0" step={f.step} min={policy.limits?.[f.key]?.[0]} max={policy.limits?.[f.key]?.[1]}
-              value={form[f.key]} disabled={busy} data-testid={f.test} onChange={(e) => edit({ [f.key]: e.target.value })} />
-          </label>)}
-          <label className="settings-row">
-            <span className="settings-row-title">Day boundary</span>
-            <select className="input w-36 shrink-0" value={form.day_boundary} disabled={busy} data-testid="spend-boundary" onChange={(e) => edit({ day_boundary: e.target.value })}>
-              {(policy.boundaries || ['local', 'utc']).map((b) => <option key={b} value={b}>{BOUNDARY_LABEL[b] || b}</option>)}
-            </select>
-          </label>
-        </div>
-        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-          <p className="min-w-0 flex-1 text-xs text-dim leading-relaxed" data-testid="spend-measure-note">
-            Paid models run only when their cost can be capped.{' '}
-            <InfoTip label="Capping a paid model" text="Approval does not change this. Use Measure cap below, or Test when you add the model." />
-          </p>
-          <div className="settings-actions shrink-0">
-            {saved && !dirty && <span className="text-xs text-ok" role="status" data-testid="spend-saved">{saved}</span>}
-            <button type="button" className="btn-primary" data-testid="spend-save" disabled={busy || invalid || !dirty} onClick={save}><IconCheck />Save</button>
+        {policy && form && <>
+          <div className="settings-group">
+            {today && <div className="settings-row block text-sm text-mut">
+              <p data-testid="spend-today">
+                Today ({today.day}): {usd(today.spent_usd)} spent, {usd(today.reserved_usd)} reserved, {usd(today.remaining_usd)} left of {usd(today.cap_usd)}</p>
+              {delSpent > 0 && <p className="mt-0.5 text-xs" data-testid="spend-today-del">
+                Del also spent {usd(delSpent)} today, outside this cap</p>}
+            </div>}
+            {FIELDS.map((f) => <label key={f.key} className="settings-row">
+              <span className="settings-row-text">
+                <span className="settings-row-title">{f.label}</span>
+                {problems[f.key] && <span className="text-xs text-err" data-testid={`${f.test}-problem`}>{problems[f.key]}</span>}
+              </span>
+              <input type="number" inputMode="decimal" className="inp w-28 shrink-0" step={f.step} min={policy.limits?.[f.key]?.[0]} max={policy.limits?.[f.key]?.[1]}
+                value={form[f.key]} disabled={busy} data-testid={f.test} onChange={(e) => edit({ [f.key]: e.target.value })} />
+            </label>)}
+            <label className="settings-row">
+              <span className="settings-row-title">Day boundary</span>
+              <select className="input w-36 shrink-0" value={form.day_boundary} disabled={busy} data-testid="spend-boundary" onChange={(e) => edit({ day_boundary: e.target.value })}>
+                {(policy.boundaries || ['local', 'utc']).map((b) => <option key={b} value={b}>{BOUNDARY_LABEL[b] || b}</option>)}
+              </select>
+            </label>
           </div>
-        </div>
-      </>}
-    </div>
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <p className="min-w-0 flex-1 text-xs text-dim leading-relaxed" data-testid="spend-measure-note">
+              Paid models run only when their cost can be capped.{' '}
+              <InfoTip label="Capping a paid model" text="Approval does not change this. Use Measure cap below, or Test when you add the model." />
+            </p>
+            <div className="settings-actions shrink-0">
+              {saved && !dirty && <span className="text-xs text-ok" role="status" data-testid="spend-saved">{saved}</span>}
+              <button type="button" className="btn-primary" data-testid="spend-save" disabled={busy || invalid || !dirty} onClick={save}><IconCheck />Save</button>
+            </div>
+          </div>
+        </>}
+      </div>
 
-    <div className="space-y-2">
-      <h3 className="text-base font-medium text-ink">Billing declarations</h3>
-      <p className="text-xs text-dim" data-testid="spend-billing-note">
-        Unknown or API-key billing counts as pay per use.{' '}
-        <InfoTip label="Billing declarations" text="A declaration cannot lower billing that Nabla has proven is pay per use." />
-      </p>
-      <BillingTable agents={agents} busyId={billingBusy} error={billingErr} onChange={declare}
-        onRetry={() => { setBillingErr(null); loadAgents().catch((e) => setBillingErr(errorText(e, { doing: 'load the agents' }))) }} />
-    </div>
+      <div className="space-y-2">
+        <h3 className="text-base font-medium text-ink">Billing declarations</h3>
+        <p className="text-xs text-dim" data-testid="spend-billing-note">
+          Unknown or API-key billing counts as pay per use.{' '}
+          <InfoTip label="Billing declarations" text="A declaration cannot lower billing that Nabla has proven is pay per use." />
+        </p>
+        <BillingTable agents={agents} busyId={billingBusy} error={billingErr} onChange={declare}
+          onRetry={() => { setBillingErr(null); loadAgents().catch((e) => setBillingErr(errorText(e, { doing: 'load the agents' }))) }} />
+      </div>
 
-    <MeasureList agents={agents} onMeasure={setMeasuring} />
+      <MeasureList agents={agents} onMeasure={setMeasuring} />
+    </div>
     {measuring && <MeasureCap {...measuring} onClose={(saved) => { setMeasuring(null); if (saved) { loadAgents().catch(() => {}); loadToday() } }} />}
 
     {confirm && <Modal portal z="z-dialog" onClose={() => { if (!busy) setConfirm(null) }} label="Lower the daily cap" testId="spend-shrink-confirm"

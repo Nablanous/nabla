@@ -34,6 +34,7 @@ import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import { NablaAccountRoom } from "../../../nabla/NablaAccountRoom.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -74,6 +75,7 @@ const clientLaunchHarness = (input: {
   const layerDependencies = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input.providers ?? []),
+      refreshInstance: () => Effect.succeed(input.providers ?? []),
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
@@ -413,6 +415,74 @@ it.effect("a launch with a model its provider does not advertise creates no thre
       modelSelection: { instanceId: "claudeAgent", model: "Opus" },
     });
     expect(launched).toHaveLength(1);
+  }),
+);
+
+it.effect("a launch onto an account its provider turned away creates no thread", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const claudeAgent = ProviderInstanceId.make("claudeAgent");
+    let refused = false;
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      providers: [
+        {
+          instanceId: claudeAgent,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+    const layerRoom = Layer.succeed(NablaAccountRoom, {
+      turnEnded: () => Effect.void,
+      closedFor: Effect.sync(
+        () => () => (refused ? ({ why: "refused", until: null } as const) : undefined),
+      ),
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(Layer.merge(dependencies, layerRoom)),
+        ),
+      ),
+    );
+    const launch = (clientRequestId: string, modelSelection?: ModelSelection) =>
+      toolkit
+        .handle("engine_thread_launch", {
+          title: "Fix",
+          projectId,
+          clientRequestId,
+          ...(modelSelection === undefined ? {} : { modelSelection }),
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((result) => result.at(-1)?.result),
+          Effect.provide(Layer.merge(dependencies, layerRoom)),
+        );
+
+    expect(yield* launch("fix-1")).toMatchObject({ projectId });
+    refused = true;
+    // Named, or taken from the project's default.
+    for (const selection of [{ instanceId: claudeAgent, model: "claude-opus" }, undefined]) {
+      expect(yield* launch("fix-2", selection)).toMatchObject({
+        code: "provider_unavailable",
+        message:
+          "claudeAgent (claudeAgent) cannot take work on claude-opus now. Its provider turned this account away at its last run. It opens again once a run on it completes or its usage can be read. No other account has room now.",
+      });
+    }
+    expect(launched).toHaveLength(1);
+    // A launch that was accepted before is answered.
+    expect(yield* launch("fix-1")).toMatchObject({ projectId });
   }),
 );
 

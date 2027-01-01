@@ -7,7 +7,7 @@
 // 카드를 세우고, 사람이 카드에서 허락 · 거두기를 누른다. 구독이 거절되므로 바깥으로 나가는 요청은 없다(호스트 허락은 이름만 적는다).
 import { test, expect, request } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
-import { openInbox as openInboxView, quietBotChats } from './frame.js'
+import { needRows, openInbox as openInboxView, openNeed, quietBotChats } from './frame.js'
 
 const MOCK = process.env.NABLA_MOCK_E2E === '1'
 const KEY_HEADER = 'X-Nabla-Connection-Key'
@@ -69,7 +69,7 @@ async function openInbox(page) {
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'ignoreErrors' }) })
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page) })
 
 test('a first-seen callback host reads as an Allow card, and Allow sends that host for its connection once', async ({ page }) => {
@@ -78,7 +78,7 @@ test('a first-seen callback host reads as an Allow card, and Allow sends that ho
   const calls = await stubWake(page, [hostAlert()], { hold })
   await openInbox(page)
 
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Personal agent wake 1')
+  await expect(needRows(page, 'wake')).toContainText('Allow wake deliveries to hooks.example.comHermesAllow')
   await expect(card(page)).toHaveAttribute('data-kind', 'host')
   await expect(card(page)).toHaveAttribute('data-host', 'hooks.example.com')
   await expect(card(page).getByTestId('wake-card-title')).toHaveText('Allow wake deliveries to hooks.example.com')
@@ -106,7 +106,8 @@ test('a first-seen callback host reads as an Allow card, and Allow sends that ho
 test('Dismiss closes only its own card and sends a host with a port as one path segment', async ({ page }) => {
   const calls = await stubWake(page, [hostAlert(), hostAlert({ connection: 'grok-wake', name: 'Grok', host: 'wake.example.net:8443' })])
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Personal agent wake 2')
+  await expect(needRows(page, 'wake')).toHaveCount(2)
+  await openNeed(page, 'wake:host:grok-wake:wake.example.net:8443')
   const grok = cardOf(page, 'host', 'grok-wake')
   await expect(grok.getByTestId('wake-card-title')).toHaveText('Allow wake deliveries to wake.example.net:8443')
   await expect(grok.getByTestId('wake-card-line')).toHaveText('Grok tried to subscribe with this host')
@@ -115,7 +116,7 @@ test('Dismiss closes only its own card and sends a host with a port as one path 
   await expect(grok).toHaveCount(0)
   await expect(card(page)).toHaveCount(1)
   await expect(cardOf(page, 'host', 'hermes-wake')).toBeVisible()
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Personal agent wake 1')
+  await expect(needRows(page, 'wake')).toHaveCount(1)
   expect(calls.dismiss).toEqual([{ conn: 'grok-wake', host: 'wake.example.net:8443', raw: 'wake.example.net%3A8443' }])
   expect(calls.allow).toEqual([])
 })
@@ -127,17 +128,19 @@ test('a suspended webhook reads as a card with its reason and Resume turns it ba
     webhookAlert({ connection: 'grok-wake', name: 'Grok', reason: 'gone' }),
   ])
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Personal agent wake 2')
-  await expect(section(page).locator('[data-testid="wake-card"][data-kind="suspended"]')).toHaveCount(2)
+  await expect(needRows(page, 'wake')).toHaveCount(2)
   const hermes = cardOf(page, 'suspended', 'hermes-wake')
   await expect(hermes.getByTestId('wake-card-title')).toHaveText('Wakes to Hermes are suspended')
   await expect(hermes.getByTestId('wake-card-line')).toHaveText('Wakes kept failing: five in a row, or none delivered for an hour.')
   await expect(hermes.getByTestId('wake-card-when')).toHaveText(/^Suspended (Today|Yesterday) \d\d:\d\d$/)
   await expect(hermes).toContainText('The agent catches up on its own')
+  await expect(section(page).getByTestId('wake-allow')).toHaveCount(0)
+  await openNeed(page, 'wake:suspended:grok-wake:')
   const grok = cardOf(page, 'suspended', 'grok-wake')
   await expect(grok.getByTestId('wake-card-line')).toHaveText('The agent address answered that it no longer takes wakes.')
-  await expect(section(page).getByTestId('wake-allow')).toHaveCount(0)
+  await expect(hermes).toHaveCount(0)
 
+  await openNeed(page, 'wake:suspended:hermes-wake:')
   await hermes.getByTestId('wake-resume').click()
   await expect(hermes).toHaveCount(0)
   await expect(grok).toBeVisible()
@@ -171,7 +174,7 @@ test('a refused Resume shows the server sentence, keeps the card and lets the pe
   await expect.poll(() => calls.resume.length).toBe(2)
 })
 
-test('the wake section stands after the existing approval cards, and no alerts draw nothing', async ({ page }) => {
+test('a wake request is listed after the approvals before it, and no alerts draw nothing', async ({ page }) => {
   const now = Date.now() / 1000
   const binding = '5'.repeat(64)
   await page.route(/\/api\/hard-stop-approvals(?:[/?]|$)/, (route) => route.fulfill({ json: [{
@@ -180,22 +183,15 @@ test('the wake section stands after the existing approval cards, and no alerts d
   }] }))
   await stubWake(page, [hostAlert()])
   await openInbox(page)
-  await expect(page.getByTestId('inbox-hard-stops')).toBeVisible()
-  await expect(section(page)).toBeVisible()
-  // 문서 순서로 잰다 - 하드 스톱 구역이 깨우기 구역보다 앞이다(새 구역은 기존 구역 사이를 바꾸지 않고 승인 카드 묶음 끝에 선다)
-  const order = await page.evaluate(() => {
-    const hard = document.querySelector('[data-testid="inbox-hard-stops"]')
-    const wake = document.querySelector('[data-testid="inbox-wake"]')
-    return Boolean(hard.compareDocumentPosition(wake) & Node.DOCUMENT_POSITION_FOLLOWING) && hard.parentElement === wake.parentElement
-  })
-  expect(order).toBe(true)
+  await expect(needRows(page)).toHaveCount(2)
+  expect(await needRows(page).evaluateAll((rows) => rows.map((row) => row.dataset.kind))).toEqual(['hardStop', 'wake'])
   await page.unroute(/\/api\/pa-wake(?:[/?]|$)/)
 
-  // 알림이 없으면(멈춘 구독 알림만 있어도) 구역이 없다 - 하드 스톱 구역은 그대로다
+  // 알림이 없으면(멈춘 구독 알림만 있어도) 줄이 없다 - 하드 스톱의 줄은 그대로다
   await stubWake(page, [{ kind: 'suspended', connection: 'hermes-wake', name: 'Hermes', destination: 'subscription', subscription: 'sub_' + 'b'.repeat(32), reason: 'failures', at: ago(30) }])
   await page.getByTestId('inbox-tab').locator('header').getByRole('button', { name: 'Refresh inbox' }).click()
-  await expect(section(page)).toHaveCount(0)
-  await expect(page.getByTestId('inbox-hard-stops')).toBeVisible()
+  await expect(needRows(page)).toHaveCount(1)
+  await expect(needRows(page, 'hardStop')).toHaveCount(1)
 })
 
 test('a new Allow request shows on the next 30-second read, and a closed route (403) is asked once until Refresh', async ({ page }) => {
@@ -243,12 +239,12 @@ test('the empty Inbox Refresh button asks a closed route (403) again too', async
   await expect(section(page)).toHaveCount(0)
 })
 
-test('a list the server cannot read shows its error in the section instead of looking empty', async ({ page }) => {
+test('a list the server cannot read shows its error instead of an empty Inbox', async ({ page }) => {
   await stubWake(page, [], { list: { status: 500, json: { detail: 'Personal agent wake settings could not be saved', code: 'internal' } } })
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Personal agent wake')
   await expect(page.getByTestId('wake-alerts-error')).toHaveText(/^Couldn't read personal agent wake alerts/)
-  await expect(card(page)).toHaveCount(0)
+  await expect(needRows(page, 'wake')).toHaveCount(0)
+  await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)
 })
 
 // ── 격리 mock 인스턴스의 진짜 흐름 ─────────────────────────────────────
@@ -298,6 +294,7 @@ test('a real subscription to a first-seen host leaves an Allow card, and Allow r
     const read = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/pa-wake' && res.request().method() === 'GET')
     await openInbox(page)
     expect((await read).status()).toBe(200)
+    await openNeed(page, `wake:host:${s.conn}:${host}`)
     const mine = section(page).locator(`[data-testid="wake-card"][data-kind="host"][data-connection="${s.conn}"]`)
     await expect(mine.getByTestId('wake-card-title')).toHaveText(`Allow wake deliveries to ${host}`)
     await expect(mine.getByTestId('wake-card-line')).toHaveText('Wake Test Agent tried to subscribe with this host')
@@ -314,6 +311,7 @@ test('a real Dismiss closes the card without allowing the host', async ({ page }
     const host = `wake-${stamp()}.example.net:8443`
     await askHost(s, host)
     await openInbox(page)
+    await openNeed(page, `wake:host:${s.conn}:${host}`)
     const mine = section(page).locator(`[data-testid="wake-card"][data-kind="host"][data-connection="${s.conn}"]`)
     await expect(mine.getByTestId('wake-card-title')).toHaveText(`Allow wake deliveries to ${host}`)
     await mine.getByTestId('wake-dismiss').click()

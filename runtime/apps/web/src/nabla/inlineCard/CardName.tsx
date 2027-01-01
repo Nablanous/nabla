@@ -1,4 +1,5 @@
 import { ChevronRightIcon, XIcon } from "lucide-react";
+import { useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import {
@@ -12,6 +13,7 @@ import {
 } from "../../components/ui/dialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
+import { onlyWhenCut } from "../onlyWhenCut";
 import { cardText, reviewText } from "./inlineCard.logic";
 import { useInlineCardCopy } from "./inlineCardCopy";
 
@@ -52,18 +54,10 @@ export function CardName({
   readonly size: keyof typeof NAME;
 }) {
   const copy = useInlineCardCopy();
+  const [dialogOpen, setDialogOpen] = useState(false);
   if (!details?.length) {
     return (
-      <Tooltip
-        onOpenChange={(open, change) => {
-          const { trigger } = change;
-          const whole =
-            trigger &&
-            trigger.scrollWidth <= trigger.clientWidth &&
-            trigger.scrollHeight <= trigger.clientHeight;
-          if (open && !about && whole) change.cancel();
-        }}
-      >
+      <Tooltip onOpenChange={about ? undefined : onlyWhenCut}>
         <TooltipTrigger
           render={<p className={cn(wrap ? "wrap-anywhere" : cut(size), NAME[size])} />}
         >
@@ -74,7 +68,7 @@ export function CardName({
     );
   }
   return (
-    <Dialog>
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
       <DialogTrigger
         aria-label={`${target} · ${copy.details}`}
         render={
@@ -85,9 +79,20 @@ export function CardName({
           />
         }
       >
-        <span className={cn("min-w-0", wrap ? "text-left wrap-anywhere" : "truncate", NAME[size])}>
-          {title}
-        </span>
+        <Tooltip disabled={dialogOpen} onOpenChange={onlyWhenCut}>
+          <TooltipTrigger
+            render={
+              <span
+                className={cn("min-w-0", wrap ? "text-left wrap-anywhere" : "truncate", NAME[size])}
+              />
+            }
+          >
+            {title}
+          </TooltipTrigger>
+          <TooltipPopup side="top" className="max-w-72">
+            {target}
+          </TooltipPopup>
+        </Tooltip>
         <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 opacity-60" />
       </DialogTrigger>
       <DialogPopup showCloseButton={false}>

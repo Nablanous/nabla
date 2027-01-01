@@ -876,14 +876,16 @@
           "name": "Claude Opus 5.6",
           "aliases": ["opus", "opus-5.6", "claude-opus-5.6"],
           "status": "current",
-          "profile": "opus-5-6"
+          "profile": "opus-5-6",
+          "adapter": { "acceptsImages": true }
         },
         {
           "slug": "claude-sonnet-5-6",
           "name": "Claude Sonnet 5.6",
           "aliases": ["sonnet", "sonnet-5.6", "claude-sonnet-5.6"],
           "status": "current",
-          "profile": "sonnet-5-6"
+          "profile": "sonnet-5-6",
+          "adapter": { "acceptsImages": true }
         },
         {
           "slug": "claude-opus-5-5",
@@ -907,7 +909,7 @@
           "aliases": ["fable", "fable-5.2", "claude-fable-5.2"],
           "status": "current",
           "profile": "fable-5-2",
-          "adapter": { "claudeCode": { "minVersion": "2.1.321" } }
+          "adapter": { "acceptsImages": true, "claudeCode": { "minVersion": "2.1.321" } }
         },
         {
           "slug": "claude-fable-5-1",
@@ -1002,7 +1004,7 @@
           "status": "current",
           "releasedAt": "2026-10-07",
           "profile": "haiku-5-5",
-          "adapter": { "claudeCode": { "minVersion": "2.1.293" } }
+          "adapter": { "acceptsImages": true, "claudeCode": { "minVersion": "2.1.293" } }
         },
         {
           "slug": "claude-haiku-4-5",

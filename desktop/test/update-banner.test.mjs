@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
 
-import { UNREACHABLE, justUpdatedInfo, updateBanner, updateDot, updateLine, updateNotes, updateShown, updateTag } from '../../frontend/src/lib/updateStatus.js'
+import { UNREACHABLE, justUpdatedInfo, restingCount, restingText, updateBanner, updateDot, updateLine, updateNotes, updateShown, updateTag } from '../../frontend/src/lib/updateStatus.js'
+import { updateGlyph, updateStatusText } from '../../frontend/src/lib/railStatus.js'
 
 const status = (over) => ({ status: 'idle', current: '0.3.0', offered: null, progress: null, error: null, checkedAt: null, failedAt: null,
   disabled: false, restart: false, held: null, ...over })
@@ -81,6 +82,8 @@ test('a hold names what is running in plain words, and a malformed count never b
   assert.equal(detail({ runs: 0, terminals: 1 }), '1 terminal is open. Review what will stop before restarting.')
   assert.equal(detail({ runs: 0, terminals: 4 }), '4 terminals are open. Review what will stop before restarting.')
   assert.equal(detail({ runs: 2, terminals: 1 }), '2 runs in progress and 1 terminal open. Review what will stop before restarting.')
+  assert.equal(detail({ runs: 0, terminals: 0, engine: 1, unchecked: 0 }), '1 chat reply is in progress. Review what will stop before restarting.')
+  assert.equal(detail({ runs: 1, terminals: 2, engine: 3 }), '1 run in progress, 2 terminals open and 3 chat replies in progress. Review what will stop before restarting.')
   assert.equal(detail({ runs: 'x', terminals: null }), 'Something is still running. Review what will stop before restarting.')
 })
 
@@ -94,20 +97,22 @@ test('a failed download shows the reason and Try again, which asks for the same 
 test('the card, the account dot, the Update item and the Settings line agree with each other', () => {
   const statuses = ['idle', 'checking', 'available', 'not-available', 'downloading', 'downloaded', 'error']
   for (const state of statuses) for (const offered of [null, '0.3.1']) for (const restart of [false, true]) {
-    for (const held of [null, { runs: 1, terminals: 0 }]) for (const error of [null, 'boom']) for (const disabled of [false, true]) {
-      const s = status({ status: state, offered, restart, held, error, disabled, progress: state === 'downloading' ? 10 : null })
-      const card = updateBanner(s)
-      const shown = updateShown(s)
-      const label = JSON.stringify({ state, offered, restart, held, error, disabled })
-      assert.equal(card !== null, shown, label)                                          // 카드와 Update 항목은 같은 때 보인다
-      if (updateDot(s)) assert.ok(shown, label)                                          // 점은 보일 때의 부분집합이다
-      assert.equal(typeof updateLine(s), 'string', label)
-      if (!card) continue
-      assert.ok(card.title && card.detail, label)
-      assert.ok(['info', 'warn', 'err'].includes(card.tone), label)
-      assert.ok(card.progress === null || (card.progress >= 0 && card.progress <= 100), label)
-      if (card.action === null) assert.ok(s.restart, `only a pending request has no button: ${label}`)
-      if (card.restarting) assert.equal(card.action, null, label)
+    for (const held of [null, { runs: 1, terminals: 0 }]) for (const resting of [null, { waiting: 2 }]) {
+      for (const error of [null, 'boom']) for (const disabled of [false, true]) {
+        const s = status({ status: state, offered, restart, held, resting, error, disabled, progress: state === 'downloading' ? 10 : null })
+        const card = updateBanner(s)
+        const shown = updateShown(s)
+        const label = JSON.stringify({ state, offered, restart, held, resting, error, disabled })
+        assert.equal(card !== null, shown, label)                                          // 카드와 Update 항목은 같은 때 보인다
+        if (updateDot(s)) assert.ok(shown, label)                                          // 점은 보일 때의 부분집합이다
+        assert.equal(typeof updateLine(s), 'string', label)
+        if (!card) continue
+        assert.ok(card.title && card.detail, label)
+        assert.ok(['info', 'warn', 'err'].includes(card.tone), label)
+        assert.ok(card.progress === null || (card.progress >= 0 && card.progress <= 100), label)
+        if (card.action === null) assert.ok(s.restart, `only a pending request has no button: ${label}`)
+        if (card.restarting && !card.resting) assert.equal(card.action, null, label)
+      }
     }
   }
 })
@@ -143,4 +148,36 @@ test('updateNotes and justUpdatedInfo sanitize and shape release highlights for 
   assert.equal(justUpdatedInfo(status({ justUpdated: { from: '0.4.0', to: '   ', notes: ['x'] } })), null)
   assert.deepEqual(justUpdatedInfo(status({ justUpdated: { from: '0.4.0', to: '0.4.1', notes: [' Added notes ', '', null] } })),
     { from: '0.4.0', to: '0.4.1', notes: ['Added notes'] })
+})
+
+test('while chats are finishing a step the card says Finishing up with Restart now and Cancel and uses the restarting ring', () => {
+  const two = status({ status: 'downloaded', offered: '0.4.0', progress: 100, restart: true, resting: { waiting: 2 } })
+  const card = updateBanner(two)
+  assert.deepEqual(card, {
+    tone: 'info',
+    title: 'Finishing up',
+    detail: '2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most.',
+    progress: null,
+    restarting: true,
+    resting: { waiting: 2 },
+    action: { label: 'Restart now', kind: 'restart-now' },
+    secondaryAction: { label: 'Cancel', kind: 'cancel-restart' },
+  })
+  assert.deepEqual(updateGlyph(card), { mode: 'restarting', progress: null, tone: null })
+  assert.equal(updateStatusText(card), '2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  assert.equal(updateLine(two), 'Finishing up')
+
+  // 하나일 때는 단수형이고, 대화창(restart: false)에서 시작한 설치에서도 같은 카드를 만든다
+  const one = status({ status: 'downloaded', offered: '0.4.0', progress: 100, restart: false, resting: { waiting: 1 } })
+  assert.equal(updateBanner(one).title, 'Finishing up')
+  assert.equal(updateBanner(one).detail, '1 chat is finishing a step. Nabla restarts after that, in 90 seconds at most.')
+  assert.equal(restingCount(one), 1)
+  assert.equal(restingText(1), '1 chat is finishing a step. Nabla restarts after that, in 90 seconds at most.')
+
+  // waiting 0 이나 옛 셸(resting 없음)은 평소와 같다
+  const zero = status({ status: 'downloaded', offered: '0.4.0', progress: 100, restart: true, resting: { waiting: 0 } })
+  assert.equal(updateBanner(zero).title, 'Restarting Nabla')
+  const oldShell = { status: 'downloaded', current: '0.3.0', offered: '0.4.0', progress: 100, error: null, checkedAt: null, failedAt: null, disabled: false, restart: false, held: null }
+  assert.equal(restingCount(oldShell), 0)
+  assert.equal(updateBanner(oldShell).title, 'Update ready')
 })

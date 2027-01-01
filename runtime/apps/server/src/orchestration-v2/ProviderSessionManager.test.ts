@@ -5,6 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@nabla-engine/shared/AgentScope";
 import {
+  nablaRoutineTaskId,
+  CommandId,
   EnvironmentId,
   type ModelSelection,
   type NablaFolderTrust,
@@ -77,6 +79,8 @@ import {
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -4666,6 +4670,7 @@ it.effect(
             .handle("nabla_memory_write", {
               title: "Delayed initiation note",
               body: "Arrives after run 2 begins.",
+              category: "fact",
             })
             .pipe(
               Stream.unwrap,
@@ -7809,8 +7814,133 @@ it.effect(
 );
 
 it.effect.each([
+  "routine",
+  "mixed",
+  "delayed turn",
+  "approval",
+  "queued",
+  "background",
+  "probe failed",
+] as const)(
+  "ProviderSessionManagerV2 checks every idle thread after five minutes: %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const background = yield* Ref.make(scenario === "background");
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const open = Effect.fn(function* (name: string, routine: boolean) {
+          const threadId = ThreadId.make(name);
+          const now = yield* DateTime.now;
+          const queued = scenario === "queued" && name === "next";
+          const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+          const messageId = yield* idAllocator.allocate.message({ threadId, ordinal: 1 });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+              {
+                type: "run.created",
+                id: yield* idAllocator.allocate.event({ threadId }),
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: runId,
+                  threadId,
+                  ordinal: 1,
+                  providerInstanceId: modelSelection.instanceId,
+                  modelSelection,
+                  providerThreadId: null,
+                  userMessageId: messageId,
+                  rootNodeId: null,
+                  activeAttemptId: null,
+                  status: queued ? "queued" : "completed",
+                  requestedAt: now,
+                  startedAt: queued ? null : now,
+                  completedAt: queued ? null : now,
+                  checkpointId: null,
+                  contextHandoffId: null,
+                },
+              },
+              {
+                type: "message.updated",
+                id: yield* idAllocator.allocate.event({ threadId }),
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: messageId,
+                  threadId,
+                  runId,
+                  nodeId: null,
+                  role: "user",
+                  createdBy: "user",
+                  creationSource: "web",
+                  text: "Check",
+                  attachments: [],
+                  streaming: false,
+                  createdAt: now,
+                  updatedAt: now,
+                  ...(routine ? { scheduledTaskId: nablaRoutineTaskId("nightly") } : {}),
+                },
+              },
+            ],
+          });
+          if (scenario === "approval" && name === "next") {
+            const providerThread = makeProviderThread({
+              idAllocator,
+              threadId,
+              providerSessionId,
+              now,
+            });
+            const request = yield* makePendingRuntimeRequestEvents({
+              idAllocator,
+              threadId,
+              providerSessionId,
+              providerThread,
+              now,
+            });
+            yield* eventSink.write({ events: request.events });
+          }
+          yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        });
+        yield* open("round", true);
+        if (scenario === "delayed turn") yield* TestClock.adjust("4 minutes");
+        yield* open("next", scenario !== "mixed");
+        yield* TestClock.adjust("299999 millis");
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+        yield* TestClock.adjust("1 millis");
+        if (scenario === "approval" || scenario === "queued") {
+          assert.equal((yield* Ref.get(state)).closeCount, 0);
+          return;
+        }
+        if (scenario === "mixed" || scenario === "background" || scenario === "probe failed") {
+          yield* Ref.set(background, false);
+          assert.equal((yield* Ref.get(state)).closeCount, 0);
+          yield* TestClock.adjust("25 minutes");
+        }
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 30 * 60_000,
+            hasPendingBackgroundWork:
+              scenario === "probe failed" ? Effect.die("probe failed") : Ref.get(background),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
   { keptOpen: true, archive: "succeeds" },
   { keptOpen: false, archive: "succeeds" },
+  { keptOpen: false, archive: "late delivery" },
+  { keptOpen: false, archive: "early release" },
   { keptOpen: false, archive: "fails" },
   { keptOpen: false, archive: "hangs" },
 ] as const)(
@@ -7833,6 +7963,10 @@ it.effect.each([
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now })],
         });
+        const messageId = yield* idAllocator.allocate.message({
+          threadId: parentThreadId,
+          ordinal: 1,
+        });
         let deliverPending: OrchestrationV2DomainEvent | undefined;
         for (const delivery of ["pending", "delivered"] as const) {
           const threadId = ThreadId.make(`thread-provider-session-manager-archive-${delivery}`);
@@ -7851,7 +7985,7 @@ it.effect.each([
             now,
             delegatedBy: parentThreadId,
           });
-          const taskEvent = (state: "pending" | "delivered") =>
+          const taskEvent = (state: "pending" | "claimed" | "delivered") =>
             Effect.gen(function* () {
               return {
                 id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
@@ -7891,9 +8025,66 @@ it.effect.each([
                 ...created,
                 payload: { ...created.payload, forkedFrom: { type: "node", nodeId: taskId } },
               },
-              yield* taskEvent(delivery),
+              yield* taskEvent(
+                archive === "late delivery" && delivery === "pending" ? "claimed" : delivery,
+              ),
             ],
           });
+          if (archive === "late delivery" && delivery === "pending") {
+            const threadId = parentThreadId;
+            const runId = parentRunId;
+            const delivery = { messageId, generation: 1, taskIds: [taskId] };
+            yield* eventSink.write({
+              events: [
+                {
+                  type: "run.created",
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  threadId,
+                  occurredAt: now,
+                  payload: {
+                    id: runId,
+                    threadId,
+                    ordinal: 1,
+                    providerInstanceId: modelSelection.instanceId,
+                    modelSelection,
+                    providerThreadId: null,
+                    userMessageId: yield* idAllocator.allocate.message({ threadId, ordinal: 2 }),
+                    rootNodeId: idAllocator.derive.rootNode({ runId }),
+                    activeAttemptId: null,
+                    status: "running",
+                    requestedAt: now,
+                    startedAt: now,
+                    completedAt: null,
+                    checkpointId: null,
+                    contextHandoffId: null,
+                    delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery },
+                  },
+                },
+                {
+                  type: "message.updated",
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  payload: {
+                    id: messageId,
+                    threadId,
+                    runId,
+                    nodeId: null,
+                    role: "user",
+                    createdBy: "agent",
+                    creationSource: "server",
+                    text: "Done.",
+                    attachments: [],
+                    streaming: false,
+                    createdAt: now,
+                    updatedAt: now,
+                    delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [taskId] },
+                  },
+                },
+              ],
+            });
+          }
           const runtime = yield* manager.open({
             threadId,
             providerSessionId,
@@ -7937,8 +8128,44 @@ it.effect.each([
           yield* subscription.events.pipe(Stream.runHead);
         }
 
+        if (archive === "early release") {
+          yield* TestClock.adjust("4 minutes");
+          assert.equal((yield* Ref.get(state)).closeCount, 0);
+          yield* eventSink.write({ events: [deliverPending!] });
+          yield* TestClock.adjust("1 minute");
+          assert.equal((yield* Ref.get(state)).closeCount, 1);
+          assert.equal(yield* Queue.take(unloads), "archive:native-pending");
+          assert.equal(yield* Queue.take(unloads), "archive:native-delivered");
+          assert.equal(yield* Queue.take(unloads), "close");
+          return;
+        }
         yield* TestClock.adjust("1 second");
         assert.equal(yield* Queue.take(unloads), "archive:native-delivered");
+        if (archive === "late delivery") {
+          assert.equal((yield* Ref.get(state)).closeCount, 0);
+          yield* TestClock.adjust("1 second");
+          assert.equal((yield* Ref.get(state)).closeCount, 1);
+          assert.equal(yield* Queue.take(unloads), "close");
+          const pending = Effect.map(
+            projectionStore.getThreadRecords(parentThreadId, ["subagents"]),
+            ({ subagents }) =>
+              subagents.find(
+                (task) => task.childThreadId === "thread-provider-session-manager-archive-pending",
+              ),
+          );
+          assert.equal((yield* pending)?.result, "Done.");
+          assert.equal((yield* pending)?.completionDelivery?.state, "claimed");
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "notification.delivery.accept",
+            commandId: CommandId.make("late-delivery"),
+            threadId: parentThreadId,
+            messageId,
+          });
+          assert.equal((yield* pending)?.completionDelivery?.state, "delivered");
+          assert.equal((yield* pending)?.result, "Done.");
+          return;
+        }
         if (archive !== "succeeds") {
           if (archive === "hangs") yield* TestClock.adjust("10 seconds");
           // An archive that never finished may have left the thread loaded.
@@ -7954,18 +8181,25 @@ it.effect.each([
 
       yield* effect.pipe(
         Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 1000,
-            unloads,
-            ...(archive === "fails"
-              ? { archive: unimplemented("archive refused") }
-              : archive === "hangs"
-                ? { archive: Effect.never }
-                : {}),
-            // Another thread's work keeps the shared session open past the children's idle unloads.
-            hasPendingBackgroundWork: Effect.succeed(keptOpen),
-          }),
+          Layer.merge(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "late-delivery" },
+              ProviderAdapterRegistry.layerFromAdapters([]),
+              { databaseLayer: layerTestDatabase, runEffectWorker: false },
+            ),
+            layerTest({
+              state,
+              idleTimeoutMs: archive === "early release" ? 30 * 60_000 : 1000,
+              unloads,
+              ...(archive === "fails"
+                ? { archive: unimplemented("archive refused") }
+                : archive === "hangs"
+                  ? { archive: Effect.never }
+                  : {}),
+              // Another thread's work keeps the shared session open past the children's idle unloads.
+              hasPendingBackgroundWork: Effect.succeed(keptOpen),
+            }),
+          ),
         ),
       );
     }),

@@ -190,8 +190,8 @@ export function doneSummary(items) {
  * 상세의 Needs you 단추 - `{label, open, args}` 또는 null(단추를 그리지 않는다). `can` 은 그 화면이 가진 여는 길(`inbox` · `team` · `chat` · `run`, 참이면 있다)이다.
  * 이름과 누름을 한 판정이 정한다 - 그려지는 단추는 늘 그 화면이 열 수 있는 자리다(옛 판은 이름과 누름을 따로 지어 누를 수 없는 `Open chat` 이 그려졌다).
  * 서버의 `waiting.where`(`backend/task_board.py` 의 `_waiting_detail` - `nabla.task_board/1` 계약이라 바꾸지 않는다)가 말한 자리를 열 길이 없으면 다음 자리로 간다:
- * 대화의 기다림(`chat` - 봇 대화의 권한 요청 · 사람 노드의 물음)은 그 결정이 서는 Inbox 의 Agents waiting for you(D654 5 - Nabla 의 Chat 화면은 걷었다), 그다음은 그 run.
- * 엔진 스레드에서 도는 위임 Task 의 기다림(`engine`, D651 3단계)은 엔진의 승인 · 질문이다 - 승인은 Inbox 의 Agents waiting for you 의 엔진 줄에서 답한다(글 답은 그 스레드를 Chat 에서 연다).
+ * 대화의 기다림(`chat` - 봇 대화의 권한 요청 · 사람 노드의 물음)은 그 결정이 서는 Inbox(D654 5 - Nabla 의 Chat 화면은 걷었다), 그다음은 그 run.
+ * 엔진 스레드에서 도는 위임 Task 의 기다림(`engine`, D651 3단계)은 엔진의 승인 · 질문이다 - 승인은 Inbox 의 엔진 줄에서 답한다(글 답은 그 스레드를 Chat 에서 연다).
  */
 export function waitingGo(doc, can = {}) {
   const d = obj(doc)

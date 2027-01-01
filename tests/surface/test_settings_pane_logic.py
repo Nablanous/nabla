@@ -190,18 +190,17 @@ PANE = REPO_ROOT / "frontend" / "src" / "components" / "settings" / "SettingsPan
 
 def _agent_access_body() -> str:
     text = PANE.read_text(encoding="utf-8")
-    start = text.index("case 'agent-access':")
-    return text[start:text.index("case 'memory':", start)]
+    start = text.index("function AgentAccessSection(")
+    return text[start:text.index("\nfunction ", start)]
 
 
 def test_the_agent_access_section_hides_only_the_mcp_parts():
     """연결 열쇠는 늘 서고 에이전트 신원은 계정 세션만 빼며, MCP 몫 둘(깨우기 · 원격 MCP)만 `mcp` 빗장 뒤에 있다."""
     body = _agent_access_body()
     lines = [line.strip() for line in body.splitlines() if "<" in line and "/>" in line]
-    assert "<ConnectionKeys askConfirm={askConfirm} />" in lines
-    assert "{!account && <AgentIdentities />}" in lines
-    assert "{!account && mcp && <WakeSettings askConfirm={askConfirm} />}" in lines
-    assert any(line.startswith("{mcp && <ConnectSettings parts={['remote']}") for line in lines)
+    for opening in ("<ConnectionKeys askConfirm={askConfirm} ", "{!account && <AgentIdentities ",
+                    "{!account && mcp && <WakeSettings askConfirm={askConfirm} ", "{mcp && <ConnectSettings parts={['remote']} "):
+        assert any(line.startswith(opening) for line in lines), opening
 
 
 _IMPORT = re.compile(

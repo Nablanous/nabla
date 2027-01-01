@@ -232,6 +232,7 @@ import {
 import * as ServerActivation from "./serverActivation.ts";
 import * as NablaRuntime from "./nabla/runtime.ts";
 import * as NablaAgentRegistry from "./nabla/NablaAgentRegistry.ts";
+import * as NablaAccountRoom from "./nabla/NablaAccountRoom.ts";
 import * as NablaNextPlan from "./nabla/NablaNextPlan.ts";
 import * as NablaEngineRegistry from "./nabla/NablaEngineRegistry.ts";
 import * as BrowserWarmUp from "./nabla/browser/BrowserWarmUp.ts";
@@ -745,6 +746,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       Layer.provide(layerServerSettings),
     ),
   ),
+  // Nabla: which accounts can take a child now. The turns tell it, and the agents' tools ask it.
+  Layer.provideMerge(NablaAccountRoom.layer),
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
     ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),

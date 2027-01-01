@@ -31,6 +31,8 @@ export function BuildInlineCard(props: {
   readonly onTry?: (() => void) | undefined;
   readonly onSendReply?: (() => void) | undefined;
   readonly partiallySaved?: boolean;
+  /** Host lists are still on their way, so the card holds Cancel until the primary action settles. */
+  readonly loading?: boolean;
   /** Set for a plan that makes several agents, which `children` shows one by one. */
   readonly layout?: "group";
   /** What the plan comes with. */
@@ -46,7 +48,8 @@ export function BuildInlineCard(props: {
       : () => card.save(() => props.save(builder));
   const cancel = () => card.answer(CANCELLED_REPLY);
   // 일부가 이미 저장됐으면 "Cancelled" 는 거짓이 된다. 그때는 다시 시도만 남긴다.
-  const cancellable = card.resend === undefined && card.saved.size === 0 && !props.partiallySaved;
+  const cancellable =
+    !props.loading && card.resend === undefined && card.saved.size === 0 && !props.partiallySaved;
   const handlers: InlineCardHandlers = !card.open
     ? shown.status === "succeeded" && builder !== null
       ? { onTry: props.onTry }

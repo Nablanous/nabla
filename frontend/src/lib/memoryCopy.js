@@ -31,9 +31,22 @@ export function memoryPlace(memory, agentName = () => '') {
   return memoryScopeLabel(memory?.scope)
 }
 
-// `semantic`: 사실 · 결정 · 취향, `episodic`: 일어난 일(docs/guide/memory.md)
-const KINDS = new Map(Object.entries({ semantic: 'Fact', episodic: 'Event' }))
-export const memoryKindLabel = (kind) => KINDS.get(kind) || words(kind)
+// 지식의 성격(`category`) - 없는 옛 semantic 기억은 Fact 라고 짐작하지 않고 비운다. `episodic` 은 일어난 일(`Event`)이다
+const NATURES = new Map(Object.entries({ decision: 'Decision', fact: 'Fact', procedure: 'How-to' }))
+export function memoryNature(memory) {
+  const category = text(memory?.category)
+  if (category) return NATURES.get(category) || words(category)
+  return text(memory?.kind) === 'episodic' ? 'Event' : ''
+}
+
+// 성격 거름의 값 → 서버 검색 매개변수(`category` 또는 `kind=episodic`)
+const NATURE_FILTERS = new Map(Object.entries({
+  decision: { category: 'decision', kind: '' },
+  fact: { category: 'fact', kind: '' },
+  procedure: { category: 'procedure', kind: '' },
+  episodic: { category: '', kind: 'episodic' },
+}))
+export const memoryNatureFilter = (value) => NATURE_FILTERS.get(text(value)) || { category: '', kind: '' }
 
 // 목록은 기본으로 은퇴한(retired) 기억을 내지 않는다(팀 기억은 Show retired 를 켜면 나온다) - 확인했나 아니냐에 더해 은퇴를 말한다
 const STATUSES = new Map(Object.entries({ confirmed: 'Confirmed', inferred: 'Unconfirmed', retired: 'Retired' }))

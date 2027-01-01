@@ -134,13 +134,15 @@ export function sharedSession(s, title = 'Untitled session', you = '') {
 }
 
 /** 방에서 사람이 한 말(D780, `team` 슬롯의 useTeamRoom) → 흐름의 줄. 세션이 아니다 - 제목 · 에이전트 · 상태가 없고 여는 곳도 없다. 보내는 중(`sending`)이거나 못 보낸(`failed` 가 그 까닭)
- *  내 말도 같은 꼴이다. `you` 는 보는 사람의 id 다 */
+ *  내 말도 같은 꼴이다. `you` 는 보는 사람의 id 다. 불린 비서의 답(D911)도 그 비서가 한 말이다 - `service` 가 그 얼굴이고 `replyTo` 가 부른 말이다. `calls` 는 그 말이 부른 비서들
+ *  `[{id, name, service, state, readAt}]`(`state` 는 waiting · read · answered)이다 */
 export function saidRow(m, you = '') {
   if (!isObj(m) || !text(m.id) || !text(m.text)) return null
   const failed = text(m.failed)
   return {
     id: m.id, source: 'said', person: personOf(m.author, m.mine === true ? m.author?.id : you), text: m.text, lastActivityAt: text(m.at) || null,
-    sending: m.sending === true, failed, canDelete: !!failed || m.can_delete === true, actions: [],
+    sending: m.sending === true, failed, canDelete: !!failed || m.can_delete === true, actions: [], service: text(m.author?.service), replyTo: text(m.reply_to),
+    calls: (Array.isArray(m.calls) ? m.calls : []).filter((one) => isObj(one) && text(one.name)).map((one) => ({ id: one.id, name: one.name, service: text(one.service), state: one.state, readAt: text(one.read_at) || null })),
   }
 }
 

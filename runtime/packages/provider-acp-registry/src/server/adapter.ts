@@ -406,16 +406,16 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           ...(isDeepSeekHarness(options.settings)
             ? {}
             : {
-                onSessionConfigurationUpdate: (configOptions, modeState, modelState) =>
-                  runtimeCoordinator.publishLiveConfiguration(
-                    options.instanceId,
-                    normalizeAcpRegistryLiveConfiguration(
+                onSessionConfigurationUpdate: (configOptions, modeState, modelState, promptImage) =>
+                  runtimeCoordinator.publishLiveConfiguration(options.instanceId, {
+                    ...normalizeAcpRegistryLiveConfiguration(
                       configOptions,
                       modeState,
                       modelState,
                       offeredModes(options.settings),
                     ),
-                  ),
+                    promptImage,
+                  }),
               }),
           onUrlElicitation: ({ elicitationId, url, message }) => {
             const normalizedUrl = normalizeAcpRegistryWebUrl(url);

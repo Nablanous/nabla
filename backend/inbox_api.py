@@ -25,6 +25,8 @@ from typing import Any, Optional
 from fastapi import Depends, APIRouter, Body, HTTPException, Request
 
 from backend.api_auth import HumanRequired, require_human
+from backend.api_auth import require_session
+from backend import chat_engine_api, inbox_questions, inbox_senders
 
 from backend import reports, team_compat, tasks, tasks_api
 from backend.project_managers import desk
@@ -130,11 +132,13 @@ def make_router(manager: Any) -> APIRouter:
     # ── 보고 ──────────────────────────────────────────────────────
     @router.get("/inbox/reports")
     async def list_reports(state: Optional[str] = None, agent: Optional[str] = None, duty: Optional[str] = None,
-                           routine: Optional[str] = None, limit: Optional[str] = None) -> Any:
-        """최근 순 보고 목록 — `state`(쉼표로 여럿) · `agent` · `duty` · `routine` 으로 거르고 `limit` 기본 50 최대 200. 한 줄은 본문 대신 앞부분을 싣는다.
+                           sender: Optional[str] = None, limit: Optional[str] = None) -> Any:
+        """최근 순 보고 목록 — 보낸 이마다 가장 새것 하나이고, `sender` 는 그 하나의 보고 모두다(D900). `state`(쉼표로 여럿) · `agent` · `duty` 로도 거른다.
+        `limit` 기본 50 최대 200. 한 줄은 본문 대신 앞부분을 싣는다.
+        미열람 수를 읽을 때는 보고의 읽음 여부와 관계없이 열린 물음도 함께 보낸다(D900).
         `limit` 는 글로 받아 `reports` 가 판정한다 — 숫자가 아니면 FastAPI 의 422(입력을 되비춘다)가 아니라 400 이다."""
         try:
-            return await asyncio.to_thread(reports.list_reports, state=state, agent=agent, duty=duty, routine=routine,
+            return await asyncio.to_thread(reports.list_reports, state=state, agent=agent, duty=duty, sender=sender,
                                            limit=reports.LIST_DEFAULT if limit is None else limit)
         except tasks.TaskError as exc:
             raise _http(exc) from None
@@ -154,7 +158,7 @@ def make_router(manager: Any) -> APIRouter:
         doc = await asyncio.to_thread(reports.get_report, report_id)
         if doc is None:
             raise HTTPException(404, "Report not found")
-        return doc
+        return {**doc, "sender": await asyncio.to_thread(lambda: inbox_senders.Senders().view(doc))}
 
     @router.post("/inbox/reports/{report_id}/state")
     async def set_report_state(report_id: str, body: Any = Body(...)):
@@ -254,5 +258,23 @@ def make_router(manager: Any) -> APIRouter:
             return await asyncio.to_thread(reports.delegation_draft, report, agent, conn, {"suggestion": int(suggestion)})
         except tasks.TaskError as exc:
             raise _http(exc) from None
+
+    def decide_question(request: Request, report_id: str, body: Any, *, dismiss: bool = False):
+        if not chat_engine_api._on_this_computer(request.scope):
+            raise HTTPException(403, "Answer Inbox questions on this computer")
+        try:
+            return inbox_questions.decide(report_id, request.headers.get("if-match"), body, dismiss=dismiss)
+        except tasks.TaskError as exc:
+            raise _http(exc) from None
+
+    @router.post("/inbox/reports/{report_id}/answer")
+    def answer_report(report_id: str, request: Request, body: Any = Body(...)):
+        require_session(request)
+        return decide_question(request, report_id, body)
+
+    @router.post("/inbox/reports/{report_id}/dismiss")
+    def dismiss_report(report_id: str, request: Request):
+        require_session(request)
+        return decide_question(request, report_id, None, dismiss=True)
 
     return router

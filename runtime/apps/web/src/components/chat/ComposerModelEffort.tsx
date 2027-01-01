@@ -6,7 +6,6 @@ import {
 } from "@nabla-engine/client-runtime/model-traits";
 import type { ProviderOptionDescriptor, RuntimeMode } from "@nabla-engine/contracts";
 import type { EffortDisplay } from "@nabla-engine/contracts/settings";
-import { getProviderOptionCurrentLabel } from "@nabla-engine/shared/model";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 
@@ -28,6 +27,8 @@ import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
 import { DockedPickerContext } from "./ProviderModelPicker";
 import {
   getTraitsSectionVisibility,
+  knownOptionCurrentLabel,
+  knownTriggerDescriptors,
   type TraitsSelectionInput,
   ULTRATHINK_IN_BODY_NOTE,
   useTraitsSelection,
@@ -96,7 +97,13 @@ export function describeComposerEffort(
       : null;
   const primary = visibility.primarySelectDescriptor;
   const display = buildTraitsTriggerDisplay({
-    descriptors: visibility.descriptors,
+    descriptors: knownTriggerDescriptors({
+      descriptors: visibility.descriptors,
+      primarySelectDescriptorId: primary?.id ?? null,
+      ultrathinkPromptControlled: visibility.ultrathinkPromptControlled,
+      modelSelection,
+      reportedModelSelection: traits.reportedModelSelection,
+    }),
     primarySelectDescriptorId: primary?.id ?? null,
     ultrathinkPromptControlled: visibility.ultrathinkPromptControlled,
     modelSelection,
@@ -125,24 +132,22 @@ export function describeComposerEffort(
         ? `${reasoning.label} ${reasoning.currentValue === true ? "On" : "Off"}`
         : ultrathink
           ? "Ultrathink"
-          : (getProviderOptionCurrentLabel(
-              reasoning,
-              modelSelection,
-              traits.reportedModelSelection,
-            ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
+          : (knownOptionCurrentLabel(reasoning, modelSelection, traits.reportedModelSelection) ??
+            (reasoning.id === "thinking" ? reasoning.label : null));
   const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
   // Agent options such as modes live in the picker; the trigger adds only the context window.
-  const contextWindow =
-    visibility.contextWindowDescriptor &&
-    getProviderOptionCurrentLabel(
-      visibility.contextWindowDescriptor,
-      modelSelection,
-      traits.reportedModelSelection,
-    );
+  const contextWindow = visibility.contextWindowDescriptor
+    ? knownOptionCurrentLabel(
+        visibility.contextWindowDescriptor,
+        modelSelection,
+        traits.reportedModelSelection,
+      )
+    : null;
+  const detail = display.label || null;
   if (!word && !glyph && !fast && !display.ultracode && !contextWindow)
-    return { suffix: null, detail: display.label };
+    return { suffix: null, detail };
   return {
-    detail: display.label,
+    detail,
     suffix: (
       <span
         className={cn(

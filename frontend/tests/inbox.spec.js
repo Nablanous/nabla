@@ -2,12 +2,9 @@
 import { test, expect, request } from './nablaTest.js'
 import { readToken } from './auth.js'
 import { openAgentTeams } from './agentHub.js'
-import { inboxCount, openInbox as openInboxView, openRailPopover, quietBotChats, quietDecisions, railItem } from './frame.js'
+import { expectWaiting, inboxCount, inboxUnread, needRows, openInbox as openInboxView, openNeed, openTasks, quietBotChats, quietDecisions } from './frame.js'
 
-/** 레일 Needs you 항목을 눌러 팝오버의 몸통(`needs-you`)을 돌려준다 - 목록은 팝오버를 열어야 보이고, 다음 동작을 가리지 않게 보고 나면 Esc 로 닫는다 */
-const openNeedsYou = async (page) => (await openRailPopover(page, 'Needs you')).getByTestId('needs-you')
-
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page); await quietDecisions(page) })
 
 test.skip(process.env.NABLA_MOCK_E2E !== '1', 'Needs an isolated NABLA_MOCK=1 instance')
@@ -48,7 +45,7 @@ async function cleanup(admin, report, connections) {
     const tasks = (await (await admin.get(`/api/tasks?connection=${conn}`)).json()).tasks || []
     for (const task of tasks) {
       if (task.status === 'requested') expect((await admin.post(`/api/tasks/${task.id}/stop`)).ok()).toBeTruthy()
-      // 승인된 Task의 노드 시작 요청도 뒤 시험의 Needs you에 남기지 않는다.
+      // 승인된 Task의 노드 시작 요청도 뒤 시험의 수에 남기지 않는다.
       else if (['running', 'waiting'].includes(task.status)) expect((await admin.post(`/api/tasks/${task.id}/stop`)).ok()).toBeTruthy()
     }
     await admin.post(`/api/connections/${conn}/revoke`)
@@ -56,36 +53,32 @@ async function cleanup(admin, report, connections) {
   await admin.dispose()
 }
 
-test('report list, secure Markdown, notes, filters and delegation after preview confirmation', async ({ page }) => {
+test('a report opens with its sender, secure Markdown, notes and a delegation after the preview is confirmed', async ({ page }) => {
   const { report, conn, admin } = await seed(page, 'delegate')
   try {
     await openInbox(page)
-    await expect((await openNeedsYou(page)).getByTestId('needs-you-inbox')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect.poll(() => inboxCount(page)).toBeGreaterThan(0)                         // Inbox 의 수(엔진 사이드바의 Inbox 줄에 선다)
-    const row = page.getByTestId('report-row').filter({ hasText: report.title })
+    await expect.poll(() => inboxUnread(page)).toBe(true)                                // 읽지 않은 소식은 수가 아니라 굵은 Inbox 줄이다(D900)
+    const row = page.getByTestId('news-row').filter({ hasText: report.title })
     await expect(row).toContainText('Jason test')
-    await expect(row).toContainText('Coding requests')
-    await expect(row).toContainText('Unread')                                          // 상태는 낱말이다 - 날 값(`unread`)이 아니다
+    await expect(row.getByRole('button')).toHaveAccessibleName(/^Jason test ?, unread/) // 굵은 이름은 눈에만 보인다 - 읽어 주는 이름에는 낱말이 있다
     await row.click()
     const detail = page.getByTestId('report-detail')
+    await expect(detail.getByTestId('report-sender')).toHaveText('Jason test')
+    await expect(detail.getByTestId('report-about')).toHaveText('Coding requests')
+    await expect(detail.getByTestId('report-title')).toHaveText(report.title)
     await expect(detail).toContainText('the findings')
     await expect(detail.getByTestId('report-runs-on')).toContainText('Runs on Hermes')           // 로스터의 이름 - id 가 아니다
     await expect(detail.getByTestId('report-runs-on')).toContainText("tasks can't be delegated back to it")
     const link = detail.getByRole('link', { name: 'Reference', exact: true })
     await expect(link).toHaveAttribute('target', '_blank')
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    await expect(detail.locator('img')).toHaveCount(0)
+    await expect(detail.locator('img:not(.agent-face *)')).toHaveCount(0)                       // 보낸 이의 얼굴 말고는 그림이 없다 - 보고의 글이 부른 그림은 서지 않는다
     expect(await page.evaluate(() => window.inboxInjected)).toBeUndefined()
     await detail.getByLabel('Add a note').fill('Follow up tomorrow.')
     await detail.getByRole('button', { name: 'Add note' }).click()
     await expect(detail).toContainText('Follow up tomorrow.')
-    await detail.getByLabel('Report state').selectOption('read')
-    await expect(row).toContainText('Read')
-    await page.getByLabel('Filter reports').selectOption('unread')
-    await expect(row).toHaveCount(0)
-    await page.getByLabel('Filter reports').selectOption('read')
-    await row.click()
+    await expect(detail.getByTestId('report-sender')).toHaveText('Jason test')            // 메모를 저장한 답에도 보낸 이가 남는다
+    await expect(row).toHaveAttribute('data-state', 'read')
     // 이 보고의 연결이 가진 Task 만 센다 - 같은 인스턴스의 다른 일꾼(아래 시험 · 다른 스펙)이 그새 만든 Task 는 세지 않는다
     const mine = async () => (await (await admin.get(`/api/tasks?connection=${conn}`)).json()).total
     const before = await mine()
@@ -143,11 +136,11 @@ test('external Tasks wait for a person to approve them in the window, then run, 
     expect(done.approval).toMatchObject({ state: 'approved', by: 'human', proof: 'session' })
     expect(done.runs).toHaveLength(1)
     await openInboxView(page)
-    // 승인한 Task 는 Inbox 에서 Handled 줄이고(D590) 진행 · 결과는 Tasks 의 상세에서 이어진다 - 같은 일의 같은 상세다
-    await expect(page.getByTestId('inbox-task').filter({ hasText: `${id} task` })).toHaveCount(0)
-    const handled = page.locator(`[data-testid="inbox-handled-row"][data-task-id="${first.id}"]`)
-    await expect(handled.getByTestId('inbox-handled-word')).toContainText('Approved')
-    await handled.getByRole('button', { name: 'Open in Tasks', exact: true }).click()
+    // 승인한 Task 는 Inbox 에 없다(D900) - 진행 · 결과는 Tasks 에서 본다
+    await expect(page.getByTestId('news-row').filter({ hasText: report.title })).toBeVisible()
+    await expect(needRows(page).filter({ hasText: `${id} task` })).toHaveCount(0)
+    await openTasks(page)
+    await page.locator(`[data-testid="task-row"][data-ref="${first.id}"]`).getByRole('button').first().click()
     const tracked = page.getByTestId('task-detail')
     await expect(tracked).toHaveAttribute('data-ref', first.id)
     const facts = tracked.getByTestId('task-detail-facts')
@@ -169,7 +162,7 @@ test('external Tasks wait for a person to approve them in the window, then run, 
 })
 
 for (const refused of [true, false]) {
-  test(`${refused ? 'a refused start' : 'a legacy pending task'} can be withdrawn and leaves Needs you`, async ({ page }) => {
+  test(`${refused ? 'a refused start' : 'a legacy pending task'} can be withdrawn and leaves the count`, async ({ page }) => {
     await page.request.post('/api/auth/login', { data: { token: readToken() } })
     await page.route('**/api/inbox/reports?*', (route) => route.fulfill({ json: { reports: [], total: 0 } }))
     const task = { id: 'task_' + '1'.repeat(32), connection: 'desktop-test', service: 'claude', status: 'requested',
@@ -191,10 +184,8 @@ for (const refused of [true, false]) {
     })
     await openInbox(page)
     await expect.poll(() => inboxCount(page)).toBe(1)
-    await expect((await openNeedsYou(page)).getByTestId('needs-you-inbox')).toContainText('1 task not started')
-    await page.keyboard.press('Escape')
+    await expectWaiting(page, 1)
     const tracked = page.getByTestId('inbox-task')
-    await tracked.locator(':scope > summary').click()
     await expect(tracked).toContainText('Not started')
     if (refused) {
       await expect(tracked.getByTestId('task-start-error')).toHaveText("Couldn't start this task — too many active runs")
@@ -202,11 +193,11 @@ for (const refused of [true, false]) {
     await expect(tracked.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0)
     await expect(tracked.getByRole('button', { name: 'Reject', exact: true })).toHaveCount(0)
     await tracked.getByRole('button', { name: 'Withdraw', exact: true }).click()
-    // 철회한 Task 는 사람이 할 일에서 빠지고 Handled 줄이 된다(D590)
+    // 철회한 Task 는 목록에서 빠지고 그 자리에 다음 것이 선다 - 여기서는 아무것도 남지 않았다
     await expect(page.getByTestId('inbox-task')).toHaveCount(0)
-    await expect(page.locator(`[data-testid="inbox-handled-row"][data-task-id="${task.id}"]`).getByTestId('inbox-handled-word')).toContainText('Withdrawn')
+    await expect(needRows(page, 'task')).toHaveCount(0)
     await expect.poll(() => inboxCount(page)).toBe(0)
-    await expect(railItem(page, 'Needs you')).toHaveCount(0)                           // 다른 기다림이 없으면 항목 자체가 레일에서 사라진다
+    await expectWaiting(page, 0)                                                       // 다른 기다림이 없으면 레일에 아무 표시도 남지 않는다
     expect(stops).toBe(1)
     expect(task.runs).toEqual([])
   })
@@ -222,24 +213,22 @@ test('a failed withdrawal shows the error and keeps the task available to withdr
   await page.route(`**/api/tasks/${task.id}/stop`, (route) => route.fulfill({ status: 503, json: { detail: 'Try withdrawing again' } }))
   await openInbox(page)
   const tracked = page.getByTestId('inbox-task')
-  await tracked.locator(':scope > summary').click()
   await tracked.getByRole('button', { name: 'Withdraw', exact: true }).click()
   await expect(page.getByTestId('inbox-tasks-error')).toHaveText("Couldn't withdraw the task")
-  await expect(page.getByTestId('inbox-tasks').getByRole('alert')).toContainText('Try withdrawing again')       // 서버 원문은 접힌 Details 안에 그대로 있다
+  await expect(tracked.getByRole('alert')).toContainText('Try withdrawing again')       // 서버 원문은 접힌 Details 안에 그대로 있다
   await expect(tracked).toContainText('Not started')
   await expect(tracked.getByRole('button', { name: 'Withdraw', exact: true })).toBeEnabled()
   await expect.poll(() => inboxCount(page)).toBe(1)
 })
 
-test('empty Inbox has only titles and primary actions, overdue banner uses the common snapshot', async ({ page }) => {
+test('an Inbox with nothing in it is one title and one action, and the overdue banner uses the common snapshot', async ({ page }) => {
   await page.request.post('/api/auth/login', { data: { token: readToken() } })
   await page.route('**/api/inbox/reports?*', (route) => route.fulfill({ json: { reports: [], total: 0 } }))
   await page.route('**/api/tasks?*', (route) => route.fulfill({ json: { tasks: [], total: 0 } }))
   await page.route('**/api/inbox/overdue', (route) => route.fulfill({ json: { overdue: [{ name: 'Jason', title: 'Daily brief' }] } }))
   await openInbox(page)
-  await expect(page.getByTestId('inbox-tab')).toContainText('No reports yet')
-  const title = page.getByText('No reports yet', { exact: true })
-  await expect(title.locator('xpath=..')).toHaveText('No reports yetRefresh inbox')
+  await expect(page.getByTestId('inbox-empty-detail')).toHaveText('Nothing needs youRefresh inbox')
+  await expect(page.getByTestId('news-row')).toHaveCount(0)
   await expect(page.getByTestId('overdue-reports')).toHaveText('Overdue report: Jason · Daily brief')
 })
 
@@ -259,11 +248,12 @@ test('report detail is read only while the Inbox is open, polling stays shared',
     const detailCalls = []
     page.on('request', (req) => { if (req.url().endsWith(`/api/inbox/reports/${report.id}`)) detailCalls.push(req.url()) })
     await openInbox(page)
-    await page.getByTestId('report-row').filter({ hasText: report.title }).click()
+    const row = page.getByTestId('news-row').filter({ hasText: report.title })
+    await row.click()
     await expect(page.getByTestId('report-detail')).toBeVisible()
     // 열 때 한 번만 읽는다 - 자동 읽음(D600 · UI-3)은 별도 재조회 없이 조건부 상태 쓰기(`if_state: unread`)로 보낸다
     await expect.poll(() => detailCalls.length).toBe(1)
-    await expect(page.getByTestId('report-detail').getByLabel('Report state')).toHaveValue('read')
+    await expect(row).toHaveAttribute('data-state', 'read')
     await page.getByRole('button', { name: 'Chat', exact: true }).click()
     await openAgentTeams(page)
     expect(detailCalls.length).toBe(1)                                                     // Inbox 를 떠나 있는 동안은 읽지 않는다
@@ -289,9 +279,10 @@ test('counts follow server totals beyond the displayed lists and share one poll 
   })
   await page.route('**/api/tasks?*', (route) => route.fulfill({ json: { tasks: [], total: new URL(route.request().url()).searchParams.get('status') ? 15 : 0 } }))
   await openInbox(page)
-  await expect.poll(() => inboxCount(page)).toBe(265)
-  await expect((await openNeedsYou(page)).getByTestId('needs-you-inbox')).toHaveText('250 unread reports · 15 tasks not started')
-  await page.keyboard.press('Escape')
+  // 시작 전 Task 15 만 센다. 읽지 않은 보고 250 은 답을 기다리지 않으므로 수에 들지 않는다(D900)
+  await expect.poll(() => inboxCount(page)).toBe(15)
+  await expect.poll(() => inboxUnread(page)).toBe(true)
+  await expectWaiting(page, 15)
   expect(reads).toBe(1)
   await page.clock.runFor(3100)
   await expect.poll(() => reads).toBe(2)
@@ -304,11 +295,13 @@ test('hidden Inbox polls only two counts and visible lists start immediately and
   await page.request.post('/api/auth/login', { data: { token: readToken() } })
   await page.clock.install()
   await page.clock.pauseAt(new Date())
+  // 읽을 때마다 기다리는 에이전트가 하나씩 는다 - 레일의 수로 몇 번째 읽기까지 화면에 닿았는지 안다
   let cycle = 0
   await page.route('**/api/approvals?state=pending', (route) => route.fulfill({ json: [] }))
-  await page.route('**/api/runs/active', (route) => route.fulfill({ json: { runs: [{
-    run_id: 'inbox-poll-baseline', structure_name: `Inbox poll ${++cycle}`, nodes: { reviewer: { state: 'waiting' } },
-  }] } }))
+  await page.route('**/api/runs/active', (route) => { cycle += 1; return route.fulfill({ json: { runs: [{
+    run_id: 'inbox-poll-baseline', structure_name: 'Inbox poll',
+    nodes: Object.fromEntries(Array.from({ length: cycle }, (_, n) => [`reviewer_${n}`, { state: 'waiting' }])),
+  }] } }) })
   const reads = []
   await page.route((url) => url.pathname.startsWith('/api/inbox/') || url.pathname === '/api/tasks' ||
     url.pathname === '/api/personal-agents', (route) => {
@@ -323,7 +316,7 @@ test('hidden Inbox polls only two counts and visible lists start immediately and
   const lists = ['/api/inbox/reports?limit=200', '/api/tasks?limit=200', '/api/tasks?status=requested&source=run_request&limit=200',
     '/api/inbox/overdue', '/api/personal-agents'].sort()
   // 가짜 시계는 멈춰 있어서 다음 주기의 타이머는 앞 틱이 응답을 다 기다려 끝난 뒤에야 걸린다 - 틱이 끝나기 전에 시계를 밀면 그 주기가 한 번 건너뛰어진다(읽기가 한 주기 늦게 온다).
-  // 그래서 시계를 밀기 전에 진행 중인 API 요청이 없고 마지막 응답이 처리된 때까지 기다린다. 틱의 첫 응답이 `Inbox poll N` 을 이미 그리므로 화면은 이 기다림을 대신하지 못한다.
+  // 그래서 시계를 밀기 전에 진행 중인 API 요청이 없고 마지막 응답이 처리된 때까지 기다린다. 틱의 첫 응답이 레일의 수를 이미 바꾸므로 화면은 이 기다림을 대신하지 못한다.
   let inflight = 0
   const isApi = (request) => new URL(request.url()).pathname.startsWith('/api/')
   page.on('request', (request) => { if (isApi(request)) inflight += 1 })
@@ -336,22 +329,14 @@ test('hidden Inbox polls only two counts and visible lists start immediately and
     await page.clock.runFor(3100)
   }
   await page.goto('/')
-  // 위의 스텁 run 하나가 사람을 기다린다 - Inbox 의 수는 안 읽은 보고 250 + 시작 전 Task 15 + 기다리는 에이전트 1 이다(TB4, D617)
-  await expect.poll(() => inboxCount(page)).toBe(266)
-  // 개수만 먼저 도착할 수 있다. 승인·run 응답까지 반영된 뒤 가짜 시계를 진행한다. 팝오버를 열어 첫 줄을 읽고 닫는다(레일 항목을 누르는 다음 동작을 가리지 않게)
-  const baseline = {
-    toContainText: async (text) => {
-      const popover = await openRailPopover(page, 'Needs you')
-      await expect(popover.getByTestId('needs-you-item')).toContainText(text)
-      await page.keyboard.press('Escape')
-      await expect(popover).toHaveCount(0)
-    },
-  }
-  await baseline.toContainText('Inbox poll 1')
+  // 개수만 먼저 도착할 수 있다. run 응답까지 반영된 뒤 가짜 시계를 진행한다: 시작 전 Task 15 와 n 번째 읽기의 기다리는 에이전트 n 이다
+  const baseline = (n) => expectWaiting(page, 15 + n)
+  await baseline(1)
+  expect(await inboxCount(page)).toBe(16)
   expect([...reads].sort()).toEqual(counts)
   reads.length = 0
   await advance()
-  await baseline.toContainText('Inbox poll 2')
+  await baseline(2)
   await expect.poll(() => reads.length).toBe(2)
   expect([...reads].sort()).toEqual(counts)
 
@@ -361,28 +346,19 @@ test('hidden Inbox polls only two counts and visible lists start immediately and
   expect([...reads].sort()).toEqual(lists)
   reads.length = 0
   await advance()
-  await baseline.toContainText('Inbox poll 3')
+  await baseline(3)
   await expect.poll(() => reads.length).toBe(7)
   expect([...reads].sort()).toEqual([...counts, ...lists].sort())
 
   await page.getByRole('button', { name: 'Chat', exact: true }).click()
   reads.length = 0
   await advance()
-  await baseline.toContainText('Inbox poll 4')
+  await baseline(4)
   await expect.poll(() => reads.length).toBe(2)
   expect([...reads].sort()).toEqual(counts)
   reads.length = 0
   await advance()
-  await baseline.toContainText('Inbox poll 5')
-  await expect.poll(() => reads.length).toBe(2)
-  expect([...reads].sort()).toEqual(counts)
-  // 열린 팝오버의 몸통도 다음 읽기로 바뀐다(옛 사이드바 목록처럼 살아 있다) - 닫지 않고 한 주기를 보낸다
-  reads.length = 0
-  const open = await openRailPopover(page, 'Needs you')
-  await expect(open.getByTestId('needs-you-item')).toContainText('Inbox poll 5')
-  await advance()
-  await expect(open.getByTestId('needs-you-item')).toContainText('Inbox poll 6')
-  await expect(open).toBeVisible()
+  await baseline(5)
   await expect.poll(() => reads.length).toBe(2)
   expect([...reads].sort()).toEqual(counts)
 })
@@ -399,24 +375,23 @@ test('opening a report saves only that report as read once it shows, the unread 
     const saves = []
     page.on('request', (req) => { if (req.method() === 'POST' && /\/api\/inbox\/reports\/[^/]+\/state$/.test(new URL(req.url()).pathname)) saves.push(req.url()) })
     await openInbox(page)
-    const row = (s) => page.getByTestId('report-row').filter({ hasText: s.report.title })
-    await expect(row(one)).toContainText('Unread')
+    const row = (s) => page.getByTestId('news-row').filter({ hasText: s.report.title })
+    await expect(row(one)).toHaveAttribute('data-state', 'unread')
     await row(one).click()
     const detail = page.getByTestId('report-detail')
     await expect(detail).toContainText('the findings')
     await expect.poll(() => stateOf(one)).toBe('read')                                   // 서버에 저장됐다 - 기존 상태 길이다
-    await expect(detail.getByLabel('Report state')).toHaveValue('read')
-    await expect(row(one)).not.toContainText('Unread')
+    await expect(row(one)).toHaveAttribute('data-state', 'read')
     await expect.poll(async () => (await unreadIds()).includes(one.report.id)).toBe(false)   // 안 읽음 목록(수의 정본)이 따라온다
     expect(await unreadIds()).toContain(two.report.id)
     // 들어오기와 다른 보고는 그대로다 - 열지 않은 보고는 끝까지 안 읽음이다
     expect(await stateOf(two)).toBe('unread')
-    await expect(row(two)).toContainText('Unread')
+    await expect(row(two)).toHaveAttribute('data-state', 'unread')
     expect(saves.filter((u) => u.includes(encodeURIComponent(two.report.id)) || u.includes(two.report.id))).toEqual([])
     // 새로 고쳐도 그대로다
     await openInbox(page)
-    await expect(row(one)).not.toContainText('Unread')
-    await expect(row(two)).toContainText('Unread')
+    await expect(row(one)).toHaveAttribute('data-state', 'read')
+    await expect(row(two)).toHaveAttribute('data-state', 'unread')
     expect(await stateOf(two)).toBe('unread')
   } finally {
     await cleanup(two.admin, two.report, [two.conn])
@@ -424,8 +399,40 @@ test('opening a report saves only that report as read once it shows, the unread 
   }
 })
 
-test('opening a bot chat marks it seen through the session state, so its row stops being bold', async ({ page }) => {
-  // 봇 대화의 안 읽음(굵은 줄)은 세션 상태(WP22)의 `unread` 다 - 사람이 창을 열면 읽음 표지(`POST /api/session-state/seen`)가 간다
+test('a sender has one row, and its earlier reports are under the open one', async ({ page }) => {
+  const { id, report, conn, admin } = await seed(page, 'earlier')
+  try {
+    const titles = Array.from({ length: 7 }, (_, i) => `Report ${i + 2} of ${id}`)
+    for (const [i, title] of titles.entries()) {
+      const sent = await admin.post('/api/inbox/reports', { data: { connection: conn, report_key: `2026-10-${12 + i}:coding`, duty: 'coding', title, body: `The whole text of ${title}.` } })
+      expect(sent.ok(), await sent.text()).toBeTruthy()
+    }
+    // 받은 때가 같은 초여도 차례는 서버가 정한다 - 화면은 그 차례를 그대로 그린다
+    const sent = (await (await admin.get(`/api/inbox/reports?sender=${encodeURIComponent(`personal:${id}`)}`)).json()).reports
+    expect(sent.map((r) => r.title).sort()).toEqual([report.title, ...titles].sort())
+    await openInbox(page)
+    const row = page.locator(`[data-testid="news-row"][data-sender="personal:${id}"]`)
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText(sent[0].title)
+    await row.click()
+    const detail = page.getByTestId('report-detail')
+    await expect(detail.getByTestId('report-title')).toHaveText(sent[0].title)
+    const earlier = detail.getByTestId('earlier-report')
+    await expect(earlier).toHaveCount(5)
+    await expect(earlier.first()).toContainText(sent[1].title)
+    await detail.getByRole('button', { name: 'Show 2 more', exact: true }).click()
+    await expect(earlier).toHaveCount(7)
+    await earlier.nth(1).click()
+    await expect(detail.getByTestId('report-title')).toHaveText(sent[2].title)
+    await expect(earlier).toHaveCount(5)                                                   // 연 소식보다 앞의 것만 그 아래에 선다
+    await expect(earlier.first()).toContainText(sent[3].title)
+    await expect(row).toHaveAttribute('aria-current', 'true')                              // 앞의 소식을 열어도 그 사람의 줄이 고른 줄이다
+    await expect(row).toContainText(sent[0].title)
+  } finally { await cleanup(admin, report, [conn]) }
+})
+
+test('opening a bot chat marks it seen through the session state', async ({ page }) => {
+  // 봇 대화의 안 읽음은 세션 상태(WP22)의 `unread` 다 - 사람이 창을 열면 읽음 표지(`POST /api/session-state/seen`)가 간다
   await page.request.post('/api/auth/login', { data: { token: readToken() } })
   const sid = `seen-${Date.now()}`
   const operator = { id: 'conn-grok', name: 'Grok Bot', service: 'grok-bot' }
@@ -442,13 +449,10 @@ test('opening a bot chat marks it seen through the session state, so its row sto
     return route.fulfill({ json: { key: `chat:${sid}`, state: 'Waiting', unread: false } })
   })
   await openInbox(page)
-  const row = page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
-  const title = row.getByText('Weekly status report', { exact: true })
-  await expect(title).toHaveClass(/font-semibold/)
-  await row.click()
+  await openNeed(page, `chat:${sid}`)
+  await page.getByTestId('inbox-bot-chat').getByRole('button', { name: 'Open chat', exact: true }).click()
   await expect(page.getByTestId('bot-chat-dialog')).toBeVisible()
   await expect.poll(() => state.seen[0]).toEqual({ key: `chat:${sid}` })
   await page.getByTestId('operated-dialog-close').click()
   await expect(page.getByTestId('bot-chat-dialog')).toHaveCount(0)
-  await expect(title).not.toHaveClass(/font-semibold/)
 })

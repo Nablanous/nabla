@@ -1,5 +1,5 @@
 // 시작 승인 - 바깥(봇 · ChatGPT · Claude 의 Nabla MCP)에서 시작한 코딩 일과 personal 봇의 팀 실행 요청은 사람이 "Start this task with these settings?" 에
-// Approve 를 눌러야만 돈다. 앱 어느 탭에서든 창이 서고(Inbox 가 보이는 동안은 기다린다), Inbox 에는 `Tasks to approve` 카드가, Del 의 handoff 카드에는 같은 조건 블록이 선다.
+// Approve 를 눌러야만 돈다. 앱 어느 탭에서든 창이 서고(Inbox 가 보이는 동안은 기다린다), Inbox 에는 같은 카드가, Del 의 handoff 카드에는 같은 조건 블록이 선다.
 //
 // 목록 · 상세 · 결정은 API 를 스텁한다(서버의 `start_view` 는 백엔드가 따로 짓는다 - 여기서는 그 계약의 꼴을 준다). 로스터 · 모델 카탈로그도 스텁이라 이름이 고정이다.
 // 그림(창 라이트 · 다크, Inbox 카드, handoff 카드)은 켤 때만 찍는다: NABLA_START_APPROVAL_SHOTS=<출력 폴더>.
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { readToken } from './auth.js'
 import { stubAdoptAll } from './adoptAll.js'
 import { AGENT, DS_AGENT, fixture, stubOwnerName } from './chatFixture.js'
-import { openInbox, pickTab, quietBotChats } from './frame.js'
+import { needRow, needRows, openInbox, pickTab, quietBotChats } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -109,7 +109,7 @@ async function stub(page, state) {
 const windowOf = (page) => page.getByTestId('start-approval-window')
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page) })
 
 test('a remote MCP task shows its app and delegation before a person approves', async ({ page }) => {
@@ -270,12 +270,11 @@ test('Decide later hides the window until the task changes, and the task waits i
   await page.clock.runFor(3100)                                                        // 다음 읽기에도 같은 Task 면 다시 서지 않는다
   await expect(win).toHaveCount(0)
   await openInbox(page)
-  const section = page.getByTestId('inbox-start-approvals')
-  await expect(section).toContainText('Tasks to approve 1')
-  const card = section.getByTestId('start-approval-card')
+  await expect(needRow(page, `start:${task.id}`)).toContainText(TASK_TEXT)
+  const card = page.getByTestId('start-approval-card')
   await expect(card.getByTestId('start-agent')).toHaveText('Web Developer')
   await expect(card.getByTestId('start-based-on')).toHaveText('Based on Claude Code')
-  await expect(page.getByTestId('inbox-task')).toHaveCount(0)                           // 같은 Task 가 아래 일반 목록에 다시 그려지지 않는다
+  await expect(needRows(page)).toHaveCount(1)                                           // 같은 Task 가 다른 줄로 한 번 더 서지 않는다
   await page.getByRole('button', { name: 'Chat', exact: true }).click()
   await page.clock.runFor(3100)
   await expect(win).toHaveCount(0)
@@ -354,9 +353,9 @@ test('a run request the full-screen Inbox has not listed yet opens the window un
   // 이미 카드가 선 일은 건너뛰고, 카드가 없는 새 요청만 묻는다
   await expect(windowOf(page)).toBeVisible()
   await expect(windowOf(page).getByTestId('start-approval-position')).toHaveCount(0)
-  await expect(page.getByTestId('inbox-run-requests')).toHaveCount(0)
+  await expect(needRows(page, 'run')).toHaveCount(0)
   release()
-  await expect(page.getByTestId('inbox-run-requests')).toBeVisible()
+  await expect(needRows(page, 'run')).toHaveCount(1)
   await expect(windowOf(page)).toHaveCount(0)
 })
 
@@ -369,7 +368,7 @@ test('the Inbox card decides like the window', async ({ page }) => {
   const card = page.getByTestId('start-approval-card')
   await expect(card.getByTestId('start-model')).toHaveText('Opus 5.6')
   await button(card, 'Approve').click()
-  await expect(page.getByTestId('inbox-start-approvals')).toHaveCount(0)
+  await expect(needRows(page)).toHaveCount(0)
   await expect(windowOf(page)).toHaveCount(0)
   expect(calls.approve).toEqual([{ id: task.id, body: {} }])
 })
@@ -381,8 +380,7 @@ test('a task waiting for its paid-API cost approval shows the note, keeps Approv
   const calls = await stub(page, { tasks: [task], details: { [task.id]: detailOf(task) } })
   await page.goto('/')
   const win = windowOf(page)
-  await expect(win.getByTestId('start-approval-cost-wait')).toHaveText(
-    'Approve its cost under Cost approvals to start it.')       // 비용 승인 하나가 시작 승인을 겸한다(D551)
+  await expect(win.getByTestId('start-approval-cost-wait')).toHaveText('Approve its API cost first.')       // 비용 승인 하나가 시작 승인을 겸한다(D551)
   await page.clock.runFor(1100)
   await expect(button(win, 'Approve')).toBeDisabled()
   await button(win, 'Reject').click()
@@ -468,7 +466,7 @@ test('a team changed after the request keeps Approve off in the window and Rejec
   expect(calls.approve).toEqual([])
 })
 
-// Del 의 handoff 카드 - 대화에서 난 기록 하나를 스텁하고 Inbox 의 Handoffs 구역에서 연다(D654 - 옛 자리는 Chat 의 그 턴 아래). 로스터의 chips-agent 는
+// Del 의 handoff 카드 - 대화에서 난 기록 하나를 스텁하고 Inbox 에서 연다(D654 - 옛 자리는 Chat 의 그 턴 아래). 로스터의 chips-agent 는
 // Claude Code 기반의 특화 에이전트다. 폴더는 요청자의 제안(`cwd`)이다 - 대화의 작업 폴더를 빌리던 Chat 의 카드는 걷었다.
 const CHAT = 'chips-session-1'
 const BASE = { id: 'claude', name: 'Claude Code', runtime: 'cli', engine: { model_id: 'claude-code' }, provenance: { source: 'harness-catalog' } }

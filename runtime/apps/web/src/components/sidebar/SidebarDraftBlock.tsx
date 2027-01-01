@@ -14,6 +14,8 @@ import { useShallow } from "zustand/react/shallow";
 import { cn } from "~/lib/utils";
 import { nablaDraftAgent } from "../../nabla/agentNames";
 import { NablaAgentName } from "../../nabla/NablaAgentBadge";
+import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { NablaDraftRow } from "../../nabla/NablaSidebarThreadRow";
 import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -36,6 +38,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   project: ProjectFaviconProject | null;
   projectDisplayName: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry> | undefined;
+  environmentId: EnvironmentId;
   nablaAgents: ReadonlyArray<NablaEngineAgent> | undefined;
   isActive: boolean;
   onNavigate: (draftId: DraftId) => void;
@@ -43,6 +46,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   onContextMenu: (draftId: DraftId, position: { x: number; y: number }) => void;
 }) {
   const { composer, draftId, onContextMenu, onDiscard, onNavigate } = props;
+  const insideNabla = useNablaEmbedded();
   const promptPreview =
     assistantCitationsToPlainText(
       replaceComposerContextReferences(composer.prompt, (occurrence) => occurrence.label),
@@ -62,7 +66,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       ? promptPreview
       : `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`;
   // Nabla: a draft on an agent names the agent, as a thread row does.
-  const agent = nablaDraftAgent(composer, props.providerEntryByInstanceId, props.nablaAgents);
+  const agent = nablaDraftAgent(
+    composer,
+    props.providerEntryByInstanceId,
+    props.nablaAgents,
+    props.environmentId,
+  );
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
     statusLabel: "Unsent draft",
@@ -94,6 +103,25 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     event.stopPropagation();
     onDiscard(draftId);
   };
+  // Nabla: inside its shell a draft has the row of the chat it becomes.
+  if (insideNabla) {
+    return (
+      <NablaDraftRow
+        draftId={draftId}
+        composer={composer}
+        environmentId={props.environmentId}
+        agent={agent}
+        entries={props.providerEntryByInstanceId}
+        title={preview}
+        accessibility={accessibility}
+        active={props.isActive}
+        onClick={handleActivate}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
+        onDiscard={handleDiscard}
+      />
+    );
+  }
   return (
     <li className="list-none py-0.5">
       <div
@@ -168,6 +196,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   onNavigateToDraft: (draftId: DraftId) => void;
   onDraftContextMenu: (draftId: DraftId, position: { x: number; y: number }) => void;
 }) {
+  const insideNabla = useNablaEmbedded();
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
   const draftsByThreadKey = useComposerDraftStore(
     useShallow((store) =>
@@ -245,6 +274,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             providerEntryByInstanceId={props.providerEntriesByEnvironment?.get(
               session.environmentId,
             )}
+            environmentId={session.environmentId}
             nablaAgents={props.nablaAgentsByEnvironment?.get(session.environmentId)}
             isActive={draftId === props.routeDraftId}
             onNavigate={props.onNavigateToDraft}
@@ -253,11 +283,13 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
           />
         );
       })}
-      <li
-        aria-hidden
-        data-testid="sidebar-draft-divider"
-        className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60"
-      />
+      {insideNabla ? null : (
+        <li
+          aria-hidden
+          data-testid="sidebar-draft-divider"
+          className="mx-2.5 my-1.5 h-px list-none bg-sidebar-border/60"
+        />
+      )}
     </>
   );
 });

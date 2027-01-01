@@ -1,10 +1,10 @@
-// Inbox 의 `Agents waiting for you`(TB4, D617) - 도는 run 이 사람을 기다리면 Inbox 에 카드가 서고, 답하면 그 답이 run 으로 돌아가 이어진다.
+// Inbox 의 기다리는 에이전트(TB4, D617) - 도는 run 이 사람을 기다리면 Inbox 에 카드가 서고, 답하면 그 답이 run 으로 돌아가 이어진다.
 // 앞의 두 시험은 서버 응답을 스텁한다(`/api/runs/active` 의 `asks` · 승인 대기열 · Inbox 의 두 수) - 카드의 질문 · 인계 · 보낸 답의 본문(`ask_id`) · 알약 수 ·
 // Agent Hub 의 점을 잰다. 마지막 시험은 격리 mock 인스턴스(`NABLA_MOCK_E2E=1`)에서 사람 노드가 든 팀을 정말 돌려, Inbox 에서 보낸 답이 하류 에이전트의
 // 프롬프트에 들고 run 이 끝나는 것까지 잰다(모델 호출 0 - mock 어댑터).
 import { test, expect, request } from './nablaTest.js'
 import { readToken } from './auth.js'
-import { inboxCount, openInbox as openInboxView, quietBotChats, quietDecisions, railItem } from './frame.js'
+import { inboxCount, needRows, openInbox as openInboxView, openNeed, quietBotChats, quietDecisions, railItem } from './frame.js'
 
 const RUN = 'run_ask_live'
 const TASK = 'task_' + '7'.repeat(32)
@@ -35,7 +35,7 @@ async function openInbox(page) {
   await openInboxView(page)
 }
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page); await quietDecisions(page) })
 
 test('a waiting question shows in Inbox and the answer goes to that run with the question id', async ({ page }) => {
@@ -49,7 +49,7 @@ test('a waiting question shows in Inbox and the answer goes to that run with the
   await openInbox(page)
   const section = page.getByTestId('inbox-agents-waiting')
   await expect(section).toBeVisible()
-  await expect(section.getByRole('heading', { name: /Agents waiting for you/ })).toContainText('1')
+  await expect(needRows(page)).toHaveText([`${QUESTION}Ask crewAnswer`])
   const card = section.getByTestId('agent-waiting-card')
   await expect(card).toHaveCount(1)
   await expect(card).toHaveAttribute('data-kind', 'question')
@@ -81,9 +81,11 @@ test('the Inbox count holds the waiting agents once, Agent Hub keeps only its do
   await openInbox(page)
   await expect.poll(() => inboxCount(page)).toBe(3)                                        // Inbox 의 수(D660 - 엔진 사이드바의 Inbox 줄)
   const section = page.getByTestId('inbox-agents-waiting')
-  await expect(section.getByTestId('agent-waiting-card')).toHaveCount(2)
+  await expect(needRows(page)).toHaveCount(3)
+  await openNeed(page, 'agent:ask:run_ask_two:impl:f0f0f0f0f0f0')
   await expect(section.locator('[data-kind="review"]').getByRole('textbox', { name: 'Note (optional)' })).toBeVisible()
-  await expect(section.getByTestId('permission-card')).toHaveCount(1)
+  await openNeed(page, `agent:perm:${PERMISSION.id}`)
+  await expect(section.getByTestId('agent-waiting-card')).toHaveCount(0)
   await expect(section.getByTestId('permission-card')).toContainText('npm test')
   // Agent Hub 는 기다림의 표지를 달지 않는다(D769) - 같은 기다림은 Inbox 의 수가 센다
   const hub = railItem(page, 'Agent Hub')
@@ -91,6 +93,7 @@ test('the Inbox count holds the waiting agents once, Agent Hub keeps only its do
   await expect(hub.getByTestId('rail-dot')).toHaveCount(0)
   await expect(hub.getByTestId('tab-badge')).toHaveCount(0)
 
+  await openNeed(page, `agent:ask:${RUN}:ask:${ASK.ask_id}`)
   const opened = page.waitForRequest((req) => new URL(req.url()).pathname === `/api/task-board/${TASK}`)
   await section.locator(`[data-run-id="${RUN}"]`).getByRole('button', { name: 'Open in Tasks', exact: true }).click()
   await opened
@@ -162,8 +165,10 @@ test('on a mock instance, answering from Inbox lets the real run go on with the 
     expect(started.ok(), await started.text()).toBeTruthy()
     rid = (await started.json()).run_id
     await openInbox(page)
+    const row = page.locator(`[data-testid="need-row"][data-key^="agent:ask:${rid}:"]`)
+    await expect(row, 'the run reaches the human node and its question shows').toBeVisible({ timeout: 60000 })
+    await row.click()
     const card = page.getByTestId('inbox-agents-waiting').locator(`[data-run-id="${rid}"]`)
-    await expect(card, 'the run reaches the human node and its question shows').toBeVisible({ timeout: 60000 })
     await expect(card.getByTestId('agent-waiting-question')).toHaveText(QUESTION)
     await card.getByRole('textbox', { name: 'Your answer' }).fill('SQLite is enough for now')
     await card.getByRole('button', { name: 'Approve', exact: true }).click()

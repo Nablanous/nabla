@@ -1,5 +1,5 @@
 // 에이전트 미터(ux12-traycer-extras) - 일하는 에이전트와 기다리는 에이전트의 수는 레일의 Agent Hub 항목이 말한다(app-frame AF2): 일하는 에이전트가 있는 동안의 도는 호(D769 -
-// 기다림의 수는 Needs you 와 Inbox 가 센다)와, 툴팁 둘째 줄과 같은 글을 든 숨은 설명(`aria-describedby`). 접근 이름은 숫자가 섞이지 않은 `Agent Hub` 그대로다.
+// 기다림의 수는 Chat 항목과 Inbox 가 센다)와, 툴팁 둘째 줄과 같은 글을 든 숨은 설명(`aria-describedby`). 접근 이름은 숫자가 섞이지 않은 `Agent Hub` 그대로다.
 //
 // `/api/runs/active` 만 스텁한다. 수는 활동의 에이전트 id 수이고 로스터와 무관하다. Run 을 누르지 않는다.
 // ⚠️ 이 확인들은 "로스터가 읽혔다" 는 기다림(`expectRosterLoaded`)으로 바꾸지 않는다 - 활동(`/api/runs/active`)을 읽는 쪽이다.
@@ -29,7 +29,7 @@ test.describe('Agent meter', () => {
     await expect(hub(page)).toHaveAccessibleDescription('A run is waiting for your approval · 2 working, 1 waiting for you')
     await expect(hub(page)).toHaveAccessibleName('Agent Hub')                     // 표지는 이름에 섞이지 않는다
     await expect(arc(page)).toHaveAttribute('data-dot', 'live')                  // 하나가 기다려도 둘은 일한다
-    await expect(hub(page).getByTestId('tab-badge')).toHaveCount(0)              // 기다림의 수는 Needs you 의 것이다
+    await expect(hub(page).getByTestId('tab-badge')).toHaveCount(0)              // 기다림의 수는 Chat 항목의 것이다
     await hub(page).hover()
     await expect(tip(page)).toContainText('Agent Hub')
     await expect(tip(page)).toContainText('2 working, 1 waiting for you')

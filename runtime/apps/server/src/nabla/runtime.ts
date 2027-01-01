@@ -23,6 +23,8 @@ import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 import * as NablaUsageReporter from "./NablaUsageReporter.ts";
 import * as AntigravityCliSignIn from "./antigravityCliSignIn.ts";
 import * as NablaHttp from "./http.ts";
+import * as OpenCards from "./openCards.ts";
+import * as RestartPauseRoutes from "./restartPauseRoutes.ts";
 
 /**
  * Nabla services under the runtime, so a bad NablaConfig stops startup. The session manager,
@@ -76,6 +78,8 @@ const layerThreadApi = NablaThreadApi.layer.pipe(
   Layer.provide(ProjectionStore.layer),
 );
 
+const layerOpenCards = OpenCards.layer;
+
 /**
  * The `/api/nabla/*` routes, served beside the server's own, and the turn usage reporter
  * (interface 4.3b), which follows the same thread services the routes read.
@@ -86,7 +90,12 @@ export const layerRoutes = Layer.mergeAll(
     NablaHttp.layerConnectRoutes,
     NablaThreadApi.layerRoutes,
     NablaEngineApi.layerRoutes,
-  ).pipe(HttpRouter.provideRequest(Layer.merge(EmbedTicket.layer, layerThreadApi))),
+    RestartPauseRoutes.layer,
+    OpenCards.layerRoutes,
+  ).pipe(
+    HttpRouter.provideRequest(Layer.mergeAll(EmbedTicket.layer, layerThreadApi, layerOpenCards)),
+  ),
+  OpenCards.layerWatcher.pipe(Layer.provide(layerOpenCards)),
   NablaUsageReporter.layer,
   NablaMemoryCapturer.layer,
 );

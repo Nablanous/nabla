@@ -13,7 +13,7 @@
    프로세스에서 벗겨진다(D117). 값을 이 모듈 밖으로 내는 길은 보내는 자리(`channel_for_send`) 하나다 — 화면 · 응답 · 로그 · 감사 · 상태
    파일 · Routine 장부에는 가린 꼴(호스트 + 꼬리 4자)만 간다. 정의에 적은 호스트와 `.env` 의 주소가 어긋나면 보내지 않는다.
 3. **보내는 글은 짧은 사실뿐이다.** 사건 · 이름 · 상태 · 시간 · run id · 보고 제목. 출력 · 보고 본문 · 프롬프트 · 명령은 싣지 않는다 —
-   구독이 `excerpt` 를 켰을 때만 공용 거름망(`redact.audit_text`)을 지난 앞부분을 덧붙인다.
+   구독이 `excerpt` 를 켰을 때만 앞부분을 덧붙인다. 에이전트가 쓴 글인 제목과 앞부분은 공용 거름망(`redact.audit_text`)을 지난다.
 """
 from __future__ import annotations
 
@@ -663,8 +663,8 @@ def _duration(seconds: Any) -> Optional[str]:
     return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
-def _excerpt(text: Any, workspace: Any = None) -> Optional[str]:
-    """구독이 켰을 때만 붙는 앞부분 — 경로 · 키 꼴 · Bearer · 개인키 블록을 가린 뒤 자른다."""
+def _excerpt(text: Any, workspace: Any = None, limit: int = EXCERPT_CHARS) -> Optional[str]:
+    """에이전트가 쓴 글의 앞부분 — 경로 · 키 꼴 · Bearer · 개인키 블록을 가린 뒤 자른다."""
     if not isinstance(text, str) or not text.strip():
         return None
     from backend.redact import audit_text
@@ -673,7 +673,7 @@ def _excerpt(text: Any, workspace: Any = None) -> Optional[str]:
         cleaned = audit_text(text[:8000], data_root=storage.root(), workspace=workspace)
     except Exception:  # noqa: BLE001 — 거름망이 실패하면 싣지 않는다(가리지 못한 글을 내보내지 않는다)
         return None
-    return plain(cleaned, EXCERPT_CHARS) or None
+    return plain(cleaned, limit) or None
 
 
 def _fields(event: str, **values: Optional[str]) -> dict[str, str]:
@@ -813,7 +813,7 @@ def plan_routine_end(doc: dict[str, Any], summary: dict[str, Any]) -> list[tuple
     run_id = str(summary.get("run_id") or "")
     name = plain(summary.get("name") or routine_id, _NAME_CHARS)
     lines = ["Routine: " + name]
-    title = plain(summary.get("title"), _TITLE_CHARS) if event == "routine_result" else ""
+    title = _excerpt(summary.get("title"), limit=_TITLE_CHARS) if event == "routine_result" else None
     if title:
         lines.append("Report: " + title)
     if event == "routine_failed":

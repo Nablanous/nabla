@@ -267,6 +267,7 @@ KEY_ONLY_ROUTES = {
     ("POST", "/api/connections/{conn_id}/engine/runs/{run_id}/cancel"),
     # 멀티플레이 M2 조직 메시지 · M3 작업 클레임 제어 평면(D677 · D678 · 계약 4.9) - 엔진 연결 열쇠만 받는다. 열쇠 쪽은 `test_org_engine_messages.py` · `test_org_claims.py` 가 잰다
     ("POST", "/api/connections/{conn_id}/engine/org/messages"),
+    ("POST", "/api/connections/{conn_id}/engine/org/notices"),
     ("POST", "/api/connections/{conn_id}/engine/org/claims"),
     ("DELETE", "/api/connections/{conn_id}/engine/org/claims/{claim_id}"),
     ("POST", "/api/connections/{conn_id}/engine/org/todos"),

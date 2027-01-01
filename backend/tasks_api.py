@@ -479,13 +479,19 @@ def make_router(manager: Any) -> APIRouter:
     async def list_connections():
         # `remote_mcp` — 클라우드 개인 에이전트가 붙을 공개 MCP 주소(사람이 설정한 것만, 없으면 configured: false). Settings › Connections 가 읽는다
         # `limits` — 이 PC 의 것 가운데 일부만 쓰는 개인 에이전트의 연결마다 얼마나인가(D813, `connection_reach.limits`)
-        from backend import connection_reach, read_scope, settings_connect
+        # `contacts` — 연결별 마지막으로 Nabla 를 부른 시각(`connection_contact.last_contacts`). 연결 문서를 바꾸지 않아 `PUT /api/connections/{id}` 왕복이 그대로다
+        from backend import connection_contact, connection_reach, read_scope, settings_connect
 
         @read_scope.scoped
         def rows() -> dict[str, Any]:
             found = tasks.list_connections()
             narrow = {row["id"]: connection_reach.limits(row) for row in found if not row.get("revoked_at")}
-            return {"connections": [team_compat.connection_response(row) for row in found], "limits": {key: value for key, value in narrow.items() if value}}
+            contacts = connection_contact.last_contacts([row["id"] for row in found if isinstance(row.get("id"), str)])
+            return {
+                "connections": [team_compat.connection_response(row) for row in found],
+                "limits": {key: value for key, value in narrow.items() if value},
+                "contacts": contacts,
+            }
 
         return {**await asyncio.to_thread(rows), "remote_mcp": await asyncio.to_thread(settings_connect.remote_mcp)}
 

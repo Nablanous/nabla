@@ -5,7 +5,7 @@ import { effortName } from '../../lib/chatStatus.js'
 import { friendlyModelLabel, relTime } from '../../lib/format.js'
 import { useNotificationChannels } from '../../lib/notificationChannels.js'
 import { openPrRows, scopeSummary } from '../../lib/routineGuards.js'
-import { locked, menuOf, routineOutcome, routineTitle, targetOf, whyWords } from '../../lib/routineRows.js'
+import { locked, menuOf, restingOf, routineOutcome, routineTitle, targetOf, whyWords } from '../../lib/routineRows.js'
 import { isWebhook } from '../../lib/routineWebhook.js'
 import { EVENT_LABELS, TEAM_MODES, routineFacts, routineTechnical, routineWhen, whenInside } from '../../lib/routinesCopy.js'
 import AgentAvatar from '../AgentAvatar.jsx'
@@ -85,9 +85,11 @@ export default function RoutineList({ groups, roster = [], teams = [], selected,
         const name = routineTitle(row)
         const outcome = routineOutcome(row)
         const failed = !row.activeRun && outcome.tone === 'err'
+        const resting = restingOf(row, { now })
         const trail = row.activeRun ? <StateWord tone="live">Running</StateWord>
           : row.pendingProposals > 0 ? `${row.pendingProposals} pending`
-            : failed ? <StateWord tone="err">{outcome.label}</StateWord> : null
+            : failed ? <StateWord tone="err">{outcome.label}</StateWord>
+              : resting ? <span className="text-dim" data-testid="routine-resting">Resting</span> : null
         const when = routineWhen(row, { now })
         return <ListRow key={row.id} testId="automation-row" buttonTestId="routine-open" current={selected === row.id}
           face={<RoutineOwnerFace target={target} roster={roster} size={24} />}
@@ -115,6 +117,7 @@ export function RoutineDetail({ row, roster = [], models = [], teams = [], proje
   const result = row.activeRun ? { label: 'Running', tone: 'live', runId: row.activeChat ? null : row.activeRun } : routineOutcome(row)
   const reasonText = ['live', 'ok'].includes(result.tone) ? '' : whyWords(row.last_result)
   const now = Date.now()
+  const resting = restingOf(row, { now })
   const facts = Object.fromEntries(routineFacts(row, { now, definition: row.definition }).map(({ key, value }) => [key, value]))
   const definition = row.definition || {}
   const project = definition.project_id ? projects.find((p) => p.project_id === definition.project_id) : null
@@ -167,7 +170,12 @@ export function RoutineDetail({ row, roster = [], models = [], teams = [], proje
         <dt className="settings-row-title w-24 shrink-0">Schedule</dt>
         <dd className="flex-1 min-w-0">
           <p className="text-sm text-ink" data-testid="routine-facts-schedule">{facts.schedule}</p>
-          {row.enabled && row.next_run && <p className="settings-row-desc" data-testid="routine-facts-next-run">
+          {resting ? <>
+            <p className="settings-row-desc" data-testid="routine-facts-next-run">
+              Resting until {whenInside(resting.until, '—', { now, timeZone: row.details.timezone })}
+            </p>
+            {resting.reason && <p className="settings-row-desc break-words" data-testid="routine-facts-rest-reason">{resting.reason}</p>}
+          </> : row.enabled && row.next_run && <p className="settings-row-desc" data-testid="routine-facts-next-run">
             Next run {whenInside(row.next_run, '—', { now, timeZone: row.details.timezone })}
           </p>}
           {eventTypes.length > 0 && <p className="settings-row-desc" data-testid="routine-facts-events">

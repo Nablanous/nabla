@@ -319,7 +319,7 @@ interface ActiveTurn {
     | undefined;
   interrupted: boolean;
   unsent: boolean;
-  readonly steers: Set<string>;
+  readonly steers: Map<string, { readonly messageId: MessageId; submitted: boolean }>;
   readonly settledInbox: Set<string>;
   // Reconnects replay finished tools. A nested call must not consume a later call's answer.
   readonly takenResults: Set<string>;
@@ -856,8 +856,10 @@ type ModelRef = ReturnType<typeof Model.Ref.make>;
 // Pre-acknowledgement IDs also establish fork/rollback boundaries.
 const turnPromptId = (sessionId: string, attemptId: string) =>
   SessionMessage.ID.make(`msg_engine_turn_${sessionId}:${attemptId}`);
-const steerPromptId = (sessionId: string, messageId: string) =>
-  SessionMessage.ID.make(`msg_engine_steer_${sessionId}:${messageId}`);
+// The provider turn ID includes the session and survives reconnects. Requeue keeps the
+// message ID but must not reuse the cancelled inbox item from the previous turn.
+const steerPromptId = (providerTurnId: string, messageId: string) =>
+  SessionMessage.ID.make(`msg_engine_steer_${providerTurnId}:${messageId}`);
 const isOwnPrompt = (inboxId: string) => inboxId.startsWith("msg_engine_");
 
 const promptOf = (turn: OrchestrationV2ProviderTurn) => {
@@ -1561,7 +1563,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const boundary = messages.findIndex((message) => message.id === prompt);
       const start = messages[boundary];
       if (start === undefined || (start.type !== "user" && start.type !== "synthetic")) return [];
-      const ownedSteers = new Set([...turn.steers, ...turn.settledInbox]);
+      const ownedSteers = new Set([...turn.steers.keys(), ...turn.settledInbox]);
       const owned: Array<SessionMessage.Assistant> = [];
       for (const message of messages.slice(0, boundary).reverse()) {
         if (
@@ -1975,7 +1977,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       retry: undefined,
       interrupted: false,
       unsent: false,
-      steers: new Set(),
+      steers: new Map(),
       settledInbox: new Set(),
       takenResults: new Set(),
       heldEnd: undefined,
@@ -2647,6 +2649,63 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       });
     });
 
+    const reportDroppedSteer = (
+      turn: ActiveTurn,
+      messageId: MessageId,
+      delivery: "unknown" | "unread",
+    ) =>
+      turn.input.runId === null
+        ? Effect.void
+        : emit({
+            type: "steer.updated",
+            driver,
+            threadId: turn.input.threadId,
+            runId: turn.input.runId,
+            messageId,
+            status: "cancelled",
+            delivery,
+          });
+
+    // Cancelling an already delivered inbox item also succeeds. Only a matching negative
+    // lookup after cancellation proves it did not enter the session between list and cancel.
+    const absentAfterCancel = (sessionId: string, id: string) =>
+      client.session.message
+        .get({ sessionID: Session.ID.make(sessionId), messageID: SessionMessage.ID.make(id) })
+        .pipe(
+          Effect.timeout(REQUEST_REPLY_TIMEOUT),
+          Effect.match({
+            onSuccess: () => false,
+            onFailure: (error) =>
+              error._tag === "MessageNotFoundError" &&
+              error.sessionID === sessionId &&
+              error.messageID === id,
+          }),
+        );
+
+    const settleStoppedSteers = Effect.fnUntraced(function* (state: ThreadState, turn: ActiveTurn) {
+      const submitted = [...turn.steers].filter(([, steer]) => steer.submitted);
+      const waiting =
+        submitted.length === 0
+          ? []
+          : yield* client.session.inbox.list({ sessionID: Session.ID.make(state.sessionId) }).pipe(
+              Effect.timeout(REQUEST_REPLY_TIMEOUT),
+              Effect.orElseSucceed(() => []),
+            );
+      const pending = new Set<string>(waiting.map((item) => item.id));
+      yield* cancelStrandedSteers(
+        state,
+        submitted.flatMap(([id]) => (pending.has(id) ? [id] : [])),
+      );
+      for (const [id, steer] of turn.steers) {
+        const unread =
+          steer.submitted &&
+          pending.has(id) &&
+          !state.strandedSteers.has(id) &&
+          (yield* absentAfterCancel(state.sessionId, id));
+        yield* reportDroppedSteer(turn, steer.messageId, unread ? "unread" : "unknown");
+      }
+    });
+
     const finishTurn = Effect.fnUntraced(function* (
       state: ThreadState,
       terminal: TurnTerminal,
@@ -2658,7 +2717,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       for (const messageId of turn.seenAssistantMessageIds) {
         state.priorAssistantMessageIds.add(messageId);
       }
-      for (const inboxID of turn.steers) state.strandedSteers.add(inboxID);
+      for (const [id, steer] of turn.steers) {
+        if (steer.submitted) state.strandedSteers.add(id);
+      }
+      if (terminal.status === "interrupted" && turn.steers.size > 0)
+        yield* settleStoppedSteers(state, turn);
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
         if (
@@ -3972,9 +4035,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const external = state.externalPrompts.get(event.data.inboxID);
         state.externalPrompts.delete(event.data.inboxID);
         const turn = state.active;
-        if (turn !== undefined && turn.steers.delete(event.data.inboxID)) {
+        const steer = turn?.steers.get(event.data.inboxID);
+        if (turn !== undefined && steer !== undefined) {
+          turn.steers.delete(event.data.inboxID);
           turn.settledInbox.add(event.data.inboxID);
-          if (event.type === "session.inbox.cancelled") yield* endIfSettled(state, turn);
+          if (event.type === "session.inbox.cancelled") {
+            if (turn.interrupted) yield* reportDroppedSteer(turn, steer.messageId, "unread");
+            yield* endIfSettled(state, turn);
+          }
         } else if (
           event.type === "session.inbox.delivered" &&
           external !== undefined &&
@@ -4805,9 +4873,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
     });
 
-    const cancelStrandedSteers = Effect.fnUntraced(function* (state: ThreadState) {
+    const cancelStrandedSteers = Effect.fnUntraced(function* (
+      state: ThreadState,
+      ids = Array.from(state.strandedSteers),
+    ) {
       const sessionID = Session.ID.make(state.sessionId);
-      for (const inboxID of Array.from(state.strandedSteers)) {
+      for (const inboxID of ids) {
         const cancelled = yield* client.session.inbox
           .cancel({ sessionID, inboxID: SessionMessage.ID.make(inboxID) })
           .pipe(
@@ -5718,9 +5789,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
-          const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
+          const inboxID = steerPromptId(steerInput.providerTurnId, steerInput.message.messageId);
           if (turn.settledInbox.has(inboxID)) return;
-          turn.steers.add(inboxID);
+          const steer = { messageId: steerInput.message.messageId, submitted: false };
+          turn.steers.set(inboxID, steer);
           state.strandedSteers.delete(inboxID);
           const { files, messageText } = yield* Effect.gen(function* () {
             const files = yield* promptFiles(steerInput.message.attachments);
@@ -5761,6 +5833,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
+          steer.submitted = true;
           yield* client.session
             .prompt({
               sessionID: Session.ID.make(sessionId),

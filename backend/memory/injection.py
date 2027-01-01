@@ -40,9 +40,9 @@ MCP_READ_GUIDANCE = (
     "(omit query to list recent memories; use memory_read for full provenance and linked neighbors)."
 )
 MCP_WRITE_GUIDANCE = (
-    "Proactively call memory_write without waiting to be asked whenever you establish a durable decision, "
-    "preference, root cause, architecture note, or cross-agent work summary so other agents automatically know "
-    "what was done and Nabla's knowledge graph stays up to date (one atomic note per call with descriptive tags; never store secrets)."
+    "Proactively call memory_write without waiting to be asked for what will still be true in a month: a decision and why, "
+    "a preference, a root cause, or a how-to (one atomic note per call with descriptive tags; never store secrets). "
+    "Where a piece of work stands, so that another tool can go on with it, is kind episodic: replace your earlier note on that work instead of adding one."
 )
 MCP_ROUTINES_GUIDANCE = (
     "Nabla routines: use list_routines, get_routine, create_routine, and update_routine to manage scheduled routines "
@@ -97,26 +97,28 @@ def render(items: list[dict[str, Any]], dropped: int, *, tools: "bool | str | No
     return text
 
 
-def told(caller: Caller, query: str, *, writes: bool, store: Any = None, bound: Optional[float] = None) -> tuple[str, list[dict[str, Any]]]:
+def told(caller: Caller, query: str, *, writes: bool, store: Any = None, bound: Optional[float] = None,
+         routine: bool = False, template: Optional[str] = None) -> tuple[str, list[dict[str, Any]]]:
     """(기억 도구를 가진 세션에 할 말, 그 말이 세어 준 작업 메모) — 찾을 수 있는 것의 수와 `query` 의 낱말(`brief`), 쓰는 세션이면 묶인 팀 · 프로젝트의 열쇠(D715 · D770)다.
     할 말이 없으면 빈 글이다. 세션 · 조직 파일을 읽으므로 이벤트 루프 밖에서 부른다."""
     from backend.memory import brief, contexts, policy
     from backend.memory.store import default_store
 
     found, notes = brief.start(store or default_store(), caller, query, search=lock_notes.RUN_SEARCH, read=lock_notes.RUN_READ,
-                               notes_tool=lock_notes.RUN_CORE, words_in="your task", bound=bound)
+                               notes_tool=lock_notes.RUN_CORE, words_in="your task", bound=bound, routine=routine, template=template)
     open_keys = (t for t in caller.task_ids if contexts.is_context(t) and not policy.context_closed(caller, t))
     keys = contexts.note(open_keys, home=policy.default_project(caller)) if writes else None
     return "\n".join(part for part in (found, keys) if part), notes
 
 
 def session_note(caller: Caller, query: str, *, tools: "bool | str | None", ahead: Optional[str] = None, store: Any = None,
-                 bound: Optional[float] = None, on_skip: Optional[Callable[[str], None]] = None) -> tuple[Optional[str], list[dict[str, Any]]]:
+                 bound: Optional[float] = None, on_skip: Optional[Callable[[str], None]] = None,
+                 routine: bool = False, template: Optional[str] = None) -> tuple[Optional[str], list[dict[str, Any]]]:
     """(기억 다리가 붙은 노드의 `## Memory` 절 또는 None, 그 절이 세어 준 작업 메모의 `{id, version}`) — 기억의 글은 한 자도 없다(D796). 쓰는 세션에는 쓰는 법을 달고, `ahead` 는 맨 앞에
     설 말이다(`DESIGN_NOTE`). 못 지으면 `session_pack` 과 같이 `on_skip` 에 사유를 알리고 None 이다."""
     writes = tools is True or tools == "write"
     try:
-        found, notes = told(caller, query, writes=writes, store=store, bound=bound)
+        found, notes = told(caller, query, writes=writes, store=store, bound=bound, routine=routine, template=template)
     except Exception as exc:  # noqa: BLE001 — 기억이 없어도 노드는 돈다
         _could_not(on_skip, exc)
         return None, []

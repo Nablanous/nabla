@@ -58,7 +58,7 @@ export function useNablaInstanceAgent(
     registeredDriver === null || registeredName === null
       ? null
       : { displayName: registeredName, driverKind: ProviderDriverKind.make(registeredDriver) };
-  return nablaChatAgent(agentInstance, entry, agents);
+  return nablaChatAgent(agentInstance, entry, agents, environmentId ?? undefined);
 }
 
 /**

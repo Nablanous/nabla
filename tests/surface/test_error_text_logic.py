@@ -22,13 +22,13 @@ MODULE = REPO_ROOT / "frontend" / "src" / "lib" / "errorText.js"
 FALLBACK, WAIT = "Something went wrong", "Waiting for your approval in Inbox"
 SERVER, OFFLINE_LINE = "The service had a problem", "Can't reach Nabla"
 KINDS = ["auth", "denied", "session", "missing", "conflict", "invalid", "limit", "server", "offline", "cancelled", "cost", "unknown"]
-PAID = "This uses a paid API. Approve its cost in Inbox > Cost approvals, then send it again."
+PAID = "This uses a paid API. Approve its cost in Inbox, then send it again."
 BOUND = "Nabla cannot cap what this would spend, so it won't send. Use a subscription login or a model with a measured output cap (Settings › Spend)."
 RESERVED = "An earlier attempt to approve this already set aside $0.5. Approve it with that amount, or reject it"   # 정확히 100자
 PREFLIGHT = "Unavailable models in structure — blocked before run: "
 UNTESTED = "Node 'a': agent 'Crush' has not passed Test connection yet — test it in Agent Hub first, or set transport: pty on this node"
 ENDED = PREFLIGHT + "Node 'read' → openai-deep-research: model retired (o3-deep-research, 2026-07-23 — 157d ago). Choose another model"
-REPLACED = "This approval no longer holds any budget. Approve the new cost request in Inbox > Cost approvals"
+REPLACED = "This approval no longer holds any budget. Approve the new cost request in Inbox"
 
 RUNNER = r"""
 import { pathToFileURL } from 'node:url'

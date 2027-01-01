@@ -915,45 +915,27 @@
       "harness": "codex",
       "endpoint": "openai-subscription",
       "model": "gpt-5.6-sol",
-      "label": "GPT-5.6 Sol",
-      "status": "deprecated",
+      "status": "retired",
       "retires_on": "2026-12-23",
-      "superseded_by": "gpt-6.2-sol",
-      "efforts": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra"
-      ],
-      "thinking": true,
+      "efforts": null,
       "price": null,
-      "unverified": [
-        "efforts"
-      ]
+      "sources": [
+        "https://developers.openai.com/codex/changelog"
+      ],
+      "verified": "2026-12-31"
     },
     {
       "harness": "codex",
       "endpoint": "openai-subscription",
       "model": "gpt-5.6-terra",
-      "label": "GPT-5.6 Terra",
-      "status": "deprecated",
+      "status": "retired",
       "retires_on": "2026-12-23",
-      "superseded_by": "gpt-6.1-terra",
-      "efforts": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra"
-      ],
-      "thinking": true,
+      "efforts": null,
       "price": null,
-      "unverified": [
-        "efforts"
-      ]
+      "sources": [
+        "https://developers.openai.com/codex/changelog"
+      ],
+      "verified": "2026-12-31"
     },
     {
       "harness": "codex",

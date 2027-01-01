@@ -497,7 +497,6 @@ export const LocalModelDriver: ProviderDriver<LocalModelSettings, LocalModelDriv
           capabilities: ["completion"],
           supportsTools: false,
           supportsThinking: false,
-          supportsVision: false,
         };
       }
       return undefined;

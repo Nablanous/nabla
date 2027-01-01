@@ -101,11 +101,17 @@ describe("what Nabla hands its native runtime", () => {
     ]) {
       expect(readNablaViewsBadges(value), JSON.stringify(value)).toBeNull();
     }
+    // Unread news is a mark of its own (D900). Only `true` sets it.
+    const news = (unread: unknown) => ({ inbox: { count: 0, unread }, tasks: { live: false } });
+    expect(readNablaViewsBadges(news(true))).toStrictEqual(news(true));
+    for (const unread of [false, 2, "true", null, undefined]) {
+      expect(readNablaViewsBadges(news(unread)), String(unread)).toStrictEqual(badges(0, false));
+    }
     // Fields the contract does not name are dropped.
     expect(
       readNablaViewsBadges({
         active: "inbox",
-        inbox: { count: 3, unread: 2 },
+        inbox: { count: 3, reports: 2 },
         tasks: { live: true, runs: 4 },
       }),
     ).toStrictEqual({ inbox: { count: 3 }, tasks: { live: true } });

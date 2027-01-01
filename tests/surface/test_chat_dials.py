@@ -27,7 +27,7 @@ PIN = {"agent_id": "deepseek-v4-flash", "model_id": "deepseek-api", "submodel": 
 
 
 REVIEWER = {"id": "reviewer_terra", "name": "Reviewer fixture", "description": "Test agent bound to codex terra.",
-            "runtime": "cli", "engine": {"model_id": "codex", "submodel": "gpt-5.6-terra"},
+            "runtime": "cli", "engine": {"model_id": "codex", "submodel": "gpt-6.1-terra"},
             "harness": {"effort": "medium", "mcp": []}, "harness_mode": "isolated", "transport": "headless",
             "capabilities": {"agentic": True, "workspace": "optional"}, "source": "user"}
 
@@ -67,7 +67,7 @@ def codex_cache(tmp_path, monkeypatch):
         return [{"effort": name} for name in names]
 
     cache = {"fetched_at": "2026-09-29T00:00:00Z", "models": [
-        {"slug": "gpt-5.6-terra", "priority": 1,
+        {"slug": "gpt-6.1-terra", "priority": 1,
          "supported_reasoning_levels": levels("low", "medium", "high", "xhigh", "max", "ultra")},
         {"slug": "gpt-5.5", "priority": 2, "supported_reasoning_levels": levels("low", "medium", "high", "xhigh")}]}
     path = tmp_path / "codex-home" / "models_cache.json"
@@ -101,7 +101,7 @@ async def test_a_roster_agent_runs_an_effort_its_model_takes(started, codex_cach
     response = await _agent_run({"id": "claude", "effort": "ultracode"})              # 동적 워크플로도 강도 축의 값이다
     assert response.status_code == 200, response.text
     assert _node(started)["effort"] == "ultracode"
-    picked = {"id": "codex", "submodel": "gpt-5.6-terra"}
+    picked = {"id": "codex", "submodel": "gpt-6.1-terra"}
     response = await _agent_run({"id": "codex", "model": picked, "effort": "max"})
     assert response.status_code == 200, response.text
     assert _node(started)["model"] == picked and _node(started)["effort"] == "max"
@@ -176,7 +176,7 @@ async def test_the_gate_reads_the_node_that_runs(started):
 async def test_an_engine_submodel_is_the_basis_when_nothing_is_picked(started, codex_cache, tmp_path):
     response = await _agent_run({"id": "reviewer_terra", "effort": "max"})
     assert response.status_code == 200, response.text                 # 발견 캐시가 terra 에 max 를 준다
-    assert _node(started)["model"] == {"id": "codex", "submodel": "gpt-5.6-terra"}
+    assert _node(started)["model"] == {"id": "codex", "submodel": "gpt-6.1-terra"}
     # 상속 모드 에이전트가 자기 engine 에 변형을 적었으면 그 변형의 목록이다(엔트리 목록이 아니다) — 고른 변형이 그것을 이긴다.
     # haiku-4-5 는 강도 인자를 받지 않아(빈 목록) 엔트리 목록에 있는 max 도 거절된다
     doc = json.loads((tmp_path / "registry" / "roster" / "claude.json").read_text(encoding="utf-8"))

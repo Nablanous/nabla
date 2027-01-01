@@ -18,6 +18,8 @@ from typing import Any, Optional
 from urllib.parse import quote, urlencode
 
 RELATIONS = ("related", "supports", "contradicts", "supersedes", "derived_from", "part_of")
+CATEGORIES = ("decision", "fact", "procedure")
+SCOPES = ("personal", "task", "agent", "workspace", "org")
 
 
 def _eprint(text: str) -> None:
@@ -57,7 +59,8 @@ def render_entries(doc: dict[str, Any], *, header: str) -> str:
     rows = doc.get("results") or []
     lines = [f"{len(rows)} memories ({header})"]
     for item in rows:
-        lines.append(f"  {item.get('id')}  {item.get('status')}  {_line(item.get('body'))}")
+        cat = f" · {item['category']}" if item.get("category") else ""
+        lines.append(f"  {item.get('id')}  {item.get('status')}{cat}  {_line(item.get('body'))}")
     return "\n".join(lines)
 
 
@@ -106,7 +109,7 @@ def main(args: Any, client: Any = None) -> int:
 
     cmd = getattr(args, "memory_cmd", None)
     if cmd is None:
-        _eprint("✗ give a command: graph, link, unlink, capture, curator, captures, notes, agent, share or task-context")
+        _eprint("✗ give a command: search, add, graph, link, unlink, capture, curator, captures, notes, agent, share or task-context")
         return 2
     if cmd == "link" and bool(args.auto) == bool(args.target):
         _eprint("✗ give a target memory or --auto, not both")
@@ -125,7 +128,40 @@ def main(args: Any, client: Any = None) -> int:
     own = client is None
     client = client or cli_api.Client()
     try:
-        if cmd == "graph":
+        if cmd == "search":
+            params = {"limit": args.limit}
+            if args.query:
+                params["q"] = args.query
+            if args.scope:
+                params["scope"] = ",".join(args.scope)
+            if args.task_id:
+                params["task_id"] = args.task_id
+            if args.tags:
+                params["tags"] = ",".join(args.tags)
+            if args.kind:
+                params["kind"] = args.kind
+            if args.category:
+                params["category"] = ",".join(args.category)
+            if args.status:
+                params["status"] = args.status
+            doc = client.get("/api/memory/search?" + urlencode(params))
+            print(json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_entries(doc, header=doc.get("mode") or "search"))
+        elif cmd == "add":
+            body: dict[str, Any] = {"scope": args.scope, "body": args.body, "kind": args.kind}
+            if args.task_id:
+                body["task_id"] = args.task_id
+            if args.category:
+                body["category"] = args.category
+            if args.replaces:
+                body["replaces"] = args.replaces
+            if args.tags:
+                body["tags"] = list(args.tags)
+            if args.importance is not None:
+                body["importance"] = args.importance
+            doc = client.post("/api/memory", body)
+            replaced = f" replacing {doc['replaces']}" if doc.get("replaces") else ""
+            print(json.dumps(doc, ensure_ascii=False, indent=2) if args.json else f"saved {doc.get('id')} ({doc.get('scope')}{replaced})")
+        elif cmd == "graph":
             params: dict[str, Any] = {"id": args.id, "depth": args.depth, "direction": args.direction, "limit": args.limit}
             if args.relation:
                 params["relation"] = ",".join(args.relation)
@@ -179,6 +215,10 @@ def main(args: Any, client: Any = None) -> int:
                 print(json.dumps(doc, ensure_ascii=False, indent=2) if args.json else render_entries(doc, header=args.agent_ref))
             elif sub == "add":
                 body = {"body": args.body, "kind": args.kind}
+                if args.category:
+                    body["category"] = args.category
+                if args.replaces:
+                    body["replaces"] = args.replaces
                 if args.tags:
                     body["tags"] = list(args.tags)
                 if args.importance is not None:
@@ -239,7 +279,27 @@ def add_parsers(sub: argparse._SubParsersAction, *, prog: Optional[str] = None) 
     extra = {"prog": prog} if prog else {}
     top = sub.add_parser("memory", help="agent memory, task context, graph links, run episodes and curator (needs the server)",
                          description="Manage agent-scoped memory, task shared context, graph links (graph · link · unlink), automatic run episodes (capture) and their curation (curator · captures). Needs the server.", **extra)
-    cmds = top.add_subparsers(dest="memory_cmd", metavar="{graph,link,unlink,capture,curator,captures,notes,agent,share,task-context}")
+    cmds = top.add_subparsers(dest="memory_cmd", metavar="{search,add,graph,link,unlink,capture,curator,captures,notes,agent,share,task-context}")
+    m_search = cmds.add_parser("search", help="search or list saved memories")
+    m_search.add_argument("query", nargs="?", default="", help="optional search text")
+    m_search.add_argument("--scope", action="append", choices=SCOPES, help="filter by scope (repeat for more)")
+    m_search.add_argument("--task-id", help="filter by task or context key")
+    m_search.add_argument("--tags", action="append", help="filter by tag (repeat for more)")
+    m_search.add_argument("--kind", choices=("semantic", "episodic"), help="memory kind")
+    m_search.add_argument("--category", action="append", choices=CATEGORIES, help="knowledge category (repeat for more)")
+    m_search.add_argument("--status", choices=("inferred", "confirmed", "retired"), help="memory status")
+    m_search.add_argument("--limit", type=int, default=20, metavar="N", help="at most this many memories (default 20)")
+    m_search.add_argument("--json", action="store_true", help="print the result as JSON")
+    m_add = cmds.add_parser("add", help="save a memory, optionally superseding an older one")
+    m_add.add_argument("body", help="memory text")
+    m_add.add_argument("--scope", choices=SCOPES, default="personal", help="memory scope (default personal)")
+    m_add.add_argument("--task-id", help="task or context key (required for scope task)")
+    m_add.add_argument("--kind", choices=("semantic", "episodic"), default="semantic")
+    m_add.add_argument("--category", choices=CATEGORIES, help="knowledge category: decision, fact or procedure")
+    m_add.add_argument("--replaces", metavar="MEM_ID", help="older memory id (mem_…) that this memory supersedes")
+    m_add.add_argument("--tags", action="append", help="tag to attach (repeat for more)")
+    m_add.add_argument("--importance", type=float, help="importance from 0 to 1")
+    m_add.add_argument("--json", action="store_true", help="print the result as JSON")
     graph = cmds.add_parser("graph", help="a memory, the memories linked to it and the links between them")
     graph.add_argument("id", help="a memory id (mem_…)")
     graph.add_argument("--depth", type=int, choices=(1, 2, 3), default=1, help="how many links away to look (default 1)")
@@ -288,6 +348,8 @@ def add_parsers(sub: argparse._SubParsersAction, *, prog: Optional[str] = None) 
     a_add.add_argument("agent_ref", help="canonical agent ref (personal:<id> or roster:<id>)")
     a_add.add_argument("body", help="memory text")
     a_add.add_argument("--kind", choices=("semantic", "episodic"), default="semantic")
+    a_add.add_argument("--category", choices=CATEGORIES, help="knowledge category: decision, fact or procedure")
+    a_add.add_argument("--replaces", metavar="MEM_ID", help="older memory id (mem_…) that this memory supersedes")
     a_add.add_argument("--tags", action="append", help="tag to attach (repeat for more)")
     a_add.add_argument("--importance", type=float, help="importance from 0 to 1")
     a_add.add_argument("--json", action="store_true", help="print the result as JSON")

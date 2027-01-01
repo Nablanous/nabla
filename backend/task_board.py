@@ -1475,7 +1475,7 @@ def task_status(task: dict[str, Any]) -> tuple[str, Optional[str]]:
                 return "waiting", "approval"
         return "not_started", None
     if status == "waiting":
-        # 엔진 스레드에서 도는 Task(D651 3단계)의 기다림은 엔진의 승인 · 질문이다 - 사람이 Inbox 의 Agents waiting for you(또는 Chat)에서 답한다
+        # 엔진 스레드에서 도는 Task(D651 3단계)의 기다림은 엔진의 승인 · 질문이다 - 사람이 Inbox 나 Chat 에서 답한다
         return "waiting", ("permission" if task_threads.is_engine_entry(_last_entry(task)) else "review")
     if status == "running":
         return "running", None
@@ -2317,7 +2317,7 @@ def resolve_ref(snap: Snapshot, ref: str) -> str:
     """후속 Task 의 id 는 그 사슬의 뿌리로 푼다 - Inbox 의 카드는 자기 Task id 로 상세를 열고, 보드의 일은 사슬 하나다(같은 상세).
 
     `run-<run id>` 는 그 run 을 품은 일로 푼다(TB4, D617) - 한 run 은 한 일에만 든다(위임 Task → 대화 → 재개 사슬의 차례, §5.2). Inbox 의
-    `Agents waiting for you` 는 도는 run 의 id 만 알므로, 재개한 run · Task 나 대화의 run 이 기다려도 같은 상세가 열린다. 모르는 run 은 그대로다(404)."""
+    Inbox 의 줄은 도는 run 의 id 만 알므로, 재개한 run · Task 나 대화의 run 이 기다려도 같은 상세가 열린다. 모르는 run 은 그대로다(404)."""
     if ref.startswith("task_") and ref in snap.tasks:
         for root, chain in _task_chain(snap).items():
             if any(t.get("id") == ref for t in chain):
@@ -2477,7 +2477,7 @@ def _waiting_detail(item: dict[str, Any], *, task: Optional[dict[str, Any]], liv
         return None
     out: dict[str, Any] = {"on": item.get("waiting_on"), "nodes": [], "actions": []}
     if task is not None and task.get("status") == "waiting" and task_threads.is_engine_entry(_last_entry(task)):
-        # 엔진 스레드의 요청(D651 3단계) - 승인류는 Inbox 의 Agents waiting for you 에서 답하고, 글 답은 Chat 의 그 스레드에서 한다(설계 §4.8)
+        # 엔진 스레드의 요청(D651 3단계) - 승인류는 Inbox 에서 답하고, 글 답은 Chat 의 그 스레드에서 한다(설계 §4.8)
         out["where"] = "engine"
         out["summary"] = "The agent is waiting for you. Answer it in Inbox, or open the conversation in Chat."
         return out

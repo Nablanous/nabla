@@ -1,6 +1,6 @@
 """Inbox · 승인 카드의 글을 정하는 순수 판정 - `frontend/src/lib/inboxCopy.js` 를 node 로 불러 표로 잰다(UI8).
 
-상태 낱말(보고 · Task) · 권한 낱말 · 담당자 · 폴더 · 노드 표 · 도구 승인 카드의 머리 문장 · 비용 승인의 짝 이름 · 결정 실패의 한 줄.
+Task 의 상태 낱말 · 권한 낱말 · 담당자 · 폴더 · 노드 표 · 도구 승인 카드의 머리 문장 · 비용 승인의 짝 이름 · 결정 실패의 한 줄.
 서버 문장은 고치지 않는다 - 화면이 사람 말로 바꾸고 날 원문(id · 해시 · 날 도구 이름)은 접힌 Technical details 에 남는다.
 
 뒤 절은 같은 승인 카드 묶음의 시작 승인 판정(`frontend/src/lib/startApproval.js`)이다 - 어느 Task 가 승인 창에 서는가 · 그 차례 · 서버의 `start_view` 를
@@ -69,11 +69,6 @@ def _no_en_dash(value) -> None:
 
 
 # ── 상태 낱말 ───────────────────────────────────────────────────────────────
-
-def test_report_states_become_words_and_unknown_ones_are_spelled_out(tmp_path):
-    out = _js(tmp_path, *[("reportStateWord", [s]) for s in ("unread", "read", "archived", "on_hold", None)])
-    assert out == ["Unread", "Read", "Archived", "On Hold", ""]
-
 
 def test_task_status_words_follow_the_servers_closed_vocabulary_without_new_states(tmp_path):
     cases = [
@@ -458,57 +453,3 @@ def test_a_side_chat_handoff_shows_what_its_first_turn_runs_on(tmp_path):
               ("handoffConditions", ["Wing Coder", CUSTOM, START_ROSTER, {"submodel": "", "effort": ""}, START_MODELS]), module=START)
     assert _shown(out[0]["nodes"][0]) == ("Wing Coder", "Claude Code", "Opus 5.5", "Extra high", "", "", "")
     assert _shown(out[1]["nodes"][0]) == ("Wing Coder", "Claude Code", "CLI default", "CLI default", "", "", "")   # 모델을 안 보내는 칸은 터미널과 같다
-
-
-FOCUS_HOLD = REPO_ROOT / "frontend" / "src" / "lib" / "focusHold.js"
-
-# 가짜 대상(addEventListener · removeEventListener)과 가짜 시계로 쥐기 · 넘겨받기의 경우를 하나씩 돌린다
-HOLD_RUNNER = r"""
-import { pathToFileURL } from 'node:url'
-const { createFocusHold } = await import(pathToFileURL(process.argv[2]).href)
-function rig() {
-  const listeners = []
-  const timers = new Map()
-  let next = 1
-  const target = {
-    addEventListener: (type, fn, opts) => listeners.push({ type, fn, capture: !!(opts && opts.capture) }),
-    removeEventListener: (type, fn) => { const i = listeners.findIndex((l) => l.type === type && l.fn === fn); if (i >= 0) listeners.splice(i, 1) },
-  }
-  const hold = createFocusHold({ target, ms: 10000,
-    setTimer: (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id },
-    clearTimer: (id) => { timers.delete(id) } })
-  const fire = (type, event) => { for (const l of [...listeners]) if (l.type === type) l.fn(event) }
-  const tick = () => { for (const [id, t] of [...timers]) { timers.delete(id); t.fn() } }
-  const state = () => ({ listeners: listeners.map((l) => `${l.type}:${l.capture ? 'capture' : 'bubble'}`).sort(), timers: [...timers.values()].map((t) => t.ms) })
-  return { hold, fire, tick, state }
-}
-const out = {}
-{ const r = rig(); r.hold.hold('row'); out.held = r.state(); out.claimed = r.hold.claim(); out.afterClaim = r.state(); out.again = r.hold.claim() }
-{ const r = rig(); r.hold.hold('row'); r.fire('keydown', { repeat: false }); out.afterKey = [r.hold.claim(), r.state()] }
-{ const r = rig(); r.hold.hold('row'); r.fire('keydown', { repeat: true }); out.afterRepeat = [r.hold.claim(), r.state()] }
-{ const r = rig(); r.hold.hold('row'); r.fire('pointerdown', {}); out.afterPointer = [r.hold.claim(), r.state()] }
-{ const r = rig(); r.hold.hold('row'); r.tick(); out.afterTimeout = [r.hold.claim(), r.state()] }
-{ const r = rig(); r.hold.hold('a'); r.hold.hold('b'); out.replaced = [r.state(), r.hold.claim(), r.state()] }
-{ const r = rig(); out.empty = r.hold.claim() }
-process.stdout.write(JSON.stringify(out))
-"""
-
-
-def test_a_held_focus_spot_waits_for_a_late_list_and_goes_on_the_next_press(tmp_path):
-    """Inbox 보고 목록의 포커스 쥐기(`frontend/src/lib/focusHold.js`, #400 · #402) - 받을 목록이 늦게 서면 자리를 쥐고, 사람의 다음 키 · 누르기나 시간이 다하면 버린다.
-    꾹 누른 키의 자동 반복은 새 동작이 아니라 버리지 않는다. 사건과 시계를 가짜로 주므로 시간 창에 기대지 않는다 - 버리는 듣기를 걷으면 이 시험이 반드시 빨갛다."""
-    runner = tmp_path / "focus-hold.mjs"
-    runner.write_text(HOLD_RUNNER, encoding="utf-8")
-    proc = subprocess.run([_node(), str(runner), str(FOCUS_HOLD)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    out = json.loads(proc.stdout)
-    holding = {"listeners": ["keydown:capture", "pointerdown:capture"], "timers": [10000]}
-    idle = {"listeners": [], "timers": []}
-    assert out["held"] == holding                                                     # window 의 capture 단계에서 듣고 10초 시계를 건다
-    assert out["claimed"] == "row" and out["afterClaim"] == idle and out["again"] is None   # 받은 쪽이 가져가면 듣기 · 시계를 걷는다
-    assert out["afterKey"] == [None, idle]                                            # 다음 키는 새로 고른 포커스다
-    assert out["afterRepeat"] == ["row", idle]                                        # 자동 반복은 버리지 않는다
-    assert out["afterPointer"] == [None, idle]
-    assert out["afterTimeout"] == [None, idle]
-    assert out["replaced"] == [holding, "b", idle]                                     # 새 자리가 옛 듣기를 걷는다
-    assert out["empty"] is None

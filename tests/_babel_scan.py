@@ -5,11 +5,14 @@
 풀지 못하는 식 · 펼친 속성(`{...props}`) · 실행 중에 빠질 수 있는 값 · 값 없는 `sandbox`(React 에게는 `true` 라 속성을 빼고 그린다) · 스크립트로 만든
 iframe 은 위반이다(닫힌 쪽으로 실패). sandbox 가 아예 없는 iframe 은 파일마다 센다. `imports` 는 정적 import · 다시 내보내기 · require(TS 의
 `import x = require()` 포함)가 `runtime/` 안이나 `@nabla-engine/*` 를 가리키는지, 동적 import 가 어디서 무엇을 읽는지 적는다.
+
+`js_function` 은 node 없이 글자로 함수 하나의 몸을 떼어 준다.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -203,6 +206,25 @@ const result = request.mode === 'frames' ? scanFrames(request.files)
   : scanImports(request.files, request.runtimeRoot, request.nativeSpecifier)
 process.stdout.write(JSON.stringify(result))
 """
+
+
+def js_function(text: str, name: str) -> str:
+    """`function <name>(` 의 몸. 인자의 기본값도 함수를 부를 수 있어(`choice = createChoice()`) 인자 목록도 괄호의 짝으로 건넌다.
+    문자열과 템플릿에는 짝이 맞는 괄호만 있는 소스에 쓴다."""
+    start = re.search(rf"\bfunction {name}\(", text)
+    assert start, f"function {name} 이 없다"
+
+    def pair(at: int) -> int:
+        opening, depth = text[at], 0
+        closing = {"(": ")", "{": "}"}[opening]
+        for i in range(at, len(text)):
+            depth += (text[i] == opening) - (text[i] == closing)
+            if depth == 0:
+                return i
+        raise AssertionError(f"function {name} 의 끝을 못 찾았다")
+
+    open_at = text.index("{", pair(start.end() - 1))
+    return text[open_at:pair(open_at) + 1]
 
 
 def babel_missing() -> str | None:

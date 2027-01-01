@@ -46,7 +46,8 @@ export function NablaThreadAgentBadge(props: {
         render={
           <span
             data-nabla-thread-agent=""
-            className="inline-flex min-w-0 max-w-52 shrink items-center gap-1 text-xs text-secondary-label"
+            // The title beside it gives way first: a short name stays whole, a long one takes half.
+            className="inline-flex min-w-0 max-w-[min(13rem,50%)] shrink-0 items-center gap-1 text-xs text-secondary-label"
           />
         }
       >

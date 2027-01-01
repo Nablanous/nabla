@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from backend.db import (MEMORY_BODY_MAX, MEMORY_KINDS, MEMORY_ORIGINS, MEMORY_SCOPES,
                         MEMORY_STATUSES)
@@ -26,6 +26,10 @@ SCOPES = MEMORY_SCOPES
 #: OSS 코어가 싣는 범위 — 나머지(workspace · org)는 Pro 라 `backend/memory/shared/` 가 붙인다
 CORE_SCOPES = ("personal", "task", "agent")
 KINDS = MEMORY_KINDS
+#: 지식의 성격 — DB `kind` 열은 semantic · episodic 만 받으므로 태그 `category:<이름>` 으로 적는다
+CATEGORIES = ("decision", "fact", "procedure")
+CATEGORY_TAG_PREFIX = "category:"
+CATEGORY_TAGS = frozenset(f"{CATEGORY_TAG_PREFIX}{c}" for c in CATEGORIES)
 STATUSES = MEMORY_STATUSES
 ORIGINS = MEMORY_ORIGINS
 BODY_MAX = MEMORY_BODY_MAX
@@ -228,6 +232,8 @@ class WriteRequest:
     temporal_mode: Optional[str] = None          # `change`(날짜 없는 교체 — 저장한 때부터) · `explicit`(날짜를 준 교정 · 예약)
     valid_from: Optional[datetime] = None
     valid_to: Optional[datetime] = None
+    category: Optional[str] = None               # 지식의 성격(`decision` · `fact` · `procedure`) — 태그 `category:<이름>` 으로 저장한다
+    replaces: Optional[str] = None               # 이 기억이 대신하는 옛 기억의 id(`supersedes` 링크 + 폐기)
     given: frozenset[str] = frozenset()          # 요청이 실제로 준 칸 — replace 는 주지 않은 꼬리표 · 중요도를 이어받는다
 
 
@@ -242,6 +248,8 @@ class SearchQuery:
     since: Optional[datetime] = None
     until: Optional[datetime] = None
     kinds: Optional[list[str]] = None
+    categories: Optional[list[str]] = None
+    uncategorized: bool = False                  # 성격(`category`)이 적히지 않은 사실만
     statuses: Optional[list[str]] = None
     mode: str = "hybrid"
     limit: int = 10
@@ -532,6 +540,58 @@ def check_kind(value: Any) -> str:
     return value
 
 
+def check_category(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    if value not in CATEGORIES:
+        raise MemoryInvalid("category must be decision, fact or procedure")
+    return value
+
+
+def check_categories(values: Optional[Iterable[Any]]) -> Optional[list[str]]:
+    if not values:
+        return None
+    out: list[str] = []
+    for raw in values:
+        cat = check_category(raw)
+        if cat is not None and cat not in out:
+            out.append(cat)
+    return out or None
+
+
+def category_of(tags: Optional[Iterable[str]]) -> Optional[str]:
+    """태그 목록에서 지식의 성격(`decision` · `fact` · `procedure`)을 읽는다. 없으면 None."""
+    for raw in tags or ():
+        if raw in CATEGORY_TAGS:
+            return raw[len(CATEGORY_TAG_PREFIX):]
+    return None
+
+
+def merge_category_tag(tags: list[str], category: Optional[str]) -> list[str]:
+    """지식의 성격 태그(`category:<이름>`)를 중복 · 충돌 없이 합친다."""
+    existing = [t for t in tags if t in CATEGORY_TAGS]
+    if len(existing) > 1:
+        raise MemoryInvalid("A memory can have only one category")
+    if category is None:
+        return tags
+    wanted = f"{CATEGORY_TAG_PREFIX}{category}"
+    if existing and existing[0] != wanted:
+        raise MemoryInvalid("tags cannot carry a different category than category")
+    if wanted in tags:
+        return tags
+    if len(tags) >= TAGS_MAX:
+        raise MemoryInvalid(f"at most {TAGS_MAX} tags")
+    return [*tags, wanted]
+
+
+def check_replaces(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    if not valid_id(value):
+        raise MemoryInvalid("replaces must be a memory id (mem_ followed by 32 hex characters)")
+    return value
+
+
 def check_tags(value: Any) -> list[str]:
     if value is None:
         return []
@@ -679,10 +739,10 @@ def write_request(doc: Any) -> WriteRequest:
     if not isinstance(doc, dict):
         raise MemoryInvalid("A memory must be a JSON object")
     allowed = {"scope", "body", "kind", "tags", "importance", "task_id", "owner_agent_id", "workspace_id", "org_id", "operation", "id",
-               "expected_version", "request_id", "temporal_mode", "valid_from", "valid_to"}
+               "expected_version", "request_id", "temporal_mode", "valid_from", "valid_to", "category", "replaces"}
     extra = set(doc) - allowed - {"connection"}
     if extra:
-        raise MemoryInvalid("A memory holds scope, body, kind, tags, importance, task_id, owner_agent_id, workspace_id and org_id — "
+        raise MemoryInvalid("A memory holds scope, body, kind, category, replaces, tags, importance, task_id, owner_agent_id, workspace_id and org_id — "
                             "provenance is set by Nabla")
     return checked_request(WriteRequest(scope=doc.get("scope", "personal"), body=doc.get("body"), kind=doc.get("kind"),
                                         tags=doc.get("tags"), importance=doc.get("importance"), task_id=doc.get("task_id"),
@@ -690,6 +750,7 @@ def write_request(doc: Any) -> WriteRequest:
                                         workspace_id=doc.get("workspace_id"), org_id=doc.get("org_id"), operation=doc.get("operation", "add"),
                                         memory_id=doc.get("id"), expected_version=doc.get("expected_version"), request_id=doc.get("request_id"),
                                         temporal_mode=doc.get("temporal_mode"), valid_from=doc.get("valid_from"), valid_to=doc.get("valid_to"),
+                                        category=doc.get("category"), replaces=doc.get("replaces"),
                                         given=frozenset(doc)))
 
 
@@ -709,10 +770,15 @@ def checked_request(req: WriteRequest) -> WriteRequest:
         raise MemoryInvalid("operation must be add or replace")
     if req.temporal_mode not in (None, "change", "explicit"):
         raise MemoryInvalid("temporal_mode must be change or explicit")
+    category = check_category(req.category)
+    replaces = check_replaces(req.replaces)
+    tags = merge_category_tag(check_tags(req.tags), category)
     valid_from, valid_to = check_instant(req.valid_from, "valid_from"), check_instant(req.valid_to, "valid_to")
     if valid_from and valid_to and valid_to <= valid_from:
         raise MemoryInvalid("valid_to must be after valid_from")
     if req.operation == "replace":
+        if replaces is not None:
+            raise MemoryInvalid("replaces belongs to operation add, not replace")
         if not valid_id(req.memory_id):
             raise MemoryInvalid("A replace needs the id of the memory, which looks like mem_ followed by 32 hex characters")
         if isinstance(req.expected_version, bool) or not isinstance(req.expected_version, int):
@@ -726,9 +792,9 @@ def checked_request(req: WriteRequest) -> WriteRequest:
             raise MemoryInvalid("id and expected_version belong to operation replace")
         if req.temporal_mode == "explicit":
             raise MemoryInvalid("temporal_mode explicit belongs to operation replace")
-    return WriteRequest(scope=scope, body=check_body(req.body), kind=check_kind(req.kind), tags=check_tags(req.tags),
+    return WriteRequest(scope=scope, body=check_body(req.body), kind=check_kind(req.kind), tags=tags,
                         importance=check_importance(req.importance), task_id=check_task_id(req.task_id),
                         owner_agent_id=owner_agent_id,
                         workspace_id=workspace_id, org_id=org_id, operation=req.operation, memory_id=req.memory_id,
                         expected_version=req.expected_version, request_id=check_request_id(req.request_id), temporal_mode=req.temporal_mode,
-                        valid_from=valid_from, valid_to=valid_to, given=req.given)
+                        valid_from=valid_from, valid_to=valid_to, category=category, replaces=replaces, given=req.given)

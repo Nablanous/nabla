@@ -4,7 +4,7 @@
 // 바꾸고 `/api/runs/active` 와 끝난 run 의 읽기만 스텁한다. 활동은 3초에 한 번 읽히므로 사건은 한 주기 뒤에 온다.
 // "활동의 첫 읽기(기준선)가 끝났다" 는 기다림은 도는 run 이 있을 때 레일 Agent Hub 항목의 설명에 서는 글이다.
 import { test, expect } from './nablaTest.js'
-import { expectRosterLoaded, railItem } from './frame.js'
+import { expectRosterLoaded, railItem, waitingMark } from './frame.js'
 
 const activityRead = (page) => expect(railItem(page, 'Agent Hub')).toHaveAccessibleDescription(/A run is /)
 
@@ -120,7 +120,7 @@ test.describe('Run notifications', () => {
     const state = await setup(page)
     state.runs = [run('rn-p', 'Already there', { reviewer: 'waiting' })]
     await page.goto('/')
-    await expect(railItem(page, 'Needs you')).toBeVisible()
+    await expect(waitingMark(page)).toBeVisible()
     await pollConsumed(await nextPoll(page))
     expect(await count(page)).toBe(0)
   })

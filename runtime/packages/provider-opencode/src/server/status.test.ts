@@ -641,6 +641,37 @@ it.layer(layerTest)("checkOpenCodeProviderStatus", (it) => {
     }),
   );
 
+  it.effect("reports only the image inputs OpenCode advertises", () =>
+    Effect.gen(function* () {
+      runtimeMock.state.inventory = {
+        providerList: {
+          connected: ["demo"],
+          all: [
+            {
+              id: "demo",
+              name: "Demo",
+              models: {
+                a: { id: "a", name: "A", variants: {}, capabilities: { input: { image: false } } },
+                b: { id: "b", name: "B", variants: {}, capabilities: { input: { image: true } } },
+                c: { id: "c", name: "C", variants: {} },
+                d: { id: "d", name: "D", variants: {}, modalities: { input: ["text"] } },
+                e: { id: "e", name: "E", variants: {}, modalities: { input: ["text", "image"] } },
+              },
+            },
+          ],
+          default: {},
+        },
+        agents: [],
+      };
+      const { models } = yield* checkProvider(makeOpenCodeSettings());
+      NodeAssert.deepEqual(
+        models.map((model) => model.acceptsImages),
+        [false, true, undefined, false, true],
+      );
+      NodeAssert.equal(Object.hasOwn(models[2]!, "acceptsImages"), false);
+    }),
+  );
+
   it.effect("emits OpenCode variant defaults so trait picker can resolve a visible selection", () =>
     Effect.gen(function* () {
       runtimeMock.state.inventory = {
@@ -1363,7 +1394,7 @@ it.effect("reads later changes after a catalog read that never answered", () =>
   }),
 );
 
-it.effect("publishes a catalog whose only change is a field that decides legacy models", () =>
+it.effect("publishes a catalog when only image inputs or release metadata change", () =>
   Effect.gen(function* () {
     let listed: ReadonlyArray<OpenCode2Model> = [
       { ...model("gpt-6.2-astra"), family: "gpt-astra" },
@@ -1380,6 +1411,8 @@ it.effect("publishes a catalog whose only change is a field that decides legacy 
     NodeAssert.deepEqual(seen.at(-1), listed);
 
     for (const change of [
+      { acceptsImages: false },
+      { acceptsImages: true },
       { family: "gpt-astra-general" },
       { released: 1_794_873_600_000 },
       { deprecated: true },

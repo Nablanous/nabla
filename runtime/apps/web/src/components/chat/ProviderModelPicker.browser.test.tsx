@@ -1,10 +1,12 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
+  NablaInstanceId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type ModelSelection,
+  type NablaEngineAgent,
   type ServerProvider,
 } from "@nabla-engine/contracts";
 import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
@@ -445,12 +447,18 @@ it("shows a calm re-choose prompt when a Labs selection is cleared, exposes no r
 
   // Design standard (docs/design-standard.md): the re-choose prompt and the Reconnect rows stay neutral - no warning colour.
   const rechoosePrompt = document.querySelector("[data-model-picker-rechoose-prompt]");
-  expect(rechoosePrompt?.querySelector("svg")?.getAttribute("class") ?? "").not.toMatch(/text-warning/);
-  expect(rechoosePrompt?.querySelector("svg")?.getAttribute("class") ?? "").toMatch(/text-muted-foreground/);
+  expect(rechoosePrompt?.querySelector("svg")?.getAttribute("class") ?? "").not.toMatch(
+    /text-warning/,
+  );
+  expect(rechoosePrompt?.querySelector("svg")?.getAttribute("class") ?? "").toMatch(
+    /text-muted-foreground/,
+  );
   const reconnectBadge = page.getByText("Reconnect needed", { exact: true }).first().element();
   expect(reconnectBadge.className).not.toMatch(/warning/);
   expect(reconnectBadge.className).toMatch(/bg-secondary/);
-  expect(reconnectBadge.closest("div")?.querySelector("svg")?.getAttribute("class") ?? "").not.toMatch(/text-warning/);
+  expect(
+    reconnectBadge.closest("div")?.querySelector("svg")?.getAttribute("class") ?? "",
+  ).not.toMatch(/text-warning/);
 
   // Reconnect-needed entry is NOT a selectable combobox option.
   await expect.element(page.getByRole("option", { name: /legacy-helper/ })).not.toBeInTheDocument();
@@ -656,4 +664,70 @@ it("names a local model in the trigger without error text, keeping names that on
   await expect
     .element(screen.getByRole("button", { name: "Error Correction Model", exact: true }))
     .toBeVisible();
+});
+
+it("shows the full agent name in a tooltip when a composer-owned trigger truncates it", async () => {
+  const longName = "Cross Regional Logistics Compliance Audit And Quality Assurance Reviewer";
+  const agentInstanceId = NablaInstanceId.make("nabla-long-reviewer");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: agentInstanceId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: longName,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: "claude-opus-5-6", name: "Claude Opus 5.6", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const nablaAgents: ReadonlyArray<NablaEngineAgent> = [
+    {
+      agentId: "long-reviewer",
+      instanceId: agentInstanceId,
+      name: longName,
+      description: "Compliance audit reviewer",
+      accentColor: null,
+      baseDriver: "claudeAgent",
+      homePath: null,
+      model: "claude-opus-5-6",
+      allowedModels: ["claude-opus-5-6"],
+      effort: "medium",
+      runtimeModeCeiling: null,
+      delegatable: false,
+      enabled: true,
+      builtIn: false,
+      revision: 1,
+      refusal: null,
+    },
+  ];
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={agentInstanceId}
+      model="claude-opus-5-6"
+      lockedProvider={null}
+      isComposerOwned
+      nablaAgents={nablaAgents}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  const label = screen.container.querySelector<HTMLElement>(
+    "[data-chat-provider-model-picker-label]",
+  )!;
+  expect(label).not.toBeNull();
+  expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+  await userEvent.hover(label);
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longName);
+  });
 });

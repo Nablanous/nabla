@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   NABLA_KIT_MAX_FIELDS,
   NABLA_KIT_MAX_STEPS,
@@ -17,12 +17,14 @@ import {
   NablaNetworkTeamResponse,
   NablaEvalDetail,
   NablaEvalSummary,
+  NablaInboxQuestionFields,
   NablaInstanceId,
   NablaLockedMemory,
+  NablaMemoryCategory,
   NablaMemoryCoreBlock,
   NablaMemoryEntry,
   NablaMemoryKind,
-  NablaOrgClaimResponse,
+  NablaOrgClaim,
   NablaOrgClaimsResponse,
   NablaOrgClaimReleaseResponse,
   NablaOrgProjectsRequest,
@@ -34,12 +36,14 @@ import {
   NablaOrgProjectResponse,
   NablaOrgProjectMoveRequest,
   NablaOrgProjectMoveResponse,
+  NablaOrgTodo,
   NablaOrgTodosRequest,
   NablaOrgTodosResponse,
   NablaOrgTodoAddRequest,
   NablaOrgTodoAddResponse,
   NablaOrgTodoUpdateRequest,
   NablaOrgTodoUpdateResponse,
+  NablaOrgMessageKind,
   NablaOrgMessageSendResponse,
   NablaOrgRequestId,
   NablaOrgSessionsResponse,
@@ -54,6 +58,7 @@ import {
   NablaRoutineProposal,
   NablaRoutineProposalStatus,
   NablaRoutineRequested,
+  NablaRoutineRest,
   NablaRoutineRunsIn,
   NablaRoutineSaved,
   NablaRoutineTriggerKind,
@@ -124,12 +129,24 @@ export type NablaMcpAgentsListResult = typeof NablaMcpAgentsListResult.Type;
 
 export const NablaMcpMemorySearchInput = Schema.Struct({
   query: Schema.String,
+  category: Schema.optional(NablaMemoryCategory),
   limit: SearchLimit,
 });
 export type NablaMcpMemorySearchInput = typeof NablaMcpMemorySearchInput.Type;
 
+/** One row of the list an agent picks from. `nabla_memory_read` answers the whole entry. */
+export const NablaMcpMemoryRow = NablaMemoryEntry.mapFields(
+  ({ createdAt: _createdAt, source, tags, ...fields }) => ({
+    ...fields,
+    tags: Schema.optionalKey(tags),
+    /** Only on an owner's note (`kind: "note"`): its file. */
+    source: Schema.optionalKey(source),
+  }),
+);
+export type NablaMcpMemoryRow = typeof NablaMcpMemoryRow.Type;
+
 export const NablaMcpMemorySearchResult = Schema.Struct({
-  entries: Schema.Array(NablaMemoryEntry),
+  entries: Schema.Array(NablaMcpMemoryRow),
   locked: Schema.optional(Schema.Array(NablaLockedMemory)),
   note: Schema.String,
 });
@@ -162,15 +179,29 @@ export type NablaMcpMemoryReadResult = typeof NablaMcpMemoryReadResult.Type;
 export const NablaMcpMemoryWriteInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   body: TrimmedNonEmptyString,
+  category: NablaMemoryCategory.pipe(
+    Schema.annotateKey({
+      description:
+        "decision: what was chosen and why. fact: what is true, preferences included. procedure: how something is done.",
+      messageMissingKey: "Choose category: decision, fact, or procedure.",
+    }),
+  ),
   tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   kind: Schema.optional(NablaMemoryKind).annotate({
     description:
       "Default: where this thread works (the team's workspace, else the project), or personal outside a project. personal: about the user. task: only this thread. agent: private to you.",
   }),
+  replaces: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "The id of a memory this one corrects or updates. That one leaves the search results.",
+  }),
 });
 export type NablaMcpMemoryWriteInput = typeof NablaMcpMemoryWriteInput.Type;
 
-export const NablaMcpMemoryWriteResult = Schema.Struct({ entry: NablaMemoryEntry });
+export const NablaMcpMemoryWriteResult = Schema.Struct({
+  entry: NablaMemoryEntry,
+  replaces: Schema.optionalKey(TrimmedNonEmptyString),
+});
 export type NablaMcpMemoryWriteResult = typeof NablaMcpMemoryWriteResult.Type;
 
 export const NablaMcpMemoryForgetResult = Schema.Struct({
@@ -196,6 +227,7 @@ export const NablaMcpSkillReadInput = Schema.Struct({
 export type NablaMcpSkillReadInput = typeof NablaMcpSkillReadInput.Type;
 
 export const NablaMcpInboxSubmitInput = Schema.Struct({
+  ...NablaInboxQuestionFields,
   title: TrimmedNonEmptyString,
   body: Schema.String,
   // A plain string keeps the pattern and description in the schema agents see.
@@ -203,7 +235,7 @@ export const NablaMcpInboxSubmitInput = Schema.Struct({
     Schema.isMaxLength(128),
     Schema.isPattern(/^[A-Za-z0-9._:-]+$/u),
   ).annotate({
-    description: "Your own key for this report, like 2026-11-16:review. Reuse only to retry it.",
+    description: "New key per report. Reuse only to retry.",
   }),
 });
 export type NablaMcpInboxSubmitInput = typeof NablaMcpInboxSubmitInput.Type;
@@ -251,6 +283,7 @@ export const NablaMcpReportProblemInput = Schema.Struct({
 export type NablaMcpReportProblemInput = typeof NablaMcpReportProblemInput.Type;
 export const NablaReportSettings = Schema.Struct({
   reports: Schema.Literals(["ask", "auto", "off"]),
+  review: Schema.optionalKey(Schema.Boolean),
 });
 export type NablaReportRequest = NablaMcpReportProblemInput & {
   readonly by: "agent";
@@ -267,6 +300,137 @@ export const NablaMcpReportProblemResult = Schema.Struct({
   report: Schema.Struct({ ...NablaReportReceipt.fields, title: reportText("title") }),
   next: Schema.String,
 });
+
+export const NablaReportState = Schema.Literals([
+  "new",
+  "needs_person",
+  "planned",
+  "fixed",
+  "closed",
+]);
+export const NablaReportKind = Schema.Literals(["bug", "missing"]);
+export const NablaReportSeverity = Schema.Literals(["blocks", "slows", "minor"]);
+export const NablaReportActor = Schema.Literals(["agent", "person"]);
+export const NablaReportOs = Schema.Literals(["windows", "macos", "linux"]);
+export const NablaReportVerdict = Schema.Literals(["accept", "ask_person", "decline"]);
+export const NABLA_REPORT_WHY_BY_VERDICT: Readonly<
+  Record<typeof NablaReportVerdict.Type, ReadonlySet<string>>
+> = {
+  accept: new Set(["reproduced", "known_issue"]),
+  ask_person: new Set(["wish", "touches_protection", "suspicious", "cannot_check"]),
+  decline: new Set(["not_reproduced", "as_designed", "not_ours"]),
+};
+export const NablaReportTriage = Schema.Struct({
+  area: Schema.Literals(NABLA_REPORT_AREAS),
+  severity: NablaReportSeverity,
+  summary: Schema.String,
+  steps: Schema.Array(Schema.String),
+  same_as: Schema.NullOr(Schema.String),
+  suspicious: Schema.Boolean,
+});
+export const NablaReportReview = Schema.Struct({
+  verdict: NablaReportVerdict,
+  why: Schema.String,
+  by: NablaReportActor,
+  at: Schema.String,
+  version: Schema.NullOr(Schema.String),
+  note: Schema.String,
+});
+export const NablaReportQueueReviewItem = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  version: Schema.NullOr(Schema.String),
+  accounts: Schema.NullOr(Schema.Number),
+  received_at: Schema.NullOr(Schema.String),
+});
+export const NablaReportQueueAcceptedItem = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  version: Schema.NullOr(Schema.String),
+  accounts: Schema.NullOr(Schema.Number),
+  triage: Schema.NullOr(NablaReportTriage),
+  review: NablaReportReview,
+});
+export const NablaReportQueuePlannedItem = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  issue: Schema.Number,
+});
+export const NablaReportsQueue = Schema.Struct({
+  review: Schema.Array(NablaReportQueueReviewItem),
+  accepted: Schema.Array(NablaReportQueueAcceptedItem),
+  planned: Schema.Array(NablaReportQueuePlannedItem),
+});
+export type NablaReportsQueue = typeof NablaReportsQueue.Type;
+export const NablaFilteredReport = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  received_at: Schema.NullOr(Schema.String),
+  state: Schema.NullOr(NablaReportState),
+  kind: Schema.NullOr(NablaReportKind),
+  by: Schema.NullOr(NablaReportActor),
+  os: Schema.NullOr(NablaReportOs),
+  area: Schema.NullOr(Schema.Literals(NABLA_REPORT_AREAS)),
+  severity: Schema.NullOr(NablaReportSeverity),
+  version: Schema.NullOr(Schema.String),
+  fixed_in: Schema.NullOr(Schema.String),
+  issue: Schema.NullOr(Schema.Number),
+  computers: Schema.NullOr(Schema.Number),
+  accounts: Schema.NullOr(Schema.Number),
+  triage: Schema.NullOr(NablaReportTriage),
+  review: Schema.NullOr(NablaReportReview),
+});
+export type NablaFilteredReport = typeof NablaFilteredReport.Type;
+export type NablaReportUpdateBody =
+  | {
+      readonly receipt: string;
+      readonly review: {
+        readonly verdict: typeof NablaReportVerdict.Type;
+        readonly why: string;
+        readonly note?: string;
+      };
+    }
+  | { readonly receipt: string; readonly state: "planned"; readonly issue: number }
+  | { readonly receipt: string; readonly state: "fixed"; readonly fixed_in: string };
+export const NablaReportUpdateResult = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  state: Schema.NullOr(NablaReportState),
+  issue: Schema.NullOr(Schema.Number),
+  fixed_in: Schema.NullOr(Schema.String),
+  review: Schema.NullOr(NablaReportReview),
+});
+export type NablaReportUpdateResult = typeof NablaReportUpdateResult.Type;
+
+export const NablaMcpReportsListResult = Schema.Struct({
+  ...NablaReportsQueue.fields,
+  note: Schema.String,
+});
+export type NablaMcpReportsListResult = typeof NablaMcpReportsListResult.Type;
+export const NablaMcpReportReadInput = Schema.Struct({
+  id: Schema.String,
+});
+export type NablaMcpReportReadInput = typeof NablaMcpReportReadInput.Type;
+export const NablaMcpReportReadResult = Schema.Struct({
+  report: NablaFilteredReport,
+  note: Schema.String,
+});
+export type NablaMcpReportReadResult = typeof NablaMcpReportReadResult.Type;
+export const NablaMcpReportUpdateInput = Schema.Struct({
+  id: Schema.String,
+  receipt: Schema.String,
+  verdict: Schema.optionalKey(NablaReportVerdict),
+  why: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "accept: reproduced|known_issue; ask_person: wish|touches_protection|suspicious|cannot_check; decline: not_reproduced|as_designed|not_ours.",
+  }),
+  note: Schema.optionalKey(Schema.String.check(Schema.isMaxCodePoints(160))),
+  issue: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  fixed_in: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type NablaMcpReportUpdateInput = typeof NablaMcpReportUpdateInput.Type;
+export const NablaMcpReportUpdateResult = NablaReportUpdateResult;
+export type NablaMcpReportUpdateResult = typeof NablaMcpReportUpdateResult.Type;
 
 export const NablaMcpTeamsListResult = Schema.Struct({ teams: Schema.Array(NablaTeam) });
 export type NablaMcpTeamsListResult = typeof NablaMcpTeamsListResult.Type;
@@ -327,24 +491,33 @@ export type NablaMcpRunCancelResult = typeof NablaMcpRunCancelResult.Type;
 
 // Organization tools (interface 4.9 and 10). Visible only in organization project threads.
 
-export const NablaMcpOrgSessionsResult = NablaOrgSessionsResponse;
+export const NablaMcpOrgSessionsResult = Schema.Struct({
+  ...NablaOrgSessionsResponse.fields,
+  notices: Schema.optionalKey(Schema.String),
+});
 export type NablaMcpOrgSessionsResult = typeof NablaMcpOrgSessionsResult.Type;
 
 export const NablaMcpOrgMessageSendInput = Schema.Struct({
+  kind: NablaOrgMessageKind,
   to: TrimmedNonEmptyString.annotate({
     description:
       "Target session address (`thread:<id>` or `shared:<sid>`) from `nabla_org_sessions`.",
   }),
-  text: TrimmedNonEmptyString.annotate({
-    description:
-      "Message body (max 8 KB). Never include secrets or file contents outside the project.",
+  text: TrimmedNonEmptyString.annotate({ description: "At most 8 KB, a `tell` at most 2 KB." }),
+  about: Schema.optional(Schema.String).annotate({
+    description: "`tell`: its subject (64 chars). A later one replaces it while unread.",
+  }),
+  waitMinutes: Schema.optional(Schema.Number).annotate({
+    description: "`ask`: 5 to 1440, else 60.",
+  }),
+  otherwise: Schema.optional(Schema.String).annotate({
+    description: "`ask` needs it: what you do without an answer (200 chars).",
   }),
   replyTo: Schema.optional(TrimmedNonEmptyString).annotate({
-    description: "Optional message `id` you are replying to.",
+    description: "The message `id` you reply to. `answer` needs it.",
   }),
   requestId: NablaOrgRequestId.annotate({
-    description:
-      "Your own idempotency key for this send (1-64 chars of A-Z, a-z, 0-9, _, -). Reuse only to retry the same send.",
+    description: "Your idempotency key (1-64 of A-Z, a-z, 0-9, _, -). Reuse it only to retry.",
   }),
 });
 export type NablaMcpOrgMessageSendInput = typeof NablaMcpOrgMessageSendInput.Type;
@@ -362,7 +535,10 @@ export const NablaMcpOrgClaimsInput = Schema.Struct({
 });
 export type NablaMcpOrgClaimsInput = typeof NablaMcpOrgClaimsInput.Type;
 
-export const NablaMcpOrgClaimsResult = NablaOrgClaimsResponse;
+export const NablaMcpOrgClaimsResult = Schema.Struct({
+  ...NablaOrgClaimsResponse.fields,
+  notices: Schema.optionalKey(Schema.String),
+});
 export type NablaMcpOrgClaimsResult = typeof NablaMcpOrgClaimsResult.Type;
 
 export const NablaMcpOrgClaimInput = Schema.Struct({
@@ -383,7 +559,19 @@ export const NablaMcpOrgClaimInput = Schema.Struct({
 });
 export type NablaMcpOrgClaimInput = typeof NablaMcpOrgClaimInput.Type;
 
-export const NablaMcpOrgClaimResult = NablaOrgClaimResponse;
+export const NablaMcpOrgClaimResult = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal("claimed"),
+    claim: NablaOrgClaim,
+    notices: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    state: Schema.Literal("claimed_by_other"),
+    heldBy: Schema.Array(NablaOrgClaim),
+    note: Schema.String,
+    notices: Schema.optionalKey(Schema.String),
+  }),
+]);
 export type NablaMcpOrgClaimResult = typeof NablaMcpOrgClaimResult.Type;
 
 export const NablaMcpOrgClaimReleaseInput = Schema.Struct({
@@ -396,19 +584,46 @@ export type NablaMcpOrgClaimReleaseInput = typeof NablaMcpOrgClaimReleaseInput.T
 export const NablaMcpOrgClaimReleaseResult = NablaOrgClaimReleaseResponse;
 export type NablaMcpOrgClaimReleaseResult = typeof NablaMcpOrgClaimReleaseResult.Type;
 
+/** One row of the list an agent picks from. Reading by `id`, or starting it, answers the whole to-do. */
+export const NablaMcpOrgTodoRow = Schema.Struct({
+  id: NablaOrgTodo.schema.fields.id,
+  title: NablaOrgTodo.schema.fields.title,
+  state: NablaOrgTodo.schema.fields.state,
+  /** The team's id. */
+  team: Schema.NullOr(Schema.String),
+  /** How many `doneWhen` lines the to-do has. */
+  steps: NonNegativeInt,
+  revision: NablaOrgTodo.schema.fields.revision,
+  session: Schema.optionalKey(Schema.Struct({ address: Schema.String, mine: Schema.Boolean })),
+  links: Schema.optionalKey(NablaOrgTodo.schema.fields.links),
+  wordsOfOthers: Schema.optionalKey(Schema.Literal(true)),
+});
+export type NablaMcpOrgTodoRow = typeof NablaMcpOrgTodoRow.Type;
+
 export const NablaMcpOrgTodosInput = Schema.Struct({
+  id: Schema.optionalKey(Schema.String).annotate({ description: "Read this to-do in full." }),
   team: NablaOrgTodosRequest.fields.team.annotate({
     description: "Team id, 'mine' for your team, or omit for the whole project.",
   }),
   state: NablaOrgTodosRequest.fields.state.annotate({ description: "Defaults to open." }),
 });
 export type NablaMcpOrgTodosInput = typeof NablaMcpOrgTodosInput.Type;
-export const NablaMcpOrgTodosResult = NablaOrgTodosResponse;
+export const NablaMcpOrgTodosResult = Schema.Union([
+  Schema.Struct({ todo: NablaOrgTodo }),
+  Schema.Struct({
+    team: NablaOrgTodosResponse.schema.fields.team,
+    total: NonNegativeInt,
+    todos: Schema.Array(NablaMcpOrgTodoRow),
+  }),
+]);
 export type NablaMcpOrgTodosResult = typeof NablaMcpOrgTodosResult.Type;
 
+const TODO_TITLE = { description: "At most 200 characters." };
+const TODO_DONE_WHEN = { description: "At most 10 lines of 200 characters." };
+
 export const NablaMcpOrgTodoAddInput = Schema.Struct({
-  title: Schema.String,
-  doneWhen: Schema.optionalKey(Schema.Array(Schema.String)),
+  title: Schema.String.annotate(TODO_TITLE),
+  doneWhen: Schema.optionalKey(Schema.Array(Schema.String)).annotate(TODO_DONE_WHEN),
   team: Schema.optionalKey(Schema.String),
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   at: Schema.optionalKey(NablaOrgTodoAddRequest.fields.at),
@@ -424,12 +639,17 @@ export const NablaMcpOrgTodoUpdateInput = NablaOrgTodoUpdateRequest.mapFields(
     baseRevision: fields.baseRevision.annotate({
       description: "The revision you read. Review the current row on stale_revision.",
     }),
+    title: fields.title.annotate(TODO_TITLE),
+    doneWhen: fields.doneWhen.annotate(TODO_DONE_WHEN),
     team: fields.team.annotate({ description: "Team id or 'none' to clear it." }),
     before: fields.before.annotate({ description: "Another to-do id or 'end'." }),
   }),
 );
 export type NablaMcpOrgTodoUpdateInput = typeof NablaMcpOrgTodoUpdateInput.Type;
-export const NablaMcpOrgTodoUpdateResult = NablaOrgTodoUpdateResponse;
+export const NablaMcpOrgTodoUpdateResult = Schema.Union([
+  NablaOrgTodoUpdateResponse,
+  Schema.Struct({ state: Schema.Literal("updated"), todo: NablaMcpOrgTodoRow }),
+]);
 export type NablaMcpOrgTodoUpdateResult = typeof NablaMcpOrgTodoUpdateResult.Type;
 
 export const NablaMcpOrgProjectsInput = Schema.Struct({
@@ -667,6 +887,7 @@ export const NablaMcpRoutineUpdateInput = Schema.Struct({
   runsIn: Schema.optional(NablaRoutineRunsIn),
   turnOn: Schema.optional(Schema.Boolean),
   turnOff: Schema.optional(Schema.String),
+  rest: Schema.optional(NablaRoutineRest),
   permission: Schema.optional(NablaRoutinePermission),
   conversation: Schema.optional(NablaRoutineConversation),
   worktree: Schema.optional(Schema.Boolean),
@@ -790,7 +1011,9 @@ export const NablaMcpAgentKitInput = Schema.Struct({
   }),
   fields: Schema.optional(
     Schema.Array(Schema.String).check(Schema.isMaxLength(NABLA_KIT_MAX_FIELDS)),
-  ).annotate({ description: "Correct `setup.fields` with these." }),
+  ).annotate({
+    description: "Up to three skills the job takes. Guessed from the steps without it.",
+  }),
   apartFrom: Schema.optional(Schema.String).annotate({
     description: "The agent id or model whose work a reviewer checks.",
   }),
@@ -900,6 +1123,12 @@ export function teamToolArguments(
       if (!Object.hasOwn(input, "squadId")) return input;
       const { squadId, ...rest } = input;
       return { teamId: squadId, ...rest };
+    }
+    case "nabla_memory_read":
+    case "nabla_memory_forget": {
+      if (!Object.hasOwn(input, "id")) return input;
+      const { id, ...rest } = input;
+      return { entryId: id, ...rest };
     }
     case "nabla_tasks_list": {
       const result = { ...input };

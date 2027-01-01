@@ -6,7 +6,9 @@
 ; 옮겼다. MIT License, Copyright (c) 2015 Loopline Systems. 수정: MessageBox 줄에 `/SD IDOK` 를 더했다(2026-12-13 - NSIS 는 조용한 설치(/S)에서도
 ; /SD 가 없는 알림 창을 띄우고 기다린다. 물을 사람이 없는 갱신이 그 창에 멈추지 않고 실패 코드로 끝나게 한다). 나머지 두 줄은 그대로다. 판정의 순서 ·
 ; 알림 문구 · resources 걷기(옮겨 두기 · 다시 해 보기 · 멈춤)는 Nabla 가 썼다. customCheckAppRunning 의 끝 두 줄과 그 앞의 include · Var pid 는 같은 커밋의
-; allowOnlyOneInstallerInstance.nsh 의 CHECK_APP_RUNNING 에서 그대로 옮겼다. 라이선스 전문과 출처는 THIRD_PARTY_LICENSES.md, 고지는 NOTICE 에 있다.
+; allowOnlyOneInstallerInstance.nsh 의 CHECK_APP_RUNNING 에서 그대로 옮겼고, closeAppForInstall 의 배너 글 바꾸기 네 줄(FindWindow 둘 · GetDlgItem · SendMessage)은
+; 같은 커밋의 packages/app-builder-lib/templates/nsis/installSection.nsh 에서 옮겨 기다리는 동안의 글만 `Waiting for ${PRODUCT_NAME} to finish...` 로 바꾸고 끝나면
+; `$(installing)` 으로 되돌렸다. 라이선스 전문과 출처는 THIRD_PARTY_LICENSES.md, 고지는 NOTICE 에 있다.
 ;
 ; 갱신 · 다시 설치는 옛 판의 제거기로 설치 폴더를 비운 뒤 새 판을 푼다(electron-builder 의 uninstallOldVersion). 그런데 제거 항목에 제거기가
 ; 적혀 있지 않거나 제거기를 띄우지 못하면 electron-builder 는 설치를 멈추지 않고 옛 판 위에 새 판을 덮어 푼다 - 옛 판에만 있던 파일이 그대로
@@ -106,10 +108,87 @@
 !define NABLA_SCRIPTS "${__FILEDIR__}"
 !include "getProcessInfo.nsh"
 Var pid
+; 손으로 연 설치 파일이 떠 있는 Nabla(0.7.12 이상)를 앱 안의 업데이트와 같은 차례로 닫는다(D903). 앱 안의 업데이트(${isUpdated})는 스스로 닫고,
+; 옛 판은 `--close-for-install` 을 모르므로 0.7.12 이상에서만 부른다. 사람이 닫지 않기로 하면(코드 3) 설치를 멈추고, 그 밖에는 상류의 두 줄로 이어 간다.
+!ifndef BUILD_UNINSTALLER
+!macro closeAppForInstall
+  Push $0
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R9
+  ${ifNot} ${isUpdated}
+    ClearErrors
+    GetDLLVersion "$INSTDIR\${APP_EXECUTABLE_FILENAME}" $R1 $R2
+    ${ifNot} ${Errors}
+      IntOp $R3 $R1 >> 16
+      IntOp $R3 $R3 & 0xFFFF
+      IntOp $R4 $R1 & 0xFFFF
+      IntOp $R5 $R2 >> 16
+      IntOp $R5 $R5 & 0xFFFF
+      StrCpy $R1 0
+      ${if} $R3 > 0
+        StrCpy $R1 1
+      ${elseif} $R4 > 7
+        StrCpy $R1 1
+      ${elseif} $R4 = 7
+        ${if} $R5 >= 12
+          StrCpy $R1 1
+        ${endif}
+      ${endif}
+      ${if} $R1 = 1
+        ${ifNot} ${Silent}
+          FindWindow $0 "#32770" "" $hwndparent
+          FindWindow $0 "#32770" "" $hwndparent $0
+          GetDlgItem $0 $0 1000
+          SendMessage $0 ${WM_SETTEXT} 0 "STR:Waiting for ${PRODUCT_NAME} to finish..."
+        ${endif}
+        StrCpy $R0 1
+        ClearErrors
+        ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --close-for-install' $R0
+        ${if} ${Errors}
+          StrCpy $R0 1
+        ${endif}
+        ${ifNot} ${Silent}
+          SendMessage $0 ${WM_SETTEXT} 0 "STR:$(installing)"
+        ${endif}
+        ${if} $R0 = 3
+          Pop $R9
+          Pop $R5
+          Pop $R4
+          Pop $R3
+          Pop $R2
+          Pop $R1
+          Pop $R0
+          Pop $0
+          ClearErrors
+          Quit
+        ${endif}
+      ${endif}
+    ${endif}
+  ${endif}
+  Pop $R9
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $0
+  ClearErrors
+!macroend
+!endif
+
 !macro customCheckAppRunning
   !ifmacrodef extractUsing7za
     !macroundef extractUsing7za
     !include "${NABLA_SCRIPTS}\unpack.nsh"
+  !endif
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro closeAppForInstall
   !endif
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING

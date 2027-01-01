@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from _babel_scan import js_function as _function
 from _paths import REPO_ROOT
 from _optional import withheld
 
@@ -21,22 +22,6 @@ PRELOAD = (DESKTOP / "preload.js").read_text(encoding="utf-8")
 CORE = (DESKTOP / "unsaved-core.js").read_text(encoding="utf-8")
 GLUE = (DESKTOP / "unsaved.js").read_text(encoding="utf-8")
 UPDATE_CORE = (DESKTOP / "update-core.js").read_text(encoding="utf-8")
-
-
-def _function(text: str, name: str) -> str:
-    """`function <name>(` 또는 `async function <name>(` 의 몸 — 중괄호 짝으로 자른다."""
-    start = re.search(rf"\bfunction {name}\(", text)
-    assert start, f"function {name} 이 없다"
-    open_at = text.index("{", text.index(")", start.end()))
-    depth = 0
-    for i in range(open_at, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_at:i + 1]
-    raise AssertionError(f"function {name} 의 끝을 못 찾았다")
 
 
 def _frontend_files() -> dict[str, str]:

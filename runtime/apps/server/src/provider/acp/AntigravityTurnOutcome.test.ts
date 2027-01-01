@@ -90,6 +90,12 @@ const STREAM_UNEXPECTED_EOF_ERROR = Buffer.from(
 const STREAM_IDLE_TIMEOUT_ERROR = Buffer.from(
   "API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded2(5a73b415-4a99-488e-8134-6f9bbc556d6f-213",
 );
+const SAFETY_FILTER_ERROR = Buffer.from(
+  "The response was blocked by content safety filters.\u0012agent executor error: generating and executing: model response blocked",
+);
+const SAFETY_FILTER_ATTEMPT_ERROR = Buffer.from(
+  "agent executor error: generating and executing: response attempt was blocked by content safety filters2'778b0295-6b4e-4b03-b65f-932f3d10dc43-72",
+);
 const UNKNOWN_INTERNAL_ERROR = errorPayload("unexpected planner state transition");
 // The model's reply quoting the agent's quota notice is an ordinary planner response.
 const QUOTED_NOTICE = Buffer.from(
@@ -273,6 +279,18 @@ describe("watchAntigravityPromptOutcome", () => {
             retryable: true,
           },
         ],
+        ...[SAFETY_FILTER_ERROR, SAFETY_FILTER_ATTEMPT_ERROR].map(
+          (blocked) =>
+            [
+              blocked,
+              {
+                class: "provider_error",
+                message: "Google stopped this reply for safety. Another agent can continue.",
+                code: "refusal",
+                retryable: false,
+              },
+            ] as const,
+        ),
         [
           UNKNOWN_INTERNAL_ERROR,
           {
@@ -308,6 +326,13 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         ))?.class,
         "usage_limit",
+      );
+      assert.isUndefined(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, SAFETY_FILTER_ERROR],
+          [PLANNER_RESPONSE, reply],
+        ]),
       );
       assert.isUndefined(
         yield* turn([

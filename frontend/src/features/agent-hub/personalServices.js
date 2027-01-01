@@ -4,15 +4,13 @@
 // 클라우드에서 도는 개인 에이전트는 이 PC 의 명령을 못 돌리고 공개 HTTPS 의 원격 MCP 만 붙일 수 있다. 그래서 Nabla 쪽에는 `personal` 연결 하나와 그 연결의 열쇠(D201)가 있고,
 // 사람이 켠 원격 게이트웨이(`nabla mcp serve-remote`, D496 · D553)가 공개 이름 하나(`mcp.nablanous.com`)의 역방향 프록시 뒤에서 `/mcp` 하나만 낸다(기본 꺼짐 - Nabla 는 켜지 않는다).
 // 그 입구는 구역(`tenant`)이 있는 연결만 받는다 - Providers 의 봇 창(connect/BotConnect.jsx)이 만드는 연결은 연결 id 를 구역으로 갖는다(클라우드 에이전트마다 기억이 갈린다).
-// 이 모듈은 서버가 이미 주는 것만 읽어 카드의 상태를 만든다: 연결 문서(`GET /api/connections`), 열쇠 상태(`GET /api/connections/{id}/key` -
-// 발급 · 회전 시각뿐, 원문 · 해시 없음), 개인 에이전트 개요(`GET /api/personal-agents?view=overview`). 새 라우트 · 새 저장 칸은 없다.
-//
-// Nabla 는 에이전트가 열쇠를 썼는지 알지 못한다(게이트웨이는 별도 프로세스이고 마지막 사용 시각이 어디에도 남지 않는다). 그래서 카드의 등(`connectionState`)은 "이 PC 쪽 설정이
-// 끝났다" 이지 "방금 통신했다" 가 아니다(D634 - 새 추적을 더하지 않는다. 게이트웨이의 인증 길에 쓰기를 넣으면 신뢰 경계가 바뀐다).
-// 판정은 순수 함수라 node 시험(tests/surface/test_personal_agent_card_logic.py)이 표로 잰다.
+// 이 모듈은 서버가 주는 연결 · 열쇠 · 마지막 연락 · 개요(`GET /api/connections`, `GET /api/connections/{id}/key`,
+// `GET /api/personal-agents?view=overview`, `GET /api/connect/pc-home/callers`)로 카드와 연결 창의 상태를 만든다.
+// 설정이 끝난 것만으로는 `Connected` 로 세지 않고, 비서가 실제로 Nabla 를 한 번 이상 부른 시각(`lastContactAt`)이 있을 때만 이어졌다고 말한다.
+// 판정은 순수 함수라 node 시험(tests/surface/test_personal_agent_card_logic.py · frontend/tests/node/personal-contact.test.mjs)이 표로 잰다.
 import { botService, oauthReady as botOauthReady } from '../../lib/botServices.js'
 import { pictureUrl } from '../../lib/botPicture.js'
-import { FALLBACK_NAME, SERVICE_LABELS, personalCard } from '../../lib/personalAgent.js'
+import { FALLBACK_NAME, NO_CONTACT, SERVICE_LABELS, contactInfo, latestContact, personalCard } from '../../lib/personalAgent.js'
 
 const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined)
 
@@ -47,23 +45,76 @@ const OAUTH_ONLY_IDS = Object.freeze({ dot: true, 'claude-duet': true, gemini: t
 /** 이 연결 id 가 고정 클라우드 서비스의 것인가 - 그 줄은 읽기 상태와 상관없이 지울 수 있는 등록된 줄이 되지 않는다(D634). 서버의 `reports.FIXED_CLOUD_CONNECTIONS` 와 같은 목록이다. */
 export const isCloudConnection = (id) => Boolean(own(CLOUD_BY_CONNECTION, id))
 
-// ── 등(lamp) · 상태 ────────────────────────────────────────────────────
-// 카드에는 글이 없다(D634) - 등 하나가 초록(연결됨)이거나 꺼짐이고, 그 이름(`Connected` · `Not connected`)은 등의 접근 이름 · 툴팁이다(색만으로 뜻을 전하지 않는다).
-// "연결됨" 은 이 PC 의 Nabla 쪽 설정이 끝났다는 뜻이다 - 연결이 살아 있고(철회 안 됨 · 보고 켜짐), 그 연결에 personal agent 가 등록돼 있고(없으면 `get_duties` 가
-// `No personal agent is set up for this connection yet` 로 답한다), 클라우드 셋이면 공개 입구가 받는 연결(구역이 있다)이고 붙을 자격이 있다(열쇠 - dot 은 그 연결의 OAuth 설정).
-// 에이전트가 방금 통신했는지는 모른다.
+// ── 등(lamp) · 상태 · 마지막 연락 ───────────────────────────────────────
+// `Connected` 는 이 PC 쪽 설정이 끝났고 비서가 실제로 Nabla 를 한 번 이상 부른 뒤에만 켜진다. 설정은 끝났지만 아직 호출이 없으면 `No contact yet` 이다.
 // 상태(`state`)는 상세의 짧은 줄(`STATE_LINES`)과 카드의 `data-state` 가 쓴다: revoked · unavailable · not_connected · no_tenant · no_key · no_sign_in · unknown ·
 // not_registered · reporting_off · connected. `unknown` 은 개요(등록)를 아직 못 읽었다는 뜻이다 - 그때 "등록 없음" 이라고도 "연결됨" 이라고도 말하지 않는다. 클라우드 셋은 공개 게이트웨이로만 붙으므로 구역(`tenant`)이 없는 연결은 꺼진다 - 그 입구가 구역 없는 연결을 거절한다(D553).
 export const LAMP = Object.freeze({
   on: Object.freeze({ on: true, tone: 'ok', label: 'Connected' }),
+  waiting: Object.freeze({ on: false, tone: 'idle', label: NO_CONTACT }),
   off: Object.freeze({ on: false, tone: 'unknown', label: 'Not connected' }),
 })
 
-/** 상태 → 등. `connected` 만 켜진다. */
-export const lampOf = (state, cloud = false, access = null) => {
+/** 마지막 연락 시각 → 화면 한 줄(`Last contact 5m ago` · `No contact yet`). */
+export const contactWord = (iso, now = Date.now()) => contactInfo(iso, now).text
+
+/** PC Home 원격 호출자 목록 가운데 이 고정 서비스 자리에 속하는 비서의 가장 늦은 연락 시각(없으면 null). */
+export function matchingCallerContact(serviceId, callers) {
+  if (!serviceId || !Array.isArray(callers)) return null
+  const stamps = []
+  for (const caller of callers) {
+    if (!caller || typeof caller !== 'object') continue
+    const place = own(PLACES, caller.service) || caller.id
+    if (place !== serviceId && caller.id !== serviceId) continue
+    stamps.push(caller.last_seen_at)
+    if (Array.isArray(caller.bots)) {
+      for (const bot of caller.bots) stamps.push(bot?.last_seen_at)
+    }
+  }
+  return latestContact(...stamps)
+}
+
+/** 호스팅 주소로 부른 비서(PC Home 의 호출자)의 마지막 연락 시각 — 이 PC 에 연결 문서가 없어도 실제로 이어져 있다. */
+export function hostedContactOf({ row = null, service = null, live = null, matchService = false } = {}) {
+  const connId = row?.connection || service?.connection || null
+  const direct = connId && Array.isArray(live?.pcHomeCallers)
+    ? live.pcHomeCallers.find((caller) => caller?.id === connId)
+    : null
+  const directAt = direct
+    ? latestContact(direct.last_seen_at, ...(Array.isArray(direct.bots) ? direct.bots.map((b) => b?.last_seen_at) : []))
+    : null
+  return latestContact(directAt, matchService && service?.id ? matchingCallerContact(service.id, live?.pcHomeCallers) : null)
+}
+
+/** 비서 줄 하나의 마지막 연락 시각 — 개요 · 연결 연락표 · PC Home 호출자 가운데 가장 늦은 유효 시각. */
+export function lastContactOf({ row = null, service = null, live = null, pcCaller = null, bot = null, matchService = false } = {}) {
+  if (pcCaller) return latestContact(bot ? bot.last_seen_at : pcCaller.last_seen_at)
+  const connId = row?.connection || service?.connection || null
+  return latestContact(row?.last_contact_at, row?.last_report_at, connId ? live?.contacts?.[connId] : null, hostedContactOf({ row, service, live, matchService }))
+}
+
+/** 상태와 실제 호출 여부 → 등. `connected` 이고 실제로 Nabla 를 부른(`contacted`) 때만 `Connected` 로 켜진다. */
+export const lampOf = (state, cloud = false, access = null, contacted = false) => {
   if (state !== 'connected') return LAMP.off
   if (access?.reconnect) return { on: false, tone: 'warn', label: 'Reconnect required' }
-  return cloud ? { ...LAMP.on, label: 'Configured' } : LAMP.on
+  return contacted ? LAMP.on : LAMP.waiting
+}
+
+/**
+ * 연결 확인 창의 단계:
+ *   revoked   — 철회된 연결
+ *   reconnect — OAuth 재연결이 필요함
+ *   connected — 실제로 Nabla 를 한 번 이상 불렀고 지금도 부를 수 있음: 이 PC 의 연결이 `connected` 이거나 호스팅 주소로 불렀다(`hosted`).
+ *               보고를 껐거나 로그인 설정이 없는 연결은 옛 기록이 있어도 이어진 것이 아니다
+ *   waiting   — 설정이 끝났거나 사용자가 연결을 시작해 첫 호출을 기다리는 중
+ *   idle      — 아직 연결을 시작하지 않았고 호출도 없음
+ */
+export function connectPhase({ state = 'not_connected', lastContactAt = null, hosted = false, started = false, revoked = false, reconnect = false } = {}) {
+  if (revoked || state === 'revoked') return 'revoked'
+  if (reconnect) return started ? 'waiting' : 'reconnect'
+  if (latestContact(lastContactAt) && (state === 'connected' || hosted)) return 'connected'
+  if (state === 'connected' || started) return 'waiting'
+  return 'idle'
 }
 
 /**
@@ -129,14 +180,18 @@ export function personalEntries(rows, live = null, { cloud = true, rowsKnown = t
     const key = known && connection ? live.keys?.[service.connection] : null
     const state = connectionState(service, { row, connection, key, known, remote: live?.remote, rowsKnown })
     const named = row ? personalCard(row).name : FALLBACK_NAME
+    const lastContactAt = lastContactOf({ row, service, live })
     entries.push({ key: service.connection, service, row,
-      card: { key: service.connection, name: named !== FALLBACK_NAME ? named : service.name, face: null, logo: service.id, state, lamp: lampOf(state, true, live?.remote?.access?.[service.connection]) } })
+      card: { key: service.connection, name: named !== FALLBACK_NAME ? named : service.name, face: null, logo: service.id, state, lastContactAt,
+        lamp: lampOf(state, true, live?.remote?.access?.[service.connection], Boolean(lastContactAt)) } })
   }
   for (const row of list) {
     if (own(CLOUD_BY_CONNECTION, row.connection)) continue            // 위의 서비스 줄이 대신 그린다 - 클라우드 셋을 아직 안 세우는 동안에는 그리지 않는다(지울 수 있는 줄이 되지 않게)
     const card = personalCard(row)
     const state = connectionState(null, { row, connection: live?.connections?.[row.connection] || null, rowsKnown })
-    entries.push({ key: row.connection, service: null, row, card: { key: card.key, name: card.name, face: card.face, logo: null, state, lamp: lampOf(state, Boolean(live?.connections?.[row.connection]?.tenant), live?.remote?.access?.[row.connection]) } })
+    const lastContactAt = lastContactOf({ row, live })
+    entries.push({ key: row.connection, service: null, row, card: { key: card.key, name: card.name, face: card.face, logo: null, state, lastContactAt,
+      lamp: lampOf(state, Boolean(live?.connections?.[row.connection]?.tenant), live?.remote?.access?.[row.connection], Boolean(lastContactAt)) } })
   }
   return entries
 }
@@ -155,6 +210,7 @@ export function pcHomeCallerEntries(callers, existingEntries = [], { bots = fals
     const key = `pc-caller:${caller.id}`
     const name = typeof caller.name === 'string' && caller.name.trim() ? caller.name.trim() : caller.id
     const svc = typeof caller.service === 'string' && caller.service.trim() ? caller.service.trim() : 'other'
+    const lastContactAt = latestContact(caller.last_seen_at)
     const entry = {
       key,
       service: null,
@@ -167,13 +223,17 @@ export function pcHomeCallerEntries(callers, existingEntries = [], { bots = fals
         logo: svc !== 'other' ? svc : null,
         picture: pictureUrl(caller.picture),
         state: 'connected',
-        lamp: LAMP.on,
+        lastContactAt,
+        lamp: lastContactAt ? LAMP.on : LAMP.waiting,
       },
     }
     out.push(entry)
     for (const bot of bots && Array.isArray(caller.bots) ? caller.bots : []) {
       if (typeof bot?.id !== 'string' || typeof bot.name !== 'string' || !bot.name.trim()) continue
-      out.push({ ...entry, key: `${key}:${bot.id}`, bot, card: { ...entry.card, key: `${caller.id}:${bot.id}`, name: bot.name.trim(), picture: pictureUrl(bot.picture) } })
+      const botContactAt = latestContact(bot.last_seen_at)
+      out.push({ ...entry, key: `${key}:${bot.id}`, bot,
+        card: { ...entry.card, key: `${caller.id}:${bot.id}`, name: bot.name.trim(), picture: pictureUrl(bot.picture), lastContactAt: botContactAt,
+          lamp: botContactAt ? LAMP.on : LAMP.waiting } })
     }
   }
   return out

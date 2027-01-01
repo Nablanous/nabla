@@ -452,7 +452,7 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _EVENT_ID = re.compile(r"evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _SHA_KEYS = frozenset({"commit", "commits", "head_sha", "merge_sha", "base_sha", "tree", "head_before"})
 _PAYLOAD_IDS = frozenset({"event_id", "repo_key", "team_id", "squad_id", "parent_task_id", "reviewer_agent_id", "review_id",
-                          "gate_id", "feedback_id", "message_id", "thread_id", "watch_id", "target_id"})
+                          "gate_id", "feedback_id", "message_id", "thread_id", "parent_thread_id", "watch_id", "target_id"})
 _SENSITIVE_KEY = re.compile(r"(?i)password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|authorization")
 
 

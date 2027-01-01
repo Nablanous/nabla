@@ -186,7 +186,139 @@ const turnInput = (attempt: RunAttemptId) =>
     providerThread: { id: ProviderThreadId.make("provider-thread-admission") },
   }) as unknown as ProviderAdapter.ProviderAdapterV2TurnInput;
 
+const startEntrance = (instanceId: ProviderInstanceId): NablaAdmission.NablaAdmissionEntrance => ({
+  phase: "turn.start",
+  transport: "cli",
+  instanceId,
+  model: "claude-sonnet-5-5",
+  runtimeMode: thread.runtimeMode,
+  thread,
+  runId,
+  attemptId,
+  message,
+});
+
+const requireAgent = (request: NablaAdmissionRequest) =>
+  Effect.succeed<NablaAdmissionDecision>(
+    request.agentId === null
+      ? {
+          decision: "refuse",
+          ticket: null,
+          billingClass: "subscription",
+          reason: {
+            code: "unknown_agent",
+            message: "A specialized agent's chat instance must name its agent.",
+          },
+        }
+      : allow,
+  );
+
 describe("NablaAdmission", () => {
+  it.effect("waits for the first list and admits a saved team with its listed identity once", () => {
+    const { requests, layer } = makeAdmission(requireAgent);
+    return Effect.gen(function* () {
+      const admission = yield* NablaAdmission.NablaAdmission;
+      const pending = yield* admission
+        .admit(startEntrance(NablaInstanceId.make("nabla-squad--review")))
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("2400 millis");
+      yield* withAgents([
+        {
+          ...agent,
+          kind: "team",
+          agentId: "team--review",
+          instanceId: NablaInstanceId.make("nabla-team--review"),
+        },
+      ]);
+      yield* Fiber.join(pending);
+      expect(requests).toMatchObject([
+        { phase: "turn.start", instanceId: "nabla-team--review", agentId: "team--review" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("refuses after 30 seconds without a first list and never calls admit", () => {
+    const { requests, layer } = makeAdmission(requireAgent);
+    return Effect.gen(function* () {
+      const admission = yield* NablaAdmission.NablaAdmission;
+      const pending = yield* admission
+        .admit(startEntrance(reviewer))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("29999 millis");
+      expect(pending.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 millis");
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        phase: "turn.start",
+        code: "nabla_unreachable",
+        message: "Nabla is not reachable, so this turn was not started.",
+      });
+      expect(requests).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("asks immediately for basic instances before the first list", () => {
+    const { requests, layer } = makeAdmission(() => Effect.succeed(allow));
+    return Effect.gen(function* () {
+      const admission = yield* NablaAdmission.NablaAdmission;
+      const ids = ["claudeAgent", "codex", "hub-claude-2"];
+      for (const id of ids) {
+        yield* admission.admit(startEntrance(ProviderInstanceId.make(id)));
+      }
+      expect(requests.map((request) => request.instanceId)).toEqual(ids);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect.each(["agents-1", "none"])(
+    "passes an absent agent straight to the existing refusal after list %s",
+    (revision) => {
+      const { requests, layer } = makeAdmission(requireAgent);
+      return Effect.gen(function* () {
+        const admission = yield* NablaAdmission.NablaAdmission;
+        const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
+        yield* directory.replace({ revision, agents: [], installed: [] });
+        const refusal = yield* admission.admit(startEntrance(reviewer)).pipe(Effect.flip);
+        expect(refusal.code).toBe("unknown_agent");
+        expect(requests).toMatchObject([{ instanceId: reviewer, agentId: null }]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("waits for the same list for titles, steering and model switches", () => {
+    const { requests, layer } = makeAdmission(requireAgent);
+    return Effect.gen(function* () {
+      const admission = yield* NablaAdmission.NablaAdmission;
+      const run = runOn(reviewer);
+      const input = {
+        loadThread: Effect.succeed({ thread }),
+        instanceId: reviewer,
+        run,
+        modelSelection: run.modelSelection,
+      };
+      const pending = yield* Effect.all(
+        [
+          admission.admitTextGeneration({
+            operation: "generateThreadTitle",
+            selection: run.modelSelection,
+            transport: "cli",
+          }),
+          admission.admitSteer({ ...input, message }),
+          admission.admitModelSwitch(input),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 seconds");
+      expect(requests).toEqual([]);
+      yield* withAgents([agent]);
+      expect((yield* Fiber.join(pending))[2]).toBe(true);
+      expect(requests.map((request) => request.phase).sort()).toEqual([
+        "model.switch",
+        "text.generate",
+        "turn.steer",
+      ]);
+      expect(requests.every((request) => request.agentId === agent.agentId)).toBe(true);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("asks Nabla with every contract field and keeps a ticket for the attempt", () => {
     const { requests, layer } = makeAdmission(() => Effect.succeed(allow), {
       settings: {

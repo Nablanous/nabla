@@ -6,7 +6,7 @@ import {
   subagentGroupSummary,
   summarizeSubagentStatuses,
 } from "@nabla-engine/client-runtime/state/subagent-display";
-import { lazy, memo, Suspense, use, useState } from "react";
+import { memo, use, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
@@ -20,13 +20,15 @@ import { NablaCardAuthor } from "../../nabla/NablaFoldAuthor";
 import { TeamRunCard } from "../../nabla/agents/TeamRunCard";
 import { teamRunRequestOf } from "../../nabla/agents/teamRun.logic";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
-import { NablaSentOrgMessageRow } from "../../nabla/NablaOrgMessageRow";
-import { sentOrgMessageOf } from "../../nabla/orgMessage.logic";
+import {
+  NablaReceivedOrgNoticeRows,
+  NablaSentOrgMessageRows,
+} from "../../nabla/NablaOrgMessageRow";
+import { receivedOrgNoticesOf, sentOrgMessagesOf } from "../../nabla/orgMessage.logic";
 import { ReportCard } from "../../nabla/reports/ReportCard";
 import { reportCardOf } from "../../nabla/reports/reportCard.logic";
+import NablaBuildCard from "../../nabla/builder/BuildCard";
 import { RoutineCards } from "../../nabla/routines/RoutineCards";
-
-const NablaBuildCard = lazy(() => import("../../nabla/builder/BuildCard"));
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -72,9 +74,13 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       </WorkLogBlock>
     );
   }
-  const sentOrgMessage = sentOrgMessageOf(item);
-  if (sentOrgMessage !== undefined) {
-    return <NablaSentOrgMessageRow row={row} sent={sentOrgMessage} />;
+  const sentOrgMessages = sentOrgMessagesOf(item);
+  if (sentOrgMessages !== undefined) {
+    return <NablaSentOrgMessageRows row={row} sent={sentOrgMessages} />;
+  }
+  const receivedOrgNotices = receivedOrgNoticesOf(item);
+  if (receivedOrgNotices !== undefined) {
+    return <NablaReceivedOrgNoticeRows row={row} notices={receivedOrgNotices} />;
   }
   const reportId = reportCardOf(item);
   if (reportId !== undefined) {
@@ -101,9 +107,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     return (
       <>
         <NablaCardAuthor row={row} />
-        <Suspense fallback={null}>
-          <NablaBuildCard row={row.projectedItem} />
-        </Suspense>
+        <NablaBuildCard row={row.projectedItem} />
       </>
     );
   }

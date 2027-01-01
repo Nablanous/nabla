@@ -27,6 +27,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
+import { ThreadHoverCard } from "~/components/ThreadHoverCard";
 import { ComposerBannerStack } from "~/components/chat/ComposerBannerStack";
 import { ProposedPlanCard } from "~/components/chat/ProposedPlanCard";
 import { ProviderStatusBanner } from "~/components/chat/ProviderStatusBanner";
@@ -64,6 +65,7 @@ import {
   type FakeThread,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
+import { AgentModelLine } from "./AgentFace";
 import { setNablaEmbedded } from "./nablaEmbedded";
 import { setNablaViews } from "./nablaViews";
 import { NablaWorkText } from "./NablaWorkLine";
@@ -110,9 +112,26 @@ const DEL_AGENT: NablaEngineAgent = {
   revision: 1,
   refusal: null,
 };
+const LONG_TURN_NAME =
+  "Cross Regional Logistics Compliance Audit And Quality Assurance Verification Reviewer";
+const LONG_TURN = NablaInstanceId.make("nabla-long-turn");
+const LONG_TURN_PROVIDER = {
+  ...CLAUDE_PROVIDER,
+  instanceId: LONG_TURN,
+  displayName: LONG_TURN_NAME,
+};
+const LONG_TURN_AGENT: NablaEngineAgent = {
+  ...DEL_AGENT,
+  agentId: "long-turn",
+  instanceId: LONG_TURN,
+  name: LONG_TURN_NAME,
+  baseDriver: "claudeAgent",
+  model: "claude-opus-4-6",
+  allowedModels: ["claude-opus-4-6"],
+};
 const AGENTS: NablaAgentsSnapshot = {
   revision: "agents-de4",
-  agents: [DEL_AGENT],
+  agents: [DEL_AGENT, LONG_TURN_AGENT],
   installed: [],
 };
 
@@ -1109,5 +1128,81 @@ describe("DE4 Nabla timeline invariants (embedded vs standalone)", () => {
     await expect
       .element(page.getByRole("button", { name: "Answer the question above first" }))
       .toBeVisible();
+  });
+
+  it("keeps the turn author model unclipped and reveals a truncated agent name on hover", async () => {
+    using stack = new DisposableStack();
+    setupEmbedded(stack, true);
+    const selection = { instanceId: LONG_TURN, model: "claude-opus-4-6" };
+    const thread = threadWithHistory("long-turn-author", 1, selection);
+    stack.use(
+      installFakeEnvironment([thread], {
+        providers: [CLAUDE_PROVIDER, LONG_TURN_PROVIDER],
+        settings: {
+          providerInstances: {
+            [LONG_TURN]: { driver: "claudeAgent", displayName: LONG_TURN_NAME, enabled: true },
+          },
+        },
+        nablaAgents: AGENTS,
+      }),
+    );
+    stack.use(
+      answerRpc(WS_METHODS.nablaSubscribeAgents, () =>
+        Stream.concat(Stream.make(AGENTS), Stream.never),
+      ),
+    );
+
+    await page.viewport(900, 600);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+
+    await expect.element(page.getByText("Answer 0 for long-turn-author.")).toBeVisible();
+    const header = document.querySelector<HTMLElement>("[data-nabla-turn-header]")!;
+    expect(header).not.toBeNull();
+    const heading = header.querySelector<HTMLElement>("h3")!;
+    expect(heading).not.toBeNull();
+    await vi.waitFor(() => expect(heading.textContent).toBe(LONG_TURN_NAME));
+    expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+    const modelBadge = [...header.querySelectorAll<HTMLElement>("span")].find((el) =>
+      el.textContent?.includes("Opus 4.6"),
+    )!;
+    expect(modelBadge).not.toBeNull();
+    expect(modelBadge.scrollWidth).toBeLessThanOrEqual(modelBadge.clientWidth);
+
+    await userEvent.hover(heading);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+        LONG_TURN_NAME,
+      );
+    });
+  });
+
+  it("wraps long thread titles and agent names inside ThreadHoverCard without clipping", async () => {
+    const longTitle = "Proposed Release Verification Plan Card For Harbor Operations";
+    const longAgentName =
+      "Cross Regional Logistics Compliance Audit And Quality Assurance Reviewer";
+    await using screen = await render(
+      <ThreadHoverCard title={longTitle}>
+        <div className="flex min-w-0 items-start gap-2">
+          <AgentModelLine
+            agent={{
+              agentId: "long-hover",
+              name: longAgentName,
+              driverKind: ProviderDriverKind.make("claudeAgent"),
+            }}
+            model="Opus 5.6"
+          />
+        </div>
+      </ThreadHoverCard>,
+      // Pure hover card layout test needs no router.
+      { router: false },
+    );
+    const titleEl = screen.getByText(longTitle).element() as HTMLElement;
+    expect(titleEl.scrollWidth).toBeLessThanOrEqual(titleEl.clientWidth + 1);
+    const agentEl = screen.getByText(longAgentName, { exact: false }).element() as HTMLElement;
+    expect(agentEl.scrollWidth).toBeLessThanOrEqual(agentEl.clientWidth + 1);
   });
 });

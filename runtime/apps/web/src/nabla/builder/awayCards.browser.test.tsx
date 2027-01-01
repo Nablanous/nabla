@@ -407,6 +407,33 @@ it("looks for an agent whose answer was lost instead of making it again", async 
   expect(there.matchesAgent).toHaveBeenCalledTimes(2);
 });
 
+it("sends the same appended check instructions when saving and checking an agent away", async () => {
+  const there = laptop();
+  const expectedInstructions =
+    "Write every size in mm.\n\n## Before you hand it over\nRun tests for changed files.";
+  there.saveAgent.mockRejectedValueOnce(new Error("Couldn't create CAD Designer"));
+  there.matchesAgent.mockResolvedValueOnce(true);
+  const { stack } = await openCard("lost-check", there, {
+    agents: [
+      {
+        ...DESIGNER,
+        check: {
+          by: "project",
+          title: "Related tests",
+          how: "Run tests for changed files.",
+        },
+      },
+    ],
+  });
+  await using _chat = stack;
+  await button("Create").click();
+  await expect.element(text("Created")).toBeVisible();
+  expect(there.saveAgent).toHaveBeenCalledOnce();
+  expect(there.matchesAgent).toHaveBeenCalledOnce();
+  expect(there.saveAgent.mock.calls[0]![0].instructions).toBe(expectedInstructions);
+  expect(there.matchesAgent.mock.calls[0]![0].instructions).toBe(expectedInstructions);
+});
+
 const TEAM = {
   id: "editors",
   name: "Editors",
@@ -941,9 +968,11 @@ it("makes a proposed agent there, and leaves its app to that computer", async ()
   expect(again).toEqual([first, first]);
   await partSays("mesh_check", "Added");
   await partSays("fusion", "Connect it on that computer");
+  // The composer has a button of its own that connects a provider.
   const names = page
     .getByRole("button")
     .elements()
+    .filter((one) => !one.matches("[data-chat-provider-unavailable]"))
     .map((one) => one.textContent);
   expect(names).not.toEqual(
     expect.arrayContaining([expect.stringMatching(/^(Reconnect|Connect|Fix)/)]),

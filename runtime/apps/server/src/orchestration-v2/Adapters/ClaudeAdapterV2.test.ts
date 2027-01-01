@@ -806,6 +806,8 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
         "mcp__nabla-engine__nabla_tasks_list",
         "mcp__nabla-engine__nabla_spend_status",
         "mcp__nabla-engine__nabla_report_problem",
+        "mcp__nabla-engine__nabla_reports_list",
+        "mcp__nabla-engine__nabla_report_read",
         "mcp__nabla-engine__nabla_teams_list",
         "mcp__nabla-engine__nabla_squads_list",
         "mcp__nabla-engine__nabla_runs_list",
@@ -3866,6 +3868,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   const makeWakeHarnessWithOptions = (options?: {
     readonly close?: (sdkMessages: Queue.Queue<SDKMessage>) => Effect.Effect<void>;
     readonly interrupt?: Effect.Effect<void, ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError>;
+    readonly cancelAsyncMessage?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["cancelAsyncMessage"];
     readonly setPermissionMode?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["setPermissionMode"];
     readonly setModel?: (
       model: string,
@@ -4069,6 +4072,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 listPermissionRules: options?.mcp?.listPermissionRules ?? Effect.succeed([]),
                 stopTask: options?.stopTask ?? (() => Effect.void),
                 interrupt: options?.interrupt ?? Effect.void,
+                ...(options?.cancelAsyncMessage && {
+                  cancelAsyncMessage: options.cancelAsyncMessage,
+                }),
                 close: options?.close?.(sdkMessages) ?? Effect.void,
               };
             }),
@@ -6321,6 +6327,25 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     );
   });
 
+  const interruptInit = (supported: boolean) =>
+    claudeSdkFrame({
+      type: "system",
+      subtype: "init",
+      uuid: "interrupt-init",
+      session_id: WAKE_NATIVE_SESSION,
+      capabilities: supported ? ["interrupt_receipt_v1"] : [],
+    });
+
+  const stoppedResult = (uuids: ReadonlyArray<string>) =>
+    claudeSdkFrame({
+      ...makeResultFrame({
+        uuid: "00000000-0000-4000-8000-000000015704",
+        result: "",
+        terminalReason: "aborted_tools",
+      }),
+      user_message_uuids: uuids,
+    });
+
   // regression: #15708 Stop must not silently drop a steer Claude queued behind a foreground task
   it.effect.each([
     {
@@ -6591,6 +6616,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     const openTurn = Effect.fnUntraced(function* (
       harness: Effect.Success<typeof makeWakeHarness>,
       message: ProviderAdapter.ProviderAdapterV2TurnMessage = agentMessage,
+      noticeOwner?: "orchestrator",
     ) {
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const attemptId = RunAttemptId.make("attempt-message-from-an-agent");
@@ -6607,15 +6633,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         nativeTurnId: `turn:${attemptId}`,
       });
       yield* harness.runtime.startTurn(input);
-      return {
-        providerTurnId,
-        steer: harness.runtime.steerTurn({
+      const send = (next: ProviderAdapter.ProviderAdapterV2TurnMessage) =>
+        harness.runtime.steerTurn({
           threadId: harness.threadId,
           runId: input.runId,
           providerThread: harness.providerThread,
           providerTurnId,
-          message,
-        }),
+          ...(noticeOwner ? { unreadNoticeOwner: noticeOwner } : {}),
+          message: next,
+        });
+      return {
+        providerTurnId,
+        steer: send(message),
+        send,
         lifecycle: (index: number, state: string) =>
           harness.offerAndWait(
             claudeSdkFrame({
@@ -6748,29 +6778,322 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }).pipe(Effect.scoped, Effect.provide(layers)),
     );
 
-    it.effect("ends with Stop, which says what was not read", () =>
+    it.effect.each([
+      "cancelled",
+      "immediate close",
+      "no redelivery",
+      "old CLI",
+      "still queued",
+      "error",
+      "timeout",
+    ] as const)("a queued agent steer reaches Claude once after Stop (%s)", (mode) =>
       Effect.gen(function* () {
+        const history: SDKUserMessage[] = [];
+        const queued: SDKUserMessage[] = [];
+        const withdrawals: string[] = [];
+        const interruptStarted = yield* Deferred.make<void>();
+        let drain = Effect.void;
         const harness = yield* makeWakeHarnessWithOptions({
-          close: (sdkMessages) => Queue.shutdown(sdkMessages),
+          offer: (message) =>
+            Effect.sync(() => {
+              if (message.priority === "next") queued.push(message);
+            }),
+          interrupt: Deferred.succeed(interruptStarted, undefined).pipe(Effect.asVoid),
+          cancelAsyncMessage: (uuid) =>
+            Effect.gen(function* () {
+              assert.notEqual(mode, "old CLI");
+              withdrawals.push(uuid);
+              assert.isFalse(yield* Deferred.isDone(interruptStarted));
+              assert.equal(uuid, queued[0]?.uuid);
+              if (mode === "timeout") return yield* Effect.never;
+              if (mode === "error")
+                return yield* new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                  method: "cancelAsyncMessage",
+                  cause: new Error("CLI refused cancellation"),
+                });
+              if (mode === "still queued") return false;
+              queued.shift();
+              return true;
+            }),
+          close: (messages) =>
+            Effect.suspend(() => drain).pipe(Effect.andThen(Queue.shutdown(messages))),
           freshQueueOnReopen: true,
         });
-        const turn = yield* openTurn(harness);
-        yield* harness.offerAndWait(
-          claudeSdkFrame({
-            ...makeAssistantTextFrame({
-              uuid: "00000000-0000-4000-8000-000000017503",
-              text: "Looking.",
-            }),
-            user_message_uuids: [harness.promptUuid(0)],
-          }),
-        );
+        const turn = yield* openTurn(harness, agentMessage, "orchestrator");
+        yield* harness.offerAndWait(interruptInit(mode !== "old CLI"));
         yield* turn.steer;
         yield* turn.lifecycle(1, "queued");
+        assert.deepEqual(queued, [harness.offeredMessages[1]]);
+        // After the aborted result Claude runs any remaining prompt before close takes effect.
+        const result =
+          mode === "immediate close"
+            ? Effect.void
+            : harness.offerAndWait(stoppedResult([harness.promptUuid(0)]));
+        drain = result.pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              history.push(...queued.splice(0));
+            }),
+          ),
+        );
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: turn.providerTurnId,
+            ...(mode === "no redelivery" ? {} : { redeliversAgentSteers: true as const }),
+          })
+          .pipe(Effect.forkChild);
+        if (mode === "timeout") {
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(yield* Deferred.isDone(interruptStarted));
+        }
+        yield* Fiber.join(stop);
+        yield* Queue.take(harness.terminalReceipts);
+        assert.deepEqual(
+          withdrawals,
+          mode === "old CLI" || mode === "no redelivery" ? [] : [harness.promptUuid(1)],
+        );
+        const deliveries = harness.events.flatMap((event) =>
+          event.type === "steer.updated" && event.status === "cancelled"
+            ? [[event.messageId, event.delivery]]
+            : [],
+        );
+        for (const [, delivery] of deliveries) {
+          if (delivery !== "unread") continue;
+          const retry = makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("retry-unread-steer"),
+            text: agentMessage.text,
+            attachments: [],
+          });
+          yield* harness.runtime.startTurn({ ...retry, message: agentMessage });
+          history.push(harness.offeredMessages.at(-1)!);
+        }
+        assert.deepEqual(
+          history.map((m) => m.message.content),
+          [harness.offeredMessages[1]!.message.content],
+        );
+        assert.deepEqual(deliveries, [
+          [
+            agentMessage.messageId,
+            mode === "cancelled" || mode === "immediate close" ? "unread" : "unknown",
+          ],
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("shares one Stop deadline across slow cancellations and keeps confirmed ones", () =>
+      Effect.gen(function* () {
+        const requested: string[] = [];
+        let confirmed: string;
+        const interruptStarted = yield* Deferred.make<void>();
+        const harness = yield* makeWakeHarnessWithOptions({
+          cancelAsyncMessage: (uuid) =>
+            Effect.suspend(() => {
+              requested.push(uuid);
+              return uuid === confirmed ? Effect.succeed(true) : Effect.never;
+            }),
+          interrupt: Deferred.succeed(interruptStarted, undefined).pipe(Effect.asVoid),
+          close: (messages) => Queue.shutdown(messages),
+        });
+        const turn = yield* openTurn(harness, agentMessage, "orchestrator");
+        yield* harness.offerAndWait(interruptInit(true));
+        yield* turn.steer;
+        const second = MessageId.make("second-agent-message");
+        const third = MessageId.make("third-agent-message");
+        yield* turn.send({ ...agentMessage, messageId: second });
+        yield* turn.send({ ...agentMessage, messageId: third });
+        confirmed = harness.promptUuid(2);
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: turn.providerTurnId,
+            redeliversAgentSteers: true,
+          })
+          .pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(yield* Deferred.isDone(interruptStarted));
+        yield* Fiber.join(stop);
+        yield* Queue.take(harness.terminalReceipts);
+        assert.sameMembers(requested, [1, 2, 3].map(harness.promptUuid));
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "steer.updated" && event.status === "cancelled"
+              ? [[event.messageId, event.delivery]]
+              : [],
+          ),
+          [
+            [agentMessage.messageId, "unknown"],
+            [second, "unread"],
+            [third, "unknown"],
+          ],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("takes back the engine's own notices at every Stop, whoever stopped", () =>
+      Effect.gen(function* () {
+        const requested: string[] = [];
+        const harness = yield* makeWakeHarnessWithOptions({
+          cancelAsyncMessage: (uuid) =>
+            Effect.sync(() => {
+              requested.push(uuid);
+              return true;
+            }),
+          close: (messages) => Queue.shutdown(messages),
+        });
+        const turn = yield* openTurn(harness, agentMessage, "orchestrator");
+        yield* harness.offerAndWait(interruptInit(true));
+        yield* turn.steer;
+        const result = MessageId.make("delegated-result");
+        yield* turn.send({ ...agentMessage, messageId: result, creationSource: "server" });
+        assert.equal(harness.offeredMessages[2]?.priority, "next");
         yield* harness.runtime.interruptTurn({
           providerThread: harness.providerThread,
           providerTurnId: turn.providerTurnId,
         });
-        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+        yield* Queue.take(harness.terminalReceipts);
+        assert.deepEqual(requested, [harness.promptUuid(2)]);
+        assert.sameMembers(
+          harness.events.flatMap((event) =>
+            event.type === "steer.updated" && event.status === "cancelled" ? [event.messageId] : [],
+          ),
+          [agentMessage.messageId, result],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    const stopWithUnreadSteer = Effect.fnUntraced(function* (
+      noticeOwner?: "orchestrator",
+      ending:
+        | "result"
+        | "closed"
+        | "single"
+        | "capped"
+        | "read"
+        | "cancelled during fold"
+        | "late receipt"
+        | "result-only"
+        | "prior answer" = "result",
+    ) {
+      let result = Effect.void;
+      let beforeReceipt = Effect.void;
+      const harness = yield* makeWakeHarnessWithOptions({
+        cancelAsyncMessage: () =>
+          Effect.suspend(() => beforeReceipt).pipe(
+            Effect.as(
+              ending === "result" ||
+                ending === "result-only" ||
+                ending === "cancelled during fold" ||
+                ending === "late receipt",
+            ),
+          ),
+        close: (sdkMessages) =>
+          Effect.suspend(() => result).pipe(Effect.andThen(Queue.shutdown(sdkMessages))),
+        freshQueueOnReopen: true,
+      });
+      const turn = yield* openTurn(harness, agentMessage, noticeOwner);
+      yield* harness.offerAndWait(interruptInit(true));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000017503",
+            text: "Looking.",
+          }),
+          ...(ending === "result-only" ? {} : { user_message_uuids: [harness.promptUuid(0)] }),
+        }),
+      );
+      yield* turn.steer;
+      yield* turn.lifecycle(1, "queued");
+      const root = harness.promptUuid(0);
+      if (ending === "single" || ending === "prior answer") {
+        result = harness.offerAndWait(
+          claudeSdkFrame({
+            ...makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000017504",
+              result: "",
+              terminalReason: ending === "single" ? "aborted_tools" : "completed",
+            }),
+            user_message_uuid: root,
+            ...(ending === "prior answer" ? { user_message_uuids: [root] } : {}),
+          }),
+        );
+      } else if (ending !== "closed") {
+        const uuids: string[] = [root];
+        if (ending === "capped") {
+          uuids.push(...Array.from({ length: 63 }, (_, index) => `other-${index}`));
+        }
+        if (ending === "read" || ending === "cancelled during fold")
+          uuids.push(harness.promptUuid(1));
+        result = harness.offerAndWait(stoppedResult(uuids));
+      }
+      if (ending === "late receipt") {
+        beforeReceipt = result.pipe(
+          Effect.andThen(Queue.shutdown(harness.sdkMessages)),
+          Effect.andThen(harness.awaitTerminal(1)),
+        );
+        result = Effect.void;
+      }
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId: turn.providerTurnId,
+        redeliversAgentSteers: true,
+      });
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      return { harness, turn };
+    });
+
+    it.effect.each([
+      "closed",
+      "single",
+      "capped",
+      "read",
+      "cancelled during fold",
+      "late receipt",
+      "result-only",
+      "prior answer",
+    ] as const)("uses individual cancellation to report an unread agent steer (%s)", (ending) =>
+      Effect.gen(function* () {
+        const { harness } = yield* stopWithUnreadSteer("orchestrator", ending);
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "steer.updated" && event.status !== "pending"
+              ? [[event.status, event.delivery]]
+              : [],
+          ),
+          ending === "read"
+            ? [["completed", undefined]]
+            : [["cancelled", ending === "result-only" ? "unread" : "unknown"]],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("leaves the unread agent notice to the orchestrator when it can requeue", () =>
+      Effect.gen(function* () {
+        const { harness } = yield* stopWithUnreadSteer("orchestrator");
+        assert.deepEqual(
+          harness.events.flatMap((event) =>
+            event.type === "steer.updated" && event.status === "cancelled"
+              ? [[event.messageId, event.delivery]]
+              : [],
+          ),
+          [[agentMessage.messageId, "unread"]],
+        );
+        assert.lengthOf(
+          harness.events.filter(
+            (event) =>
+              event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+          ),
+          0,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("ends with Stop, which says what was not read", () =>
+      Effect.gen(function* () {
+        const { harness, turn } = yield* stopWithUnreadSteer();
         assert.deepEqual(turn.steerStatus(), ["pending", "cancelled"]);
         assert.deepEqual(
           harness.events.flatMap((event) =>
@@ -6783,6 +7106,153 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ],
         );
       }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect.each(["adapter timeout", "engine interrupt deadline"] as const)(
+      "reports withdrawn and unconfirmed steers once before Stop times out (%s)",
+      (path) =>
+        Effect.gen(function* () {
+          const withdrawnAgent = {
+            ...agentMessage,
+            messageId: MessageId.make("message-withdrawn-agent"),
+          } as const;
+          const withdrawnQuestion = {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId: MessageId.make("message-withdrawn-question"),
+            text: "Which branch?",
+            attachments: [],
+          } as const;
+          const unconfirmedAgent = {
+            ...agentMessage,
+            messageId: MessageId.make("message-unconfirmed-agent"),
+            text: "Did you see this?",
+          } as const;
+          const unconfirmedQuestion = {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId: MessageId.make("message-unconfirmed-question"),
+            text: "Which port?",
+            attachments: [],
+          } as const;
+          let unconfirmedQuestionUuid = "";
+          const personSteer = {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message-person-steer"),
+            text: "Keep it short",
+            attachments: [],
+          } as const;
+          let unconfirmedUuid = "";
+          const interruptStarted = yield* Deferred.make<void>();
+          const harness = yield* makeWakeHarnessWithOptions({
+            cancelAsyncMessage: (uuid) =>
+              Effect.succeed(uuid !== unconfirmedUuid && uuid !== unconfirmedQuestionUuid),
+            interrupt:
+              path === "engine interrupt deadline"
+                ? Deferred.succeed(interruptStarted, undefined).pipe(Effect.andThen(Effect.never))
+                : Deferred.succeed(interruptStarted, undefined).pipe(Effect.asVoid),
+            // Keep the stream open so Stop times out rather than settling normally.
+            close: () => Effect.void,
+            freshQueueOnReopen: true,
+          });
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const attemptId = RunAttemptId.make(`attempt-timeout-${path.length}`);
+          const input = makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId,
+            text: "Audit the settings pages.",
+            attachments: [],
+          });
+          const providerTurnId = idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${attemptId}`,
+          });
+          yield* harness.runtime.startTurn(input);
+          yield* harness.offerAndWait(interruptInit(true));
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              ...makeAssistantTextFrame({
+                uuid: "00000000-0000-4000-8000-000000017599",
+                text: "Looking.",
+              }),
+              user_message_uuids: [harness.promptUuid(0)],
+            }),
+          );
+          const send = (
+            message: ProviderAdapter.ProviderAdapterV2TurnMessage,
+            unreadNoticeOwner?: "orchestrator",
+          ) =>
+            harness.runtime.steerTurn({
+              threadId: harness.threadId,
+              runId: input.runId,
+              providerThread: harness.providerThread,
+              providerTurnId,
+              ...(unreadNoticeOwner === undefined ? {} : { unreadNoticeOwner }),
+              message,
+            });
+          yield* send(withdrawnAgent, "orchestrator");
+          yield* send(withdrawnQuestion, "orchestrator");
+          yield* send(unconfirmedAgent, "orchestrator");
+          unconfirmedUuid = harness.promptUuid(3);
+          yield* send(unconfirmedQuestion, "orchestrator");
+          unconfirmedQuestionUuid = harness.promptUuid(4);
+          yield* send(personSteer);
+
+          const stopping = yield* harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId,
+              redeliversAgentSteers: true,
+            })
+            .pipe(
+              path === "engine interrupt deadline"
+                ? Effect.timeoutOrElse({
+                    duration: "15 seconds",
+                    orElse: () => Effect.fail({ _tag: "EngineInterruptDeadline" } as const),
+                  })
+                : (effect) => effect,
+              Effect.result,
+              Effect.forkScoped,
+            );
+          yield* Deferred.await(interruptStarted);
+          yield* TestClock.adjust(
+            path === "engine interrupt deadline" ? "15 seconds" : "10 seconds",
+          );
+          const stopped = yield* Fiber.join(stopping);
+          assert.equal(
+            stopped._tag === "Failure" ? stopped.failure._tag : "confirmed",
+            path === "engine interrupt deadline"
+              ? "EngineInterruptDeadline"
+              : "ProviderAdapterInterruptTimeoutError",
+          );
+
+          const cancelledSteers = () =>
+            harness.events.flatMap((event) =>
+              event.type === "steer.updated" && event.status !== "pending"
+                ? [[event.messageId, event.status, event.delivery]]
+                : [],
+            );
+          assert.deepEqual(cancelledSteers(), [
+            [withdrawnAgent.messageId, "cancelled", "unread"],
+            [withdrawnQuestion.messageId, "cancelled", "unread"],
+            [unconfirmedAgent.messageId, "cancelled", "unknown"],
+            [unconfirmedQuestion.messageId, "cancelled", undefined],
+          ]);
+
+          // If Claude finishes before Force stop, already-reported steers are not reported again.
+          yield* Queue.shutdown(harness.sdkMessages);
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+          assert.deepEqual(cancelledSteers(), [
+            [withdrawnAgent.messageId, "cancelled", "unread"],
+            [withdrawnQuestion.messageId, "cancelled", "unread"],
+            [unconfirmedAgent.messageId, "cancelled", "unknown"],
+            [unconfirmedQuestion.messageId, "cancelled", undefined],
+            [personSteer.messageId, "cancelled", undefined],
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(layers)),
     );
   });
 
@@ -13224,6 +13694,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   it.effect.each([
     "closed",
+    "overlapping-stop",
     "interrupt-hangs",
     "unconfirmed",
     "close-hangs",
@@ -13232,11 +13703,24 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   ] as const)("fails a turn whose API retries outlast the retry budget: %s", (response) =>
     Effect.gen(function* () {
       const interruptSent = yield* Deferred.make<void>();
+      const releaseInterrupt = yield* Deferred.make<void>();
       const closeRequested = yield* Deferred.make<void>();
       const releaseClose = yield* Deferred.make<void>();
+      const withdrawn: string[] = [];
       const harness = yield* makeWakeHarnessWithOptions({
+        cancelAsyncMessage: (uuid) =>
+          Effect.sync(() => {
+            withdrawn.push(uuid);
+            return true;
+          }),
         interrupt: Deferred.succeed(interruptSent, undefined).pipe(
-          Effect.andThen(response === "interrupt-hangs" ? Effect.never : Effect.void),
+          Effect.flatMap((first) =>
+            response === "interrupt-hangs"
+              ? Effect.never
+              : response === "overlapping-stop" && first
+                ? Deferred.await(releaseInterrupt)
+                : Effect.void,
+          ),
         ),
         close: (sdkMessages) =>
           Deferred.succeed(closeRequested, undefined).pipe(
@@ -13250,16 +13734,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
       });
       yield* Effect.addFinalizer(() => Deferred.succeed(releaseClose, undefined));
-      yield* harness.runtime.startTurn(
-        makeClaudeTestTurnInput({
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-claude-retry-budget"),
+        text: "Summarize the repo.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${input.attemptId}`,
+      });
+      if (response === "closed" || response === "overlapping-stop") {
+        yield* harness.offerAndWait(interruptInit(true));
+        yield* harness.runtime.steerTurn({
           threadId: harness.threadId,
+          runId: input.runId,
           providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("attempt-claude-retry-budget"),
-          text: "Summarize the repo.",
-          attachments: [],
-        }),
-      );
+          providerTurnId,
+          message: {
+            createdBy: "agent",
+            creationSource: "mcp",
+            messageId: MessageId.make("retry-budget-agent"),
+            text: "Check the output",
+            attachments: [],
+          },
+        });
+      }
       yield* offerApiRetry(harness, "00000000-0000-4000-8000-000000000211");
       if (response === "synthetic") {
         // The CLI reports the API error as a <synthetic> assistant frame; that is not recovery.
@@ -13298,6 +13801,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.lengthOf(harness.terminalEvents(), 0);
       yield* TestClock.adjust("1 minute");
       yield* Deferred.await(interruptSent);
+      assert.isEmpty(withdrawn);
+      if (response === "overlapping-stop") {
+        // The retry failure owns the outcome even if a personal Stop arrives before it closes.
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          redeliversAgentSteers: true,
+        });
+        yield* Deferred.succeed(releaseInterrupt, undefined);
+        assert.isEmpty(withdrawn);
+      }
       if (response === "late-retry") {
         // An attempt that lands while the CLI has not confirmed the stop.
         yield* harness.offerAndWait(

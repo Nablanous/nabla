@@ -3,7 +3,7 @@
 // 누가 어느 run 에서 청했는지 말하며, 폴더는 대화의 작업 폴더를 빌리지 않는다. Approve 가 터미널을 Nabla 옆 pane 에 열고, 대기 요청의 수는 Inbox 의 수에 더해진다(D571 · D660 - 엔진 사이드바의 Inbox 줄).
 // 나머지 /api 는 격리 mock 인스턴스의 것이고 `/api/agent-handoffs/**` · `/api/terminals/term-1` 과 그 WS 는 이 파일이 가짜로 답한다 - 실제 CLI · PTY 는 없다.
 import { test, expect } from './nablaTest.js'
-import { inboxCount, openInbox as openInboxView, quietBotChats, quietDecisions } from './frame.js'
+import { inboxCount, needRows, openInbox as openInboxView, quietBotChats, quietDecisions } from './frame.js'
 
 const RUN_ID = 'run-77'
 const CHAT_FOLDER = 'C:/work/chat-repo'
@@ -78,7 +78,7 @@ async function openInbox(page) {
 
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'ignoreErrors' }) })
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page); await quietDecisions(page) })
 
 test('a run asked for a handoff: the Inbox card says who asked in which run and counts in the Inbox until the person decides', async ({ page }) => {
@@ -88,7 +88,7 @@ test('a run asked for a handoff: the Inbox card says who asked in which run and 
   await openInbox(page)
   const claude = await agentName(page, 'claude')
 
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Handoffs 1')
+  await expect(needRows(page)).toHaveText([`Continue this task with ${claude}?${claude}Approve`])
   await expect(card(page)).toHaveAttribute('data-stage', 'pending')
   await expect(card(page).getByTestId('handoff-card-title')).toHaveText(`Continue this task with ${claude}?`)
   await expect(card(page).getByTestId('handoff-card-from')).toHaveText(`Asked by ${claude} in a run · coding`)
@@ -115,6 +115,7 @@ test('a run asked for a handoff: the Inbox card says who asked in which run and 
   await openInboxView(page)
   await expect(card(page)).toHaveAttribute('data-stage', 'running')
   await expect(card(page).getByTestId('handoff-card-status')).toHaveText('It is running in a terminal in Chat.')
+  await expect(needRows(page)).toHaveCount(0)
   await expect.poll(() => inboxCount(page)).toBe(0)
   await card(page).getByTestId('handoff-card-show').click()
   await expect(page.getByTestId('inbox-tab')).toBeHidden()
@@ -159,10 +160,10 @@ test('Open run goes to the run that asked, Cancel starts nothing, and a decided 
 })
 
 // ── 대화에서 난 요청(D654) ── Nabla 의 Chat 화면의 카드가 걷혀 Inbox 가 그 자리다
-test('a handoff asked in a chat sits in the same Inbox section; one that opens a terminal is approved there like a run\'s', async ({ page }) => {
+test('a handoff asked in a chat waits in the Inbox too; one that opens a terminal is approved there like a run\'s', async ({ page }) => {
   const calls = await stubRunHandoffs(page, fromChat())
   await openInbox(page)
-  await expect(section(page).getByRole('heading', { level: 2 })).toHaveText('Handoffs 1')
+  await expect(needRows(page, 'handoff')).toHaveCount(1)
   await expect(card(page)).toHaveAttribute('data-surface', 'terminal')
   await expect(card(page).getByTestId('handoff-card-from')).toHaveText('Asked by Del in a chat · coding')
   await expect(card(page).getByTestId('handoff-card-run')).toHaveCount(0)

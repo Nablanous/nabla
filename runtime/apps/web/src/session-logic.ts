@@ -52,7 +52,7 @@ import {
 
 import { teamRunRequestOf } from "./nabla/agents/teamRun.logic";
 import { buildToolOf, shownText } from "./nabla/builder/buildItem";
-import { sentOrgMessageOf } from "./nabla/orgMessage.logic";
+import { receivedOrgNoticesOf, sentOrgMessagesOf } from "./nabla/orgMessage.logic";
 import { reportCardOf } from "./nabla/reports/reportCard.logic";
 import {
   routineCardItems,
@@ -706,7 +706,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       STANDALONE_V2_ITEM_TYPES.has(item.type) ||
       buildToolOf(item) !== undefined ||
       teamRunRequestOf(item) !== undefined ||
-      sentOrgMessageOf(item) !== undefined ||
+      sentOrgMessagesOf(item) !== undefined ||
+      receivedOrgNoticesOf(item) !== undefined ||
       reportCardOf(item) !== undefined ||
       routineRows !== undefined
     ) {

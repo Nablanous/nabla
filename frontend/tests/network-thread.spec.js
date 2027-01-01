@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readToken } from './auth.js'
-import { openInbox } from './frame.js'
+import { openInbox, openNeed } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
 test.describe.configure({ timeout: 180000 })
@@ -80,12 +80,11 @@ test('the Message from line opens the conversation between the sender and the ag
     await sendMail(pm, `pa:${jz.id}`, 'Thanks, I will fix the footer.', 'pm-2')
     await sendMail(bc, `chat:${sid}`, 'Unrelated: the staging DB restarts at noon.', 'bc-1')
 
-    // 봇 대화는 Inbox 의 `Chats to approve` 구역에서 연다(D654). 주인이 비서에서 뺀 연결이라 첫 지시가 Nabla 의 승인을 기다린다(D763)
+    // 봇 대화는 Inbox 의 카드에서 연다(D654). 주인이 비서에서 뺀 연결이라 첫 지시가 Nabla 의 승인을 기다린다(D763)
     await page.goto('/')
     await openInbox(page)                                                                   // Inbox 는 레일에 없다(D660) - 팔레트로 연다
-    const row = page.getByTestId('inbox-bot-chats').locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
-    await expect(row).toBeVisible({ timeout: 20000 })
-    await row.click()
+    await openNeed(page, `chat:${sid}`)
+    await page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`).getByRole('button', { name: 'Open chat' }).click()
     const view = page.getByTestId('bot-chat-dialog').locator(`[data-testid="operated-chat"][data-session-id="${sid}"]`)
     await expect(view).toBeVisible()
 

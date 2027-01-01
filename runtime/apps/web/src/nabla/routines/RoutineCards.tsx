@@ -175,17 +175,25 @@ export function RoutineCards(props: {
 }
 
 function useChanges(lines: readonly Line[]) {
-  const [seen, setSeen] = useState({ lines, sequence: 0, changed: new Set<string>() });
+  const [seen, setSeen] = useState({
+    lines,
+    sequence: 0,
+    changed: new Set<string>(),
+    versions: new Map<string, NonNullable<Line["version"]>>(),
+  });
   if (lines !== seen.lines) {
     const previous = new Map(seen.lines.map((line) => [line.key, line.version]));
+    // A row has no version while its read fails. Compare with the last one the person saw.
+    const versions = new Map(seen.versions);
+    for (const [key, version] of previous) if (version !== null) versions.set(key, version);
     const changed = new Set(seen.changed);
     let pause = false;
     for (const { key, version } of lines) {
       if (version === null || !previous.has(key) || version === previous.get(key)) continue;
-      if (previous.get(key) !== null) changed.add(key);
+      if (versions.has(key) && versions.get(key) !== version) changed.add(key);
       pause = true;
     }
-    setSeen({ lines, sequence: seen.sequence + Number(pause), changed });
+    setSeen({ lines, sequence: seen.sequence + Number(pause), changed, versions });
   }
   const paused = useReviewPause(seen.sequence);
   const acknowledge = (pressed: readonly Line[]) =>

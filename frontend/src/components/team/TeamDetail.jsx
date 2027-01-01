@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
-import { modelForAgent, DEFAULT_MEMBER_INSTRUCTIONS } from '../../lib/teamDoc.js'
+import { addPoolMember, modelForAgent, DEFAULT_MEMBER_INSTRUCTIONS } from '../../lib/teamDoc.js'
+import { openRoutine } from '../../lib/projectNav.js'
 import { useRun } from '../../lib/useRun.js'
 import { WORKSPACE_KEYS, useStoredString } from '../../lib/storage.js'
 import { displayName, relTime, statusLabel } from '../../lib/format.js'
@@ -39,11 +40,12 @@ import CollapsibleGroup from '../CollapsibleGroup.jsx'
 import { PrivateInline } from '../PrivateText.jsx'
 import MoreButton from '../layout/MoreButton.jsx'
 import Modal, { ModalActions, ModalHeader } from '../Modal.jsx'
-import Skeleton, { SkeletonLines } from '../Skeleton.jsx'
+import Skeleton, { SkeletonLines, soon } from '../Skeleton.jsx'
 import StateWord from '../StateWord.jsx'
 import StudioError from '../studio/StudioError.jsx'
 import { Button } from '../ui/index.js'
 import { IconChevronRight, IconPlus, IconUsers } from '../icons.jsx'
+import TeamReview from './TeamReview.jsx'
 import TeamTasks from './TeamTasks.jsx'
 
 const NONE = []
@@ -134,6 +136,7 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
   const [tasksOpen, setTasksOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
+  const [reviewNonce, setReviewNonce] = useState(0)
   const savedGen = useRef(0)
   const writing = useRef(false)
   const { askConfirm, askEl } = useAsk()
@@ -159,11 +162,21 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
   const titleRef = useRef(null)
   const focus = useFocusHandoff({ active, fallback: () => titleRef.current })
 
+  // 이 팀의 도는 실행을 묻는다. 아래의 팀 읽기가 이 답을 잠깐 기다려 함께 그린다 - 뒤늦게 붙은 실행이 단추 줄을 밀지 않게
+  const runsRead = useRef(null)
+  useEffect(() => {
+    let live = true
+    if (active && !running) runsRead.current = api.activeRuns().then((rows) => {
+      const item = rows.find((row) => row.structure_id === id)
+      if (live && item && item.run_id !== run.runId && !startingRef.current) run.attach(item.run_id)
+    }).catch(() => {})
+    return () => { live = false }
+  }, [id, active, running, run.runId, run.attach])
   useEffect(() => {
     if (!active) return undefined
     let live = true
     const gen = savedGen.current
-    api.structure(id).then((doc) => {
+    Promise.all([api.structure(id), soon(runsRead.current)]).then(([doc]) => {
       if (live && gen === savedGen.current) { setSaved(doc); setError(null) }
     }).catch((e) => {
       if (!live || gen !== savedGen.current) return
@@ -182,20 +195,13 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
     })
     return () => { live = false }
   }, [id, active, run.status, retry])
-  useEffect(() => {
-    let live = true
-    if (active && !running) api.activeRuns().then((rows) => {
-      const item = rows.find((row) => row.structure_id === id)
-      if (live && item && item.run_id !== run.runId && !startingRef.current) run.attach(item.run_id)
-    }).catch(() => {})
-    return () => { live = false }
-  }, [id, active, running, run.runId, run.attach])
 
   const why = saved && (running ? 'This team is running now' : teamRunWhyNot(saved, registry?.roster, teams))
   const openRunSheet = () => { setRunError(''); setWsWarn(false); setSheetOpen(true) }
   useEffect(() => { if (runRequest) openRunSheet() }, [runRequest])
   const openAgentPage = (agentId) => navigate?.({ kind: 'agent', agentId })
   const acceptSaved = (doc) => { savedGen.current += 1; setSaved(doc); setError(null) }
+  const acceptEdited = (doc) => { acceptSaved(doc); setReviewNonce((value) => value + 1) }
   const saveChange = async (change, base = saved) => {
     if (writing.current) throw new Error('A change is already being saved')
     writing.current = true
@@ -203,8 +209,8 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
     setSaveError(null)
     try {
       const doc = structuredClone(base)
-      change(doc)
-      acceptSaved(await api.saveStructure(doc))
+      const next = change(doc) || doc
+      acceptEdited(await api.saveStructure(next))
       refreshTeams(true).catch(() => {})
     } finally {
       writing.current = false
@@ -257,13 +263,27 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
   const specialists = swarm ? specialistsOf(saved) : NONE
   const nodes = poolMembers(saved)
   const allNodes = new Map(saved.graph.nodes.map((node) => [node.id, node]))
-  // 그림의 칸 하나 - 동적 팀은 에이전트의 이름 아래에 맡은 역할이, 워크플로는 하는 일 아래에 맡은 에이전트가 선다. 둘이 같은 말이면 한 번만 적는다. 모델은 툴팁이다
-  const cellOf = ({ node, agent, agentRef, runner, role, kind, modelId, submodel }) => {
-    const editable = pool && nodes.some((entry) => entry.id === node.id)
+  // 멤버 제거 가능 여부와 확인 흐름 - 그림 메뉴와 TeamReview 의 Remove 단추가 같은 규칙을 쓴다
+  const removePlan = (node) => {
     const remaining = nodes.filter((item) => item.id !== node.id)
     const nextLead = remaining.find((item) => canConduct(item, roster))
     const reason = remaining.length < minMembers(mode) ? `Keep at least ${swarm ? 'one agent' : 'two agents'} in the team`
       : !nextLead ? `Keep an agent that can ${swarm ? 'coordinate' : 'lead'}` : ''
+    return { nextLead, reason }
+  }
+  const removeMember = async (node, runner) => {
+    const { nextLead, reason } = removePlan(node)
+    if (reason || !await askConfirm(`Remove ${runner}?`, { danger: true, confirmLabel: 'Remove' })) return
+    changeMember((doc) => {
+      removeNodes(doc.graph, [node.id])
+      forgetMembers(doc, [node.id])
+      if (node.id === lead) doc.policy.orchestration.conductor = nextLead.id
+    })
+  }
+  // 그림의 칸 하나 - 동적 팀은 에이전트의 이름 아래에 맡은 역할이, 워크플로는 하는 일 아래에 맡은 에이전트가 선다. 둘이 같은 말이면 한 번만 적는다. 모델은 툴팁이다
+  const cellOf = ({ node, agent, agentRef, runner, role, kind, modelId, submodel }) => {
+    const editable = pool && nodes.some((entry) => entry.id === node.id)
+    const { reason } = removePlan(node)
     const special = specialists.includes(node.id)
     const lastFree = !special && nodes.every((item) => item.id === node.id || specialists.includes(item.id))
     const items = [
@@ -276,14 +296,7 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
       editable && { id: 'edit-role', label: 'Edit role…', disabled: saving, onSelect: () => setRoleNode({ node, base: saved }) },
       editable && { type: 'sep' },
       editable && { id: 'remove-member', label: 'Remove from team', danger: true, disabled: saving || Boolean(reason), title: reason,
-        onSelect: async () => {
-          if (!await askConfirm(`Remove ${runner}?`, { danger: true, confirmLabel: 'Remove' })) return
-          changeMember((doc) => {
-            removeNodes(doc.graph, [node.id])
-            forgetMembers(doc, [node.id])
-            if (node.id === lead) doc.policy.orchestration.conductor = nextLead.id
-          })
-        } },
+        onSelect: () => removeMember(node, runner) },
     ].filter(Boolean)
     const model = modelForAgent(agent, registry?.models, node.model)
     const missing = kind === 'agent' && !agent && Boolean(registry?.roster)
@@ -333,6 +346,22 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
         <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={() => setAdding(true)}><IconPlus size={14} />Add agents</button>
       </div>}
     </section>
+    <TeamReview
+      teamId={id}
+      active={active}
+      refreshNonce={(refreshNonce || 0) + reviewNonce}
+      pool={pool}
+      saved={saved}
+      roster={roster}
+      saving={saving}
+      removeReasonFor={(node) => removePlan(node).reason}
+      onRemove={removeMember}
+      onAdd={(agentId) => changeMember((doc) => addPoolMember(doc, agentId, roster))}
+      onEditRole={(node) => setRoleNode({ node, base: saved })}
+      onOpenAgent={navigate ? openAgentPage : null}
+      onOpenRoutine={openRoutine}
+      onOpenStudio={onEdit}
+    />
     <div className="relative">
       <CollapsibleGroup title="Recent runs" testId="team-recent-runs">
         <StudioError error={historyError} onRetry={() => setRetry((value) => value + 1)} className="px-4 py-3" />
@@ -361,7 +390,7 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
       setPermission={setPermission} runWhyNot={why} onRun={startRun} onClose={() => setSheetOpen(false)}
       starting={starting} error={runError} savedVersion={hasStudioDraft} />}
     {roleNode && <EditRole node={roleNode.node} onSave={(change) => saveChange(change, roleNode.base)} onClose={() => setRoleNode(null)} />}
-    {adding && <TeamForm doc={saved} registry={registry} focusAgents onSaved={acceptSaved} onClose={() => setAdding(false)} />}
+    {adding && <TeamForm doc={saved} registry={registry} focusAgents onSaved={acceptEdited} onClose={() => setAdding(false)} />}
     {askEl}
   </>, {
     testId: 'team-detail',

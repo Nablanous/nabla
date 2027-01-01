@@ -274,9 +274,22 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
-  const orgMessage = useReceivedOrgMessage(row);
-  if (orgMessage !== null) return <NablaOrgMessageRow row={row} mail={orgMessage} />;
-  return ctx.workflowOpening?.messageId === row.message.id ? (
+  const received = useReceivedOrgMessage(row);
+  const opensWorkflow = ctx.workflowOpening?.messageId === row.message.id;
+  if (received !== null && !opensWorkflow) {
+    return (
+      <NablaOrgMessageRow row={row} mail={received}>
+        {nablaOrgMessageFrame(row.message) === null && received.listed === null ? (
+          <UserMessageBody
+            text={received.words}
+            skills={ctx.skills}
+            markdownCwd={ctx.markdownCwd}
+          />
+        ) : undefined}
+      </NablaOrgMessageRow>
+    );
+  }
+  return opensWorkflow && ctx.workflowOpening ? (
     <WorkflowOpeningBlock
       opening={ctx.workflowOpening}
       environmentId={ctx.activeThreadEnvironmentId}

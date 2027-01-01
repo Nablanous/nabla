@@ -5,6 +5,7 @@ import {
   type NablaNextPlanRequest,
   type NablaNextPlanResponse,
   type OrchestrationV2Command,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   ProviderDriverKind,
@@ -24,6 +25,7 @@ import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "../provider/ProviderInstanceRegistryMutator.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import type { Closed } from "./NablaAccountRoom.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaConfig from "./NablaConfig.ts";
@@ -97,7 +99,15 @@ const message = (ordinal: number, text: string, changes: object = {}) => ({
 const makeChat = (
   runs: ReadonlyArray<OrchestrationV2Run>,
   messages: ReadonlyArray<object>,
-  { failure = "usage_limit", driver = "claudeAgent", thread = {} } = {},
+  {
+    failure = "usage_limit",
+    driver = "claudeAgent",
+    thread = {},
+  }: {
+    readonly failure?: string | Partial<OrchestrationV2ProviderFailure>;
+    readonly driver?: string;
+    readonly thread?: object;
+  } = {},
   background: ReadonlyArray<object> = [],
 ) =>
   ({
@@ -113,7 +123,7 @@ const makeChat = (
     },
     runs,
     messages,
-    providerThreads: [{ id: "provider-thread:1", driver }],
+    providerThreads: [{ id: "provider-thread:1", driver, providerSessionId: "session" }],
     turnItems: [
       ...background,
       ...runs
@@ -126,7 +136,10 @@ const makeChat = (
           nodeId: run.rootNodeId,
           updatedAt: at(0),
           ordinal: 1,
-          failure: { class: failure, message: "You have hit your limit.", resetAt: RESET },
+          failure:
+            typeof failure === "string"
+              ? { class: failure, message: "You have hit your limit.", resetAt: RESET }
+              : { class: "provider_error", message: "No.", code: null, ...failure },
         })),
     ],
   }) as unknown as OrchestrationV2ThreadProjection;
@@ -160,71 +173,79 @@ interface World {
   readonly answer?: NablaNextPlanResponse | "down";
   readonly instances?: Record<string, ProviderInstance>;
   readonly configured?: boolean;
+  readonly openedAccountVersion?: string;
   /** Runs while Nabla looks for the next plan. */
   readonly meanwhile?: Effect.Effect<void, never, never>;
 }
 
+/** The engine's side in `world`: what it asks Nabla, and what it does with the answer. */
+const engine = (world: World) => {
+  const asked: Array<NablaNextPlanRequest> = [];
+  const steps: Array<string> = [];
+  const instances = world.instances ?? {
+    [CLAUDE]: instance("claudeAgent"),
+    [WORK]: instance("claudeAgent"),
+    [CODEX]: instance("codex"),
+    [AGENT]: instance("claudeAgent"),
+  };
+  const step = (name: string) => Effect.sync(() => void steps.push(name));
+  const layer = NablaNextPlan.layer(() => ({})).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(NablaConfig.NablaConfig, {
+          configured: world.configured ?? true,
+        } as NablaConfig.NablaConfig["Service"]),
+        Layer.mock(NablaControlPlane.NablaControlPlane)({
+          nextPlan: (request) =>
+            Effect.gen(function* () {
+              asked.push(request);
+              yield* world.meanwhile ?? Effect.void;
+              if (world.answer === "down") {
+                return yield* new NablaControlPlane.NablaControlPlaneUnreachableError({
+                  operation: "nextPlan",
+                  reason: "transport",
+                });
+              }
+              return world.answer ?? NOWHERE;
+            }),
+        }),
+        Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({
+          lookup: (id) => Effect.succeed(id === AGENT ? Option.some(agent) : Option.none()),
+        }),
+        Layer.mock(NablaAgentRegistry.NablaAgentRegistry)({ sync: step("listed") }),
+        Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+          reconcile: () => step("moved"),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: (id) => Effect.succeed(instances[id]),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: Object.fromEntries(
+            Object.entries(instances).map(([id, { driverKind }]) => [
+              id,
+              { driver: driverKind, enabled: true },
+            ]),
+          ),
+        }),
+      ),
+    ),
+  );
+  return { asked, steps, step, layer };
+};
+
 /** Lets the last run of `chat` go on, and tells what Nabla was asked and what was sent. */
 const goOn = (chat: OrchestrationV2ThreadProjection, world: World = {}) =>
   Effect.gen(function* () {
-    const asked: Array<NablaNextPlanRequest> = [];
+    const { asked, steps, step, layer } = engine(world);
     const sent: Array<Message> = [];
-    const steps: Array<string> = [];
-    const instances = world.instances ?? {
-      [CLAUDE]: instance("claudeAgent"),
-      [WORK]: instance("claudeAgent"),
-      [CODEX]: instance("codex"),
-      [AGENT]: instance("claudeAgent"),
-    };
-    const step = (name: string) => Effect.sync(() => void steps.push(name));
     const ended = {
+      sessions: { openedAccountVersion: () => Effect.succeed(world.openedAccountVersion) },
       chats: {
         getThreadRecords: () => Effect.succeed(chat),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"],
       threadId,
       run: chat.runs.at(-1)!,
     };
-    const layer = NablaNextPlan.layer(() => ({})).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(NablaConfig.NablaConfig, {
-            configured: world.configured ?? true,
-          } as NablaConfig.NablaConfig["Service"]),
-          Layer.mock(NablaControlPlane.NablaControlPlane)({
-            nextPlan: (request) =>
-              Effect.gen(function* () {
-                asked.push(request);
-                yield* world.meanwhile ?? Effect.void;
-                if (world.answer === "down") {
-                  return yield* new NablaControlPlane.NablaControlPlaneUnreachableError({
-                    operation: "nextPlan",
-                    reason: "transport",
-                  });
-                }
-                return world.answer ?? NOWHERE;
-              }),
-          }),
-          Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({
-            lookup: (id) => Effect.succeed(id === AGENT ? Option.some(agent) : Option.none()),
-          }),
-          Layer.mock(NablaAgentRegistry.NablaAgentRegistry)({ sync: step("listed") }),
-          Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
-            reconcile: () => step("moved"),
-          }),
-          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-            getInstance: (id) => Effect.succeed(instances[id]),
-          }),
-          ServerSettings.layerTest({
-            providerInstances: Object.fromEntries(
-              Object.entries(instances).map(([id, { driverKind }]) => [
-                id,
-                { driver: driverKind, enabled: true },
-              ]),
-            ),
-          }),
-        ),
-      ),
-    );
     return yield* Effect.gen(function* () {
       const nextPlan = yield* NablaNextPlan.NablaNextPlan;
       yield* TestClock.setTime(DateTime.toEpochMillis(ended.run.completedAt ?? at(0)));
@@ -385,6 +406,7 @@ describe("goOn", () => {
         instances: { [AGENT]: instance("codex") },
       });
       assert.deepEqual([asked[0]?.agentId, asked[0]?.instanceId], ["bug_fixer", AGENT]);
+      assert.notProperty(asked[0]!, "accountVersion");
       assert.deepEqual(steps, ["listed", "moved", "sent"]);
       assert.equal(sent[0]?.modelSelection?.instanceId, AGENT);
       assert.equal(
@@ -396,6 +418,18 @@ describe("goOn", () => {
     }),
   );
 
+  it.effect("reports the session account even when no plan has room", () =>
+    Effect.gen(function* () {
+      const run = limited({ instanceId: AGENT, model: "claude-opus" });
+      const { asked, sent } = yield* goOn(makeChat([run], [request]), {
+        openedAccountVersion: "first",
+        answer: NOWHERE,
+      });
+      assert.isEmpty(sent);
+      assert.equal(asked[0]?.accountVersion, "first");
+    }),
+  );
+
   it.effect("goes on with the request itself after a second limit", () =>
     Effect.gen(function* () {
       const second = makeRun(2, { usageLimitContinuationOfRunId: FIRST });
@@ -404,6 +438,127 @@ describe("goOn", () => {
         { answer: goes("Codex", { instanceId: CODEX, model: "gpt-test" }) },
       );
       assert.equal(asked[0]?.text, "Fix the failing test");
+      assert.equal(sent[0]?.text.split("Continue where you left off.").length, 2);
+    }),
+  );
+
+  it.effect("goes on with the next plan when the provider turns the account away", () =>
+    Effect.gen(function* () {
+      const refused: Partial<OrchestrationV2ProviderFailure> = {
+        class: "provider_error",
+        code: "api_error_403",
+        message: "Your plan has ended.",
+        resetAt: RESET,
+      };
+      const { asked, sent, steps, before, after } = yield* goOn(
+        makeChat([onOpus], [request], { failure: refused }),
+        {
+          answer: {
+            ...goes("Claude Code (Account 2)", {
+              instanceId: WORK,
+              model: "claude-opus",
+              effort: "high",
+            }),
+            from: "Claude Code",
+          },
+        },
+      );
+      assert.deepEqual(asked, [
+        {
+          threadId,
+          instanceId: CLAUDE,
+          agentId: null,
+          model: "claude-opus",
+          effort: "high",
+          startedAt: DateTime.formatIso(at(10)),
+          resetAt: null,
+          refused: true,
+          text: "Fix the failing test",
+          runtimeMode: "auto-accept-edits",
+          interactionMode: "default",
+        },
+      ] as unknown as Array<NablaNextPlanRequest>);
+      const [command] = sent;
+      assert.isTrue(NablaNextPlan.isNextPlan(command!));
+      assert.equal(
+        command?.notification?.summary,
+        "Claude Code turned this account away. Claude Code (Account 2) goes on with Opus.",
+      );
+      assert.include(command?.text ?? "", "Continue where you left off.");
+      assert.notInclude(command?.text ?? "", "usage limit");
+      assert.notInclude(command?.notification?.detail ?? "", "usage limit");
+      assert.deepEqual([steps, before, after], [["sent"], true, false]);
+
+      // Other refusal shapes from NablaAccountRoom also go on with refused: true and resetAt: null.
+      for (const failure of [
+        { message: "Credit balance is too low" },
+        { code: "unauthorized" },
+        { code: "PERMISSION_DENIED" },
+      ] satisfies ReadonlyArray<Partial<OrchestrationV2ProviderFailure>>) {
+        const res = yield* goOn(makeChat([onOpus], [request], { failure }), {
+          answer: goes("Codex", { instanceId: CODEX, model: "gpt-test" }),
+        });
+        assert.isTrue(res.before);
+        assert.equal(res.asked[0]?.refused, true);
+        assert.isNull(res.asked[0]?.resetAt);
+        assert.lengthOf(res.sent, 1);
+      }
+    }),
+  );
+
+  it.effect("moves a specialized agent when its account is turned away, without limit copy", () =>
+    Effect.gen(function* () {
+      const run = limited({ instanceId: AGENT, model: "claude-opus" });
+      const { asked, sent, steps, before, after } = yield* goOn(
+        makeChat([run], [request], {
+          failure: {
+            class: "provider_error",
+            code: "api_error_403",
+            message: "Your plan has ended.",
+          },
+        }),
+        {
+          answer: goes("Codex", { instanceId: AGENT, model: "gpt-test", effort: "max" }),
+          instances: { [AGENT]: instance("codex") },
+        },
+      );
+      assert.deepEqual(
+        [asked[0]?.agentId, asked[0]?.instanceId, asked[0]?.refused, asked[0]?.resetAt],
+        ["bug_fixer", AGENT, true, null],
+      );
+      assert.deepEqual(steps, ["listed", "moved", "sent"]);
+      assert.equal(
+        sent[0]?.notification?.summary,
+        "Claude turned this account away. Codex goes on with GPT Test for now.",
+      );
+      assert.notInclude(sent[0]?.notification?.summary ?? "", "until the limit resets");
+      assert.include(sent[0]?.text ?? "", "Fix the failing test");
+      assert.notInclude(sent[0]?.text ?? "", "usage limit");
+      assert.deepEqual([before, after], [true, false]);
+    }),
+  );
+
+  it.effect("goes on with the request itself after a second refusal", () =>
+    Effect.gen(function* () {
+      const second = makeRun(2, {
+        providerInstanceId: WORK,
+        modelSelection: { instanceId: WORK, model: "claude-opus" },
+        usageLimitContinuationOfRunId: FIRST,
+      });
+      const { asked, sent } = yield* goOn(
+        makeChat([onOpus, second], [request, message(2, "Continue where you left off.")], {
+          failure: {
+            class: "provider_error",
+            code: "api_error_403",
+            message: "Your plan has ended.",
+          },
+        }),
+        { answer: goes("Codex", { instanceId: CODEX, model: "gpt-test" }) },
+      );
+      assert.deepEqual(
+        [asked[0]?.instanceId, asked[0]?.refused, asked[0]?.resetAt, asked[0]?.text],
+        [WORK, true, null, "Fix the failing test"],
+      );
       assert.equal(sent[0]?.text.split("Continue where you left off.").length, 2);
     }),
   );
@@ -420,6 +575,31 @@ describe("goOn", () => {
           1,
         ],
         [makeChat([onOpus], [request], { failure: "provider_error" }), { answer }, 0],
+        [
+          makeChat([onOpus], [request], {
+            failure: { class: "provider_error", code: "cyberPolicy", message: "Safety stop." },
+          }),
+          { answer },
+          0,
+        ],
+        [
+          makeChat([onOpus], [request], {
+            failure: {
+              class: "transport_error",
+              code: "NETWORK_ERROR",
+              message: "Connection lost.",
+            },
+          }),
+          { answer },
+          0,
+        ],
+        [
+          makeChat([onOpus], [request], {
+            failure: { class: "provider_error", code: "api_error_529", message: "Overloaded." },
+          }),
+          { answer },
+          0,
+        ],
         [makeChat([onOpus], [request], { thread: { archivedAt: at(1) } }), { answer }, 0],
         [makeChat([onOpus], [request], { thread: { settledOverride: "settled" } }), { answer }, 0],
         [makeChat([onOpus], [message(1, "/compact")]), { answer }, 0],
@@ -427,8 +607,15 @@ describe("goOn", () => {
         [makeChat([onOpus], [request]), { answer, configured: false }, 0],
       ];
       for (const [chat, world, asks] of stays) {
-        const { asked, sent, after } = yield* goOn(chat, world);
+        const { asked, sent, before, after } = yield* goOn(chat, world);
         assert.deepEqual([asked.length, sent.length, after], [asks, 0, false]);
+        if (
+          asks === 0 &&
+          chat.runs[0]?.status === "failed" &&
+          chat.messages[0]?.text !== "/compact"
+        ) {
+          assert.isFalse(before);
+        }
       }
     }),
   );
@@ -449,6 +636,85 @@ describe("mayGoOn", () => {
       assert.deepEqual([before, after, waits], [true, false, [true]]);
       const old = makeChat([makeRun(1, { completedAt: at(-60) })], [message(1, "Fix it")]);
       assert.isFalse((yield* goOn(old)).after);
+    }),
+  );
+
+  it.effect("holds a refused run until goOn decides, and drops it once decided or stale", () =>
+    Effect.gen(function* () {
+      const refused = {
+        class: "provider_error" as const,
+        code: "api_error_403",
+        message: "Your plan has ended.",
+      };
+      const chat = makeChat([makeRun(1)], [message(1, "Fix it")], { failure: refused });
+      const waits: Array<boolean> = [];
+      const { before, after } = yield* goOn(chat, {
+        meanwhile: Effect.gen(function* () {
+          yield* TestClock.adjust("1 minute");
+          waits.push(true);
+        }),
+      });
+      assert.deepEqual([before, after, waits], [true, false, [true]]);
+      const old = makeChat([makeRun(1, { completedAt: at(-60) })], [message(1, "Fix it")], {
+        failure: refused,
+      });
+      assert.isFalse((yield* goOn(old)).before);
+    }),
+  );
+});
+
+describe("moveAgent", () => {
+  const move = (closed: Closed, world: World) =>
+    Effect.gen(function* () {
+      const { asked, steps, layer } = engine(world);
+      yield* TestClock.setTime(DateTime.toEpochMillis(at(30)));
+      const thread = {
+        id: threadId,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      } as const;
+      const moved = yield* NablaNextPlan.NablaNextPlan.pipe(
+        Effect.flatMap((nextPlan) => nextPlan.moveAgent({ agent, closed, thread })),
+        Effect.provide(layer),
+      );
+      return { moved, asked, steps };
+    });
+  const full: Closed = { why: "limit", until: Date.parse(RESET) };
+  const answer = goes("Codex", { instanceId: AGENT, model: "gpt-test" });
+
+  it.effect("asks for another account as if a turn had just ended, and waits for the move", () =>
+    Effect.gen(function* () {
+      const request = {
+        threadId,
+        instanceId: AGENT,
+        agentId: "bug_fixer",
+        model: "claude-opus",
+        effort: "high",
+        startedAt: DateTime.formatIso(at(30)),
+        resetAt: RESET,
+        text: "",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      };
+      const limited = yield* move(full, { answer });
+      assert.deepEqual([limited.moved, limited.steps], [true, ["listed", "moved"]]);
+      assert.deepEqual(limited.asked, [request] as unknown as Array<NablaNextPlanRequest>);
+
+      // No reset names the end of a refusal, only when it is tried again.
+      const refused = yield* move({ why: "refused", until: Date.parse(RESET) }, { answer });
+      assert.isTrue(refused.moved);
+      assert.deepEqual(refused.asked, [
+        { ...request, resetAt: null, refused: true },
+      ] as unknown as Array<NablaNextPlanRequest>);
+    }),
+  );
+
+  it.effect("leaves the agent where it is when Nabla does, or does not answer", () =>
+    Effect.gen(function* () {
+      for (const world of [{ answer: NOWHERE }, { answer: "down" }] as const) {
+        const { moved, steps } = yield* move(full, world);
+        assert.deepEqual([moved, steps], [false, []]);
+      }
     }),
   );
 });
@@ -485,5 +751,30 @@ describe("the runs a limit connects", () => {
       NablaNextPlan.waitingForLimit(chat, first, next).map(({ id }) => String(id));
     assert.deepEqual(taken({ instanceId: CODEX, model: "gpt-test" }), ["message:2", "message:3"]);
     assert.deepEqual(taken({ instanceId: CLAUDE, model: "claude-fable" }), ["message:2"]);
+  });
+
+  it("recognizes limits and account refusals via blockedRun, and ignores other failures", () => {
+    const refusedChat = makeChat([first], [message(1, "Fix it")], {
+      failure: { class: "provider_error", code: "api_error_403", message: "Your plan has ended." },
+    });
+    assert.equal(NablaNextPlan.blockedRun(refusedChat.runs, refusedChat.turnItems)?.why, "refused");
+    const limitChat = makeChat([first], [message(1, "Fix it")]);
+    assert.equal(NablaNextPlan.blockedRun(limitChat.runs, limitChat.turnItems)?.why, "limit");
+    const policyChat = makeChat([first], [message(1, "Fix it")], {
+      failure: { class: "provider_error", code: "cyberPolicy", message: "Safety stop." },
+    });
+    assert.isUndefined(NablaNextPlan.blockedRun(policyChat.runs, policyChat.turnItems));
+    const overtaken = makeChat(
+      [first, makeRun(2, { status: "completed" })],
+      [message(1, "Fix it"), message(2, "Next")],
+      {
+        failure: {
+          class: "provider_error",
+          code: "api_error_403",
+          message: "Your plan has ended.",
+        },
+      },
+    );
+    assert.isUndefined(NablaNextPlan.blockedRun(overtaken.runs, overtaken.turnItems));
   });
 });

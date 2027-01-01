@@ -249,6 +249,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           requested,
           thread.modelSelection,
         );
+        yield* NablaDelegation.requireRoom(modelSelection, thread.modelSelection);
         const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })

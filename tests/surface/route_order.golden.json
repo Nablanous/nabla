@@ -53,6 +53,10 @@
   ],
   [
     "GET",
+    "/api/structures/{structure_id}/review"
+  ],
+  [
+    "GET",
     "/api/registry/models"
   ],
   [
@@ -738,6 +742,14 @@
   [
     "GET",
     "/api/inbox/reports/{report_id}/delegation-preview"
+  ],
+  [
+    "POST",
+    "/api/inbox/reports/{report_id}/answer"
+  ],
+  [
+    "POST",
+    "/api/inbox/reports/{report_id}/dismiss"
   ],
   [
     "GET",
@@ -1581,6 +1593,14 @@
   ],
   [
     "GET",
+    "/api/connections/{conn_id}/engine/org/notices"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/engine/org/notices"
+  ],
+  [
+    "GET",
     "/api/organizations/{org_id}/projects/{project_id}/claims"
   ],
   [
@@ -1650,6 +1670,10 @@
   [
     "PATCH",
     "/api/connections/{conn_id}/engine/org/todos/{todo_id}"
+  ],
+  [
+    "GET",
+    "/api/organizations/task-boards"
   ],
   [
     "GET",
@@ -2829,7 +2853,27 @@
   ],
   [
     "GET",
+    "/api/engine/open-cards"
+  ],
+  [
+    "POST",
+    "/api/engine/open-cards/dismiss"
+  ],
+  [
+    "GET",
     "/api/engine/targets"
+  ],
+  [
+    "POST",
+    "/api/engine/rest"
+  ],
+  [
+    "GET",
+    "/api/engine/rest"
+  ],
+  [
+    "DELETE",
+    "/api/engine/rest"
   ],
   [
     "GET",

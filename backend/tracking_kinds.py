@@ -47,7 +47,7 @@ _PAYLOAD = {
     "usage.sample": "model submodel tokens_in tokens_out tokens_total tokens_cached requests estimated token_source cost_usd seconds platform_agent"
                     # 채팅 엔진의 턴 보고(포크 계약 4.3b, D671 - `backend/engine_usage.py`). 토큰 수와 엔진의 id 만이고 글 · 경로는 없다
                     " transport usage_status floor has_subagents other_in other_out tokens_cache_creation tokens_reasoning"
-                    " instance driver subagent completed_at thread_id parent_thread_id engine_run_id attempt_id project_id",
+                    " effort instance driver subagent completed_at thread_id parent_thread_id engine_run_id attempt_id project_id",
     # Project 탭 PRD §3: 종류의 등록만 하며 실행·메시지·게이트 작성기는 해당 WP가 맡는다.
     "review.requested": "review_id head_sha reviewer_agent_id state",
     "review.verdict": "review_id head_sha verdict p0 p1 status",

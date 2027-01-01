@@ -1,5 +1,6 @@
 // 방의 흐름(D766) - 이 프로젝트에서 벌어지는 일을 채널처럼 위에서 아래로 읽는다. 세션 하나가 메시지 하나다: 얼굴과 이름, 사실 하나, 오른쪽 끝의 시각(D764), 제목, 마지막 답 여섯 줄.
 // 팀의 방에는 사람이 한 말(D780)도 같은 줄기에 선다: 얼굴 · 이름 · 시각 · 글이고, 이어서 한 말은 얼굴을 되풀이하지 않는다. 자기 말은 지울 수 있고 못 보낸 말은 그 자리에서 다시 보낸다.
+// 주인이 `@` 로 부른 비서(D911)는 그 말 밑에 읽었는지가 서고, 답하면 그 비서의 얼굴로 답이 선다.
 // 상태는 볼 일이 있을 때만 시각 앞의 낱말로 말한다(도는 중 · 나를 기다림 · 실패 · 멈춤, D786). 메시지를 누르면 옆 칸에 그 세션이 열리고 더 있는 사실은 거기 있다. 봇이 연 대화는 그 봇의 얼굴과 이름으로
 // 선다(D593 · D596 - 꼬리표는 없다).
 // 이 프로젝트를 맡은 개인 에이전트의 보고(D813)도 그 에이전트의 얼굴로 선다 - 누르면 옆 칸에 글과 사실이 열리고 Reply 는 그 에이전트가 다음 점검에서 읽을 말을 남긴다.
@@ -12,6 +13,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { HarnessMark } from '../../components/AgentAvatar.jsx'
 import BotFace from '../../components/BotFace.jsx'
 import IconButton from '../../components/IconButton.jsx'
+import Markdown from '../../components/Markdown.jsx'
 import Modal, { ModalActions, ModalHeader } from '../../components/Modal.jsx'
 import ErrorState from '../../components/ui/ErrorState.jsx'
 import Button from '../../components/ui/Button.jsx'
@@ -26,7 +28,8 @@ import { speakerTitle } from '../../lib/operatedChat.js'
 import { STATE_LABEL, STATE_TONE, sessionAddress, worktreeLabel } from '../../lib/projectSessions.js'
 import { useContextMenu } from '../../lib/useContextMenu.js'
 import AgentFace from './AgentFace.jsx'
-import { clockLabel, flowSlots, linkParts, previewText, speakerOf, withDays, withEvents } from './roomModel.js'
+import { callParts } from './callNames.js'
+import { clockLabel, dayLabel, flowSlots, linkParts, previewText, speakerOf, withDays, withEvents } from './roomModel.js'
 import { useStick } from './useStick.js'
 
 const movable = (row) => row.source === 'chat' || row.source === 'shared'
@@ -49,19 +52,42 @@ function Fact({ row, agent, bot, team }) {
 
 /** 상태 한 낱말. `still` 은 닿지 못하는 컴퓨터의 마지막 모습이다 - 지금 돈다고 말하지 않는다 */
 const State = ({ of, still }) => (SAID.has(of) && !(still && of === 'working') ? <StateWord tone={STATE_TONE[of]} data-state={of} data-testid="room-state">{STATE_LABEL[of]}</StateWord> : null)
-const When = ({ at }) => (at ? <time className="room-message-time tabular-nums" dateTime={at} title={new Date(at).toLocaleString()}>{clockLabel(at)}</time> : null)
+export const When = ({ at }) => (at ? <time className="room-message-time tabular-nums" dateTime={at} title={new Date(at).toLocaleString()}>{clockLabel(at)}</time> : null)
 
-/** 사람이 한 말 하나(D780) - 누를 것이 없어 글을 끌어 고를 수 있다. `cont` 는 앞의 말에 이어서 한 말이라 얼굴 자리에 시각만 선다(포인터가 왔을 때) */
-const SaidMessage = memo(function SaidMessage({ row, cont, on }) {
+/** 부른 비서마다 그 말을 읽었는가 - 답하면 사라진다(답이 아래에 선다). 비서가 하나면 이름은 글에 이미 있다 */
+function Called({ calls, at }) {
+  const open = calls.filter((call) => call.state !== 'answered')
+  const read = (when) => `Read ${dayLabel(when) === dayLabel(at) ? '' : `${dayLabel(when)} `}${clockLabel(when)}`
+  return open.length > 0 && (
+    <div className="room-calls" data-testid="room-calls">
+      {open.map((call) => (
+        <span key={call.id} className="room-call" data-state={call.state}>
+          <SenderFace agent={{ service: call.service }} name={call.name} size={16} />
+          <span className={calls.length > 1 ? undefined : 'sr-only'}>{call.name}</span>
+          <span className="room-call-state">{call.state === 'read' ? read(call.readAt) : 'Not read yet'}</span>
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** 사람이 쓴 글 - 주소는 링크이고 부른 비서의 이름은 도드라진다 */
+const Said = ({ text, names }) => linkParts(text).map((part, i) => (part.url ? <a key={i} href={part.url} target="_blank" rel="noopener noreferrer">{part.text}</a>
+  : callParts(part.text, names).map((one, n) => (one.name ? <span key={`${i}-${n}`} className="room-called">{one.text}</span> : one.text))))
+
+/** 사람이 한 말 하나(D780) - 누를 것이 없어 글을 끌어 고를 수 있다. `cont` 는 앞의 말에 이어서 한 말이라 얼굴 자리에 시각만 선다(포인터가 왔을 때). Chat 의 채널(D910)에서는 내 말이 말풍선이다.
+ *  불린 비서의 답(D911)도 여기에 선다 - 비서의 얼굴에 Markdown 이고, 바로 위에 없는 말의 답이면 그 말(`quote`)이 한 줄로 선다 */
+export const SaidMessage = memo(function SaidMessage({ row, cont, quote = null, on }) {
   const name = row.person?.name || 'Teammate'
   return (
-    <li className="room-message" data-testid="room-said" data-said="" data-cont={cont || undefined} data-sending={row.sending || undefined} data-message-id={row.id}>
-      <span className="room-message-face">{cont ? <When at={row.lastActivityAt} /> : <PersonFace person={row.person} size={FACE} />}</span>
+    <li className="room-message" data-testid="room-said" data-said="" data-mine={row.person?.isYou || undefined} data-cont={cont || undefined} data-sending={row.sending || undefined} data-message-id={row.id}>
+      <span className="room-message-face">{cont ? <When at={row.lastActivityAt} /> : row.service ? <SenderFace agent={{ service: row.service }} name={name} size={FACE} /> : <PersonFace person={row.person} size={FACE} />}</span>
       <div className="min-w-0">
-        {cont ? <span className="sr-only">{name}</span> : <div className="room-message-head"><span className="room-message-name">{name}</span><span className="room-message-end"><When at={row.lastActivityAt} /></span></div>}
-        <p className="room-said" data-room-title="" tabIndex={-1}>
-          {linkParts(row.text).map((part, i) => (part.url ? <a key={i} href={part.url} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text))}
-        </p>
+        {cont ? <span className="sr-only">{name}</span> : <div className="room-message-head"><span className="room-message-name" title={name}>{name}</span><span className="room-message-end"><When at={row.lastActivityAt} /></span></div>}
+        {quote && <p className="room-quote" title={quote.text} data-testid="room-quote">{quote.person?.name || 'Teammate'}: {quote.text}</p>}
+        {row.service ? <div className="room-said" data-answer="" data-room-title="" tabIndex={-1}><Markdown skipHtml>{row.text}</Markdown></div>
+          : <p className="room-said" data-room-title="" tabIndex={-1}><Said text={row.text} names={row.calls.map((call) => call.name)} /></p>}
+        <Called calls={row.calls} at={row.lastActivityAt} />
         {row.failed && (
           <div role="alert" className="room-unsent" data-testid="room-said-failed">
             <span className="min-w-0">{row.failed}</span>
@@ -76,7 +102,7 @@ const SaidMessage = memo(function SaidMessage({ row, cont, on }) {
 })
 
 /** 말 지우기는 모두의 방에서 지우고 되돌릴 수 없다 - 그래서 묻는다 */
-function DeleteMessage({ row, onDelete, onClose }) {
+export function DeleteMessage({ row, onDelete, onClose }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const remove = async () => {
@@ -265,7 +291,7 @@ export default function RoomTimeline({ prompts, tree, label, rows: sessions, act
                       ? <li key={item.key} role="separator" className="room-day" data-new={item.type === 'new' || undefined} data-testid={item.type === 'new' ? 'room-new' : 'room-day'}>{item.label}</li>
                       : item.row.source === 'mail' ? <ChannelMessage key={item.key} row={item.row} faceOf={faceOf} />
                       : item.row.source === 'project' ? <ProjectNotice key={item.key} project={item.row.project} tree={tree} />
-                      : item.row.source === 'said' ? <SaidMessage key={item.key} row={item.row} cont={item.cont} on={calls} />
+                      : item.row.source === 'said' ? <SaidMessage key={item.key} row={item.row} cont={item.cont} quote={item.quote} on={calls} />
                       : <RoomMessage prompt={prompts?.get(sessionAddress(item.row))} canMove={!!on.move && movable(item.row)} key={item.key} row={item.row} slotKey={item.key} gone={item.gone} still={still} face={faceOf(item.row)} selected={selectedKey === item.key} busy={busy.includes(item.row.id)}
                         menuOpen={menu.buttonProps(null, item.key)['aria-expanded'] === true} waiting={mail?.waiting.get(sessionAddress(item.row))} on={calls} />))}
                   </ol>

@@ -1,5 +1,6 @@
 import { resolveModelSwitchChange } from "@nabla-engine/client-runtime/handoff";
 import {
+  EnvironmentId,
   NablaEngineAgent,
   NablaInstanceId,
   ProviderDriverKind,
@@ -38,6 +39,7 @@ const CLAUDE = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderInstanceId.make("codex");
 const reviewerId = NablaInstanceId.make("nabla-m2_codex_reviewer");
 const goneId = NablaInstanceId.make("nabla-gone_reviewer");
+const STUDIO = EnvironmentId.make("studio");
 const deletedId = NablaInstanceId.make("nabla-deleted_writer");
 
 const agent = (
@@ -134,6 +136,42 @@ describe("agent names (interface 12c)", () => {
       name: "Reviewer",
       driverKind: "acpRegistry",
       harness: "dsh",
+    });
+  });
+
+  it("carries the faces of a team's picture, for a computer that has no such team", () => {
+    const crew = agent(reviewerId, "Crew", {
+      kind: "team",
+      teamId: "crew",
+      faces: [
+        { agentId: "codex", harness: "codex" },
+        {
+          agentId: "reviewer",
+          profile_icon: "review",
+          profile_color: "teal",
+          profile_head: "twin",
+        },
+      ],
+    });
+    expect(nablaAgentIdentity(reviewerId, null, [crew], STUDIO)).toMatchObject({
+      kind: "team",
+      teamId: "crew",
+      faces: [
+        {
+          agentId: "codex",
+          driver: "codex",
+          profileIcon: null,
+          profileColor: null,
+          profileHead: null,
+        },
+        {
+          agentId: "reviewer",
+          driver: null,
+          profileIcon: "review",
+          profileColor: "teal",
+          profileHead: "twin",
+        },
+      ],
     });
   });
 
@@ -244,6 +282,10 @@ describe("agent names (interface 12c)", () => {
     // A team may go by its lead's name; an older engine's row names no lead.
     const namesake = agent(NablaInstanceId.make("nabla-team--x"), "Parser lead", { kind: "team" });
     expect(nablaTeamLead(team, [team, namesake, lead])?.agentId).toBe("parser_lead");
+    // On another computer, both are that computer's.
+    const chat = nablaChatAgent(team.instanceId, undefined, [team, lead], STUDIO);
+    expect(chat).toMatchObject({ name: "Parser lead", teamName: "Parser team" });
+    expect(chat?.environmentId).toBe(STUDIO);
     for (const listed of [[team], [team, lead, twin], [older, lead], []]) {
       expect(nablaTeamLead(team, listed)).toBeNull();
     }
@@ -254,6 +296,7 @@ describe("agent names (interface 12c)", () => {
       instanceId: ProviderInstanceId,
       history: ReadonlyArray<ProviderInstanceId>,
     ) => ({
+      environmentId: STUDIO,
       providerInstanceHistory: history,
       modelSelection: { instanceId, model: "gpt-5.5" },
       runtime: null,
@@ -261,6 +304,7 @@ describe("agent names (interface 12c)", () => {
     expect(nablaThreadAgent(thread(reviewerId, [codex]), entries, agents)).toMatchObject({
       name: "M2 Codex Reviewer",
       driverKind: CODEX,
+      environmentId: STUDIO,
     });
     expect(nablaThreadAgent(thread(goneId, []), entries, agents)?.name).toBe("Gone reviewer");
     // Handed off from the agent to a basic instance: the row shows the basic instance.

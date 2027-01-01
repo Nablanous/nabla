@@ -25,7 +25,7 @@ from _surface_helpers import isolate_storage
 ENTRY = paid_entry(max_tokens=300)
 NO_CAP = paid_entry("no-cap-api", model="no-cap-model")                    # 단가는 있고 출력 상한의 증거가 없다
 LOCAL = local_entry("local-test-api", model="local-model")
-WAIT = "✗ This run uses a paid API. Approve the cost in Inbox > Cost approvals, then start it again"
+WAIT = "✗ This run uses a paid API. Approve the cost in Inbox, then start it again"
 # `tests/surface/test_cli_contract.py` 와 같은 rocket-designer 의 정규식(불변식 6)
 NODE_END = re.compile(r"^[✓✗]\s+(\S+)\s+(ok|failed|timeout|parse_error|stopped)(?:\s|$)")
 

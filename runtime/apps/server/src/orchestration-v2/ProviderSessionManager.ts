@@ -56,6 +56,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { waitForIdleSession } from "../nabla/idleSession.ts";
 import * as NablaAdmission from "../nabla/NablaAdmission.ts";
 import * as NablaAgentDirectory from "../nabla/NablaAgentDirectory.ts";
 import * as NablaConfig from "../nabla/NablaConfig.ts";
@@ -66,7 +67,10 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
-import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure";
+import {
+  makeProviderFailure,
+  NablaHarnessStartError,
+} from "@nabla-engine/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
@@ -248,6 +252,9 @@ export interface ProviderSessionManagerV2Shape {
     Option.Option<ProviderAdapter.ProviderAdapterV2SessionRuntime>,
     ProviderSessionManagerV2Error
   >;
+  readonly openedAccountVersion?: (
+    providerSessionId: ProviderSessionId,
+  ) => Effect.Effect<string | undefined>;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
   readonly close: (
     providerSessionId: ProviderSessionId,
@@ -306,6 +313,7 @@ interface LiveSessionEntry {
   readonly openedCwd: string | null;
   /** Nabla: the adapter a Nabla agent's runtime was opened with; undefined for any other. */
   readonly openedAgentAdapter: ProviderAdapter.ProviderAdapterV2["Service"] | undefined;
+  readonly openedAccountVersion: string | undefined;
   /** Nabla: whose word about its folder a runtime starts by, unless it follows a new one itself. */
   readonly folderAgent: ProviderAdapter.ProviderAdapterV2["Service"]["folderAgent"];
   readonly openedFolderStart: string | undefined;
@@ -1569,6 +1577,7 @@ export const layerWithOptions = (
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
+          readonly deferredUnloads?: LiveSessionEntry["idleThreadUnloads"];
           readonly generation: number;
         }): Effect.fn.Return<void> {
           const current = yield* Ref.get(sessions);
@@ -1589,22 +1598,30 @@ export const layerWithOptions = (
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(false)),
                 );
-          const hasPendingWork =
-            hasPendingRuntimeWork ||
-            // Closing now would skip the archive of a child whose parent has not taken its result.
+          // The parent already holds the result. Give the provider archive one more
+          // idle interval without consuming the background work pin budget.
+          if (
+            !hasPendingRuntimeWork &&
+            input.deferredUnloads === undefined &&
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.keys(), (threadId) =>
                 delegatedChildArchive(threadId).pipe(
                   Effect.map((child) => child === "awaiting_delivery"),
                 ),
               ),
-            );
-          if (hasPendingWork) {
+            )
+          ) {
+            yield* Effect.sleep(Duration.millis(idleTimeoutMs));
+            return yield* releaseIfStillIdle({
+              ...input,
+              deferredUnloads: entry.idleThreadUnloads,
+            });
+          }
+          if (hasPendingRuntimeWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it, so only cap pins it would survive.
-            const processBound =
-              hasPendingRuntimeWork && probedRuntime.backgroundTasksEndWithProcess === true;
+            const processBound = probedRuntime.backgroundTasksEndWithProcess === true;
             if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
@@ -1638,7 +1655,8 @@ export const layerWithOptions = (
           }
           // Closing skips the threads' own idle unloads, so archive delivered children first.
           yield* Effect.forEach(
-            entry.idleThreadUnloads,
+            // Also wait on the attachment lock of an archive started during the grace period.
+            input.deferredUnloads ?? entry.idleThreadUnloads,
             ([threadId, pending]) =>
               unloadIdleThread({
                 providerSessionId: input.providerSessionId,
@@ -1697,7 +1715,12 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutMs)).pipe(
+        const idleFiber = yield* waitForIdleSession(
+          projectionStore,
+          entry.attachedThreadIds,
+          idleTimeoutMs,
+          entry.runtime.hasPendingBackgroundWork,
+        ).pipe(
           Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
           Effect.forkIn(layerScope),
         );
@@ -2319,7 +2342,26 @@ export const layerWithOptions = (
         );
       });
 
-      /** Ends a runtime that was opened for something else, preserving work except on a full account. */
+      // Codex tracks commands that outlive a turn in the adapter, outside the task roster.
+      const hasThreadBackgroundWork = Effect.fn("ProviderSessionManager.hasThreadBackgroundWork")(
+        function* (
+          entry: LiveSessionEntry,
+          providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>,
+        ) {
+          const { runtime } = entry;
+          if (runtime.hasPendingBackgroundWorkForThread === undefined) return false;
+          for (const thread of providerThreads) {
+            if (thread.providerSessionId !== runtime.providerSessionId) continue;
+            const pending = yield* runtime
+              .hasPendingBackgroundWorkForThread(thread, { includeSubagents: true })
+              .pipe(Effect.catchCause(() => Effect.succeed(true)));
+            if (pending) return true;
+          }
+          return false;
+        },
+      );
+
+      /** Only the chat that hit its limit can give up its own background work. */
       const releaseToReopen = Effect.fn("ProviderSessionManager.releaseToReopen")(function* (
         entry: LiveSessionEntry,
         detail: string,
@@ -2335,29 +2377,42 @@ export const layerWithOptions = (
                 Effect.catchCause(() => Effect.succeed(true)),
               );
         if (hasPendingWork) return;
-        const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
-          projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
-            runtimeRequestStatuses: ["pending"],
-          }),
-        ).pipe(
-          Effect.map((projections) =>
-            projections.some(
-              (projection) =>
-                projection.runtimeRequests.some(
-                  (request) =>
-                    request.responseCapability.type === "live" &&
-                    request.responseCapability.providerSessionId === providerSessionId,
-                ) ||
-                projection.providerThreads.some(
-                  (providerThread) =>
-                    projection.thread.id !== limitedThreadId &&
-                    providerThread.providerSessionId === providerSessionId &&
-                    (providerThread.pendingBackgroundTasks ?? []).length > 0,
-                ),
-            ),
-          ),
-          Effect.orElseSucceed(() => true),
-        );
+        const hasUnfinishedRecords = Effect.gen(function* () {
+          for (const threadId of entry.attachedThreadIds) {
+            const { runtimeRequests, providerThreads } = yield* projectionStore.getThreadRecords(
+              threadId,
+              ["runtimeRequests", "providerThreads"],
+              { runtimeRequestStatuses: ["pending"] },
+            );
+            if (
+              runtimeRequests.some(
+                (request) =>
+                  request.responseCapability.type === "live" &&
+                  request.responseCapability.providerSessionId === providerSessionId,
+              )
+            ) {
+              return true;
+            }
+            if (threadId === limitedThreadId) continue;
+            if (
+              providerThreads.some(
+                (thread) =>
+                  thread.providerSessionId === providerSessionId &&
+                  (thread.pendingBackgroundTasks ?? []).length > 0,
+              )
+            ) {
+              return true;
+            }
+            if (
+              limitedThreadId !== undefined &&
+              entry.supportsMultipleProviderThreads &&
+              (yield* hasThreadBackgroundWork(entry, providerThreads))
+            ) {
+              return true;
+            }
+          }
+          return false;
+        }).pipe(Effect.orElseSucceed(() => true));
         yield* releaseEntry({
           providerSessionId,
           reason: "idle_timeout",
@@ -2398,6 +2453,13 @@ export const layerWithOptions = (
               Effect.orElseSucceed(() => undefined),
             );
 
+      const agentAccountVersion = (instanceId: ProviderInstanceId) =>
+        !isNablaInstanceId(instanceId) || Option.isNone(nablaAgentDirectory)
+          ? Effect.undefined
+          : nablaAgentDirectory.value
+              .lookup(instanceId)
+              .pipe(Effect.map((agent) => Option.getOrUndefined(agent)?.accountVersion));
+
       /**
        * Nabla: an agent that moved to another account, or was changed, has a new instance. A runtime
        * stays on the one it was opened with, so the next turn reopens it.
@@ -2419,7 +2481,11 @@ export const layerWithOptions = (
             return yield* new ProviderSessionOpenError({
               instanceId,
               providerSessionId,
-              cause: "The previous account is still in use.",
+              cause: new NablaHarnessStartError({
+                reason:
+                  "Another chat of this agent is still working on the previous account. Stop it there, or try again when it ends.",
+                retryable: true,
+              }),
             });
           }
         },
@@ -3342,6 +3408,9 @@ export const layerWithOptions = (
               }
 
               const openedAgentAdapter = yield* agentAdapter(input.modelSelection.instanceId);
+              const openedAccountVersion = yield* agentAccountVersion(
+                input.modelSelection.instanceId,
+              );
               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -3436,6 +3505,7 @@ export const layerWithOptions = (
                 loadedProviderThreadKeyByThread: new Map(),
                 openedCwd: input.runtimePolicy.cwd,
                 openedAgentAdapter,
+                openedAccountVersion,
                 folderAgent,
                 openedFolderStart: ProviderAdapter.folderStartKey(
                   input.runtimePolicy.folderTrust,
@@ -3497,6 +3567,12 @@ export const layerWithOptions = (
               yield* scheduleIdleRelease(input.providerSessionId);
               return exposedRuntime;
             }),
+          ),
+        openedAccountVersion: (providerSessionId) =>
+          Ref.get(sessions).pipe(
+            Effect.map(
+              (current) => current.get(sessionKey(providerSessionId))?.openedAccountVersion,
+            ),
           ),
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
@@ -3596,13 +3672,16 @@ export const layerWithOptions = (
               (threadId) =>
                 // Runs, not the shell's activeRunId: the shell omits silent runs such as idle
                 // compaction. Background work outlives its run and still needs the process.
-                Effect.zipWith(
-                  projectionStore.getThreadRecords(threadId, ["runs"]),
-                  projectionStore.getThreadShell(threadId),
-                  ({ runs }, shell) =>
-                    runs.some((run) => WORKING_RUN_STATUSES.has(run.status)) ||
-                    (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
-                ).pipe(
+                Effect.gen(function* () {
+                  const { runs, providerThreads } = yield* projectionStore.getThreadRecords(
+                    threadId,
+                    ["runs", "providerThreads"],
+                  );
+                  if (runs.some((run) => WORKING_RUN_STATUSES.has(run.status))) return true;
+                  const shell = yield* projectionStore.getThreadShell(threadId);
+                  if ((shell?.pendingBackgroundTasks?.length ?? 0) > 0) return true;
+                  return yield* hasThreadBackgroundWork(entry, providerThreads);
+                }).pipe(
                   // An unreadable thread may still be working; never kill it unseen.
                   Effect.orElseSucceed(() => true),
                 ),

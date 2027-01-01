@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import locale
 import os
@@ -215,9 +216,24 @@ def _engine(request: Request, conn_id: str, route: str, work):
     return chat_engine_api._serve(request, conn_id, route, checked)
 
 
+def _review_enabled(service: ProblemReports) -> bool:
+    try:
+        return bool(importlib.import_module("backend.tenancy_license").is_admin(service._root))
+    except ModuleNotFoundError as exc:
+        if exc.name == "backend.tenancy_license":
+            return False
+        raise
+
+
 @router.get(_ENGINE)
 def engine_share(conn_id: str, request: Request):
-    return _engine(request, conn_id, "share", lambda service: {"reports": service.report_mode()})
+    def share(service: ProblemReports):
+        body: dict[str, Any] = {"reports": service.report_mode()}
+        if _review_enabled(service):
+            body["review"] = True
+        return body
+
+    return _engine(request, conn_id, "share", share)
 
 
 @router.post(_ENGINE + "/reports")

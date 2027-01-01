@@ -7,6 +7,7 @@ import { resolveThreadProviderStack } from "@nabla-engine/client-runtime/state/m
 import type { EnvironmentThreadShell } from "@nabla-engine/client-runtime/state/shell";
 import {
   defaultInstanceIdForDriver,
+  type EnvironmentId,
   findNablaAgent,
   isNablaInstanceId,
   isNablaTeam,
@@ -24,7 +25,6 @@ import { formatModelSlugName, unlistedModelName } from "@nabla-engine/shared/mod
 import { getTriggerDisplayModelName } from "../components/chat/providerIconUtils";
 import type { ComposerThreadDraftState } from "../composerDraftStore";
 import { deriveProviderInstanceEntries, NO_PROVIDER_MODEL_SELECTION } from "../providerInstances";
-import { formatDayAwareTimestamp } from "../timestampFormat";
 import { isNablaDelAgent } from "./nablaTimeline.logic";
 import { unlistedModelLabel } from "./unlistedModel";
 
@@ -45,9 +45,17 @@ export interface NablaAgentLook {
   readonly profileHead: string | null;
 }
 
+/** One face in a team's picture: the look of an agent, and the coding agent whose logo stands in. */
+export interface NablaTeamMemberFace extends NablaAgentLook {
+  readonly agentId: string;
+  readonly driver: string | null;
+}
+
 /** A `nabla-*` instance as the engine web shows it: its face, its name and its base's logo. */
 export interface NablaAgentIdentity extends NablaAgentLook {
   readonly agentId: string;
+  /** The computer it is on, whose agent of that id it is (Nabla D886). Unset: this one's. */
+  readonly environmentId?: EnvironmentId;
   readonly name: string;
   /** Its harness. Null when neither the instance nor the agent list names the base: no logo shows. */
   readonly driverKind: ProviderDriverKind | null;
@@ -57,6 +65,8 @@ export interface NablaAgentIdentity extends NablaAgentLook {
   readonly kind: "agent" | "team" | "del";
   /** A team's id in Nabla, which its picture is drawn from. */
   readonly teamId?: string;
+  /** What its picture is drawn from on the person's other computers, which have no such team. */
+  readonly faces?: ReadonlyArray<NablaTeamMemberFace>;
   /** Present on the lead shown in place of a team in Chat. */
   readonly teamName?: string;
 }
@@ -70,7 +80,14 @@ const listedAgent = (agents: ReadonlyArray<NablaEngineAgent>, instanceId: Provid
   findNablaAgent(agents, "instanceId", instanceId);
 
 /** An agent row's face: the open keys first, which carry the names the closed ones do not know. */
-export const nablaAgentLook = (agent: NablaEngineAgent | undefined): NablaAgentLook => ({
+export const nablaAgentLook = (
+  agent:
+    | Pick<
+        NablaEngineAgent,
+        "profile_icon" | "profile_color" | "profile_head" | "profileIcon" | "profileColor"
+      >
+    | undefined,
+): NablaAgentLook => ({
   profileIcon: agent?.profile_icon ?? agent?.profileIcon ?? null,
   profileColor: agent?.profile_color ?? agent?.profileColor ?? null,
   profileHead: agent?.profile_head ?? null,
@@ -109,11 +126,15 @@ export function nablaAgentNameForInstance(
     : agent.name.trim() || agent.agentId;
 }
 
-/** The agent a `nabla-*` instance runs: its name, base driver and face; null for a basic instance. */
+/**
+ * The agent a `nabla-*` instance runs: its name, base driver and face; null for a basic instance.
+ * `agents` is the list of the computer it is on, and `environmentId` that computer.
+ */
 export function nablaAgentIdentity(
   instanceId: ProviderInstanceId,
   entry: InstanceEntry | null | undefined,
   agents: ReadonlyArray<NablaEngineAgent> = [],
+  environmentId?: EnvironmentId,
 ): NablaAgentIdentity | null {
   const name = nablaAgentNameForInstance(instanceId, entry, agents);
   if (name === null) return null;
@@ -122,6 +143,7 @@ export function nablaAgentIdentity(
   const team = agent !== undefined && isNablaTeam(agent);
   return {
     agentId: agent?.agentId ?? instanceId.slice(NABLA_INSTANCE_PREFIX.length),
+    ...(environmentId === undefined ? {} : { environmentId }),
     name,
     driverKind:
       entry?.driverKind ??
@@ -129,6 +151,15 @@ export function nablaAgentIdentity(
     ...(agent?.harness ? { harness: agent.harness } : {}),
     kind: isNablaDelAgent(instanceId, agent) ? "del" : team ? "team" : "agent",
     ...(team && agent.teamId ? { teamId: agent.teamId } : {}),
+    ...(team && agent.faces?.length
+      ? {
+          faces: agent.faces.map((face) => ({
+            agentId: face.agentId,
+            driver: face.harness ?? null,
+            ...nablaAgentLook(face),
+          })),
+        }
+      : {}),
     ...nablaAgentLook(agent),
   };
 }
@@ -138,7 +169,7 @@ export function nablaAgentIdentity(
  * such agent, and where two go by that name.
  */
 export function nablaTeamLead(
-  team: Pick<NablaAgentIdentity, "agentId">,
+  team: Pick<NablaAgentIdentity, "agentId" | "environmentId">,
   agents: ReadonlyArray<NablaEngineAgent>,
 ): NablaAgentIdentity | null {
   const name = findNablaAgent(agents, "agentId", team.agentId)?.leadName;
@@ -146,7 +177,7 @@ export function nablaTeamLead(
   const [lead, twin] = agents.filter((agent) => !isNablaTeam(agent) && agent.name === name);
   return lead === undefined || twin !== undefined
     ? null
-    : nablaAgentIdentity(lead.instanceId, null, agents);
+    : nablaAgentIdentity(lead.instanceId, null, agents, team.environmentId);
 }
 
 /** A chat names the agent answering for a team only when its lead resolves unambiguously. */
@@ -154,32 +185,36 @@ export function nablaChatAgent(
   instanceId: ProviderInstanceId,
   entry: InstanceEntry | null | undefined,
   agents: ReadonlyArray<NablaEngineAgent> = [],
+  environmentId?: EnvironmentId,
 ): NablaAgentIdentity | null {
-  const agent = nablaAgentIdentity(instanceId, entry, agents);
+  const agent = nablaAgentIdentity(instanceId, entry, agents, environmentId);
   if (agent?.kind !== "team") return agent;
   const lead = nablaTeamLead(agent, agents);
   return lead === null ? agent : { ...lead, teamName: agent.name };
 }
 
-/** The shell has no title provenance and its last visible message may already be a reply. */
-export function nablaTeamStart(
-  thread: Pick<EnvironmentThreadShell, "title" | "createdAt">,
-  agent: NablaAgentIdentity | null,
-): string | null {
-  return agent?.teamName && (thread.title === agent.teamName || thread.title === agent.name)
-    ? formatDayAwareTimestamp(thread.createdAt, "24-hour")
-    : null;
+/** The team a row names below its title: none where the title is the team's own name. */
+export function nablaRowTeam(team: string | undefined, title: string): string | null {
+  return team && team !== title ? team : null;
 }
 
-/** The agent a thread's sidebar row names: the one on its provider stack's current instance. */
+type AgentThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "providerInstanceHistory" | "modelSelection" | "runtime"
+>;
+
+/**
+ * The agent a thread's sidebar row names: the one on its provider stack's current instance.
+ * `entries` and `agents` are those of the thread's own computer.
+ */
 export function nablaThreadAgent(
-  thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
+  thread: AgentThread,
   entries: ReadonlyMap<string, InstanceEntry> | undefined,
   agents: ReadonlyArray<NablaEngineAgent> | undefined,
 ): NablaAgentIdentity | null {
   const stack = resolveThreadProviderStack(thread);
   const current = stack[stack.length - 1]!;
-  return nablaChatAgent(current, entries?.get(current), agents);
+  return nablaChatAgent(current, entries?.get(current), agents, thread.environmentId);
 }
 
 /**
@@ -188,7 +223,7 @@ export function nablaThreadAgent(
  * the drawn agent to a call after the row's hooks would rebuild its marks on every render.
  */
 export function nablaThreadAgentName(
-  thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
+  thread: AgentThread,
   entries: ReadonlyMap<string, InstanceEntry>,
   agents: ReadonlyArray<NablaEngineAgent> | undefined,
 ): string | undefined {
@@ -228,6 +263,7 @@ export function nablaDraftAgent(
   composer: Pick<ComposerThreadDraftState, "activeProvider" | "modelSelectionByProvider">,
   entries: ReadonlyMap<string, InstanceEntry> | undefined,
   agents: ReadonlyArray<NablaEngineAgent> | undefined,
+  environmentId?: EnvironmentId,
 ): NablaAgentIdentity | null {
   const selection =
     composer.activeProvider === null
@@ -235,7 +271,12 @@ export function nablaDraftAgent(
       : composer.modelSelectionByProvider[composer.activeProvider];
   return selection === undefined
     ? null
-    : nablaChatAgent(selection.instanceId, entries?.get(selection.instanceId), agents);
+    : nablaChatAgent(
+        selection.instanceId,
+        entries?.get(selection.instanceId),
+        agents,
+        environmentId,
+      );
 }
 
 /**

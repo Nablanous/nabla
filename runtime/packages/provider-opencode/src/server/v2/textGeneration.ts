@@ -3,6 +3,7 @@ import { AbsolutePath, Location, Model, Provider, Session } from "@opencode/clie
 import { TextGenerationError } from "@nabla-engine/contracts";
 import { getModelSelectionStringOptionValue } from "@nabla-engine/shared/model";
 import * as NodeURL from "node:url";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -176,6 +177,7 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
           Effect.as<Outcome>({
             _tag: "failed",
             detail: "OpenCode did not finish generating in time.",
+            cause: new Cause.TimeoutError(),
           }),
         ),
     }),

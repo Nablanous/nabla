@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { MAX_PROMPT_DRAFT_LENGTH, openRequestAction } from '../../src/features/engine-chat/engineChat.js'
 import { answerIn, askAbout, askedIn, routineSource, startProposal, troubleWords } from '../../src/lib/routineReport.js'
+import { restingOf } from '../../src/lib/routineRows.js'
+import { agentRoutineRows, hermesEventText } from '../../src/lib/routinesCopy.js'
 
 const source = (more = {}) => ({ kind: 'routine', routine_id: 'tidy-up', routine: 'Tidy up', agent_id: 'claude', sender: 'Claude Code', ...more })
 
@@ -74,4 +76,29 @@ test('a proposal goes to Chat with its whole specification', () => {
 test('the composer takes what Nabla fills in', () => {
   const engine = readFileSync(new URL('../../../runtime/apps/web/src/nabla/openBuildDraft.ts', import.meta.url), 'utf8')
   assert.equal(Number(/MAX_PROMPT_DRAFT_LENGTH = ([\d_]+)/.exec(engine)[1].replaceAll('_', '')), MAX_PROMPT_DRAFT_LENGTH)
+})
+
+test('restingOf reads only enabled routines with a future rest time', () => {
+  const now = Date.parse('2027-01-01T02:00:00Z')
+  const until = '2027-01-01T05:00:00Z'
+  assert.deepEqual(restingOf({ enabled: true, rest: { until, reason: '  Quota resets at 14:00  ' } }, { now }), {
+    until,
+    reason: 'Quota resets at 14:00',
+  })
+  assert.equal(restingOf({ enabled: false, rest: { until, reason: 'Off' } }, { now }), null)
+  assert.equal(restingOf({ enabled: true, rest: { until: '2027-01-01T02:00:00Z', reason: 'Now' } }, { now }), null)
+  assert.equal(restingOf({ enabled: true, rest: { until: '2027-01-01T01:59:59Z', reason: 'Past' } }, { now }), null)
+  for (const other of [null, {}, { enabled: true }, { enabled: true, rest: { until: 'not-a-date', reason: 'Bad' } }]) {
+    assert.equal(restingOf(other, { now }), null)
+  }
+
+  const [row] = agentRoutineRows([{
+    id: 'tidy-up', name: 'Tidy up', kind: 'routine', runner: 'agent', enabled: true,
+    owner: { agent_id: 'claude' }, trigger: { kind: 'schedule', every_minutes: 30, timezone: 'UTC' },
+    status: { next_run: until, rest: { until, reason: 'Waiting for reply', by: 'claude', at: '2027-01-01T01:30:00Z' } },
+  }])
+  assert.deepEqual(row.rest, { until, reason: 'Waiting for reply' })
+  assert.equal(hermesEventText({ event: 'automation.resting', reason: 'Waiting for reply' }), 'Resting · Waiting for reply')
+  assert.equal(hermesEventText({ event: 'automation.rest_ended', reason: 'turn' }), 'Rest ended · new chat turn')
+  assert.equal(hermesEventText({ event: 'automation.rest_ended', reason: 'todo' }), 'Rest ended · to-do changed')
 })

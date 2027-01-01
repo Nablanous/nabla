@@ -1,4 +1,4 @@
-// 시작 조건 블록 - "이 설정으로 시작할까요?" 의 내용 한 벌. 승인 창 · Inbox 의 `Tasks to approve` 카드 · Del 의 handoff 카드가 같이 그린다.
+// 시작 조건 블록 - "이 설정으로 시작할까요?" 의 내용 한 벌. 승인 창 · Inbox 의 시작 승인 카드 · Del 의 handoff 카드가 같이 그린다.
 // 받는 꼴은 `lib/startApproval.js` 의 `startConditions` · `handoffConditions` 가 낸 것 그대로다(모든 칸이 그릴 글이다) - 여기서 서버 칸을 다시 읽지 않는다.
 //   · 에이전트 하나: Agent(특화 에이전트면 그 기반) · Model · Effort · Permission 줄. 팀: 팀 이름 줄과 노드마다 한 줄의 표.
 //   · Folder · Requested by 는 꼴에 있을 때만. `children` 은 같은 목록에 붙는 줄(`dt` · `dd`)이다 - handoff 카드의 고칠 수 있는 폴더 · 승인 줄.

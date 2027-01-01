@@ -10,6 +10,7 @@ import copy
 import json
 import os
 import shutil
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -253,7 +254,8 @@ def test_the_window_of_a_model_in_the_catalog_is_filled_in_and_what_a_person_typ
         cost = shown["cost"]
         assert (shown["code"], cost["mode"], cost["pair"]["model"], cost["needs_context_window"], cost["can_press"]) == ("needs_cost_approval", "measure", model, False, True)
         assert cost["context_window"] == {"tokens": combo["context"], "source_url": combo["sources"][0], "read_on": combo["verified"]}
-        assert "api-docs.deepseek.com" in cost["context_window"]["source_url"]                            # 사람이 눌러 확인할 자리다
+        source_url = urlsplit(cost["context_window"]["source_url"])
+        assert source_url.scheme == "https" and source_url.hostname == "api-docs.deepseek.com"          # 사람이 눌러 확인할 자리다
         assert cost["reservation_usd_milli"] >= ledger.milli_ceil(combo["context"] / 1e6 * combo["price"]["output"] * 2)      # 문맥 창 전체 · 피크 배수
     typed = probe(world, entry=row, press={"context_window": WINDOW}).json()["cost"]
     assert typed["context_window"] == WINDOW and typed["reservation_usd_milli"] < cost["reservation_usd_milli"]

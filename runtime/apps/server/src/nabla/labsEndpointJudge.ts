@@ -71,7 +71,7 @@ export interface LabsEndpoint {
   readonly embedding: boolean | null;
   readonly toolCalling: string;
   readonly thinking: boolean;
-  readonly vision: boolean;
+  readonly vision: boolean | null;
   readonly use: LabsSuggestedUse | null;
 }
 
@@ -500,6 +500,7 @@ export function judgeLabsDescriptor(doc: Json, labsOrigin: string | number): Lab
   const quantization = field(doc, "pin", "quantization");
   const roleVal = field(doc, "capabilities", "role");
   const embeddingVal = field(doc, "capabilities", "embedding");
+  const visionVal = field(doc, "capabilities", "vision");
   const use = field(doc, "use");
   return {
     endpoint: {
@@ -515,7 +516,7 @@ export function judgeLabsDescriptor(doc: Json, labsOrigin: string | number): Lab
       embedding: typeof embeddingVal === "boolean" ? embeddingVal : null,
       toolCalling: str(field(doc, "capabilities", "tool_calling")),
       thinking: field(doc, "capabilities", "thinking") === true,
-      vision: field(doc, "capabilities", "vision") === true,
+      vision: typeof visionVal === "boolean" ? visionVal : null,
       use: isObject(use)
         ? { kind: use.kind === "tool" ? "tool" : "agent", title: str(use.title) }
         : null,

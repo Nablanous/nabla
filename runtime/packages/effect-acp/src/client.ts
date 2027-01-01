@@ -599,7 +599,8 @@ function normalizeInitializeResponse(
     agentCapabilities: {
       loadSession: session !== undefined && session !== null,
       promptCapabilities: {
-        image: prompt?.image != null,
+        // V2 has no explicit false. Keep missing metadata distinct from a V1 refusal.
+        ...(prompt?.image == null ? {} : { image: true }),
         audio: prompt?.audio != null,
         embeddedContext: prompt?.embeddedContext != null,
       },

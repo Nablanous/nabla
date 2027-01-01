@@ -200,6 +200,15 @@ def test_engine_thread_and_personal_agents_bidirectional_and_tenant_isolation(tm
         assert to_duet.status_code == 200
         assert to_duet.json()["state"] == "queued"
         assert to_duet.json()["to"] == "pa:claude-duet"
+        # The line in the sender's chat calls the assistant by its name, also when the agent wrote the address (D909)
+        assert to_duet.json()["to_name"] == "Claude Duet"
+        several = client.post(
+            f"{base}/messages",
+            headers=headers,
+            json={"threadId": "coder-main", "to": "pa:claude-duet, Zeus", "message": "One more", "requestId": "req-several"},
+        ).json()
+        assert [(m["to"], m.get("to_name"), m["state"]) for m in several["messages"]] == [
+            ("pa:claude-duet", "Claude Duet", "queued"), ("Zeus", None, "refused")]
 
         # Coding thread CANNOT message outsider tenant
         to_out = client.post(
@@ -219,7 +228,7 @@ def test_engine_thread_and_personal_agents_bidirectional_and_tenant_isolation(tm
         # Claude Duet reads its inbox and sees the message from thread:coder-main
         duet_conn = tasks.get_connection("claude-duet")
         duet_inbox = network_mail.take_inbox(duet_conn)
-        assert len(duet_inbox["messages"]) == 1
+        assert len(duet_inbox["messages"]) == 2
         assert duet_inbox["messages"][0]["from"] == "thread:coder-main"
         assert duet_inbox["messages"][0]["text"] == "CI is green, ready to review"
 

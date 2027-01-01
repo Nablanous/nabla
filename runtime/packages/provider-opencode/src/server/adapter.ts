@@ -15,6 +15,7 @@ import { guardedFileWildcardsFor } from "@nabla-engine/shared/nablaGuardedFiles"
 import { causeErrorTag } from "@nabla-engine/shared/observability";
 import {
   defaultInstanceIdForDriver,
+  type MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -314,6 +315,7 @@ interface ConnectedCall {
 }
 
 interface ActiveOpenCodeTurn {
+  unconfirmedSteers?: Map<string, MessageId>;
   readonly usage: OpenCodeTurnTokenUsageAccumulator;
   readonly isRoot: boolean;
   readonly threadId: ThreadId;
@@ -2479,6 +2481,19 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 });
                 return;
               }
+              if (status === "interrupted" && turn.runId !== null) {
+                for (const messageId of new Set(turn.unconfirmedSteers?.values())) {
+                  yield* emitProviderEvent({
+                    type: "steer.updated",
+                    driver: OPENCODE_PROVIDER,
+                    threadId: turn.threadId,
+                    runId: turn.runId,
+                    messageId,
+                    status: "cancelled",
+                    delivery: "unknown",
+                  });
+                }
+              }
               const anotherTurnIsActive = Array.from(threads.values()).some(
                 (candidate) => candidate.activeTurn?.isRoot === true,
               );
@@ -2811,6 +2826,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           const message = event.properties.info;
           state.messageRoles.set(message.id, message.role);
           if (message.role === "assistant") {
+            // Only a reply to this prompt links it to a model step. A busy session
+            // or a saved user message tells us nothing about an interrupted steer.
+            if (message.parentID) state.activeTurn?.unconfirmedSteers?.delete(message.parentID);
             const usage = state.activeTurn?.usage;
             if (usage === undefined) return;
             const prior = usage.assistantOwnershipByMessageId.get(message.id);
@@ -4228,6 +4246,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               if (!turn.admissionPending) turn.admissionUncertain = false;
               turn.admissionGeneration = state.nextAdmissionGeneration++;
               turn.admissionMessageId = admissionMessageId;
+              (turn.unconfirmedSteers ??= new Map()).set(
+                admissionMessageId,
+                steerInput.message.messageId,
+              );
               turn.admissionPending = true;
               turn.admissionAccepted = false;
               turn.admissionMessageObserved = false;
@@ -4263,6 +4285,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.tapError((error) => {
                   if (!promptAdmissionIsCurrent(state, turn, generation)) return Effect.void;
                   if (isOpenCodePromptRejected(error) && !turn.admissionUncertain) {
+                    turn.unconfirmedSteers?.delete(admissionMessageId);
                     return reconcilePromptAdmission(state, turn);
                   }
                   // OpenCode may have taken this or an earlier attempt: wait for its output or Stop.

@@ -8,10 +8,12 @@ import {
   MessageId,
   type ModelSelection,
   type NablaEngineAgent,
+  type NablaNextPlanRequest,
   type OrchestrationV2ProviderThread,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
@@ -36,6 +38,7 @@ import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "../provider/ProviderInstanceRegistryMutator.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -51,11 +54,20 @@ const CLAUDE = ProviderDriverKind.make("claudeAgent");
 const ON_CODEX: ModelSelection = { instanceId: AGENT, model: "gpt-test" };
 const ON_CLAUDE: ModelSelection = { instanceId: AGENT, model: "claude-test" };
 const threadId = ThreadId.make("thread:moved-agent");
-const MODELS = { codex: "gpt-test", claude: "claude-test", claudeSecond: "claude-test" } as const;
+const otherThreadId = ThreadId.make("thread:other");
+const BUSY_ACCOUNT =
+  "Another chat of this agent is still working on the previous account. Stop it there, or try again when it ends.";
+const MODELS = {
+  codex: "gpt-test",
+  codexSecond: "gpt-test",
+  claude: "claude-test",
+  claudeSecond: "claude-test",
+} as const;
 
-/** The accounts of these tests: one Codex and two Claude, each with its own conversations. */
+/** Each account has its own conversations. */
 const ACCOUNTS = {
   codex: { driver: CODEX, capabilities: CodexProviderCapabilitiesV2 },
+  codexSecond: { driver: CODEX, capabilities: CodexProviderCapabilitiesV2 },
   claude: { driver: CLAUDE, capabilities: ClaudeProviderCapabilitiesV2 },
   claudeSecond: { driver: CLAUDE, capabilities: ClaudeProviderCapabilitiesV2 },
 } as const;
@@ -73,6 +85,7 @@ interface NextPlan {
   /** The account that takes the agent over; null when no plan has room. */
   readonly to: Account | null;
   readonly second?: Account;
+  readonly requests?: Array<NablaNextPlanRequest>;
   /** Holds Nabla's answer back. */
   readonly held?: Hold;
 }
@@ -82,7 +95,7 @@ interface Turn {
   /** Counts how often the instance had been built anew when this turn's session was opened. */
   readonly build: number;
   readonly providerThreadId: ProviderThreadId;
-  readonly providerSessionId: string;
+  readonly providerSessionId: ProviderSessionId;
   readonly text: string;
 }
 
@@ -93,7 +106,11 @@ interface AdapterInput {
   /** Runs of the chat held open until released, by ordinal. */
   readonly held?: ReadonlyMap<number, Hold>;
   readonly limitedRunOrdinal?: number;
+  /** The provider turns the account away where it would otherwise be at its limit. */
+  readonly refused?: boolean;
   readonly background?: boolean;
+  readonly codexCommands?: ReadonlySet<ThreadId>;
+  readonly otherLimit?: number;
   readonly closed: Ref.Ref<ReadonlyArray<Account>>;
   readonly secondLimit?: boolean;
   /** The first run of a task that the chat delegates ends at the limit. */
@@ -117,6 +134,7 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
           Ref.update(input.closed, (closed) => [...closed, account]),
         );
         const background = input.background === true && driver === CLAUDE;
+        const commands = account === "codex" ? input.codexCommands : undefined;
         const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const now = yield* DateTime.now;
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
@@ -137,7 +155,15 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
           },
           events: Stream.fromPubSub(events),
           ...(background ? { backgroundTasksEndWithProcess: true as const } : {}),
-          hasPendingBackgroundWork: Effect.succeed(background),
+          hasPendingBackgroundWork: Effect.sync(() => background || (commands?.size ?? 0) > 0),
+          ...(driver === CODEX
+            ? {
+                hasPendingBackgroundWorkForThread: (thread) =>
+                  Effect.sync(
+                    () => thread.appThreadId !== null && commands?.has(thread.appThreadId) === true,
+                  ),
+              }
+            : {}),
           ensureThread: ({ threadId: appThreadId }) =>
             Effect.gen(function* () {
               const createdAt = yield* DateTime.now;
@@ -205,6 +231,40 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
                 },
               });
               yield* PubSub.publish(events, turnUpdate("running"));
+              const limited = inChat
+                ? turn.runOrdinal === input.limitedRunOrdinal ||
+                  (input.secondLimit && turn.runOrdinal === 2)
+                : turn.runOrdinal === input.otherLimit ||
+                  (input.limitedTask === true && turn.runOrdinal === 1);
+              const item = {
+                threadId: turn.threadId,
+                runId: turn.runId,
+                nodeId: turn.rootNodeId,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId,
+                nativeItemRef: null,
+                parentItemId: null,
+                title: null,
+                startedAt,
+                updatedAt: startedAt,
+              };
+              // Only the interrupted command needs an item for the restart note. The other
+              // chat's work is visible through the adapter alone.
+              if (limited && commands?.has(turn.threadId)) {
+                yield* PubSub.publish(events, {
+                  type: "turn_item.updated",
+                  driver,
+                  turnItem: {
+                    id: TurnItemId.make(`command:${turn.threadId}:${turn.runOrdinal}`),
+                    ...item,
+                    ordinal: turn.runOrdinal * 100,
+                    status: "running",
+                    completedAt: null,
+                    type: "command_execution",
+                    input: "build",
+                  },
+                });
+              }
               if (background) {
                 yield* PubSub.publish(events, {
                   type: "provider_thread.updated",
@@ -219,32 +279,21 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
                   },
                 });
               }
-              const limited = inChat
-                ? turn.runOrdinal === input.limitedRunOrdinal ||
-                  (input.secondLimit && turn.runOrdinal === 2)
-                : input.limitedTask === true && turn.runOrdinal === 1;
               const answer = Effect.gen(function* () {
                 yield* PubSub.publish(events, turnUpdate(limited ? "failed" : "completed"));
                 yield* PubSub.publish(events, {
                   type: "turn_item.updated",
                   driver,
                   turnItem: {
-                    id: TurnItemId.make(`turn-item:${driver}:${turn.runOrdinal}`),
-                    threadId: turn.threadId,
-                    runId: turn.runId,
-                    nodeId: turn.rootNodeId,
-                    providerThreadId: turn.providerThread.id,
-                    providerTurnId,
-                    nativeItemRef: null,
-                    parentItemId: null,
+                    id: TurnItemId.make(`turn-item:${turn.threadId}:${driver}:${turn.runOrdinal}`),
+                    ...item,
                     ordinal: turn.runOrdinal * 100 + 1,
                     status: "completed",
-                    title: null,
-                    startedAt,
                     completedAt: startedAt,
-                    updatedAt: startedAt,
                     type: "assistant_message",
-                    messageId: MessageId.make(`message:${driver}:${turn.runOrdinal}`),
+                    messageId: MessageId.make(
+                      `message:${turn.threadId}:${driver}:${turn.runOrdinal}`,
+                    ),
                     text: `${account} answer ${turn.runOrdinal}`,
                     streaming: false,
                   },
@@ -259,11 +308,15 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
                     ? {
                         status: "failed" as const,
                         failureItemOrdinal: turn.runOrdinal * 100 + 2,
-                        failure: makeProviderFailure({
-                          message: "You have hit your limit.",
-                          code: "usage_limit",
-                          class: "usage_limit",
-                        }),
+                        failure: makeProviderFailure(
+                          input.refused
+                            ? { message: "This plan has ended.", code: "api_error_403" }
+                            : {
+                                message: "You have hit your limit.",
+                                code: "usage_limit",
+                                class: "usage_limit",
+                              },
+                        ),
                       }
                     : { status: "completed" as const, failure: null }),
                   threadDisposition: "reusable",
@@ -288,7 +341,7 @@ const makeAdapter = (input: AdapterInput): ProviderAdapter.ProviderAdapterV2["Se
 
 /** Asks a Nabla that answers with `plan`, and then runs the agent there. */
 const layerNextPlan = (
-  { held }: NextPlan,
+  { held, requests }: NextPlan,
   agent: {
     readonly account: Effect.Effect<Account>;
     readonly target: Effect.Effect<Account | null>;
@@ -302,8 +355,9 @@ const layerNextPlan = (
           configured: true,
         } as NablaConfig.NablaConfig["Service"]),
         Layer.mock(NablaControlPlane.NablaControlPlane)({
-          nextPlan: () =>
+          nextPlan: (request) =>
             Effect.gen(function* () {
+              requests?.push(request);
               if (held !== undefined) {
                 yield* Deferred.succeed(held.started, undefined);
                 yield* Deferred.await(held.release);
@@ -318,10 +372,6 @@ const layerNextPlan = (
                     to: "Claude Code",
                   };
             }),
-        }),
-        Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({
-          lookup: () =>
-            Effect.succeedSome({ agentId: "bug_fixer", instanceId: AGENT } as NablaEngineAgent),
         }),
         Layer.mock(NablaAgentRegistry.NablaAgentRegistry)({ sync: Effect.void }),
         Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
@@ -346,28 +396,56 @@ const layerNextPlan = (
         }),
       ),
     ),
+    Layer.provideMerge(
+      Layer.mock(NablaAgentDirectory.NablaAgentDirectory)({
+        lookup: () =>
+          Effect.flatMap(agent.account, (account) =>
+            Effect.succeedSome({
+              agentId: "bug_fixer",
+              instanceId: AGENT,
+              accountVersion: `version-${account}`,
+            } as NablaEngineAgent),
+          ),
+      }),
+    ),
   );
 
-/** One agent chat whose agent `move` puts on another account, as Nabla's registry does. */
+interface Chat {
+  readonly send: (
+    ordinal: number,
+    selection: ModelSelection | undefined,
+    mode?: "queue_after_active" | "steer",
+  ) => Effect.Effect<void>;
+  readonly ended: (ordinal: number) => Effect.Effect<void>;
+}
+
+/** Chats whose agent `move` puts on another account, as Nabla's registry does. */
 const withAgentChat = <A, E>(
   name: string,
-  options: Pick<AdapterInput, "held" | "limitedRunOrdinal" | "limitedTask" | "background"> & {
+  options: Pick<
+    AdapterInput,
+    | "held"
+    | "limitedRunOrdinal"
+    | "limitedTask"
+    | "refused"
+    | "background"
+    | "codexCommands"
+    | "otherLimit"
+  > & {
     readonly nextPlan?: NextPlan;
   },
-  test: (chat: {
-    readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
-    readonly turns: Effect.Effect<ReadonlyArray<Turn>>;
-    readonly closed: Effect.Effect<ReadonlyArray<Account>>;
-    readonly move: (account: Account) => Effect.Effect<void>;
-    /** Saves the agent anew on its account, such as under another name. */
-    readonly change: Effect.Effect<void>;
-    readonly send: (
-      ordinal: number,
-      selection: ModelSelection | undefined,
-      mode?: "queue_after_active" | "steer",
-    ) => Effect.Effect<void>;
-    readonly ended: (ordinal: number) => Effect.Effect<void>;
-  }) => Effect.Effect<A, E>,
+  test: (
+    chat: Chat & {
+      readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
+      readonly sessions: ProviderSessionManager.ProviderSessionManagerV2["Service"];
+      readonly turns: Effect.Effect<ReadonlyArray<Turn>>;
+      readonly closed: Effect.Effect<ReadonlyArray<Account>>;
+      readonly move: (account: Account) => Effect.Effect<void>;
+      /** Saves the agent anew on its account, such as under another name. */
+      readonly change: Effect.Effect<void>;
+      readonly otherChat: Effect.Effect<Chat>;
+    },
+  ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     const { nextPlan, ...adapterOptions } = options;
@@ -391,7 +469,7 @@ const withAgentChat = <A, E>(
       Ref.update(current, (last) => built(account ?? last.account, last.build + 1));
     const target = Ref.get(current).pipe(
       Effect.map(({ account }) =>
-        account === nextPlan?.to ? (nextPlan.second ?? null) : (nextPlan?.to ?? null),
+        account === nextPlan?.to ? (nextPlan.second ?? account) : (nextPlan?.to ?? null),
       ),
     );
     const layerRegistry = Layer.succeed(
@@ -418,35 +496,16 @@ const withAgentChat = <A, E>(
     return yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: CommandId.make(`command:${name}:create`),
-        threadId,
-        projectId: ProjectId.make(`project:${name}`),
-        title: "Bug fixer",
-        modelSelection: ON_CODEX,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-      });
-      return yield* test({
-        orchestrator,
-        turns: Ref.get(turns),
-        closed: Ref.get(closed),
-        move: rebuild,
-        change: rebuild(),
+      const chat = (id: ThreadId): Chat => ({
         send: (ordinal, selection, mode) =>
           orchestrator
             .dispatch({
               type: "message.dispatch",
               createdBy: "user",
               creationSource: "web",
-              commandId: CommandId.make(`command:${name}:${ordinal}`),
-              threadId,
-              messageId: MessageId.make(`message:${name}:${ordinal}`),
+              commandId: CommandId.make(`command:${name}:${id}:${ordinal}`),
+              threadId: id,
+              messageId: MessageId.make(`message:${name}:${id}:${ordinal}`),
               text: `Prompt ${ordinal}`,
               attachments: [],
               ...(selection === undefined ? {} : { modelSelection: selection }),
@@ -460,6 +519,7 @@ const withAgentChat = <A, E>(
             Stream.filter(
               ({ event }) =>
                 event.type === "run.updated" &&
+                event.threadId === id &&
                 event.payload.ordinal === ordinal &&
                 (event.payload.status === "completed" || event.payload.status === "failed"),
             ),
@@ -468,6 +528,33 @@ const withAgentChat = <A, E>(
             Effect.asVoid,
             Effect.orDie,
           ),
+      });
+      const create = (id: ThreadId) =>
+        orchestrator
+          .dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:${id}:create`),
+            threadId: id,
+            projectId: ProjectId.make(`project:${name}`),
+            title: "Bug fixer",
+            modelSelection: ON_CODEX,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          })
+          .pipe(Effect.as(chat(id)), Effect.orDie);
+      return yield* test({
+        orchestrator,
+        sessions: yield* ProviderSessionManager.ProviderSessionManagerV2,
+        turns: Ref.get(turns),
+        closed: Ref.get(closed),
+        move: rebuild,
+        change: rebuild(),
+        ...(yield* create(threadId)),
+        otherChat: create(otherThreadId),
       });
     }).pipe(
       Effect.provide(
@@ -724,7 +811,215 @@ describe("a chat whose agent moved", () => {
   );
 });
 
+it.effect("Force stop counts Codex commands that outlive another chat's turn", () => {
+  const codexCommands = new Set([otherThreadId]);
+  return withAgentChat(
+    "codex-force-stop",
+    { codexCommands },
+    ({ sessions, turns, send, ended, otherChat }) =>
+      Effect.gen(function* () {
+        const other = yield* otherChat;
+        yield* other.send(1, ON_CODEX);
+        yield* other.ended(1);
+        yield* send(1, ON_CODEX);
+        yield* ended(1);
+        const providerSessionId = (yield* turns).at(-1)!.providerSessionId;
+        const others = sessions.otherWorkingThreads({ providerSessionId, threadId });
+        assert.deepEqual(yield* others, [otherThreadId]);
+        codexCommands.delete(otherThreadId);
+        assert.deepEqual(yield* others, []);
+      }),
+  );
+});
+
 describe("a chat whose plan reached its limit", () => {
+  it.live("keeps another Codex chat's command until it ends, then switches accounts", () => {
+    const codexCommands = new Set([otherThreadId]);
+    return withAgentChat(
+      "codex-shared-command",
+      { codexCommands, limitedRunOrdinal: 1, nextPlan: { to: "codexSecond" } },
+      ({ orchestrator, turns, closed, send, ended, otherChat }) =>
+        Effect.gen(function* () {
+          const other = yield* otherChat;
+          yield* other.send(1, ON_CODEX);
+          yield* other.ended(1);
+          yield* send(1, ON_CODEX);
+          yield* ended(2);
+          assert.deepEqual(yield* closed, []);
+          const history = yield* turns;
+          assert.lengthOf(history, 2);
+          assert.equal(history[0]!.providerSessionId, history[1]!.providerSessionId);
+          const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(runs[1]?.status, "failed");
+          const error = turnItems.findLast((item) => item.type === "error");
+          assert.equal(error?.failure.message, BUSY_ACCOUNT);
+          assert.isTrue(error?.failure.fromNabla);
+
+          codexCommands.delete(otherThreadId);
+          yield* send(2, ON_CODEX);
+          yield* ended(3);
+          assert.deepEqual(yield* closed, ["codex"]);
+          assert.equal((yield* turns).at(-1)?.account, "codexSecond");
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(resumed.runs.at(-1)?.status, "completed");
+        }),
+    );
+  });
+
+  it.live("explains a blocked Codex switch while another chat is mid-turn", () =>
+    Effect.gen(function* () {
+      const hold = yield* makeHold;
+      yield* withAgentChat(
+        "codex-shared-turn",
+        { held: new Map([[1, hold]]), otherLimit: 1, nextPlan: { to: "codexSecond" } },
+        ({ orchestrator, closed, send, ended, otherChat }) =>
+          Effect.gen(function* () {
+            yield* Effect.forkChild(send(1, ON_CODEX));
+            yield* Deferred.await(hold.started);
+            const other = yield* otherChat;
+            yield* other.send(1, ON_CODEX);
+            yield* other.ended(2);
+            const { turnItems } = yield* orchestrator.getThreadProjection(otherThreadId);
+            yield* Deferred.succeed(hold.release, undefined);
+            yield* ended(1);
+            assert.deepEqual(yield* closed, []);
+            assert.equal(
+              turnItems.findLast((item) => item.type === "error")?.failure.message,
+              BUSY_ACCOUNT,
+            );
+          }),
+      );
+    }),
+  );
+
+  it.live("switches Codex accounts past its own command and reports it once", () =>
+    withAgentChat(
+      "codex-own-command",
+      { codexCommands: new Set([threadId]), limitedRunOrdinal: 1, nextPlan: { to: "codexSecond" } },
+      ({ turns, closed, send, ended, otherChat }) =>
+        Effect.gen(function* () {
+          const other = yield* otherChat;
+          yield* other.send(1, ON_CODEX);
+          yield* other.ended(1);
+          yield* send(1, ON_CODEX);
+          yield* ended(2);
+          assert.deepEqual(yield* closed, ["codex"]);
+          const next = (yield* turns).at(-1)!;
+          assert.equal(next.account, "codexSecond");
+          assert.lengthOf(next.text.match(/- shell: build/g) ?? [], 1);
+          yield* send(2, ON_CODEX);
+          yield* ended(3);
+          assert.notInclude((yield* turns).at(-1)!.text, "- shell: build");
+        }),
+    ),
+  );
+
+  it.live("reports the account of the session that opened before a manual move", () => {
+    const requests: Array<NablaNextPlanRequest> = [];
+    return withAgentChat(
+      "limit-after-manual-move",
+      { background: true, limitedRunOrdinal: 2, nextPlan: { to: "codex", requests } },
+      ({ turns, move, send, ended }) =>
+        Effect.gen(function* () {
+          yield* move("claude");
+          yield* send(1, ON_CLAUDE);
+          yield* ended(1);
+          yield* move("claudeSecond");
+          yield* send(2, ON_CLAUDE);
+          yield* ended(3);
+          assert.equal((yield* turns)[1]?.account, "claude");
+          assert.deepEqual(
+            requests.map((request) => request.accountVersion),
+            ["version-claude"],
+          );
+        }),
+    );
+  });
+
+  it.live(
+    "reports the busy chat's original account and resumes with history and one notice",
+    () => {
+      const requests: Array<NablaNextPlanRequest> = [];
+      return withAgentChat(
+        "other-chat-limit",
+        {
+          background: true,
+          limitedRunOrdinal: 1,
+          otherLimit: 2,
+          nextPlan: { to: "claudeSecond", requests },
+        },
+        ({ turns, move, send, ended, otherChat }) =>
+          Effect.gen(function* () {
+            yield* move("claude");
+            const other = yield* otherChat;
+            yield* other.send(1, ON_CLAUDE);
+            yield* other.ended(1);
+            yield* send(1, ON_CLAUDE);
+            yield* ended(2);
+            yield* other.send(2, ON_CLAUDE);
+            yield* other.ended(3);
+
+            const history = yield* turns;
+            assert.deepEqual(
+              history.map((turn) => turn.account),
+              ["claude", "claude", "claudeSecond", "claude", "claudeSecond"],
+            );
+            assert.equal(history[3]?.providerSessionId, history[0]?.providerSessionId);
+            assert.equal(requests[1]?.threadId, "thread:other");
+            assert.equal(requests[1]?.accountVersion, "version-claude");
+            const resumed = history[4]!.text;
+            assert.include(resumed, "claude answer 1");
+            assert.include(resumed, "Prompt 2");
+            assert.lengthOf(resumed.match(/- shell: Build the app/g) ?? [], 1);
+            assert.lengthOf(resumed.match(/- monitor: Watch the build/g) ?? [], 1);
+            assert.lengthOf(resumed.match(/- subagent: Review the app/g) ?? [], 1);
+
+            yield* other.send(3, ON_CLAUDE);
+            yield* other.ended(4);
+            const latest = (yield* turns).at(-1);
+            assert.equal(latest?.account, "claudeSecond");
+            assert.equal(latest?.text, "Prompt 3");
+          }),
+      );
+    },
+  );
+
+  it.effect("keeps a provider wake on the busy session after another chat moves", () =>
+    withAgentChat(
+      "other-chat-wake",
+      {
+        background: true,
+        limitedRunOrdinal: 1,
+        nextPlan: { to: "claudeSecond" },
+      },
+      ({ orchestrator, turns, move, send, ended, otherChat }) =>
+        Effect.gen(function* () {
+          yield* move("claude");
+          const other = yield* otherChat;
+          yield* other.send(1, ON_CLAUDE);
+          yield* other.ended(1);
+          yield* send(1, ON_CLAUDE);
+          yield* ended(2);
+          assert.equal((yield* turns).at(-1)?.account, "claudeSecond");
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "provider",
+            commandId: CommandId.make("command:wake"),
+            threadId: ThreadId.make("thread:other"),
+            messageId: MessageId.make("message:wake"),
+            text: "Background task completed",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          });
+          yield* other.ended(2);
+          const history = yield* turns;
+          assert.equal(history.at(-1)?.account, "claude");
+          assert.equal(history.at(-1)?.providerSessionId, history[0]?.providerSessionId);
+        }),
+    ),
+  );
+
   it.live("continues past two limits with background work, across accounts then companies", () =>
     withAgentChat(
       "next-plan-twice",
@@ -851,6 +1146,49 @@ describe("a chat whose plan reached its limit", () => {
                 [3, "completed"],
                 [4, "completed"],
               ],
+            );
+          }),
+      );
+    }),
+  );
+
+  it.live("goes on the same way when the provider turned the account away", () =>
+    Effect.gen(function* () {
+      const first = yield* makeHold;
+      yield* withAgentChat(
+        "next-plan-refused",
+        {
+          limitedRunOrdinal: 1,
+          refused: true,
+          held: new Map([[1, first]]),
+          nextPlan: { to: "claude" },
+        },
+        ({ orchestrator, turns, send, ended }) =>
+          Effect.gen(function* () {
+            yield* Effect.forkChild(send(1, ON_CODEX));
+            yield* Deferred.await(first.started);
+            yield* send(2, undefined, "queue_after_active");
+            yield* Deferred.succeed(first.release, undefined);
+            yield* ended(4);
+
+            const [, next, queued] = yield* turns;
+            assert.deepEqual([next?.account, queued?.account], ["claude", "claude"]);
+            assert.include(next?.text ?? "", "the provider turned the account away");
+            assert.include(next?.text ?? "", "Prompt 1");
+            assert.equal(queued?.text, "Prompt 2");
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              projection.runs.map((run) => [run.ordinal, run.status]),
+              [
+                [1, "failed"],
+                [3, "completed"],
+                [4, "completed"],
+              ],
+            );
+            const line = projection.messages.find(({ runId }) => runId === projection.runs[1]?.id);
+            assert.equal(
+              line?.notification?.summary,
+              "Codex turned this account away. Claude Code goes on with claude-test for now.",
             );
           }),
       );

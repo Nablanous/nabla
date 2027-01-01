@@ -616,20 +616,23 @@ async def test_state_notes_and_the_list(hub, api):
     hub.tick(minutes=1)
     c = (await api.post("/api/inbox/reports", json=_report(connection="other-ops", report_key="c", duty=None))).json()["report"]
     listed = (await api.get("/api/inbox/reports")).json()
-    assert [r["id"] for r in listed["reports"]] == [c["id"], b["id"], a["id"]] and listed["total"] == 3     # 최근 순
-    row = listed["reports"][2]
+    assert [r["id"] for r in listed["reports"]] == [c["id"], b["id"]] and listed["total"] == 2              # 보낸 이마다 가장 새것(D900)
+    sender = listed["reports"][1]["sender"]
+    [_, row] = (await api.get("/api/inbox/reports", params={"sender": sender["id"]})).json()["reports"]     # 최근 순
+    assert row["id"] == a["id"] and row["sender"] == sender
     assert "body" not in row and row["body_preview"] == "a" * reports.PREVIEW_CHARS and row["body_truncated"] is True
-    assert (await api.get(f"/api/inbox/reports/{a['id']}")).json()["body"] == "a" * 500
+    opened = (await api.get(f"/api/inbox/reports/{a['id']}")).json()
+    assert opened["body"] == "a" * 500 and opened["sender"] == sender
     assert [r["id"] for r in (await api.get("/api/inbox/reports", params={"agent": AGENT})).json()["reports"]] == [b["id"], a["id"]]
     assert [r["id"] for r in (await api.get("/api/inbox/reports", params={"duty": "weekly"})).json()["reports"]] == [b["id"]]
     assert (await api.get("/api/inbox/reports", params={"limit": 1})).json()["reports"][0]["id"] == c["id"]
-    assert (await api.get("/api/inbox/reports", params={"limit": 1})).json()["total"] == 3
+    assert (await api.get("/api/inbox/reports", params={"limit": 1})).json()["total"] == 2
     done = await api.post(f"/api/inbox/reports/{a['id']}/state", json={"state": "read"})
     assert done.status_code == 200 and done.json()["state"] == "read"
     await api.post(f"/api/inbox/reports/{b['id']}/state", json={"state": "archived"})
     unread =(await api.get("/api/inbox/reports", params={"state": "unread"})).json()["reports"]
     assert [r["id"] for r in unread] == [c["id"]]
-    both = (await api.get("/api/inbox/reports", params={"state": "read,archived"})).json()["reports"]
+    both = (await api.get("/api/inbox/reports", params={"state": "read,archived", "agent": AGENT})).json()["reports"]
     assert {r["id"] for r in both} == {a["id"], b["id"]}
     assert (await api.post(f"/api/inbox/reports/{a['id']}/state", json={"state": "unread"})).json()["state"] == "unread"
     for bad in ({"state": "deleted"}, {"state": "read", "x": 1}, {"state": "read", "if_state": "deleted"},

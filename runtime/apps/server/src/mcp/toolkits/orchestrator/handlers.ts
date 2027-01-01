@@ -1,4 +1,7 @@
-import { OrchestratorMcpFailure } from "@nabla-engine/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadTimelineItem,
+} from "@nabla-engine/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -11,6 +14,13 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+
+/** An item's id only reads on where its text was cut off. */
+const withoutSpareItemId = (item: OrchestratorMcpThreadTimelineItem) => {
+  if (item.nextTextOffset != null) return item;
+  const { itemId: _itemId, ...rest } = item;
+  return rest;
+};
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -160,12 +170,19 @@ const handlers = {
       return yield* service.listThreads(scope, input);
     }),
   ),
-  engine_thread_read: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.readThread(scope, input);
-    }),
+  engine_thread_read: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.readThread(scope, input);
+      }),
+    ),
+    // A linked environment answers in full, as it does its own clients.
+    (_input, _environmentId, result) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, ({ client }) =>
+        client === undefined ? { ...result, items: result.items.map(withoutSpareItemId) } : result,
+      ),
   ),
   engine_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

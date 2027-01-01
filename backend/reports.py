@@ -38,7 +38,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 from urllib.parse import urlsplit
 
-from backend import assistants, atomic_io, connection_reach, filelock, pa_confirmation, safepath, storage, task_files, tasks, team_compat, updates_cursor as cursors
+from backend import assistants, atomic_io, connection_contact, connection_reach, filelock, pa_confirmation, safepath, storage, task_files, tasks, team_compat, updates_cursor as cursors
+from backend import inbox_questions, inbox_senders
 from backend.redact import path_redactor
 from backend.tasks import Conflict, Forbidden, Invalid, NotFound, TaskError, _read_obj, _text
 from backend.textcut import cut_at_token
@@ -894,7 +895,7 @@ def submit_report(body: Any, *, now: datetime) -> tuple[dict[str, Any], bool]:
 
 
 def submit_engine_report(connection: str, *, report_key: Any, title: Any, body: Any, sender: str, thread_id: str,
-                         agent_id: Optional[str], instance_id: Optional[str], now: datetime) -> tuple[dict[str, Any], bool]:
+                         agent_id: Optional[str], instance_id: Optional[str], now: datetime, question: Optional[dict] = None) -> tuple[dict[str, Any], bool]:
     """채팅 엔진(D648)의 에이전트가 보낸 보고 한 건 — (보고, 새로 만들었는가). `submit_report` 와 같은 멱등(연결 + report_key) · 상한(`REPORT_LIMIT`) ·
     쓰기 순서이고, 보낸 이가 Personal agent 가 아니라 엔진의 에이전트라는 것만 다르다: `personal_agent` 는 그 에이전트의 id(기본 에이전트는 `basic:<instance>`)이고
     `source` 가 엔진 스레드 · 에이전트 · instance 를 적는다. 담당 업무 · 답한 대상 · 링크 · 제안은 없다. 연결의 검사(철회 · 능력)는 부르는 쪽
@@ -912,6 +913,9 @@ def submit_engine_report(connection: str, *, report_key: Any, title: Any, body: 
         "fingerprint": fingerprint,
         "source": {"kind": "engine", "thread_id": thread_id, "agent_id": agent_id, "instance_id": instance_id},
     }
+    if question is not None:
+        doc["question"] = question
+        doc["fingerprint"] = hashlib.sha256(json.dumps([fingerprint, thread_id, question], sort_keys=True).encode()).hexdigest()
     return _keep(doc, now=now, reused="This reportKey was already used for a different report. Use a new reportKey")
 
 
@@ -919,7 +923,7 @@ def submit_routine_report(item: dict[str, Any], *, now: datetime) -> dict[str, A
     """Routine 의 회차가 사람에게 알리는 것 한 건(D868) - 적은 보고. 알릴지는 부르는 쪽(`automations/news.py`)이 이미 정했다. 모델이 지은 글이라 넘치거나 틀린 칸은 거절하지 않고
     자르거나 뺀다: 여기서 거절하면 끝난 일의 결과를 사람이 영영 못 본다.
 
-    한 Routine 의 소식은 목록에서 한 줄이다(`list_reports`). 상한 대신 마지막 `ROUTINE_KEPT` 건만 남긴다 - 5분마다 알리는 Routine 이 Inbox 도 디스크도 채우지 않고, 마지막 소식은 언제나 온다.
+    상한 대신 마지막 `ROUTINE_KEPT` 건만 남긴다 - 5분마다 알리는 Routine 이 Inbox 도 디스크도 채우지 않고, 마지막 소식은 언제나 온다.
     `personal_agent` 는 에이전트의 id 가 될 수 없는 꼴이라 개인 에이전트의 보고로 세지 않는다."""
     source = item["source"]
     ident = str(source["routine_id"])
@@ -943,7 +947,8 @@ def submit_routine_report(item: dict[str, Any], *, now: datetime) -> dict[str, A
             return existing
         _write_report(doc)
         for old in _newest_first(row for row in iter_reports() if _routine_of(row) == ident and row["id"] != doc["id"])[ROUTINE_KEPT - 1:]:
-            report_path(old["id"]).unlink(missing_ok=True)
+            if not inbox_questions.is_open(old):
+                report_path(old["id"]).unlink(missing_ok=True)
     return doc
 
 
@@ -978,6 +983,8 @@ def _keep(doc: dict[str, Any], *, now: datetime, reused: str) -> tuple[dict[str,
         if len(recent) >= REPORT_LIMIT:
             hours = int(REPORT_LIMIT_WINDOW.total_seconds() // 3600)
             raise RateLimited(f"Report limit reached for this connection ({REPORT_LIMIT} in {hours} hours)")
+        if inbox_questions.is_open(doc):
+            inbox_questions.check_new(doc, iter_reports())
         known = _project_locked(project) if project else []
         _write_report(doc)
         _write_recent(connection, [*recent, doc["received_at"]])
@@ -1227,19 +1234,9 @@ def row_view(report: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _one_line_each(rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-    """새것부터 놓인 보고에서 Routine 마다 마지막 소식 하나만 남긴다 - 그 하나의 상태가 그 줄의 상태라 앞의 것을 읽지 않았어도 안 읽음으로 세지 않는다."""
-    met: set[str] = set()
-    for row in rows:
-        routine = _routine_of(row)
-        if routine is None or routine not in met:
-            yield row
-        if routine is not None:
-            met.add(routine)
-
-
-def list_reports(*, state: Any = None, agent: Any = None, duty: Any = None, routine: Any = None, limit: Any = LIST_DEFAULT) -> dict[str, Any]:
-    """최근 순 보고 목록 — `state`(쉼표로 여럿) · 에이전트 · 담당 업무로 거른다. 색인이 없어 파일을 훑는다. Routine 의 소식은 Routine 마다 한 줄이고, `routine` 은 그 하나의 소식 모두다(D868)."""
+def list_reports(*, state: Any = None, agent: Any = None, duty: Any = None, sender: Any = None, limit: Any = LIST_DEFAULT) -> dict[str, Any]:
+    """최근 순 보고 목록 — 보낸 이마다 가장 새것 하나다(D900). `sender`(줄의 `sender.id`) · 개인 에이전트 · 담당 업무로 고르면 그 보고 모두이고, `state` 는 쉼표로 여럿이다.
+    색인이 없어 파일을 훑는다."""
     wanted = _state_filter(state)
     if agent is not None and agent != "" and not valid_agent_id(agent):
         raise Invalid("agent must be a personal agent ID")
@@ -1250,9 +1247,14 @@ def list_reports(*, state: Any = None, agent: Any = None, duty: Any = None, rout
     except (TypeError, ValueError):
         raise Invalid("limit must be a number") from None
     found = _newest_first(iter_reports(agent=agent or None))
-    shown = [r for r in found if _routine_of(r) == routine] if routine else _one_line_each(found)
+    senders = inbox_senders.Senders()
+    if sender:
+        shown = [r for r in found if senders.sent_by(r, sender)]
+    else:
+        shown = found if agent or duty else senders.newest(found)
     rows = [r for r in shown if (wanted is None or r.get("state") in wanted) and (not duty or r.get("duty") == duty)]
-    return {"reports": [row_view(r) for r in rows[:limit]], "total": len(rows)}
+    return {"reports": [{**row_view(r), "sender": senders.view(r)} for r in rows[:limit]], "total": len(rows),
+            **({"questions": inbox_questions.waiting(found, senders.view)} if state == "unread" else {})}
 
 
 # ── 보고에서 위임(사람의 동작) ────────────────────────────────────────
@@ -1802,12 +1804,12 @@ def overdue_duties(*, now: datetime, zone: Optional[tzinfo] = None) -> list[dict
 # ── Agents 탭의 개요(읽기 전용 투영) ──────────────────────────────────
 # Agents 탭의 `Personal agents` 구역이 읽는다(`GET /api/personal-agents?view=overview`). 기준은 연결 문서다 — Personal agent 는 personal 연결이 있어야 등록된
 # 것이고, 묶인 에이전트 문서가 이름 · 서비스를 더한다. 응답은 화면이 쓰는 칸을 새로 지어 내보낸다(문서를 펼쳐 담지 않는다): 열쇠 · 해시 · 토큰 · 담당 업무의 지시 ·
-# 작업 폴더 경로 · 허용 목록은 이 응답에 올 길이 없고, 시험이 칸 이름을 `OVERVIEW_FIELDS` 로 잠근다. "마지막으로 접속한 때" 는 어디에도 추적되지 않는다(열쇠
-# 저장소에도 발급 · 회전 시각뿐이다) — 이미 저장되는 활동의 흔적은 받은 보고의 시각이라 그것을 `last_report_at` 으로 싣는다.
+# 작업 폴더 경로 · 허용 목록은 이 응답에 올 길이 없고, 시험이 칸 이름을 `OVERVIEW_FIELDS` 로 잠근다. `last_report_at` 은 받은 보고의 마지막 시각이고,
+# `last_contact_at` 은 어떤 도구든 Nabla 를 부른 마지막 시각(`connection_contact.last_contacts` 와 `last_report_at` 중 늦은 값)이다.
 # `registered` 는 그 연결에 에이전트 문서가 묶였는가다(D634 - 묶이지 않은 연결은 담당 업무도 보고도 서지 않아 화면이 연결됐다고 말하지 않는다), `runtime_agent` 는
 # 그 에이전트를 돌리는 로스터 id(선택 칸, 없거나 꼴이 틀리면 null)다 - 화면의 상세가 `Runs on` 으로 그 에이전트를 가리킨다.
 OVERVIEW_STATUSES = ("active", "reporting_off", "revoked")      # 화면에 보이는 순서이기도 하다 — 켜진 것이 먼저, 철회된 것이 마지막
-OVERVIEW_FIELDS = ("id", "name", "service", "connection", "status", "max_permission", "last_report_at", "registered", "runtime_agent")
+OVERVIEW_FIELDS = ("id", "name", "service", "connection", "status", "max_permission", "last_report_at", "last_contact_at", "registered", "runtime_agent")
 
 
 def last_report_stamps(agent_ids: set[str]) -> dict[str, str]:
@@ -1857,13 +1859,13 @@ def _runtime_of(agent: Optional[dict[str, Any]]) -> Optional[str]:
 
 
 def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
-    """등록된 Personal agent(personal 연결 하나에 하나)의 읽기 전용 개요 — `OVERVIEW_FIELDS` 아홉 칸. 철회된 연결도 `revoked` 로 싣는다(조용히 사라지면 끊긴 줄 모른다) -
+    """등록된 Personal agent(personal 연결 하나에 하나)의 읽기 전용 개요 — `OVERVIEW_FIELDS` 열 칸. 철회된 연결도 `revoked` 로 싣는다(조용히 사라지면 끊긴 줄 모른다) -
     다만 묶인 에이전트가 없는 철회된 연결은 싣지 않는다(D634): 지운 Personal agent 의 연결(`remove_agent` 가 철회한다)이거나 등록 전에 철회한 연결이라 끊길 에이전트가
     없고, 연결 자체는 Settings › Connection keys · `nabla connections list` 가 그대로 보인다.
 
     `id`·`name` 은 묶인 에이전트 문서의 것이고, 문서가 아직 없는 연결(`connections add` 만 한 상태)은 연결 id 로 채우고 `registered` 가 거짓이다. `service` 는 에이전트
-    문서가 앞서고 연결의 값이 뒤를 받친다. `max_permission` 은 연결의 권한 상한(`plan` · `edits`)이다. 손으로 고친 파일의 틀린 칸은 폴백으로 읽는다 — 이 읽기는
-    오류를 내지 않는다. `connection` 을 주면 그 연결 하나만(열쇠로 부르는 쪽은 서버가 자기 연결로 묶는다)."""
+    문서가 앞서고 연결의 값이 뒤를 받친다. `max_permission` 은 연결의 권한 상한(`plan` · `edits`)이다. `last_contact_at` 은 어떤 도구든 Nabla 를 부른 마지막 시각이다.
+    손으로 고친 파일의 틀린 칸은 폴백으로 읽는다 — 이 읽기는 오류를 내지 않는다. `connection` 을 주면 그 연결 하나만(열쇠로 부르는 쪽은 서버가 자기 연결로 묶는다)."""
     bound: dict[str, dict[str, Any]] = {}
     for agent in list_agents():
         conn_id = agent.get("connection")
@@ -1872,6 +1874,7 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
     conns = [c for c in tasks.list_connections() if c.get("kind") == "personal" and (connection is None or c.get("id") == connection)
              and not (c.get("revoked_at") and c.get("id") not in bound)]
     last = last_report_stamps({a["id"] for a in (bound.get(c["id"]) for c in conns) if a})
+    contacts = connection_contact.last_contacts([c["id"] for c in conns if isinstance(c.get("id"), str)])
     rows = []
     for conn in conns:
         agent = bound.get(conn["id"])
@@ -1881,6 +1884,7 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
             service = conn.get("service") if isinstance(conn.get("service"), str) and tasks._SERVICE.fullmatch(conn["service"]) else "other"
         allow = conn.get("allow")
         cap = allow.get("max_permission") if isinstance(allow, dict) else None
+        last_report = last.get(agent["id"]) if agent else None
         rows.append({
             "id": agent["id"] if agent else conn["id"],
             "name": name.strip()[:AGENT_NAME_CHARS] if isinstance(name, str) and name.strip() else conn["id"],
@@ -1888,7 +1892,8 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
             "connection": conn["id"],
             "status": _overview_status(conn),
             "max_permission": cap if cap in tasks.PERMISSIONS else None,
-            "last_report_at": last.get(agent["id"]) if agent else None,
+            "last_report_at": last_report,
+            "last_contact_at": connection_contact.latest_stamp(contacts.get(conn["id"]), last_report),
             "registered": agent is not None,
             "runtime_agent": _runtime_of(agent),
         })

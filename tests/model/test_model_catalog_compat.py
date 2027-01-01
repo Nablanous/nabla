@@ -23,14 +23,16 @@ from _paths import REPO_ROOT
 from backend import availability, model_catalog, single, storage
 
 BEFORE = json.loads((Path(__file__).parent / "fixtures" / "model-names-2026-12-12.json").read_text(encoding="utf-8"))["rows"]
-#: 갱신한 날의 다음 날 - 은퇴일이 2026-12-13 인 이름까지 모두 멈추는 첫날이다(은퇴일 당일은 경고만 낸다)
-TODAY = date(2026, 12, 14)
+#: 은퇴일이 2026-12-23 인 이름까지 모두 멈추는 첫날이다(은퇴일 당일은 경고만 낸다)
+TODAY = date(2026, 12, 24)
 
 #: 이 갱신이 은퇴로 옮긴 이름 → 은퇴일. Antigravity 의 셋은 공식 종료일(2026-11-02)이 지났고 `agy models` 가 더는 내지 않는다.
 #: OpenCode 의 아홉은 2026-12-13 의 `opencode models --refresh` 목록에서 빠졌다.
 #: grok-build-0.1 은 2026-12-27 에 옮겼다 - xAI 가 2026-11-19 에 API 에서 내렸다.
+#: Codex 의 gpt-5.6-sol · gpt-5.6-terra 는 2026-12-31 에 옮겼다 - 2026-12-23 이후 ChatGPT 로그인 Codex 가 새 실행에서 두 이름을 거절한다.
 RETIRED_BY_THIS_REFRESH = {
     "antigravity": {"Claude Sonnet 4.6 (Thinking)": "2026-11-02", "Claude Opus 4.6 (Thinking)": "2026-11-02", "GPT-OSS 120B (Medium)": "2026-11-02"},
+    "codex": {"gpt-5.6-sol": "2026-12-23", "gpt-5.6-terra": "2026-12-23"},
     "grok-api": {"grok-build-0.1": "2026-11-19"},
     "openai-deep-research": {"o4-mini-deep-research": "2026-07-23", "o3-deep-research": "2026-07-23"},
     "opencode-acp": {f"opencode/{name}": "2026-12-13" for name in (
@@ -165,20 +167,31 @@ def test_a_saved_team_pinned_to_an_old_pick_starts_or_stops_with_the_dated_reaso
 
 
 def test_a_superseded_or_deprecated_model_still_runs_and_names_its_successor(now):
-    """대체 표시와 퇴역 예고는 목록에서 빼는 것이 아니다 - 그 이름은 계속 돌고 설계 도구(Del 의 모델 추천)가 후속 모델을 알려 준다. 벤더가 전환일을
-    알린 이름(`deprecated` + `retires_on`)도 은퇴 표에 들지 않아 그날 뒤에 막히지 않는다."""
+    """대체 표시는 목록에서 빼는 것이 아니다 - 그 이름은 계속 돌고 설계 도구(Del 의 모델 추천)가 후속 모델을 알려 준다.
+    Codex 가 새 실행에서 거절하는 `gpt-5.6-sol` · `gpt-5.6-terra` 는 은퇴 표(`retire_after`)로 옮겨 날짜와 함께 시작 전에 멈춘다."""
     codex, claude = now["codex"], now["claude-code"]
-    assert {"gpt-6-sol": "gpt-6.2-sol", "gpt-5.6-sol": "gpt-6.2-sol", "gpt-5.6-terra": "gpt-6.1-terra", "gpt-5.6-luna": "gpt-6-luna"}.items() \
-        <= codex["superseded_by"].items()
+    assert {"gpt-6-sol": "gpt-6.2-sol", "gpt-5.6-luna": "gpt-6-luna"}.items() <= codex["superseded_by"].items()
     assert {"claude-fable-5-1": "claude-fable-5-2", "claude-fable-5": "claude-fable-5-2"}.items() <= claude["superseded_by"].items()
     for row in (codex, claude):
         assert set(row["superseded_by"]) <= set(row["submodels"]) and not set(row["superseded_by"]) & set(row.get("retire_after") or {})
         assert row["default_submodel"] not in row["superseded_by"] and set(row["superseded_by"].values()) <= set(row["submodels"])
-    # Codex 가 2026-12-23 부터 새 모델로 돌린다고 알린 둘 - 그날 뒤에도 Nabla 는 막지 않는다(은퇴 표에 없다). 벤더가 옛 이름을 받아 넘긴다
+    # Codex 가 2026-12-23 이후 새 실행에서 거절하는 둘(2026-12-31 확인) - 날짜와 함께 시작 전에 멈추고 다른 모델로 바꿔 돌리지 않는다
+    for name in ("gpt-5.6-sol", "gpt-5.6-terra"):
+        assert name not in codex["submodels"] and codex["retire_after"][name] == "2026-12-23"
+        assert name not in codex["superseded_by"]
     team = _team("codex", [("gpt-5.6-sol", "low"), ("gpt-5.6-terra", "max")])
-    for day in (TODAY, date(2026, 12, 24), date(2027, 6, 1)):
-        assert availability.unavailable_models_in(team, [codex], today=day) == []
-        assert availability.retirement_warnings_in(team, [codex], today=day) == []
+    for day in (TODAY, date(2026, 12, 31), date(2027, 6, 1)):
+        days = (day - date(2026, 12, 23)).days
+        assert availability.unavailable_models_in(team, [codex], today=day) == [
+            f"Node 'n0' → codex: model retired (gpt-5.6-sol, 2026-12-23 — {days}d ago). Choose another model",
+            f"Node 'n1' → codex: model retired (gpt-5.6-terra, 2026-12-23 — {days}d ago). Choose another model",
+        ]
+    # 남은 대체 표시(`superseded_by`)와 OpenAI API 행의 같은 이름은 계속 돈다
+    kept = _team("codex", [("gpt-6-sol", "low"), ("gpt-5.6-luna", "max")])
+    assert availability.unavailable_models_in(kept, [codex], today=date(2026, 12, 31)) == []
+    assert availability.retirement_warnings_in(kept, [codex], today=date(2026, 12, 31)) == []
+    api_team = _team("openai-api", [("gpt-5.6-sol", "low"), ("gpt-5.6-terra", "max")])
+    assert availability.unavailable_models_in(api_team, [now["openai-api"]], today=date(2026, 12, 31)) == []
 
 
 def test_a_version_bump_drops_the_retired_names_from_a_refreshed_list_and_keeps_the_rest(tmp_path, now):

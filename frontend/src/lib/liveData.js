@@ -156,8 +156,8 @@ const TERMINAL_ABORT_BACKOFF_MS = [6000, 10000, 15000]
 const MAX_TERMINAL_FETCHES = 3
 
 // 구성원 접기 — 소비자가 읽는 것만: busyAgents·waitingAgents(집합), waitingRuns({run_id,node,name,reason,ask,task_id,chat_session_id}), anyLive, runIds
-// `name` 은 Needs you 목록과 알림이 run 을 이름으로 말하게 한다(ux12-traycer-extras). `ask` 는 그 노드에 지금 걸린 질문(TB4, D617 - 서버의 `asks` 칸 하나,
-// 없으면 null)이고 Inbox 의 `Agents waiting for you` 가 질문 · 인계를 그리고 그 `ask_id` 로 답한다. `task_id` · `chat_session_id` 는 그 run 을 맡긴 기록이다
+// `name` 은 Inbox 의 카드와 알림이 run 을 이름으로 말하게 한다(ux12-traycer-extras). `ask` 는 그 노드에 지금 걸린 질문(TB4, D617 - 서버의 `asks` 칸 하나,
+// 없으면 null)이고 Inbox 가 질문 · 인계를 그리고 그 `ask_id` 로 답한다. `task_id` · `chat_session_id` 는 그 run 을 맡긴 기록이다
 function foldMembers(runs, approvals = []) {
   const busy = new Set()
   const waiting = new Set()
@@ -766,18 +766,21 @@ function useCollection(store, active) {
 
 /* ── Inbox ─────────────────────────────────────────────────────── */
 // 개수는 응답 두 개로 공유한다. 목록은 열린 탭의 구독자가 있을 때만 읽는다.
-// `runRequestCount` 는 시작 전 Task 개수(`requestedCount`) 안에 든 팀 실행 요청(D472)의 수다 - 같은 응답의 `run_requests` 칸이라 요청이 늘지 않는다.
 // `approvals` 는 같은 응답(시작 전 Task 목록)에서 거른 시작 승인의 차례다(바깥에서 시작한 일 · personal 봇의 팀 실행 요청, 오래된 것이 먼저) -
-// 앱 어디서나 뜨는 승인 창과 Inbox 의 `Tasks to approve` 가 읽는다. 승인 창이 숨은 Inbox 에서도 서야 하므로 목록이 아니라 늘 도는 개수 쪽에 얹었다.
-const EMPTY_INBOX_COUNTS = { unreadCount: 0, requestedCount: 0, runRequestCount: 0, approvals: [] }
+// 앱 어디서나 뜨는 승인 창과 Inbox 가 읽는다. 승인 창이 숨은 Inbox 에서도 서야 하므로 목록이 아니라 늘 도는 개수 쪽에 얹었다.
+const EMPTY_INBOX_COUNTS = { unreadCount: 0, requestedCount: 0, approvals: [] }
 const inboxCounts = asyncStore(
   EMPTY_INBOX_COUNTS,
   () => Promise.all([api.unreadReports(), api.requestedTasks()])
-    .then(([unread, requested]) => ({ unreadCount: unread.total || 0, requestedCount: requested.total || 0,
-      runRequestCount: requested.run_requests || 0, approvals: approvalQueue(requested.tasks) })),
+    .then(([unread, requested]) => {
+      // 읽음과 별개다. 옛 서버는 물음 목록을 보내지 않는다(D900).
+      const questions = unread.questions || []
+      return { unreadCount: unread.total || 0, requestedCount: (requested.total || 0) + questions.length,
+        approvals: approvalQueue(requested.tasks), questions }
+    }),
   { mapError: null, dedupe: true, swallowError: true },
 )
-const refreshInboxCounts = (force = false) => inboxCounts.refresh(force)
+export const refreshInboxCounts = (force = false) => inboxCounts.refresh(force)
 const approvalsSnapshot = () => inboxCounts.snap.approvals
 const noApprovals = () => EMPTY_INBOX_COUNTS.approvals
 
@@ -788,8 +791,7 @@ export function useStartApprovals(enabled = true) {
 }
 
 // 사람의 결정을 기다리는 Apps 연결 요청(아래 `appRequests`)과 handoff 요청(아래 `runHandoffs` - run 이 청한 것 D568 과 대화가 청한 것)은 시작 전 Task 와 같은 "승인을 기다리는 일" 이라 `requestedCount` 에
-// 더한다 - `App.jsx` 의 레일 알약과 Needs you 의 수가 이 값을 그대로 읽으므로 화면 코드는 바뀌지 않는다. `appRequestCount` · `handoffRequestCount` 는 더해진 몫이다
-// (Needs you 의 글은 아직 "tasks not started" 로 묶는다).
+// 더한다 - `App.jsx` 의 `inboxWaiting` 이 이 값을 그대로 읽는다. `appRequestCount` · `handoffRequestCount` 는 더해진 몫이다.
 function withRequests(base, apps, handoffs) {
   const waitingApps = waitingRequestCount(apps.rows)
   const waitingHandoffRows = waitingHandoffs(handoffs.rows)
@@ -807,29 +809,23 @@ export function useLiveInboxCounts(enabled = true) {
 }
 
 // `requested` 는 승인을 기다리는 팀 실행 요청만(서버가 `source=run_request` 로 거른다), `runRequestTotal` 은 그 전체 수(목록은 최근 200건뿐이라 길이와 다를 수 있다).
-const EMPTY_INBOX = { reports: [], total: 0, tasks: [], tasksTotal: 0, requested: [], runRequestTotal: 0,
-  overdue: [], agents: [], state: '', loaded: false, error: null }
+// `reports` 는 보낸 이마다 마지막 하나다(D900)
+const EMPTY_INBOX = { reports: [], tasks: [], requested: [], runRequestTotal: 0, overdue: [], agents: [], loaded: false, error: null }
 const inbox = asyncStore(
   EMPTY_INBOX,
-  () => {
-    const state = inbox.state
-    return Promise.all([api.inboxReports(state), api.inboxTasks(), api.requestedRunRequests(),
-      api.inboxOverdue(), api.personalAgents()])
-      .then(([reports, tasks, requested, overdue, agents]) => ({
-        reports: reports.reports || [], total: reports.total || 0,
-        tasks: tasks.tasks || [], tasksTotal: tasks.total || 0,
-        requested: requested.tasks || [], runRequestTotal: requested.run_requests || 0,
-        overdue: overdue.overdue || [], agents: agents.personal_agents || [],
-        state, loaded: true, error: null,
-      }))
-  },
+  () => Promise.all([api.inboxReports(), api.inboxTasks(), api.requestedRunRequests(), api.inboxOverdue(), api.personalAgents()])
+    .then(([reports, tasks, requested, overdue, agents]) => ({
+      reports: reports.reports || [], tasks: tasks.tasks || [],
+      requested: requested.tasks || [], runRequestTotal: requested.run_requests || 0,
+      overdue: overdue.overdue || [], agents: agents.personal_agents || [],
+      loaded: true, error: null,
+    })),
   {
     dedupe: true,
     swallowError: true,
     mapError: (prev, e) => ({ ...prev, loaded: true, error: e.message }),
   },
 )
-inbox.state = ''
 
 function refreshInboxLists(force = false) {
   if (inbox.users === 0) return Promise.resolve()
@@ -842,14 +838,11 @@ function refreshInboxLists(force = false) {
 // 그 문의 읽기 하나하나 - 주기는 읽기마다 따로 본다(`pollSide`): 하나가 멈춰도 나머지는 이어 읽는다
 const INBOX_READS = [(force) => refreshInboxCounts(force), (force) => refreshInboxLists(force), (force) => refreshSpend(force),
   (force) => refreshAppRequests(force), (force) => refreshRunHandoffs(force), (force) => refreshHardStops(force),
-  (force) => refreshVerificationBaselines(force), (force) => refreshEngineRequests(force), (force) => refreshHandoffTakeovers(force)]
+  (force) => refreshVerificationBaselines(force), (force) => refreshEngineRequests(force), (force) => refreshHandoffTakeovers(force),
+  (force) => (force ? refreshSetupRequests(true) : null),      // 답한 뒤와 사람의 Refresh 만 - 3초 주기에는 얹지 않는다
+  (force) => (force ? refreshOpenCards(true) : null)]          // 내린 뒤와 사람의 Refresh 만 - 3초 주기에는 얹지 않는다
 export function refreshInbox(force = false) {
   return Promise.all(INBOX_READS.map((read) => read(force)))
-}
-
-export function filterInboxReports(state) {
-  inbox.state = state
-  return refreshInboxLists(true)
 }
 
 export function useLiveInbox(enabled = true) {
@@ -864,7 +857,7 @@ export function useLiveInbox(enabled = true) {
 }
 
 /* ── 비용 승인(Nebula N1b-1) ───────────────────────────────────── */
-// `GET /api/spend/approvals`(열린 것 - 대기 + 승인) 한 벌을 Inbox 의 `Cost approvals` 가 읽는다. Inbox 와 같게 **보이는 자리가 있을 때만** 읽고(숨은 Inbox 는 요청 0)
+// `GET /api/spend/approvals`(열린 것 - 대기 + 승인) 한 벌을 Inbox 가 읽는다. Inbox 와 같게 **보이는 자리가 있을 때만** 읽고(숨은 Inbox 는 요청 0)
 // 공용 활동 주기(3초)에 얹힌다 - `refreshInbox` 가 이 읽기도 부른다. 별도 타이머는 없다. 라우트가 없는 옛 서버(404)는 조용히 빈 목록이다.
 // `approvals` 는 서버가 최근 순으로 준 카드 그대로(승인 기록 + 장부의 남은 몫 + 오늘 남은 몫 안의 제안 + Task 범위의 요약)이고, `daily` 는 하루 합계다.
 const EMPTY_SPEND = { approvals: [], daily: null, policy: null, loaded: false, error: null }
@@ -902,7 +895,7 @@ export function useLiveSpend(enabled = true) {
 }
 
 /* ── 하드 스톱 승인(WP17) ──────────────────────────────────────── */
-// `GET /api/hard-stop-approvals`(대기 기록만) 한 벌을 Inbox 의 `Hard-stop approvals` 가 읽는다. 비용 승인과 같게 **보이는 Inbox 가 있을 때만** 공용 활동 주기에 얹히고
+// `GET /api/hard-stop-approvals`(대기 기록만) 한 벌을 Inbox 가 읽는다. 비용 승인과 같게 **보이는 Inbox 가 있을 때만** 공용 활동 주기에 얹히고
 // `refreshInbox` 가 이 읽기도 부른다. 별도 타이머는 없다. 이 PC 주인만 읽는 라우트라 닫힌 사람(403 - 사람 여럿 모드의 멤버)과 라우트가 없는 판(404)은 조용히 빈 목록이고
 // 한 번 알아낸 뒤 더 읽지 않는다(`missing` - 사람의 동작 뒤 `force` 는 다시 알아본다). 그 밖의 실패는 마지막 줄을 두고 `error` 를 싣는다.
 const EMPTY_HARD_STOPS = { rows: [], loaded: false, missing: false, error: null }
@@ -999,7 +992,7 @@ export function useLiveAppRequests(enabled = true) {
 
 /* ── 채팅 엔진의 기다리는 요청 (D651 3단계) ─────────────────────────────── */
 // `GET /api/engine/requests` 한 벌 - Nabla 가 만든 엔진 스레드(위임 Task · 터미널 대화)에서 사람의 답을 기다리는 요청이다(서버의 감시자가 엔진에 물어 세운 메모리 표).
-// 줄은 서버가 준 그대로(`rows`)이고 읽는 화면이 `lib/agentsWaiting` 의 `engineRequestRows` 로 읽는다. 레일의 Inbox 알약 · Needs you 와 Inbox 의 `Agents waiting for you` 가
+// 줄은 서버가 준 그대로(`rows`)이고 읽는 화면이 `lib/agentsWaiting` 의 `engineRequestRows` 로 읽는다. Inbox 의 수와 Inbox 의 줄이
 // 같은 줄을 본다. 앱 연결 요청처럼 Inbox 개수와 같은 문(`refreshInbox`)에서 공용 활동 주기에 얹히고 별도 타이머는 없다. 라우트가 없는 판(404)과 이 사람에게 닫힌 라우트
 // (403 - 이 PC 주인만이다)는 한 번 알아낸 뒤 더 읽지 않는다(`missing`). 요청 글(`detail`)은 화면에만 간다 - 이 저장소 밖에 남기지 않는다.
 const EMPTY_ENGINE_REQUESTS = { rows: [], loaded: false, missing: false, error: null }
@@ -1100,7 +1093,7 @@ export function useLiveHandoffTakeovers(enabled = true) {
 }
 
 /* ── 개인 에이전트 깨우기의 알림 (D499) ─────────────────────────────── */
-// `GET /api/pa-wake` 의 `alerts` 한 벌을 Inbox 의 `Personal agent wake` 카드와 레일의 수가 함께 본다. 3초 주기에 얹지 않고 아래의 느린 읽기(30초)가 읽는다. 라우트가 없는 판(404)과
+// `GET /api/pa-wake` 의 `alerts` 한 벌을 Inbox 의 카드와 레일의 수가 함께 본다. 3초 주기에 얹지 않고 아래의 느린 읽기(30초)가 읽는다. 라우트가 없는 판(404)과
 // 이 사람에게 닫힌 라우트(403)는 한 번 알아낸 뒤 더 읽지 않는다(`missing`). 그 밖의 실패는 마지막 알림을 두고 `error` 를 싣는다.
 const EMPTY_WAKE_ALERTS = { alerts: [], loaded: false, missing: false, error: null }
 const wakeAlerts = asyncStore(
@@ -1126,21 +1119,84 @@ export function useWakeAlerts(active = true) {
   return { ...state, reload: refreshWakeAlerts }
 }
 
+/* ── 루틴 설정 요청(D894) ──────────────────────────────────────── */
+// `GET /api/setup-requests?state=pending` 한 벌을 Inbox 의 카드와 레일의 수가 함께 본다. 서버는 요청마다 담당과 계정을 다시 보고 그동안 루틴 정의의 잠금을 쥔다
+// (넷에 0.2초쯤). 그래서 깨우기처럼 3초 주기에 얹지 않는다: Inbox 가 보이게 될 때와 답한 뒤에 읽고, 나머지는 아래의 느린 읽기(30초)가 잇는다.
+// 이 PC 의 사람 세션 전용이라 403 · 404 는 조용히 닫고 사람이 바뀌기 전에는 다시 묻지 않는다.
+const EMPTY_SETUP_REQUESTS = { rows: [], loaded: false, missing: false, error: null }
+const setupRequests = asyncStore(
+  EMPTY_SETUP_REQUESTS,
+  () => api.setupRequests('pending').then((doc) => ({
+    rows: Array.isArray(doc?.requests) ? doc.requests : [], loaded: true, missing: false, error: null,
+  })),
+  {
+    dedupe: true,
+    swallowError: true,
+    mapError: (prev, e) => (e.status === 404 || e.status === 403 ? { rows: [], loaded: true, missing: true, error: null }
+      : { ...prev, loaded: true, error: e.message }),
+  },
+)
+
+/** 대기 루틴 설정 요청을 다시 읽는다. 닫힌 라우트면 아무것도 안 한다 - `force` 는 닫힌 라우트도 다시 알아본다. */
+function refreshSetupRequests(force = false) {
+  if (setupRequests.snap.missing && !force) return Promise.resolve()
+  return setupRequests.refresh(force)
+}
+
+/** `{rows, loaded, missing, error}` - 서버가 준 대기 설정 요청. Inbox 가 보이게 되면 바로 읽고 그 뒤로는 느린 읽기가 잇는다. */
+export function useLiveSetupRequests(active = true) {
+  useEffect(() => { if (active) refreshSetupRequests() }, [active])
+  return useSyncExternalStore(setupRequests.subscribe, setupRequests.snapshot, setupRequests.empty)
+}
+
+/* ── 대화에 묻힌 계획 · 질문 카드(D912) ────────────────────────── */
+// `GET /api/engine/open-cards` 한 벌을 Inbox 의 카드와 레일의 수가 함께 본다. 3초 공용 주기에는 얹지 않고 Inbox 가 보이게 될 때 · 내린 뒤 · 30초 느린 읽기
+// (`DECISION_STORES`)가 읽는다. 고른 것이 이 카드인 동안에만 OpenCards 가 3초마다 다시 읽는다. 이 PC 의 사람 세션 전용이라 403 · 404 는 조용히 닫고 사람이 바뀌기
+// 전에는 다시 묻지 않는다. 엔진이 꺼졌거나 옛 판(503)이면 `error` 를 남겨 "없음" 으로 보이지 않는다.
+const EMPTY_OPEN_CARDS = { rows: [], loaded: false, missing: false, error: null }
+const openCards = asyncStore(
+  EMPTY_OPEN_CARDS,
+  () => api.engine.openCards().then((doc) => ({
+    rows: Array.isArray(doc?.cards) ? doc.cards : [], loaded: true, missing: false, error: null,
+  })),
+  {
+    dedupe: true,
+    swallowError: true,
+    mapError: (prev, e) => (e.status === 404 || e.status === 403
+      ? { rows: [], loaded: true, missing: true, error: null }
+      : e.status === 409 && e.code === 'engine_not_configured'
+        ? { rows: [], loaded: true, missing: false, error: null }
+        : { ...prev, loaded: true, error: e.message }),
+  },
+)
+
+/** 기다리는 Chat 계획 · 질문 카드를 다시 읽는다. 닫힌 라우트면 아무것도 안 한다 - `force` 는 닫힌 라우트도 다시 알아본다. */
+export function refreshOpenCards(force = false) {
+  if (openCards.snap.missing && !force) return Promise.resolve()
+  return openCards.refresh(force)
+}
+
+/** `{rows, loaded, missing, error}` - 서버가 준 기다리는 Chat 카드. Inbox 가 보이게 되면 바로 읽고 그 뒤로는 느린 읽기가 잇는다. */
+export function useLiveOpenCards(active = true) {
+  useEffect(() => { if (active) refreshOpenCards() }, [active])
+  return useSyncExternalStore(openCards.subscribe, openCards.snapshot, openCards.empty)
+}
+
 /* ── Inbox 를 열기 전에도 세는 결정 ─────────────────────────────────── */
 // 비용 승인 · 하드 스톱 · 검증 기준선 · 이어받기의 카드는 보이는 Inbox 에서만 3초마다 읽는다(서버가 기록 폴더를 훑는다). 그것만으로는 Inbox 를 열지 않은 사람이 기다리는 결정을
 // 모르므로 앱이 같은 저장소를 30초마다 한 번 읽어 수를 센다. 보이는 Inbox 가 이미 읽는 목록과 닫힌 길은 건너뛰고, 가려진 창은 쉬다가 다시 보이면 곧 읽는다.
 const DECISIONS_MS = 30_000
-const DECISION_STORES = [spend, hardStops, verificationBaselines, handoffTakeovers, wakeAlerts]
+const DECISION_STORES = [spend, hardStops, verificationBaselines, handoffTakeovers, wakeAlerts, setupRequests, openCards]
 const readDecisions = () => { for (const store of DECISION_STORES) if (!store.users && !store.snap.missing) store.refresh() }
 const subscribeDecisions = (listener) => {
   const stops = DECISION_STORES.map((store) => store.subscribe(listener))
   return () => stops.forEach((stop) => stop())
 }
 const decisionsNow = () => decisionCount({ approvals: spend.snap.approvals, hardStops: hardStops.snap.rows, baselines: verificationBaselines.snap.rows,
-  wakes: wakeAlerts.snap.alerts, takeovers: handoffTakeovers.snap })
+  wakes: wakeAlerts.snap.alerts, takeovers: handoffTakeovers.snap, setupRequests: setupRequests.snap.rows, openCards: openCards.snap.rows })
 const noDecisions = () => 0
 
-/** Inbox 의 다섯 카드에서 사람의 결정을 기다리는 수 - Inbox 의 수와 레일의 Needs you 가 함께 센다. 수가 그대로면 셸을 다시 그리지 않는다. */
+/** Inbox 의 일곱 카드에서 사람의 결정을 기다리는 수 - Inbox 의 수에 든다. 수가 그대로면 셸을 다시 그리지 않는다. */
 export function useWaitingDecisions(enabled = true) {
   useEffect(() => {
     if (!enabled) return undefined
@@ -1151,10 +1207,18 @@ export function useWaitingDecisions(enabled = true) {
 }
 
 // 거름(`lib/routeGate.js` - 사람 여럿 모드의 멤버)이 바뀌면 닫힌 길로 알아 둔 것을 모두 잊는다 - 같은 창에서 멤버가 나가고 주인이 들어오면(앱은 덮개 아래에 그대로다) 다음 주기가
-// 다시 묻는다. 아니면 멤버의 판에서 지어진 403 이 남아 주인의 Inbox 카드 · 레일 수가 새로 고칠 때까지 비어 있다
+// 다시 묻는다. 아니면 멤버의 판에서 지어진 403 이 남아 주인의 Inbox 카드 · 레일 수가 새로 고칠 때까지 비어 있다.
+// 앞 사람의 판에서 이미 떠난 읽기의 답도 버린다: 바뀐 뒤에 닿은 403 이 길을 도로 닫으면 사람이 또 바뀔 때까지 아무도 묻지 않는다
 const CLOSED_TO_SOME = [[engineRequests, EMPTY_ENGINE_REQUESTS], [runHandoffs, EMPTY_RUN_HANDOFFS], [hardStops, EMPTY_HARD_STOPS],
-  [verificationBaselines, EMPTY_VERIFICATION_BASELINES], [handoffTakeovers, EMPTY_HANDOFF_TAKEOVERS], [wakeAlerts, EMPTY_WAKE_ALERTS]]
-subscribeRouteGate(() => { for (const [store, empty] of CLOSED_TO_SOME) if (store.snap.missing) store.emit({ ...empty }) })
+  [verificationBaselines, EMPTY_VERIFICATION_BASELINES], [handoffTakeovers, EMPTY_HANDOFF_TAKEOVERS], [wakeAlerts, EMPTY_WAKE_ALERTS],
+  [setupRequests, EMPTY_SETUP_REQUESTS], [openCards, EMPTY_OPEN_CARDS]]
+subscribeRouteGate(() => {
+  for (const [store, empty] of CLOSED_TO_SOME) {
+    store.seq += 1
+    store.promise = null
+    if (store.snap.missing) store.emit({ ...empty })
+  }
+})
 
 /* ── 세션 상태 · 미읽음 표지와 worktree/project 롤업(WP22, D169) ── */
 // `GET /api/session-state` 한 벌을 Chat 목록과 향후 Project/Worktree 레일이 함께 본다. 보이는 구독자가 있을 때만

@@ -207,8 +207,8 @@ def _for_reader(caller: Caller, found: dict[str, Any], query: str) -> dict[str, 
 async def search_memory(request: Request, q: str = Query("", max_length=2000), scope: Optional[str] = None,
                         task_id: Optional[str] = None, agent: Optional[str] = None, owner_agent_id: Optional[str] = None,
                         tags: Optional[str] = None, since: Optional[str] = None, until: Optional[str] = None,
-                        kind: Optional[str] = None, status: Optional[str] = None, mode: str = "hybrid",
-                        limit: int = Query(10, ge=1, le=50), connection: Optional[str] = None,
+                        kind: Optional[str] = None, category: Optional[str] = None, status: Optional[str] = None,
+                        mode: str = "hybrid", limit: int = Query(10, ge=1, le=50), connection: Optional[str] = None,
                         workspace_id: Optional[str] = None, org_id: Optional[str] = None,
                         as_of: Optional[str] = None, known_at: Optional[str] = None, place: Optional[str] = None):
     try:
@@ -216,10 +216,11 @@ async def search_memory(request: Request, q: str = Query("", max_length=2000), s
         parsed_scopes = _list(scope)
         parsed_tags = check_tags(tags)
         parsed_kinds = _list(kind)
+        parsed_categories = _list(category)
         query = SearchQuery(query=q, scopes=parsed_scopes, task_id=task_id or None, agent=agent or None,
                             owner_agent_id=owner_agent_id or None,
                             tags=parsed_tags, since=_time(since, "since"), until=_time(until, "until"),
-                            kinds=parsed_kinds, statuses=_list(status), mode=mode, limit=limit,
+                            kinds=parsed_kinds, categories=parsed_categories, statuses=_list(status), mode=mode, limit=limit,
                             workspace_id=workspace_id or None, org_id=org_id or None,
                             as_of=check_instant(as_of, "as_of"), known_at=check_instant(known_at, "known_at"), place=place or None)
         store = default_store()
@@ -247,8 +248,15 @@ async def search_memory(request: Request, q: str = Query("", max_length=2000), s
                 pc_args["task_id"] = task_id
             if agent:
                 pc_args["agent"] = agent
-            if parsed_tags:
-                pc_args["tags"] = parsed_tags
+            if parsed_tags or (parsed_categories and len(parsed_categories) == 1):
+                from backend.memory.models import CATEGORY_TAG_PREFIX
+
+                pc_tags = list(parsed_tags or [])
+                if parsed_categories and len(parsed_categories) == 1:
+                    cat_tag = f"{CATEGORY_TAG_PREFIX}{parsed_categories[0]}"
+                    if cat_tag not in pc_tags:
+                        pc_tags.append(cat_tag)
+                pc_args["tags"] = pc_tags
             if parsed_kinds:
                 pc_args["kinds"] = parsed_kinds
             if as_of:
@@ -263,6 +271,9 @@ async def search_memory(request: Request, q: str = Query("", max_length=2000), s
             try:
                 pc_res = await pc_home.call_home(conn, "memory_search", pc_args, target_home=paired_home)
                 pc_rows = pc_res.get("results") if isinstance(pc_res, dict) and isinstance(pc_res.get("results"), list) else []
+                if parsed_categories and pc_rows:
+                    wanted_cats = set(parsed_categories)
+                    pc_rows = [row for row in pc_rows if isinstance(row, dict) and row.get("category") in wanted_cats]
                 if pc_rows:
                     local_res = {
                         **local_res,

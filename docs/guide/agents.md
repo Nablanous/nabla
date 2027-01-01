@@ -21,6 +21,8 @@ This is the quickest way, because Nabla chooses the equipment for you.
 
 If the job needs a program that people in that field use, such as Blender or a CAD tool, Nabla attaches the ones you have. One that is not on this computer yet has **Install** on its line. Select it, and your agent installs it in the same chat. An app that did not connect has **Fix**. Signing in and paying are always left to you.
 
+Each card also states how the agent checks its result before handing it over: with a check tool, your project's tests, or **You** when only a person can judge. New agents start without your personal CLI skills, plugins, connectors, MCP servers, hooks or user instruction files, and the card lists any matching personal skills that will not come along.
+
 ### Fill in the form yourself
 
 A new agent can use **Claude**, **ChatGPT**, **Antigravity**, **DeepSeek**, or a model under **Local models** on this computer. If you only use OpenCode for Chat, open **Agent Hub** and select **Providers**, then **Add provider** to connect one of these.

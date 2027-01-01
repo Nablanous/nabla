@@ -32,14 +32,15 @@ def world(tmp_path, monkeypatch):
 
 
 def turn(n: int, *, agent=None, instance="claudeAgent", model="claude-sonnet-5-5", day=TODAY, main=(1000, 100), other=None,
-         status="complete", subagents=False, path="C:\\work\\web-app") -> dict:
-    return {"threadId": f"thread-{n}", "runId": f"run:thread:thread-{n}:ordinal:1", "attemptId": None,
+         status="complete", subagents=False, path="C:\\work\\web-app", thread=None, parent=None, subagent=False) -> dict:
+    tid = thread or f"thread-{n}"
+    return {"threadId": tid, "runId": f"run:thread:{tid}:ordinal:1", "attemptId": None,
             "providerTurnId": f"provider-turn:{n}", "status": "completed", "startedAt": f"{day}T11:59:00Z",
             "completedAt": f"{day}T12:00:00Z", "instanceId": instance, "driver": "claudeAgent", "agentId": agent, "model": model,
             "turnTokenUsage": {"inputTokens": main[0], "outputTokens": main[1], "cachedInputTokens": 0, "cacheCreationTokens": None,
                                "reasoningTokens": None, "usageStatus": status, "models": None, "hasSubagents": subagents,
                                "otherUsage": {"inputTokens": other[0], "outputTokens": other[1]} if other else None},
-            "workspacePath": path, "subagent": False, "parentThreadId": None}
+            "workspacePath": path, "subagent": subagent, "parentThreadId": parent}
 
 
 def report(root, body) -> dict:
@@ -97,13 +98,15 @@ def test_a_deleted_agent_keeps_a_readable_name(world):
     assert row(summary(world), "agent", "desk_helper")["name"] == "Desk helper"
 
 
-def test_a_teams_chat_is_counted_under_the_teams_name(world):
-    saved_team("repo_care", "저장소 관리팀")
+def test_a_teams_chat_is_counted_under_its_lead_and_team_and_a_deleted_team_falls_back(world):
+    saved_team("repo_care", "저장소 관리팀", lead="alpha")
     for n, agent in enumerate(("squad--repo_care", "squad--old_checks"), start=1):
         assert report(world, turn(n, agent=agent, instance=f"nabla-{agent}")) == {"recorded": True}
     out = summary(world)
-    assert row(out, "agent", "squad--repo_care")["name"] == "저장소 관리팀"
+    assert (row(out, "agent", "alpha")["name"], row(out, "agent", "alpha")["turns"]) == ("Alpha", 1)
+    assert row(out, "team", "repo_care")["name"] == "저장소 관리팀"
     assert row(out, "agent", "squad--old_checks")["name"] == "Old checks"          # 지운 팀
+    assert row(out, "team", "old_checks")["name"] == "Old checks"
 
 
 def test_a_read_with_many_second_account_turns_reads_the_roster_once(world, monkeypatch):
@@ -582,3 +585,91 @@ def test_summary_skips_old_files_but_reads_runs_finished_after_their_folder_date
     monkeypatch.setattr(usage_ledger, "record", record)
     assert summary(world)["totals"]["turns"] == 1
     assert opened == [str(moved / "run.json")]
+
+
+def test_team_lead_and_delegated_members_count_under_lead_and_team_without_changing_totals(world, monkeypatch):
+    """팀과의 대화는 에이전트 갈래에서 리드의 줄에, 팀 갈래에서 그 팀의 줄에 선다.
+    멤버의 위임 차례(중첩 포함)는 에이전트 갈래에서 멤버의 줄에, 팀 갈래에서 그 팀의 줄에 선다. 합계와 날짜 막대는 그대로다."""
+    from backend import atomic_io, roster, storage
+
+    by_id = {a["id"]: dict(a) for a in roster.list_agents()}
+    monkeypatch.setattr(roster, "get_agent", lambda aid: by_id.get(aid))
+
+    saved_team("repo_care", "저장소 관리팀", lead="alpha")
+    # 깨진 팀(노드 없음/그래프 깨짐)과 지운 팀은 리드를 찾지 못해 지금처럼 팀 이름의 줄에 남는다
+    atomic_io.write_json(storage.structures_dir() / "broken_team.json", {"meta": {"id": "broken_team", "name": "깨진 팀"}, "graph": "not-a-graph"})
+
+    lead_thread = "thread-lead-1"
+    member_thread = "thread:delegated-task:command%3Amcp%3A11111111-2222-3333-4444-555555555555%3Adelegate-task%3Abeta-worker"
+    nested_thread = "thread:delegated-task:command%3Amcp%3A66666666-7777-8888-9999-aaaaaaaaaaaa%3Adelegate-task%3Agamma-worker"
+    orphan_thread = "thread:delegated-task:command%3Amcp%3Abbbbbbbb-cccc-dddd-eeee-ffffffffffff%3Adelegate-task%3Aorphan"
+    cycle_a = "thread-cycle-a"
+    cycle_b = "thread-cycle-b"
+    self_cycle = "thread-self-cycle"
+
+    # 팀 리드의 대화(2000+100), 리드의 직접 대화(300+20), 멤버 1단계(400+40), 멤버 2단계(500+50)
+    assert report(world, turn(1, agent="squad--repo_care", instance="nabla-squad--repo_care", thread=lead_thread, main=(2000, 100))) == {"recorded": True}
+    assert report(world, turn(2, agent="alpha", instance="nabla-alpha", thread="thread-alpha-direct", main=(300, 20))) == {"recorded": True}
+    assert report(world, turn(3, agent="beta", instance="nabla-beta", thread=member_thread, parent=lead_thread, subagent=True, main=(400, 40))) == {"recorded": True}
+    assert report(world, turn(4, agent="gamma", instance="nabla-gamma", thread=nested_thread, parent=member_thread, subagent=True, main=(500, 50))) == {"recorded": True}
+    # 부모를 모르는 맡긴 차례 → 팀 없음
+    assert report(world, turn(5, agent="seat", instance="nabla-seat", thread=orphan_thread, parent="thread-unknown-parent", subagent=True, main=(100, 10))) == {"recorded": True}
+    # 고리(2노드 고리 · 자기 고리)가 있어도 끝나고 팀 없음
+    assert report(world, turn(6, agent="beta", instance="nabla-beta", thread=cycle_a, parent=cycle_b, subagent=True, main=(50, 5))) == {"recorded": True}
+    assert report(world, turn(7, agent="gamma", instance="nabla-gamma", thread=cycle_b, parent=cycle_a, subagent=True, main=(60, 6))) == {"recorded": True}
+    assert report(world, turn(8, agent="seat", instance="nabla-seat", thread=self_cycle, parent=self_cycle, subagent=True, main=(70, 7))) == {"recorded": True}
+    # 지운 팀과 깨진 팀
+    assert report(world, turn(9, agent="squad--old_checks", instance="nabla-squad--old_checks", thread="thread-gone-team", main=(80, 8))) == {"recorded": True}
+    assert report(world, turn(10, agent="squad--broken_team", instance="nabla-squad--broken_team", thread="thread-broken-team", main=(90, 9))) == {"recorded": True}
+    # 같은 팀의 run 원장 기록도 같은 팀 줄에 합쳐진다
+    write_run(world, "r-team", f"{TODAY}T12:00:00", [call("acme-api", "alpha", tk(1000, 100))],
+              structure={"meta": {"id": "repo_care", "name": "저장소 관리팀"}})
+
+    out = summary(world)
+    expected_tokens = (2100 + 320 + 440 + 550 + 110 + 55 + 66 + 77 + 88 + 99) + 1100
+    assert out["totals"]["turns"] == 11 and out["totals"]["tokens"] == expected_tokens
+    assert out["days"][-1]["turns"] == 11 and out["days"][-1]["tokens"] == expected_tokens
+
+    # 에이전트 갈래: repo_care 의 리드 몫이 alpha 줄에 합쳐지고, squad--repo_care 줄은 없다
+    agent_ids = {r["id"] for r in out["breakdown"]["agent"]}
+    assert "squad--repo_care" not in agent_ids
+    alpha = row(out, "agent", "alpha")
+    assert (alpha["name"], alpha["turns"], alpha["chat_turns"], alpha["run_turns"], alpha["tokens"]) == ("Alpha", 3, 2, 1, 2100 + 320 + 1100)
+    assert row(out, "agent", "beta")["tokens"] == 440 + 55
+    assert row(out, "agent", "gamma")["tokens"] == 550 + 66
+    assert row(out, "agent", "seat")["tokens"] == 110 + 77
+    assert row(out, "agent", "squad--old_checks")["name"] == "Old checks"
+    assert row(out, "agent", "squad--broken_team")["name"] == "깨진 팀"
+    assert sum(r["turns"] for r in out["breakdown"]["agent"]) == out["totals"]["turns"]
+    assert sum(r["tokens"] for r in out["breakdown"]["agent"]) == expected_tokens
+
+    # 팀 갈래: run + 리드 대화 + 멤버 1/2단계가 한 줄(id="repo_care"), 부모 없음/고리/직접 대화는 팀 없음
+    team_row = row(out, "team", "repo_care")
+    assert (team_row["name"], team_row["kind"], team_row["turns"], team_row["tokens"]) == ("저장소 관리팀", "team", 4, 2100 + 440 + 550 + 1100)
+    assert row(out, "team", "broken_team")["name"] == "깨진 팀"
+    assert row(out, "team", "old_checks")["name"] == "Old checks"
+    no_team = row(out, "team", None)
+    assert (no_team["kind"], no_team["turns"], no_team["tokens"]) == ("none", 5, 320 + 110 + 55 + 66 + 77)
+    assert sum(r["turns"] for r in out["breakdown"]["team"]) == out["totals"]["turns"]
+    assert sum(r["tokens"] for r in out["breakdown"]["team"]) == expected_tokens
+
+
+def test_member_turn_today_still_finds_its_team_when_the_lead_ran_earlier(world, monkeypatch):
+    """리드의 차례가 어제(조회 기간 밖)에 끝나고 오늘 맡긴 멤버의 차례가 끝나도 `today` 집계에서 팀을 찾는다."""
+    from datetime import timedelta
+    from backend import roster
+
+    by_id = {a["id"]: dict(a) for a in roster.list_agents()}
+    monkeypatch.setattr(roster, "get_agent", lambda aid: by_id.get(aid))
+    saved_team("repo_care", "저장소 관리팀", lead="alpha")
+    yesterday = (TODAY - timedelta(days=1)).isoformat()
+    assert report(world, turn(1, agent="squad--repo_care", instance="nabla-squad--repo_care",
+                              thread="thread-lead-yesterday", day=yesterday, main=(1000, 100))) == {"recorded": True}
+    assert report(world, turn(2, agent="beta", instance="nabla-beta",
+                              thread="thread:delegated-task:command%3Amcp%3A11111111-2222-3333-4444-555555555555%3Adelegate-task%3Abeta",
+                              parent="thread-lead-yesterday", subagent=True, day=TODAY, main=(500, 50))) == {"recorded": True}
+    out = summary(world, period="today")
+    assert out["totals"]["turns"] == 1 and out["totals"]["tokens"] == 550
+    assert row(out, "agent", "beta")["tokens"] == 550
+    assert row(out, "team", "repo_care")["tokens"] == 550
+    assert all(r["id"] is not None for r in out["breakdown"]["team"])

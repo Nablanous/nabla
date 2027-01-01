@@ -366,6 +366,7 @@ it.layer(layerOpenCodeTextGenerationTest)("OpenCodeTextGeneration", (it) => {
         const timeoutError = yield* Fiber.join(timedOutFiber).pipe(Effect.flip);
         expect(timeoutError).toBeInstanceOf(TextGenerationError);
         expect(timeoutError.detail).toBe("OpenCode did not finish generating in time.");
+        expect(Cause.isTimeoutError(timeoutError.cause)).toBe(true);
         expect(timedOutSignal?.aborted).toBe(true);
 
         const started = yield* Deferred.make<AbortSignal | undefined>();

@@ -18,6 +18,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { TestClock } from "effect/testing";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -539,6 +540,85 @@ it.effect("sql: an unsettled-only shell read skips settled threads", () =>
     assert.equal(shell.archivedThreads.length, 0);
     const all = yield* store.getShellSnapshot({ location: "active" });
     assert.equal(all.threads.length, 4);
+  }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect("sql: an open parent must have received every result over ten minutes ago", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const parent = yield* createThread("lead");
+    const runId = yield* createRun(parent);
+    const member = (name: string, options: Partial<OrchestrationV2AppThread> = {}) =>
+      createThread(name, {
+        lineage: { parentThreadId: parent, relationshipToParent: "subagent", rootThreadId: parent },
+        ...options,
+      });
+    const child = yield* member("child");
+    const native = yield* member("native");
+    const task = (
+      childThreadId: ThreadId,
+      delivery: "pending" | "claimed" | "delivered" | "acknowledged" | "disposed" | "native",
+      updatedAt = old,
+      status: "completed" | "running" = "completed",
+      owner = runId,
+    ) => {
+      const id = NodeId.make(`task:${childThreadId}:${delivery}`);
+      return store.apply({
+        type: "subagent.updated",
+        id: EventId.make(`event:${id}`),
+        threadId: parent,
+        nodeId: id,
+        occurredAt: updatedAt,
+        payload: {
+          id,
+          threadId: parent,
+          runId: owner,
+          parentNodeId: NodeId.make("root"),
+          origin: delivery === "native" ? "provider_native" : "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId,
+          nativeTaskRef: null,
+          prompt: "Review",
+          title: null,
+          model: null,
+          status,
+          result: status === "completed" ? "Done" : null,
+          startedAt: old,
+          completedAt: status === "completed" ? updatedAt : null,
+          updatedAt,
+          ...(delivery === "native"
+            ? {}
+            : { completionDelivery: { state: delivery, observedByRunId: null } }),
+        },
+      });
+    };
+    yield* task(child, "disposed");
+    yield* task(child, "acknowledged", DateTime.subtract(now, { minutes: 10 }));
+    yield* task(native, "native");
+    yield* task(yield* member("native-live"), "native", old, "running");
+    yield* task(yield* member("pinned", { pinnedAt: old }), "delivered");
+    yield* task(yield* member("reopened", { settledOverride: "active" }), "delivered");
+    for (const state of ["pending", "claimed"] as const) {
+      const waiting = yield* member(state);
+      yield* task(waiting, state);
+      yield* task(waiting, "delivered");
+    }
+    yield* task(
+      yield* member("active-owner"),
+      "delivered",
+      old,
+      "completed",
+      yield* createRun(parent, "running", 2),
+    );
+    const ids = () =>
+      store.getSettlementCandidates().pipe(Effect.map((rows) => rows.map((row) => row.id)));
+    assert.deepEqual(yield* ids(), [native]);
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(yield* ids(), [child, native]);
   }).pipe(Effect.provide(layerSql)),
 );
 

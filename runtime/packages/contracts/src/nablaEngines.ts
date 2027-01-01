@@ -129,6 +129,29 @@ export type NablaEngineStatus = typeof NablaEngineStatus.Type;
 export const NablaEngineAuth = Schema.Literals(["authenticated", "unauthenticated", "unknown"]);
 export type NablaEngineAuth = typeof NablaEngineAuth.Type;
 
+export const NablaEngineUsageWindow = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  resetsAt: Schema.optionalKey(IsoDateTime),
+});
+export type NablaEngineUsageWindow = typeof NablaEngineUsageWindow.Type;
+
+export const NablaEngineUsageLimits = Schema.Struct({
+  checkedAt: IsoDateTime,
+  windows: Schema.Array(NablaEngineUsageWindow),
+});
+export type NablaEngineUsageLimits = typeof NablaEngineUsageLimits.Type;
+
+/** Why an account takes no work from agents now, for any of its models (D906). */
+export const NablaEngineClosed = Schema.Struct({
+  /** `limit`: its plan is used up. `refused`: its provider turned it away at its last run. */
+  why: Schema.Literals(["limit", "refused"]),
+  /** When it takes work again; null when nothing tells. */
+  until: Schema.NullOr(IsoDateTime),
+});
+export type NablaEngineClosed = typeof NablaEngineClosed.Type;
+
 export const NablaEngineInstanceState = Schema.Struct({
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
@@ -156,6 +179,10 @@ export const NablaEngineInstanceState = Schema.Struct({
   listed: Schema.Boolean,
   /** Nabla's state for it that waits for the running turn to end; null when none waits. */
   pendingEnabled: Schema.NullOr(Schema.Boolean),
+  /** Latest measured usage windows, without account identity, reset credits or fingerprints. */
+  usageLimits: Schema.optionalKey(NablaEngineUsageLimits),
+  /** Left out while the account has room for one of its models. */
+  closed: Schema.optionalKey(NablaEngineClosed),
 });
 export type NablaEngineInstanceState = typeof NablaEngineInstanceState.Type;
 

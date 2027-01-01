@@ -8,7 +8,6 @@ import {
   type OrchestrationV2TurnItem,
   savedTeamAgentId,
 } from "@nabla-engine/contracts";
-import { useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { type ReactNode, useEffect } from "react";
 
@@ -29,6 +28,7 @@ import { NablaInlineCard } from "../inlineCard/NablaInlineCard";
 import { nablaAgentLook } from "../agentNames";
 import { useNablaAgentsSnapshot } from "../nablaAgents";
 import { openInNabla } from "../nablaOpen";
+import { useChatRouter } from "../native/chatRouter";
 import { createNablaAgentOpener } from "../openAgent";
 import { NablaErrorState } from "../ui";
 import { closedMembers, flowColumns, outcomeText } from "./buildCard.logic";
@@ -279,7 +279,7 @@ export function StructureCard({
   item,
 }: CardProps<StructureInput> & { readonly item: OrchestrationV2TurnItem }) {
   const copy = useInlineCardCopy();
-  const openAgent = createNablaAgentOpener(useRouter(), {
+  const openAgent = createNablaAgentOpener(useChatRouter(), {
     waitForAgent: true,
     fresh: true,
     from: scopeThreadRef(environmentId, item.threadId),

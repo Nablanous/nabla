@@ -12,9 +12,19 @@ from backend.executor.output_parser import extract_last_json
 REPORT = {'type': 'object', 'required': ['title', 'body', 'links'], 'additionalProperties': False,
           'properties': {'title': {'type': 'string', 'maxLength': 120}, 'body': {'type': 'string', 'maxLength': 16000},
                          'links': {'type': 'array', 'maxItems': 20, 'items': {'type': 'string', 'maxLength': 2048}}}}
+#: 새로 알릴 것이 없는 회차의 답(D900). Chat 의 회차에는 엔진이 이 말을 일러 준다(`runtime/apps/server/src/nabla/NablaChatStart.ts` 의 같은 이름)
+NOTHING_NEW = 'Nothing new.'
+#: 보고서를 내는 회차와 팀의 회차가 듣는 같은 약속
+RULE = ('report 의 title 은 사용자에게 무엇이 달라졌는지 말하는 한 문장이다. 새로 알릴 것도 물을 것도 없으면 title 을 '
+        f'`{NOTHING_NEW}` 로, body 를 빈 글로 둔다. ')
 STATE_BYTES = 16 * 1024
 PROPOSALS = 10                          # 한 회차가 내는 제안의 상한(`team_routines.TEAM_REPORT_SCHEMA`)
 URL = re.compile(r'https?://[^\s<>"\')\]}]+')
+_LEAD = re.compile(r'\s*(?:#{1,6}(?:\s+|$)|>\s*|[-*+]\s+|(?:```|~~~).*)*')        # 제목, 인용, 목록의 표와 코드 울타리
+_LINK = re.compile(r'!?\[([^\]]*)\]\([^)\s]*\)')
+_MARKED = re.compile(r'(\*\*|`+)(?=\S)(.+?)(?<=\S)\1')
+_SENTENCE = re.compile(r'[.!?。](?=\s)')
+LINE_READ = 2000                        # 제목을 찾느라 읽는 한 줄의 앞부분
 _FIELDS = REPORT['properties']
 
 
@@ -32,9 +42,31 @@ def read(raw, kept, schema):
 
 
 def prose(raw, name):
-    """글로 온 답을 그대로 보고로 - 제목은 첫 줄이고, 글에 적힌 주소가 링크다."""
-    first = next((line.lstrip('#').strip() for line in raw.splitlines() if line.strip()), '')
-    return _report(first or name, raw, list(dict.fromkeys(link.rstrip('.,;:!?') for link in URL.findall(raw))))
+    """글로 온 답을 그대로 보고로 - 제목은 글이 있는 첫 줄이고, 글에 적힌 주소가 링크다."""
+    first = next((text for line in raw.splitlines() if re.search(r'\w', text := _plain(line[:LINE_READ]))), name)
+    return _report(_headline(first), raw, list(dict.fromkeys(link.rstrip('.,;:!?') for link in URL.findall(raw))))
+
+
+def nothing_new(report):
+    """보낸 쪽이 새 소식이 없다고 한 보고인가. 정한 한마디뿐일 때만 그렇다 - 한 마디라도 더 적었으면 사람에게 할 말이 있는 것이다."""
+    quiet = _words(NOTHING_NEW)
+    return _words(report['title']) == quiet and _words(report['body']) in ([], quiet)
+
+
+def _words(text):
+    return re.findall(r'\w+', text.casefold())
+
+
+def _plain(line):
+    """한 줄에서 Markdown 의 표를 걷은 글. 목록의 줄과 알림은 그것을 그리지 않는다."""
+    return _MARKED.sub(r'\2', _LINK.sub(r'\1', _LEAD.sub('', line, count=1))).strip()
+
+
+def _headline(line):
+    """제목 칸보다 긴 첫 줄은 들어가는 문장까지만 쓴다."""
+    most = _FIELDS['title']['maxLength']
+    ends = [found.end() for found in _SENTENCE.finditer(line) if found.end() <= most] if len(line) > most else []
+    return line[:ends[-1]] if ends else line
 
 
 def _report(title, body, links):

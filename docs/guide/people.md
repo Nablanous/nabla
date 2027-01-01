@@ -60,7 +60,7 @@ Members cannot use an agent that signs in with your subscription, or one that ha
 
 In an organization's project, you first choose who you write to in the box at the bottom of the room:
 
-- **People** sends a message to everyone in the project. Agents do not read these messages, and Nabla erases them after 30 days.
+- **People** sends a message to everyone in the project. Agents do not read these messages, and Nabla erases them after 30 days. Only the owner of the computer can [call an assistant](assistants.md#call-it-in-a-channel) here with `@`. It never gets what other people wrote.
 - An agent starts a session. Choose who can read it, **Only me** or **Everyone here**. When everyone can, also choose **Plan only** or **Edit files**.
 
 With **Working on**, you tell the others which task or files you have taken, so that two people do not change the same thing.

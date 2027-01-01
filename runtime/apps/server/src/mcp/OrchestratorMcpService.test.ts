@@ -9,6 +9,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  ORCHESTRATOR_MCP_SAFETY_STOP_NEXT,
   OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpListScheduledTasksInput,
   type Project,
@@ -447,6 +448,7 @@ describe("OrchestratorMcpService", () => {
         assert.equal(stopped.status, "failed");
         assert.equal(stopped.summary, message);
         assert.equal(stopped.code, "cyberPolicy");
+        assert.equal(stopped.next, ORCHESTRATOR_MCP_SAFETY_STOP_NEXT);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
@@ -4917,6 +4919,7 @@ describe("OrchestratorMcpService thread list", () => {
     ...liveThreadShell(ThreadId.make(id)),
     projectId: ProjectId.make(projectId),
     status: "completed" as const,
+    latestRunId: RunId.make(`run:${id}:1`),
     snoozedUntil: snoozed ? DateTime.makeUnsafe("2099-01-01T00:00:00Z") : null,
     pinnedAt: pinned ? DateTime.makeUnsafe("2026-01-01T00:00:00Z") : null,
     blockedOnThreadWait: waiting,
@@ -5121,6 +5124,7 @@ describe("OrchestratorMcpService thread list", () => {
       const awake = compact.threads.find((thread) => thread.threadId === "thread:a-awake");
       assert.isDefined(awake);
       assert.isUndefined(awake!.projectId);
+      assert.isFalse("latestRunId" in awake!);
       assert.isUndefined(awake!.settled);
       assert.isUndefined(awake!.snoozed);
       assert.isUndefined(awake!.pinned);

@@ -88,6 +88,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@nabla-engine/contracts";
 import * as GitActionTarget from "../nabla/gitActionTarget.ts";
+import { readGitConfigFirstValue } from "../nabla/gitConfigSnapshot.ts";
 import { runsLocalModel } from "../nabla/localWords.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
@@ -740,14 +741,19 @@ export const make = Effect.gen(function* () {
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   // Git fetches from a remote's first URL; `config --get` returns the last of several.
   const readRemoteUrl = (cwd: string, remoteName: string) =>
-    gitCore
-      .execute({
-        operation: "GitManager.readRemoteUrl",
-        cwd,
-        args: ["config", "--get-all", `remote.${remoteName}.url`],
-        allowNonZeroExit: true,
-      })
-      .pipe(Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null));
+    readGitConfigFirstValue(
+      cwd,
+      `remote.${remoteName}.url`,
+      gitCore.execute,
+      gitCore
+        .execute({
+          operation: "GitManager.readRemoteUrl",
+          cwd,
+          args: ["config", "--get-all", `remote.${remoteName}.url`],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null)),
+    );
   const changeRequestTermsFor = Effect.fn("GitManager.changeRequestTermsFor")(function* (
     cwd: string,
   ) {
@@ -2291,7 +2297,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     details: Pick<GitVcsDriver.GitStatusDetails, "branch" | "hasUpstream" | "upstreamRef">,
   ) {
-    // ?? ?? ????? ????? ?? ?? ?? ???? ??? ???? ???.
+    // An unreadable remote must stop the review here instead of falling back to a guessed base.
     yield* gitCore.resolvePrimaryRemoteName(cwd);
     const defaultBranch = yield* readCheckedDefaultPrBase(cwd);
     const branch = details.branch;

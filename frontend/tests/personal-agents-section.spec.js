@@ -3,9 +3,13 @@
 // 카드는 얼굴과 이름과 한 줄이다: 이어진 것은 제 색이고, 잇지 않은 것은 흐린 얼굴에 `Connect`(연결 창이 열리는 자리)나 `Not connected` 다. 툴팁도 그 상태를 말한다. 상태는 연결 · 열쇠 ·
 // 등록(읽기 전용, 원문 · 해시 없음)이 정하고 카드의 `data-status` 에 선다. 카드를 누르면 열리는 창은 personal-connect.spec.js · personal-agent-detail.spec.js 가 잰다.
 // 로스터 · 상태 · 사용량 · Del · 개요 · 연결 모두 스텁이다(`agentsTab.js`) - 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
+import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
 import { CLOUD, CONNECTIONS } from './agentHubFixtures.js'
+import { drawn } from './pictures.js'
+
+const SHOTS = process.env.NABLA_PERSONAL_CONTACT_SHOTS || ''
 
 // 홈에 카드가 서는 것은 특화 에이전트다(D769) - 기본 에이전트는 Providers 에만 있다
 const ROSTER = [
@@ -27,10 +31,10 @@ const PERSONAL = [
 ]
 // 비서의 자리가 늘 먼저 선다(owner 원문의 차례) + 자리가 없는 개요의 줄. Quiet 은 사람이 다른 연결 id 로 이은 dot 이라 dot 의 자리에 서고, Grok Bot 의 줄은 그 자리를 채운다
 const SHOWN = ['Grok Bot', 'Quiet', 'Muse', 'Duet', 'Gemini', 'Jason', 'Old bot']
-// 카드마다의 둘째 줄
-const SAYS = { 'Grok Bot': 'Configured', Quiet: 'Not connected', Muse: 'Connect', Duet: 'Connect', Gemini: 'Connect', Jason: 'Connected', 'Old bot': 'Not connected' }
-// 카드에서 걷은 글(D634) - 마지막 보고 · OAuth · 열쇠 · 권한 상한 · 만든 곳
-const GONE = ['Active', 'Reporting off', 'Revoked', 'Last report', 'No reports yet', 'OAuth coming', 'Key issued', 'No key yet', 'Not available yet',
+// 카드마다의 둘째 줄 — 설정만 마쳤고 호출이 없으면 `No contact yet`, 호출이 있으면 `Last contact …`
+const SAYS = { 'Grok Bot': 'No contact yet', Quiet: 'Not connected', Muse: 'Connect', Duet: 'Connect', Gemini: 'Connect', Jason: 'Last contact 3h ago', 'Old bot': 'Not connected' }
+// 카드에서 걷은 글(D634) - 마지막 보고 · OAuth · 열쇠 · 권한 상한 · 만든 곳 · 호출 전 Configured
+const GONE = ['Active', 'Configured', 'Reporting off', 'Revoked', 'Last report', 'No reports yet', 'OAuth coming', 'Key issued', 'No key yet', 'Not available yet',
   'Key created', 'Status unavailable', 'Read-only', 'Can edit files', 'xAI', 'OpenAI', 'Meta', 'Hermes', 'Gemini Spark']
 const card = (page, connection) => page.locator(`[data-testid="personal-agent-card"][data-personal-agent="${connection}"]`)
 const word = (page, connection) => card(page, connection).getByTestId('personal-agent-state')
@@ -73,13 +77,13 @@ test('each cloud assistant has one place, then agents made with a harness, and a
     await expect(section.getByTestId(id), id).toHaveCount(0)
   }
 
-  // 등록된 Grok Bot(열쇠 있음)과 Jason 은 이어졌고, 보고가 꺼진 Quiet · 철회된 Old bot · 열쇠가 없는 Muse · 연결이 없는 Duet · Gemini 는 흐리다. dot 의 빈 자리는 Quiet 이 채웠다
-  await expectState(page, 'grok-bot', 'connected', 'Configured')
+  // 등록된 Grok Bot(열쇠 있음 · 호출 전)은 `No contact yet`, Jason(3시간 전 보고)은 `Last contact 3h ago`, 보고가 꺼진 Quiet · 철회된 Old bot · 열쇠가 없는 Muse · 연결이 없는 Duet · Gemini 는 흐리다. dot 의 빈 자리는 Quiet 이 채웠다
+  await expectState(page, 'grok-bot', 'connected', 'No contact yet')
   await expect(card(page, 'dot')).toHaveCount(0)
   await expectState(page, 'muse', 'no_sign_in')
   await expectState(page, 'claude-duet', 'not_connected')
   await expectState(page, 'gemini', 'not_connected')
-  await expectState(page, 'hermes-jason', 'connected', 'Connected')
+  await expectState(page, 'hermes-jason', 'connected', 'Last contact 3h ago')
   await expectState(page, 'quiet', 'reporting_off', null, { off: 'Not connected' })
   await expectState(page, 'old-bot', 'revoked', null, { off: 'Not connected' })
   await expect(section.getByTestId('personal-agent-state')).toHaveCount(SHOWN.length)
@@ -127,7 +131,7 @@ test('the section is clearly distinct from the Agents list: separate, titled, sa
   // 이름은 여는 단추에, 연결 상태는 그 아래의 낱말과 단추 설명에 있다.
   await expect(section.locator('button.hub-card-open')).toHaveCount(SHOWN.length)
   await expect(section.getByRole('button', { name: 'More actions' })).toHaveCount(CLOUD.length - 1)       // dot 의 자리는 Quiet 의 것이다
-  await expect(section.getByRole('button', { name: 'Grok Bot', exact: true })).toHaveAttribute('title', /Configured/)
+  await expect(section.getByRole('button', { name: 'Grok Bot', exact: true })).toHaveAttribute('title', /No contact yet/)
   await expect(section.getByRole('button', { name: 'Muse', exact: true })).toHaveAttribute('title', /Not connected/)
   await expect(section.getByRole('link')).toHaveCount(0)
 })
@@ -172,7 +176,7 @@ test('bots that share a name say which account each one is, on the card and in t
 test('a registered cloud agent keeps the name its owner gave it', async ({ page }) => {
   await open(page, [{ ...PERSONAL[1], name: 'Grok Bot (ops)' }])
   await expect(card(page, 'grok-bot').locator('.hub-card-label')).toHaveText('Grok Bot (ops)')
-  await expect(page.getByTestId('personal-agents').getByRole('button', { name: 'Grok Bot (ops)', exact: true })).toHaveAttribute('title', /Configured/)
+  await expect(page.getByTestId('personal-agents').getByRole('button', { name: 'Grok Bot (ops)', exact: true })).toHaveAttribute('title', /No contact yet/)
 })
 
 test('the section is cards only, with no list rows and no view switch', async ({ page }) => {
@@ -213,7 +217,7 @@ test('it asks for the read-only overview on entry and again when the window rega
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(page.getByTestId('personal-agents').getByTestId('personal-agent-card')).toHaveCount(1 + CLOUD.length)      // Quiet 은 dot 의, Grok Bot 은 제 자리에 선다
   await expect(card(page, 'quiet')).toBeVisible()
-  await expectState(page, 'grok-bot', 'connected', 'Configured')
+  await expectState(page, 'grok-bot', 'connected', 'No contact yet')
 })
 
 test('a cloud agent light follows its connection, key and registration, and only status is read', async ({ page }) => {
@@ -225,7 +229,7 @@ test('a cloud agent light follows its connection, key and registration, and only
   }
   const registered = (connection) => ({ id: connection, name: '', service: 'other', connection, status: 'active', max_permission: 'plan', last_report_at: null, registered: true })
   const calls = await open(page, ['grok-bot', 'dot'].map(registered), { connections })
-  await expectState(page, 'grok-bot', 'connected', 'Configured')
+  await expectState(page, 'grok-bot', 'connected', 'No contact yet')
   await expectState(page, 'muse', 'revoked', null, { off: 'Not connected' })
   await expectState(page, 'dot', 'no_sign_in')                                        // 열쇠가 있어도 dot 은 싣지 못한다 - OAuth 설정이 없다
   // 읽기뿐이다 - 연결 목록과, 있고 철회되지 않은 연결의 열쇠 상태. 쓰기 · 발급 · 회전은 구역이 부르지 않는다
@@ -251,12 +255,12 @@ test('cloud agents light up with OAuth and no connection key only when OAuth is 
     remote: { configured: true, url: 'https://mcp.nablanous.com/mcp', source: 'oauth', oauth_connections: ['dot', 'grok-bot'] },
   }
   await open(page, [
-    { id: 'dot', name: 'dot', service: 'dot', connection: 'dot', status: 'active', max_permission: 'plan', last_report_at: null, registered: true },
-    { id: 'grok-bot', name: 'Grok Bot', service: 'grok-bot', connection: 'grok-bot', status: 'active', max_permission: 'plan', last_report_at: null, registered: true },
+    { id: 'dot', name: 'dot', service: 'dot', connection: 'dot', status: 'active', max_permission: 'plan', last_report_at: null, last_contact_at: ago(5 * 60_000), registered: true },
+    { id: 'grok-bot', name: 'Grok Bot', service: 'grok-bot', connection: 'grok-bot', status: 'active', max_permission: 'plan', last_report_at: null, last_contact_at: null, registered: true },
     { id: 'muse', name: 'Muse', service: 'other', connection: 'muse', status: 'active', max_permission: 'plan', last_report_at: null, registered: true },
   ], { connections })
-  await expectState(page, 'dot', 'connected', 'Configured')
-  await expectState(page, 'grok-bot', 'connected', 'Configured')
+  await expectState(page, 'dot', 'connected', 'Last contact 5m ago')
+  await expectState(page, 'grok-bot', 'connected', 'No contact yet')
   await expectState(page, 'muse', 'no_sign_in')
 })
 
@@ -295,7 +299,7 @@ test('a green light keeps the last reading while the overview is read again (int
   // D634 · PR #531 검토 2회차의 판단 - 다시 읽는 동안 등은 마지막으로 읽은 값 그대로다. 포커스가 돌아올 때마다 꺼졌다 켜지면 연결이 끊긴 것처럼 보이고, 등은 파괴적 동작의 문이
   // 아니다(그 동안 멈추는 것은 Register 다 - personal-connect.spec.js). 이 시험이 그 동작을 의도로 잠근다
   await open(page, [PERSONAL[0]])
-  await expectState(page, 'hermes-jason', 'connected', 'Connected')
+  await expectState(page, 'hermes-jason', 'connected', 'Last contact 3h ago')
   let release
   const gate = new Promise((resolve) => { release = resolve })
   let held = 0
@@ -306,10 +310,10 @@ test('a green light keeps the last reading while the overview is read again (int
   })
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect.poll(() => held).toBeGreaterThan(0)                                    // 다시 읽기가 걸려 있다
-  await expectState(page, 'hermes-jason', 'connected', 'Connected')
+  await expectState(page, 'hermes-jason', 'connected', 'Last contact 3h ago')
   release()
   await expect.poll(() => held).toBeGreaterThan(0)
-  await expectState(page, 'hermes-jason', 'connected', 'Connected')
+  await expectState(page, 'hermes-jason', 'connected', 'Last contact 3h ago')
 })
 
 test('a connection list that cannot be read shows no light instead of claiming anything', async ({ page }) => {
@@ -359,10 +363,12 @@ test('bots made in one app each stand under their own names, and a connected ass
   await expect(names).toHaveText(['수업 PM', 'Nablanous PM', 'Dots', 'Muse', 'Claude Duet 1', 'Gemini'])
 
   // 봇의 상세는 그 봇의 이름과 마지막으로 온 때다. 허락은 연결의 것이라 함께 쓰는 봇을 말한다
+  await expect(card(page, 'grok-seat:class-pm').getByTestId('personal-agent-state')).toHaveText('Last contact 3h ago')
+  await expect(card(page, 'duet-seat').getByTestId('personal-agent-state')).toHaveText('Last contact 1h ago')
   await page.getByRole('button', { name: '수업 PM', exact: true }).click()
   const detail = page.getByTestId('personal-agent-detail')
   await expect(detail.getByRole('heading', { name: '수업 PM', exact: true })).toBeVisible()
-  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last seen 3h ago')
+  await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 3h ago')
   await detail.getByTestId('agent-detail-more').click()
   await page.getByTestId('personal-agent-info').click()
   await expect(page.getByTestId('personal-agent-same-access')).toContainText('Nablanous PM')
@@ -379,4 +385,39 @@ test('bots made in one app each stand under their own names, and a connected ass
   await page.getByTestId('personal-agent-forget-bot').click()
   await expect(names).toHaveText(['Nablanous PM', 'Dots', 'Muse', 'Claude Duet 1', 'Gemini'])
   expect(writes).toEqual([{ forget_bot: 'class-pm' }])
+})
+
+test('every personal agent card shows last contact or No contact yet on desktop and mobile widths', async ({ page }) => {
+  const connections = {
+    connections: [
+      { ...CONNECTIONS.connections[0], id: 'grok-bot', service: 'grok-bot', tenant: 'grok-bot' },
+      { ...CONNECTIONS.connections[0], id: 'dot', service: 'chatgpt', tenant: 'dot' },
+    ],
+    keys: {},
+    contacts: { 'grok-bot': ago(5 * 60_000) },
+    remote: { configured: true, url: 'https://mcp.nablanous.com/mcp', source: 'oauth', oauth_connections: ['grok-bot', 'dot'] },
+  }
+  const rows = [
+    { id: 'grok-bot', name: 'Grok Bot', service: 'grok-bot', connection: 'grok-bot', status: 'active', max_permission: 'plan', last_report_at: null, last_contact_at: ago(5 * 60_000), registered: true },
+    { id: 'dot', name: 'Dots', service: 'dot', connection: 'dot', status: 'active', max_permission: 'plan', last_report_at: null, last_contact_at: null, registered: true },
+    { ...PERSONAL[0], last_contact_at: ago(2 * HOUR) },
+  ]
+  await open(page, rows, { connections })
+  await expectState(page, 'grok-bot', 'connected', 'Last contact 5m ago')
+  await expectState(page, 'dot', 'connected', 'No contact yet')
+  await expectState(page, 'hermes-jason', 'connected', 'Last contact 2h ago')
+  if (SHOTS) {
+    await drawn(page)
+    await page.screenshot({ path: join(SHOTS, 'personal-agents-desktop.png'), animations: 'disabled' })
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(card(page, 'grok-bot')).toBeVisible()
+  await expect(card(page, 'dot')).toBeVisible()
+  const overflow = await page.getByTestId('personal-agents').evaluate((el) => el.scrollWidth > el.clientWidth + 2)
+  expect(overflow).toBe(false)
+  if (SHOTS) {
+    await drawn(page)
+    await page.screenshot({ path: join(SHOTS, 'personal-agents-mobile.png'), animations: 'disabled' })
+  }
 })

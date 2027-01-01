@@ -280,9 +280,40 @@ function normalizeThreadRequest(frame: unknown, ignoredConfigKeys: ReadonlySet<s
   return { ...record, params: { ...params, config: owned } };
 }
 
+// Existing transcripts omit clientUserMessageId; check it only when expected sets it.
+function omitUnspecifiedClientUserMessageId(expected: unknown, actual: unknown): unknown {
+  if (
+    typeof expected !== "object" ||
+    expected === null ||
+    typeof actual !== "object" ||
+    actual === null
+  ) {
+    return actual;
+  }
+  const expectedRecord = expected as Record<string, unknown>;
+  const actualRecord = actual as Record<string, unknown>;
+  if (
+    (expectedRecord.method !== "turn/start" && expectedRecord.method !== "turn/steer") ||
+    expectedRecord.method !== actualRecord.method ||
+    typeof expectedRecord.params !== "object" ||
+    expectedRecord.params === null ||
+    typeof actualRecord.params !== "object" ||
+    actualRecord.params === null
+  ) {
+    return actual;
+  }
+  const expectedParams = expectedRecord.params as Record<string, unknown>;
+  const actualParams = actualRecord.params as Record<string, unknown>;
+  if ("clientUserMessageId" in expectedParams || !("clientUserMessageId" in actualParams)) {
+    return actual;
+  }
+  const { clientUserMessageId: _ignored, ...rest } = actualParams;
+  return { ...actualRecord, params: rest };
+}
+
 function sameFrame(
-  left: unknown,
-  right: unknown,
+  expected: unknown,
+  actual: unknown,
   ignoredConfigKeys: ReadonlySet<string> = new Set(),
 ): boolean {
   const normalize = (frame: unknown) =>
@@ -291,7 +322,7 @@ function sameFrame(
       (request) => normalizeThreadRequest(request, ignoredConfigKeys),
       stableStringify,
     );
-  return normalize(left) === normalize(right);
+  return normalize(expected) === normalize(omitUnspecifiedClientUserMessageId(expected, actual));
 }
 
 function normalizeLegacyInboundFrame(value: unknown): unknown {

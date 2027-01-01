@@ -3,6 +3,7 @@ import {
   type NablaMcpReportProblemInput,
   type NablaMcpReportProblemResult,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type NablaReportRequest,
 } from "@nabla-engine/contracts";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
@@ -24,6 +25,7 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as NablaAgentDirectory from "../NablaAgentDirectory.ts";
 import * as NablaConfig from "../NablaConfig.ts";
 import * as NablaControlPlane from "../NablaControlPlane.ts";
+import * as NablaTaskThreads from "../NablaTaskThreads.ts";
 import { messageSources, REPORT_MESSAGE_LIMIT, reportExcerpt } from "./reportExcerpt.ts";
 import { cleanReport, fieldSources, reportText } from "./reportText.ts";
 
@@ -56,10 +58,33 @@ function answer(report: Report, duplicate = false): Result {
   };
 }
 
+/** Under the engine state folder, one marker file per chat that has read a problem report. */
+export const READER_DIRECTORY = "nabla-report-readers";
+
+/** Nabla makes these ask before they act. What another one does in the same mode is up to it. */
+const ASKS_FIRST: ReadonlySet<string> = new Set(["antigravity", "claudeAgent", "codex"]);
+
+type Chat = Pick<OrchestrationV2ThreadShell, "id" | "lineage">;
+
+/** Whether a tool call brought a report's text. Every provider writes the tool's name its own way. */
+export const isReportRead = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" &&
+  JSON.stringify([item.toolName, item.input]).includes("nabla_report_read");
+
 export class NablaReports extends Context.Service<
   NablaReports,
   {
     readonly enabled: () => boolean;
+    readonly reviewEnabled: () => boolean;
+    /**
+     * Marks a chat before a report's text goes into it, which may hold an attack. From then on
+     * Nabla's tools only read in it (`McpToolAccess`), also after a restart or a change of mode.
+     */
+    readonly startReading: (
+      thread: OrchestrationV2ThreadShell,
+    ) => Effect.Effect<void, NablaMcpFailure>;
+    /** True for a marked chat, for a fork of one, and when that cannot be told. */
+    readonly hasRead: (thread: Chat) => Effect.Effect<boolean>;
     readonly sync: Effect.Effect<void>;
     readonly submit: (
       thread: OrchestrationV2ThreadShell,
@@ -90,9 +115,12 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const clock = yield* Clock.Clock;
   const locks = yield* KeyedLock.make<string>();
+  const readers = yield* NablaTaskThreads.makeThreadMarks(READER_DIRECTORY);
   const recent = new Map<string, History>();
   let validUntil = 0;
+  let reviewValidUntil = 0;
   const enabled = () => clock.currentTimeMillisUnsafe() < validUntil;
+  const reviewEnabled = () => clock.currentTimeMillisUnsafe() < reviewValidUntil;
   const sync = Effect.fn("NablaReports.sync")(function* () {
     const result = yield* control.reportSettings().pipe(Effect.result);
     if (result._tag === "Failure") {
@@ -103,11 +131,55 @@ const make = Effect.gen(function* () {
       )
         return;
       validUntil = 0;
+      reviewValidUntil = 0;
       return;
     }
-    validUntil =
-      result.success.reports === "off" ? 0 : clock.currentTimeMillisUnsafe() + 5 * 60_000;
+    const until = clock.currentTimeMillisUnsafe() + 5 * 60_000;
+    validUntil = result.success.reports === "off" ? 0 : until;
+    reviewValidUntil = result.success.review === true ? until : 0;
   });
+
+  const startReading = Effect.fn("NablaReports.startReading")(function* (
+    thread: OrchestrationV2ThreadShell,
+  ) {
+    const provider = (yield* providers.getProviders).find(
+      (row) => row.instanceId === thread.providerInstanceId,
+    );
+    if (provider === undefined || !ASKS_FIRST.has(provider.driver))
+      return yield* new NablaMcpFailure({
+        code: "forbidden",
+        message:
+          "This agent app may act without asking, so its chats cannot read report text. Delegate only the report id to an approval-required Claude, Codex or Antigravity chat.",
+      });
+    yield* readers.mark(thread.id).pipe(
+      Effect.tapError((error) =>
+        Effect.logWarning("Could not mark a chat that is about to read a problem report", {
+          threadId: thread.id,
+          error: error.message,
+        }),
+      ),
+      Effect.mapError(
+        () =>
+          new NablaMcpFailure({
+            code: "nabla_unavailable",
+            message: "The report could not be opened safely. Try again later.",
+          }),
+      ),
+    );
+  });
+
+  // A fork carries along what its source has read.
+  const hasRead = ({ id, lineage }: Chat): Effect.Effect<boolean> =>
+    readers.isMarked(id).pipe(
+      Effect.flatMap((marked) => {
+        const source = lineage.relationshipToParent === "fork" ? lineage.parentThreadId : null;
+        if (marked || source === null) return Effect.succeed(marked);
+        return threads.getThreadShell(source).pipe(
+          Effect.flatMap((shell) => (shell ? hasRead(shell) : readers.isMarked(source))),
+          Effect.orElseSucceed(() => true),
+        );
+      }),
+    );
 
   const prepare = Effect.fn("NablaReports.prepare")(function* (
     thread: OrchestrationV2ThreadShell,
@@ -234,7 +306,14 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return NablaReports.of({ enabled, sync: sync(), submit });
+  return NablaReports.of({
+    enabled,
+    reviewEnabled,
+    startReading,
+    hasRead,
+    sync: sync(),
+    submit,
+  });
 });
 
 export const layer = Layer.effect(

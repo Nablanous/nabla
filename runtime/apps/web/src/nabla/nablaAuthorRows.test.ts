@@ -110,6 +110,14 @@ describe("who names the agent", () => {
     // One that opens a turn, and a steer of the person's own, start a new stretch.
     expect(turn(mail("turn_start"))).toEqual(["-", "here", "-", "-"]);
     expect(turn(mail("steer", "web"))).toEqual(["-", "here", "-", "-"]);
+    // An assistant's words, and those of another chat, are such a message too.
+    const { message } = mail("steer", "mcp");
+    const fromAgent = { ...message, createdBy: "agent", text: "The deck is ready." };
+    const linkedSender = { environmentId: "nabla-network", threadId: "pa:dot", title: "Dots" };
+    for (const sender of [{ linkedSender }, { senderThreadId: "q" }]) {
+      const row = { kind: "message", id: "mail", message: { ...fromAgent, ...sender } };
+      expect(turn(row)).toEqual(["-", "here", "-", "above"]);
+    }
   });
 
   it("reads the run of a fold after a steer", () => {

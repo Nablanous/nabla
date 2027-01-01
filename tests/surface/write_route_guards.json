@@ -856,6 +856,11 @@
   },
   {
     "method": "POST",
+    "path": "/api/connections/{conn_id}/engine/org/notices",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/connections/{conn_id}/engine/org/projects",
     "guards": []
   },
@@ -1210,6 +1215,24 @@
   },
   {
     "method": "POST",
+    "path": "/api/engine/open-cards/dismiss",
+    "guards": [
+      "human",
+      "session"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/engine/rest",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/engine/rest",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/engine/setup",
     "guards": [
       "human",
@@ -1413,9 +1436,23 @@
   },
   {
     "method": "POST",
+    "path": "/api/inbox/reports/{report_id}/answer",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
     "path": "/api/inbox/reports/{report_id}/delegate",
     "guards": [
       "human"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/inbox/reports/{report_id}/dismiss",
+    "guards": [
+      "session"
     ]
   },
   {
@@ -1805,7 +1842,9 @@
   {
     "method": "POST",
     "path": "/api/organizations/{org_id}/projects/{project_id}/room/messages",
-    "guards": []
+    "guards": [
+      "session"
+    ]
   },
   {
     "method": "DELETE",

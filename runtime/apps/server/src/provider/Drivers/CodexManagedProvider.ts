@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 import { ChildProcessSpawner } from "effect/process";
+import { timeoutCause } from "../../nabla/textGenerationFallback.ts";
 import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneration.ts";
 import * as ProviderHost from "@nabla-engine/provider-core/server/ProviderHost";
 import { chatGptModels } from "../CodexChatGptModels.ts";
@@ -272,6 +273,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           new TextGenerationError({
             operation,
             detail: "detail" in cause ? cause.detail : "Codex text generation failed.",
+            ...timeoutCause(cause),
           }),
       ),
     );

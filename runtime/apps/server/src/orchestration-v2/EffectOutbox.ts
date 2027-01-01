@@ -248,6 +248,10 @@ export interface EffectOutboxV2Shape {
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
+  /** While held, no new turn is started: chats rest before the app restarts (Nabla D903). */
+  readonly holdTurnStarts: (held: boolean) => Effect.Effect<void>;
+  /** The threads whose next turn nobody has started yet. */
+  readonly unstartedTurns: Effect.Effect<ReadonlySet<ThreadId>, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -316,6 +320,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const available = yield* Queue.dropping<void>(64);
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
+    let turnStartsHeld = false;
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
         effectIds,
@@ -345,6 +350,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${turnStartsHeld ? sql`candidate.effect_type != 'provider-turn.start'` : sql`1 = 1`}
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
@@ -632,6 +638,18 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ? cause
             : new EffectOutboxError({ operation: "next-claimable", cause }),
         ),
+      ),
+      holdTurnStarts: (held) =>
+        Effect.suspend(() => {
+          turnStartsHeld = held;
+          return held ? Effect.void : notifyAvailable(64);
+        }),
+      unstartedTurns: sql<{ readonly thread_id: string }>`
+        SELECT DISTINCT thread_id FROM orchestration_v2_effect_outbox
+        WHERE status = 'pending' AND effect_type = 'provider-turn.start'
+      `.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => ThreadId.make(row.thread_id)))),
+        Effect.mapError((cause) => new EffectOutboxError({ operation: "unstarted-turns", cause })),
       ),
       succeed: Effect.fn("EffectOutbox.succeed")(
         function* ({ effectId, workerId }) {

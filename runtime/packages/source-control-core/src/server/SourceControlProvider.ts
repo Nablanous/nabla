@@ -157,7 +157,7 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly reference: string;
     }) => Effect.Effect<ChangeRequest, SourceControlProviderError>;
-    /** PR ???? ??? ??? ???? ??? ? ? ??? ?? ??? ???. */
+    /** The repository that receives the pull request. Read again right before creating it. */
     readonly resolveChangeRequestTarget?: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;

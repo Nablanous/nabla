@@ -1118,7 +1118,7 @@ def apply_rebind(decisions: Any, *, source_account_id: Optional[str] = None) -> 
                     locks.enter_context(routine_authoring._idle(rid))
                 except ValueError as exc:
                     raise RebindConflictError(str(exc)) from None
-            # ?? ???? ?? ?? ????. ?? ?? ?? ???? ???? ??? ??.
+            # 이벤트 잠금은 모든 회차 잠금 다음에 잡는다. 잠그는 차례가 늘 같아야 서로를 기다리다 멈추지 않는다.
             for rid in routine_ids:
                 locks.enter_context(routine_store.events_lock(rid))
 

@@ -254,8 +254,231 @@ def test_a_second_full_plan_moves_it_on_and_it_still_comes_home_on_time(plans):
 def test_the_second_chat_with_the_same_agent_follows_the_first(plans):
     ident = make()
     first = ask_agent(ident)
+    assert "until" not in first
     again = ask(f"nabla-{ident}", agentId=ident)                                                  # 먼저 돌던 차례가 뒤늦게 닿았다
     assert (again["next"], again["from"], again["to"]) == (first["next"], first["from"], first["to"]) and set(stored()["limited"]) == {"claudeAgent"}
+
+
+def test_a_second_chat_hits_the_original_limit_after_the_agent_moved(plans):
+    ident = make()
+    opened = chat_engine.find(ident).summary["accountVersion"]
+    first = ask_agent(ident, accountVersion=opened)
+    assert first["to"] == "Claude Code (Work)"
+    assert "until" not in first
+    reset = at(3)
+    again = ask_agent(ident, accountVersion=opened, startedAt=at(0), resetAt=reset)
+    assert set(stored()["limited"]) == {"claudeAgent"}
+    assert stored()["limited"]["claudeAgent"]["until"] == reset
+    assert again == first
+
+
+@pytest.mark.parametrize("kind", ["agent", "installed_lead", "specialized_lead"])
+def test_a_busy_session_reports_the_account_it_opened_before_a_manual_move(plans, kind):
+    lead = "claude" if kind == "installed_lead" else make()
+    ident = lead if kind == "agent" else team(lead)
+    opened = chat_engine.find(ident).summary["accountVersion"]
+    if kind == "installed_lead":
+        team("claude-work")
+    else:
+        chat_engine.set_switches(lead, {"baseAgent": "claude-work"})
+    assert chat_engine.find(ident).account_id == "claude-work"
+
+    got = ask_agent(ident, accountVersion=opened)
+    assert set(stored()["limited"]) == {"claudeAgent"}
+    assert (got["from"], got["to"]) == ("Claude Code", "Claude Code (Work)")
+    assert got["next"]["instanceId"] == f"nabla-{ident}" and stored()["stand_ins"] == {}
+
+
+def test_an_explicit_home_can_also_be_the_drivers_default(plans, monkeypatch):
+    from backend import chat_engines
+
+    ident = make(baseAgent="claude-work")
+    item = chat_engine.find(ident)
+    opened = item.summary["accountVersion"]
+    monkeypatch.setattr(chat_engines, "_default_home", lambda vendor: item.summary["homePath"] if vendor == "claude" else None)
+    assert item.summary["homePath"] and chat_next_plan._instance_of(item) == "claudeAgent"
+    chat_engine.set_switches(ident, {"baseAgent": "codex", "model": CODEX, "effort": "high"})
+    got = ask(f"nabla-{ident}", agentId=ident, accountVersion=opened)
+    assert set(chat_next_plan._read()["limited"]) == {"claudeAgent"}
+    assert got["to"] == "Codex"
+
+
+def test_an_unknown_old_account_leaves_the_current_one_free(plans):
+    ident = make()
+    got = ask_agent(ident, accountVersion="0" * 64)
+    assert chat_next_plan._read()["limited"] == {}
+    assert got["to"] == "Claude Code" and got["from"] is None
+
+
+def test_a_late_limit_follows_the_agent_unless_its_new_account_is_full_too(plans):
+    ident = make()
+    opened = chat_engine.find(ident).summary["accountVersion"]
+    chat_engine.set_switches(ident, {"baseAgent": "claude-work"})
+    ask("hub-claude-work", reset=4)
+    work = stored()["limited"]["hub-claude-work"]
+    got = ask_agent(ident, accountVersion=opened)
+    limits = stored()["limited"]
+    assert limits["hub-claude-work"] == work and "claudeAgent" in limits
+    assert got["next"] is not None and got["to"] not in ("Claude Code", "Claude Code (Work)")
+    assert stored()["stand_ins"][ident]["until"] == work["until"]
+
+
+def test_an_account_its_company_turned_away_is_left_for_a_day_and_for_every_model(plans, monkeypatch):
+    """구독이 끝난 계정은 어느 창에도 나오지 않는다(D906) - 창이 비어 보여도 옮기고, 아무도 때를 말하지 않으니 하루 뒤에 다시 해 본다."""
+    ident = make()
+    assert ask_agent(ident, reset=None)["why"] == "not_confirmed"
+    said = []
+    monkeypatch.setattr(chat_next_plan.audit, "record", lambda kind, text, **more: said.append(text))
+    got = ask_agent(ident, reset=None, refused=True)
+    assert (got["why"], got["from"], got["to"]) == (None, "Claude Code", "Claude Code (Work)")
+    assert said == ["Claude Code turned this account away. This agent goes on with Claude Code (Work)"]
+    row = stored()["limited"]["claudeAgent"]
+    assert row["scope"] is None and abs(datetime.fromisoformat(row["until"]) - datetime.fromisoformat(at(24))) < timedelta(minutes=1)
+
+
+@picks_a_model
+def test_a_refused_chat_moves_on_through_the_next_plans_without_looping(plans, monkeypatch):
+    """거절로 끝난 평범한 대화도 다음 구독으로 잇고, 옮긴 곳도 거절하면 그다음 자리로 가며 같은 곳을 돌고 돌지 않는다(D906)."""
+    said = []
+    monkeypatch.setattr(chat_next_plan.audit, "record", lambda kind, text, **more: said.append(text))
+    first = ask("claudeAgent", reset=None, refused=True)
+    assert first["next"] == {"instanceId": "hub-claude-work", "model": "claude-opus-5-5", "effort": "high"}
+    assert (first["from"], first["to"]) == ("Claude Code", "Claude Code (Work)")
+    assert said == ["Claude Code turned this account away. This chat goes on with Claude Code (Work)"]
+
+    second = ask("hub-claude-work", reset=None, refused=True)
+    assert second["next"] == {"instanceId": "codex", "model": CODEX, "effort": "max"}
+    third = ask("codex", model=CODEX, reset=None, refused=True)
+    assert third["next"] == {"instanceId": "antigravity", "model": GEMINI_ID, "effort": GEMINI_EFFORT}
+    fourth = ask("antigravity", model=GEMINI_ID, reset=None, refused=True)
+    assert fourth["next"] is None and fourth["why"] == "no_room"
+    assert set(stored()["limited"]) == {"claudeAgent", "hub-claude-work", "codex", "antigravity"}
+
+
+def test_a_refused_chat_still_respects_the_switch_tasks_and_metered_plans(plans, monkeypatch):
+    """거절 이어 가기도 스위치 · Task · 종량 차단 규칙을 그대로 지킨다."""
+    storage.save_app_settings({"chat_next_plan": False})
+    assert ask("claudeAgent", reset=None, refused=True)["why"] == "off"
+    storage.save_app_settings({"chat_next_plan": True})
+
+    monkeypatch.setattr(engine_threads, "admission_record", lambda _thread: ("ok", {"caller": {"kind": "task"}}))
+    assert ask("claudeAgent", reset=None, refused=True)["why"] == "task"
+    monkeypatch.setattr(engine_threads, "admission_record", lambda _thread: ("absent", None))
+
+    plans["metered"] = {"claude-work", "codex", "agy"}
+    assert ask("claudeAgent", reset=None, refused=True) == {"next": None, "why": "no_room", "from": "Claude Code", "to": None}
+
+
+def test_an_agent_that_came_home_after_a_day_stands_in_again_when_still_refused(plans, monkeypatch):
+    """대신 서던 하루가 지나 제 계정으로 돌아간 특화 에이전트가 다시 거절로 끝나면 다시 다른 구독에 선다(D906)."""
+    clock = [datetime(2026, 12, 31, 5, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    ident = make()
+
+    first = ask_agent(ident, reset=None, refused=True, startedAt=(clock[0] - timedelta(minutes=1)).isoformat())
+    assert (first["why"], first["from"], first["to"]) == (None, "Claude Code", "Claude Code (Work)")
+    assert chat_engine.find(ident).account_id == "claude-work"
+
+    # 하루가 지나면 대신 서기와 limited 기록이 함께 풀려 제 계정으로 돌아온다
+    clock[0] += timedelta(hours=24, minutes=1)
+    returned = chat_engine.find(ident)
+    assert returned.own is None and returned.account_id == "claude"
+    assert chat_next_plan._read() == {"limited": {}, "stand_ins": {}}
+
+    # 제 계정에서 다시 거절로 끝나면 다시 다른 구독에 서고 기한이 새로 하루 잡힌다
+    again = ask_agent(ident, reset=None, refused=True, startedAt=(clock[0] - timedelta(minutes=1)).isoformat())
+    assert (again["why"], again["from"], again["to"]) == (None, "Claude Code", "Claude Code (Work)")
+    assert chat_engine.find(ident).account_id == "claude-work"
+    assert datetime.fromisoformat(stored()["stand_ins"][ident]["until"]) == clock[0] + chat_next_plan.REFUSED
+
+
+def test_a_second_account_at_its_limit_never_picks_an_account_the_engine_knows_is_closed(
+    tmp_path, monkeypatch, unsealed_usage_snapshot,
+):
+    """둘째 계정이 한도에 닿았을 때, limited 의 하루가 지난 뒤에도 엔진 목록이 거절(`closed`)로 알린 계정은 다음 자리로 고르지 않는다(D906)."""
+    from backend import chat_engines, usage_sources
+
+    world(tmp_path, monkeypatch)
+    clock = [datetime(2026, 12, 31, 5, 0, tzinfo=timezone.utc)]
+    mono = [1000.0]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    monkeypatch.setattr(chat_engines.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(usage, "_now_iso", lambda: clock[0].isoformat())
+    monkeypatch.setattr(usage, "_mock_sealed", lambda: False)
+    monkeypatch.setattr(usage, "_refresh_engine_claude_limits", lambda *a, **kw: None)
+    monkeypatch.setattr(usage, "_official_claude_email", lambda *a, **kw: None)
+
+    def ok_quota(percent=20.0):
+        return {
+            "status": "ok",
+            "as_of": clock[0].isoformat(),
+            "source": "test",
+            "windows": [{"id": "seven_day", "label": "Weekly", "percent": percent,
+                         "resets_at": (clock[0] + timedelta(hours=72)).isoformat()}],
+        }
+
+    monkeypatch.setattr(usage, "claude_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage, "codex_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage, "kimi_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage, "grok_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage, "antigravity_usage", lambda force=False: {"status": "ok", "account": ok_quota()})
+    monkeypatch.setattr(usage_sources, "cursor_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage_sources, "gemini_usage", lambda force=False: ok_quota())
+    monkeypatch.setattr(usage_sources, "grok_billing", lambda: {"status": "ok"})
+    monkeypatch.setattr(usage, "_extra_account_value", lambda vendor, path: ok_quota())
+    monkeypatch.setattr(spend_gate, "classify_pair", lambda pair, entry, **_: {"class": spend_gate.SUBSCRIPTION, "basis": "test"})
+
+    listing = {
+        "drivers": [
+            {"driver": d, "displayName": d, "defaultInstanceId": d, "secondAccounts": d in ("claudeAgent", "codex")}
+            for d in chat_engines.DEFAULT_DRIVERS
+        ],
+        "instances": [
+            {"instanceId": "claudeAgent", "driver": "claudeAgent", "kind": "default", "enabled": True, "installed": True,
+             "status": "ready", "auth": "authenticated", "listed": True, "closed": {"why": "refused", "until": None}},
+            {"instanceId": "hub-claude-work", "driver": "claudeAgent", "kind": "second", "enabled": True, "installed": True,
+             "status": "ready", "auth": "authenticated", "listed": True},
+            {"instanceId": "codex", "driver": "codex", "kind": "default", "enabled": True, "installed": True,
+             "status": "ready", "auth": "authenticated", "listed": True},
+            {"instanceId": "antigravity", "driver": "antigravity", "kind": "default", "enabled": True, "installed": True,
+             "status": "ready", "auth": "authenticated", "listed": True},
+        ],
+        "keepAwake": None,
+        "runningKnown": True,
+        "appliedRevision": "r1",
+    }
+    monkeypatch.setattr(engine_threads, "_call", lambda method, path, **kwargs: listing)
+    assert chat_engines.read_engine()[0] is not None
+    assert chat_engines.closed_accounts() == {"claude": {"why": "refused", "until": None}}
+
+    # 첫날 거절로 기록된 limited 가 하루 지나 만료돼도, 엔진이 계속 closed 로 알리면 claudeAgent 로 돌아가지 않는다
+    first = chat_next_plan.begin({
+        "threadId": THREAD, "instanceId": "claudeAgent", "agentId": None, "model": "claude-opus-5-5", "effort": "high",
+        "startedAt": (clock[0] - timedelta(minutes=1)).isoformat(), "resetAt": None, "refused": True,
+        "text": "Fix the failing test", "runtimeMode": "full-access", "interactionMode": "default",
+    })
+    assert first["next"]["instanceId"] == "hub-claude-work"
+    clock[0] += timedelta(hours=25)
+    mono[0] += 25 * 3600
+    assert chat_engines.read_engine()[0] is not None
+    assert chat_next_plan._read()["limited"] == {}
+
+    second = chat_next_plan.begin({
+        "threadId": THREAD, "instanceId": "hub-claude-work", "agentId": None, "model": "claude-opus-5-5", "effort": "high",
+        "startedAt": (clock[0] - timedelta(minutes=1)).isoformat(), "resetAt": (clock[0] + timedelta(hours=3)).isoformat(),
+        "text": "Fix the failing test", "runtimeMode": "full-access", "interactionMode": "default",
+    })
+    assert second["next"] is not None and second["next"]["instanceId"] != "claudeAgent"
+
+    # 엔진이 거절 표지를 떼면 다시 고를 수 있다
+    del listing["instances"][0]["closed"]
+    chat_engines.read_engine()
+    third = chat_next_plan.begin({
+        "threadId": THREAD, "instanceId": "hub-claude-work", "agentId": None, "model": "claude-opus-5-5", "effort": "high",
+        "startedAt": (clock[0] - timedelta(minutes=1)).isoformat(), "resetAt": (clock[0] + timedelta(hours=3)).isoformat(),
+        "text": "Fix the failing test", "runtimeMode": "full-access", "interactionMode": "default",
+    })
+    assert third["next"]["instanceId"] == "claudeAgent"
 
 
 def test_nothing_gets_wider_by_moving(plans, monkeypatch):

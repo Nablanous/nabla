@@ -587,26 +587,26 @@ export function keyProblem(value, row = null) {
 export const BOTS = Object.freeze([
   { ...botService('grok-bot'), name: 'Grok Bot', app: 'Grok',
     blurb: "xAI's personal bot · connects with OAuth",
-    steps: ['Send the connect message to your Grok Bot.', 'Sign in with Google — no API key needed.'],
+    steps: ['Send the connect message to your Grok Bot.', 'Sign in with Google — no API key needed.', 'Let Grok Bot call Nabla once to confirm.'],
     warn: 'Do not add it to a shared Team Bot. Anyone on that team could reach Nabla through it.' },
   { ...botService('muse'), name: 'Muse', app: 'Muse',
     blurb: "Meta's personal bot · connects with OAuth",
-    steps: ['Send the connect message to Muse.', 'Sign in with Google — no API key needed.'] },
+    steps: ['Send the connect message to Muse.', 'Sign in with Google — no API key needed.', 'Let Muse call Nabla once to confirm.'] },
   { ...botService('claude-duet'), name: 'Duet', app: 'Duet',
     blurb: "Anthropic's personal agent · connects with OAuth",
-    steps: ['Open Claude connectors and add Nabla.', 'Sign in with Google — no API key needed.'] },
+    steps: ['Open Claude connectors and add Nabla.', 'Sign in with Google — no API key needed.', 'Ask Duet to call Nabla once to confirm.'] },
   { ...botService('dot'), name: 'Dots', app: 'ChatGPT',
     blurb: 'ChatGPT custom connector · connects with OAuth',
-    steps: ['Add a custom MCP connector in ChatGPT.', 'Paste the MCP URL and choose OAuth.', 'Sign in with Google — no API key needed.'] },
+    steps: ['Add a custom MCP connector with the URL and OAuth.', 'Sign in with Google — no API key needed.', 'Ask Dots to call Nabla once to confirm.'] },
   { ...botService('gemini'), name: 'Gemini', app: 'Gemini',
     blurb: "Google's assistant · connects with OAuth",
-    steps: ['In Gemini on the web, open Settings, then Connected Apps.', 'Add a custom app and paste the MCP URL.', 'Sign in with Google — no API key needed.'],
+    steps: ['In Gemini on the web, open Settings, then Connected Apps, and add the URL as a custom app.', 'Sign in with Google — no API key needed.', 'Ask Gemini to call Nabla once to confirm.'],
     warn: 'Gemini offers custom apps in the US, in English, with a personal Google account.' },
 ])
 export const OTHER_BOT = Object.freeze({
   id: 'other', name: 'Another bot', connection: null, service: 'other', auth: 'oauth', app: 'your bot',
   blurb: 'Any remote MCP app · connects with OAuth',
-  steps: ['Add a remote MCP server with OAuth.', 'Paste the MCP URL and sign in with Google.'],
+  steps: ['Add a remote MCP server with OAuth.', 'Paste the MCP URL and sign in with Google.', 'Ask your bot to call Nabla once to confirm.'],
 })
 const BOT_BY_CONNECTION = Object.freeze(Object.fromEntries(BOTS.map((b) => [b.connection, b])))
 
@@ -759,6 +759,9 @@ export function otherProviderFacts(row, status, engines = null) {
   const teams = row?.agent?.enabled !== false && status != null ? teamsOnlyLine(engines, row?.id, terminalOnly(row.agent))?.text : ''
   return { tone, lines: [(word === 'Signed in' && signedInAs(status)) || word, teams].filter(Boolean) }
 }
+
+/** 이 PC 의 연결로 지금 부를 수 있는 봇인가 - 철회했거나 로그인할 길이 없는 연결의 옛 연락은 `Connected` 의 근거가 아니다 */
+export const botCanCall = (row) => Boolean(live(row?.conn) && (row.auth !== 'oauth' || row.oauthReady || row.key?.issued_at))
 
 /** 개인 에이전트 줄의 짧은 상태 - Nabla 는 봇이 열쇠를 쓰거나 로그인을 마쳤는지 볼 수 없어 이 PC 에 있는 것만 말한다 */
 export function botWord(row) {

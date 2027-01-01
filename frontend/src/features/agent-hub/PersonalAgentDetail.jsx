@@ -15,7 +15,7 @@ import MoreButton from '../../components/layout/MoreButton.jsx'
 import { Button } from '../../components/ui/index.js'
 import { agentOuterName } from '../../lib/agentCard.js'
 import { sendsPictures } from '../../lib/botServices.js'
-import { displayName, nameFromId, relTime } from '../../lib/format.js'
+import { displayName, fmtClock, nameFromId } from '../../lib/format.js'
 import { refreshPersonalAgents } from '../../lib/liveData.js'
 import { FALLBACK_NAME, SERVICE_LABELS, personalCard } from '../../lib/personalAgent.js'
 import RequestsFrom from '../marketplace/RequestsFrom.jsx'
@@ -32,10 +32,8 @@ import PersonalSettings from './PersonalSettings.jsx'
 import PersonalTools from './PersonalTools.jsx'
 import { ConnectLogo, ConnectModal } from './connect/ConnectParts.jsx'
 import HermesConnectCard from './connect/HermesConnectCard.jsx'
-import { MCP_URL, isCloudConnection, localMcpCommand, stateLine, stateWord } from './personalServices.js'
+import { MCP_URL, contactWord, isCloudConnection, localMcpCommand, stateLine, stateWord } from './personalServices.js'
 import { useSave } from './useSave.js'
-
-const ago = (at) => (at && Number.isFinite(Date.parse(at)) ? relTime(at) : '')
 
 /** 지우기의 확인 창 - `registered` 면 등록과 연결을, 아니면 연결만 지운다 */
 function RemoveDialog({ name, connection, registered, onRemove, onClose }) {
@@ -115,8 +113,8 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
     : row && !isCloudConnection(connId) && onRemoved
       ? { id: 'remove', testId: 'personal-agent-remove', icon: IconTrash, label: 'Remove personal agent…', danger: true, onSelect: () => setOpen('remove') } : null
 
-  const seen = ago((bot || pcCaller)?.last_seen_at)
-  const reported = seen ? '' : ago(row?.last_report_at)
+  const lastContactAt = entry.card.lastContactAt
+  const contactText = contactWord(lastContactAt)
   const account = pcCaller?.account_label || connection?.account_label || ''
   const email = pcCaller?.account_email || connection?.account_email || ''
   const line = forgetError || (pcCaller ? null : stateLine(state))
@@ -133,7 +131,9 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
         status={(
           <>
             <DetailStatus tone={lamp.tone} word={stateWord(entry)} data-testid="personal-agent-detail-status" data-state={state} data-on={lamp.on ? 'true' : 'false'} />
-            {(seen || reported) && <span title={(bot || pcCaller)?.last_seen_at || row?.last_report_at} data-testid="personal-agent-contact">{seen ? `Last seen ${seen}` : `Last report ${reported}`}</span>}
+            {(lastContactAt || lamp.tone === 'warn') && (
+              <span title={lastContactAt ? fmtClock(lastContactAt) : undefined} data-testid="personal-agent-contact">{contactText}</span>
+            )}
             {account && <span data-testid="personal-agent-account-label"><PrivateInline text={account} /></span>}
           </>
         )}
@@ -156,7 +156,7 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
         <div ref={appsRef} className="empty:hidden" data-testid="personal-agent-apps-view">
           <RequestsFrom from={{ kind: 'connection', id: connId }} byApp={byApp} agentRows={agents.rows} active={active} quiet board testId="personal-agent-apps-requests" />
         </div>
-        <PersonalRecent id={connId} pcCaller={pcCaller} bot={bot} roster={roster} active={active} />
+        <PersonalRecent id={connId} reportsAs={row?.id} pcCaller={pcCaller} bot={bot} roster={roster} active={active} />
       </DetailFrame>
 
       {open === 'identity' && (

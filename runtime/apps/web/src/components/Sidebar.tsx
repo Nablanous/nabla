@@ -143,7 +143,6 @@ import {
 import { useNablaAgentsByEnvironment } from "../nabla/nablaAgents";
 import { useChatAnswered } from "../nabla/chatOutOfReach";
 import { useNablaEmbedded } from "../nabla/nablaEmbedded";
-import { openInNabla } from "../nabla/nablaOpen";
 import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
@@ -256,6 +255,13 @@ import {
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import {
+  NablaComputerEmptyLabel,
+  NablaComputerFilter,
+  NablaCreateProjectItem,
+  NablaProjectFilterTrigger,
+  useNablaChosenComputer,
+} from "../nabla/NablaChatFilters";
 import { NablaConnectedEnvironmentsBar } from "../nabla/NablaEnvironmentBadge";
 import { SortableNablaSidebarThreadRow } from "../nabla/NablaSidebarThreadRow";
 import { useNablaBotRows } from "../nabla/NablaBotThreadsSection";
@@ -450,6 +456,8 @@ function useSidebarThreads(input: {
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
   readonly insideNabla: boolean;
+  /** Nabla: the one computer whose threads `threads` holds, or null for every computer's. */
+  readonly environmentFilter: EnvironmentId | null;
 }) {
   const {
     projectScopeKey,
@@ -463,6 +471,7 @@ function useSidebarThreads(input: {
     folderGroups,
     keepEmptyFolders: keepEmpty,
     insideNabla,
+    environmentFilter,
   } = input;
   // Folders already separate the work, so boring mode has no Working shelf.
   const showWorking = useClientSettings((s) => s.sidebarWorkingShelfEnabled);
@@ -501,7 +510,7 @@ function useSidebarThreads(input: {
   }
   const nablaOrgView = useNablaOrgView();
   const nablaSettledTail = useNablaSettledTail(
-    JSON.stringify([projectScopeKey, nablaOrgView?.scope]),
+    JSON.stringify([projectScopeKey, environmentFilter, nablaOrgView?.scope]),
   );
   const settledVisibleCount = insideNabla
     ? nablaSettledTail.count
@@ -528,7 +537,10 @@ function useSidebarThreads(input: {
     partition;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
-    scopes: olderSettledScopes([...serverConfigs.keys()], scopedProjectKeys),
+    scopes: olderSettledScopes(
+      environmentFilter === null ? [...serverConfigs.keys()] : [environmentFilter],
+      scopedProjectKeys,
+    ),
     expanded: settledShelfExpanded,
     visibleCount: settledShelfExpanded ? settledVisibleCount : 0,
   });
@@ -1043,7 +1055,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   // Nabla: rows name agents from this one read of the agent list (interface 12c).
-  const nablaAgentsByEnvironment = useNablaAgentsByEnvironment(primaryEnvironmentId);
+  const nablaAgentsByEnvironment = useNablaAgentsByEnvironment();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
@@ -1077,7 +1089,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
+  // Nabla: the one computer whose chats are listed, or null for all of them.
+  const [activeEnvironmentFilter, chooseEnvironment] = useNablaChosenComputer();
   // Nabla: inside its Chat tab that opens Workspace's Create project (the palette bus forwards it).
   const insideNabla = useNablaEmbedded();
   // Nabla: an empty list is said once this computer answered, and asks for a project only if it must.
@@ -1085,13 +1098,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const takesChatsWithoutProject =
     primaryEnvironmentId !== null &&
     Boolean(serverConfigs.get(primaryEnvironmentId)?.scratchWorkspaceRoot);
-  const activeEnvironmentFilter =
-    insideNabla &&
-    selectedEnvironmentId !== null &&
-    connectedEnvironmentIds.length > 1 &&
-    connectedEnvironmentIds.includes(selectedEnvironmentId)
-      ? selectedEnvironmentId
-      : null;
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1242,8 +1248,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (!revealWidensScope && !revealWidensDevice) return;
     clearSelection();
     if (revealWidensScope) setPersistedProjectScopeKeys([]);
-    if (revealWidensDevice) setSelectedEnvironmentId(null);
-  }, [clearSelection, revealWidensDevice, revealWidensScope, setPersistedProjectScopeKeys]);
+    if (revealWidensDevice) chooseEnvironment(null);
+  }, [
+    chooseEnvironment,
+    clearSelection,
+    revealWidensDevice,
+    revealWidensScope,
+    setPersistedProjectScopeKeys,
+  ]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRowThreadKey);
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const scratchMachineLabelFor = (
@@ -1451,6 +1463,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
     insideNabla,
+    environmentFilter: effectiveEnvironmentFilter,
   });
 
   // Ranked across environments as the palette ranks them, so one
@@ -2062,12 +2075,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
-  const bots = useNablaBotRows(threadSearchQuery);
+  const bots = useNablaBotRows(
+    threadSearchQuery,
+    effectiveEnvironmentFilter === null || effectiveEnvironmentFilter === primaryEnvironmentId,
+  );
   const workingCount =
     workingThreads.length + bots.working.length + (nablaOrg?.workingThreads.length ?? 0);
   const snoozedCount = snoozedThreads.length + (nablaOrg?.snoozedThreads.length ?? 0);
   const settledCount =
     personalSettledCount + bots.settled.length + (nablaOrg?.settledThreads.length ?? 0);
+  const nothingListed =
+    !isSearchingThreads &&
+    chatAnswered &&
+    !nablaOrg &&
+    bots.active.length === 0 &&
+    !hasProjectFolders &&
+    visibleDraftSessionCount === 0 &&
+    pinnedThreads.length + activeThreads.length + workingCount + snoozedCount === 0 &&
+    (settledCount === 0 || scopedProjectGroups.length > 0 || effectiveEnvironmentFilter !== null);
+  const needsFirstProject = projects.length === 0 && !takesChatsWithoutProject;
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],
@@ -3103,7 +3129,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <SidebarThreadHeader
               leadingControls={<SidebarChromeHeader isElectron={isElectron} />}
               hasProjects={projectGroups.length > 0}
-              hasActiveProjectScope={scopedProjectGroups.length > 0}
+              offersFirstProject={nothingListed && needsFirstProject}
               projectScope={
                 <Combobox
                   items={projectScopeItems}
@@ -3141,42 +3167,44 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   }}
                 >
-                  <ComboboxTrigger
-                    render={
-                      <SidebarHeaderIconButton
-                        label={
-                          scopedProjectGroups.length > 0
-                            ? `Filter threads by project: ${scopedProjectGroups.map((project) => project.displayName).join(", ")}`
-                            : "Filter threads by project"
-                        }
-                      />
-                    }
-                  >
-                    {scopedProjectGroups.length > 1 ? (
-                      <span className="flex shrink-0">
-                        {scopedProjectGroups.slice(0, 2).map((project, index) => (
-                          <span
-                            key={project.projectKey}
-                            className={
-                              index === 0
-                                ? "flex"
-                                : insideNabla
-                                  ? "ml-0.5 flex"
+                  {insideNabla ? (
+                    <NablaProjectFilterTrigger chosen={scopedProjectGroups} />
+                  ) : (
+                    <ComboboxTrigger
+                      render={
+                        <SidebarHeaderIconButton
+                          label={
+                            scopedProjectGroups.length > 0
+                              ? `Filter threads by project: ${scopedProjectGroups.map((project) => project.displayName).join(", ")}`
+                              : "Filter threads by project"
+                          }
+                        />
+                      }
+                    >
+                      {scopedProjectGroups.length > 1 ? (
+                        <span className="flex shrink-0">
+                          {scopedProjectGroups.slice(0, 2).map((project, index) => (
+                            <span
+                              key={project.projectKey}
+                              className={
+                                index === 0
+                                  ? "flex"
                                   : "-ml-1 flex rounded-[25%] bg-sidebar ring-2 ring-sidebar"
-                            }
-                          >
-                            <ProjectFavicon project={project} className="size-3.5" />
-                          </span>
-                        ))}
-                      </span>
-                    ) : scopedProjectGroups[0] ? (
-                      <span className="flex shrink-0">
-                        <ProjectFavicon project={scopedProjectGroups[0]} className="size-4" />
-                      </span>
-                    ) : (
-                      <ListFilterIcon className={insideNabla ? "size-3.5" : "size-4"} />
-                    )}
-                  </ComboboxTrigger>
+                              }
+                            >
+                              <ProjectFavicon project={project} className="size-3.5" />
+                            </span>
+                          ))}
+                        </span>
+                      ) : scopedProjectGroups[0] ? (
+                        <span className="flex shrink-0">
+                          <ProjectFavicon project={scopedProjectGroups[0]} className="size-4" />
+                        </span>
+                      ) : (
+                        <ListFilterIcon className="size-4" />
+                      )}
+                    </ComboboxTrigger>
+                  )}
                   {/* Refocusing the trigger after a pointer close shows its focus ring and opens its tooltip. */}
                   <ComboboxPopup
                     align="start"
@@ -3304,8 +3332,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         );
                       }}
                     </ComboboxList>
+                    {insideNabla ? (
+                      <NablaCreateProjectItem
+                        onOpen={() =>
+                          dispatchProjectScopeMenu({ type: "open-changed", open: false })
+                        }
+                      />
+                    ) : null}
                   </ComboboxPopup>
                 </Combobox>
+              }
+              nablaComputerScope={
+                <NablaComputerFilter
+                  chosen={effectiveEnvironmentFilter}
+                  onChoose={(environmentId) => {
+                    clearSelection();
+                    chooseEnvironment(environmentId);
+                    scrollSidebarToTop(sidebarContentRef.current);
+                  }}
+                />
               }
               onNewProject={openAddProjectCommandPalette}
               onNewThread={handleNewThreadClick}
@@ -3331,27 +3376,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            <NablaConnectedEnvironmentsBar
-              connectedEnvironmentIds={connectedEnvironmentIds}
-              primaryEnvironmentId={primaryEnvironmentId}
-              environmentLabelById={environmentLabelById}
-              environmentMachineById={environmentMachineById}
-              selectedEnvironmentId={insideNabla ? effectiveEnvironmentFilter : undefined}
-              onSelectEnvironment={
-                insideNabla
-                  ? (environmentId) => {
-                      clearSelection();
-                      setSelectedEnvironmentId(environmentId);
-                      scrollSidebarToTop(sidebarContentRef.current);
-                    }
-                  : undefined
-              }
-              onConnectDevice={
-                insideNabla
-                  ? () => openInNabla({ place: "settings", section: "connect" })
-                  : undefined
-              }
-            />
+            {insideNabla ? null : (
+              <NablaConnectedEnvironmentsBar
+                connectedEnvironmentIds={connectedEnvironmentIds}
+                primaryEnvironmentId={primaryEnvironmentId}
+                environmentLabelById={environmentLabelById}
+                environmentMachineById={environmentMachineById}
+              />
+            )}
           </SidebarGroup>,
         )}
       >
@@ -3437,18 +3469,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             )
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
-          {!isSearchingThreads &&
-          chatAnswered &&
-          !nablaOrg &&
-          bots.active.length === 0 &&
-          !hasProjectFolders &&
-          visibleDraftSessionCount === 0 &&
-          pinnedThreads.length + activeThreads.length + workingCount + snoozedCount === 0 &&
-          (settledCount === 0 ||
-            scopedProjectGroups.length > 0 ||
-            effectiveEnvironmentFilter !== null) ? (
+          {nothingListed ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-              {projects.length === 0 && !takesChatsWithoutProject ? (
+              {needsFirstProject ? (
                 <>
                   <span>No projects yet</span>
                   <button
@@ -3479,17 +3502,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </>
               ) : effectiveEnvironmentFilter !== null ? (
                 <>
-                  <span>
-                    {`No ${settledCount > 0 ? "active threads" : "threads"} on ${
-                      environmentLabelById.get(effectiveEnvironmentFilter) ?? "this device"
-                    }${settledCount > 0 ? "" : " yet"}`}
-                  </span>
+                  <NablaComputerEmptyLabel
+                    environmentId={effectiveEnvironmentFilter}
+                    label={environmentLabelById.get(effectiveEnvironmentFilter) ?? "this computer"}
+                    settledCount={settledCount}
+                  />
                   <button
                     type="button"
-                    onClick={() => setSelectedEnvironmentId(null)}
+                    onClick={() => chooseEnvironment(null)}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                   >
-                    Show all devices
+                    Show all computers
                   </button>
                 </>
               ) : (
@@ -3752,6 +3775,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             org: {
                               split: nablaOrg,
                               nablaAgentsByEnvironment,
+                              providerEntriesByEnvironment,
                               activeThread: routeThreadRef,
                               onOpenThread: (thread) =>
                                 navigateToThread(scopeThreadRef(thread.environmentId, thread.id)),

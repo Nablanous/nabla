@@ -3,10 +3,10 @@
 //   · also - 승인의 다른 갈래(예: 24시간 허락) 하나. 승인과 거절 사이의 보조 단추다
 const progress = (label) => `${label.replace(/ once$/, '').replace(/e$/, '')}ing…`
 
-function Choice({ variant, size, label, busy = false, disabled, onClick, testId, title }) {
+function Choice({ variant, size, label, busy = false, busyLabel = '', disabled, onClick, testId, title }) {
   return (
     <button type="button" className={`btn-${variant}${size === 'sm' ? ' btn-sm' : ''}`} disabled={disabled} onClick={onClick} title={title} data-testid={testId}>
-      {busy ? progress(label) : label}
+      {busy ? (busyLabel || progress(label)) : label}
     </button>
   )
 }

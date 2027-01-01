@@ -1467,6 +1467,7 @@ OTHER_DEVICE_ROUTES = [
     ("GET", "/api/engine/targets"),
     ("GET", "/api/organizations"),
     ("GET", "/api/organizations/chat"),
+    ("GET", "/api/organizations/task-boards"),
     ("GET", "/api/organizations/{org_id}/activity"),
     ("GET", "/api/organizations/{org_id}/messages"),
     ("GET", "/api/organizations/{org_id}/now"),

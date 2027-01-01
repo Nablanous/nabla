@@ -5,7 +5,7 @@
 import { test, expect } from './nablaTest.js'
 import { engineStatus, engineViewsReady, runtimeCalls, stubEngineChat } from './engineFixture.js'
 import { openAccountMenu, railItem } from './frame.js'
-import { ACME, DOCS, MEMBER, ORG, OWNER, PAUL, WEB, ago, message, project, roomRow, said, sharedDetail, thread } from './roomFixture.js'
+import { ACME, DOCS, MEMBER, ORG, OWNER, PAUL, TARGETS, WEB, ago, message, project, roomRow, said, sharedDetail, thread } from './roomFixture.js'
 import { LAB, LAST, NIGHT, STORE, computer, night, openWith, remembered } from './ownComputersFixture.js'
 
 const switcher = (page) => page.getByTestId('workspace-switcher')
@@ -133,7 +133,8 @@ test('an organization on my other computer opens here with everything in it, and
   await expect(page.getByRole('menuitem')).toHaveText(['Activity', 'Archived sessions'])
   await page.getByTestId('project-open-archived').click()
   await expect(room(page).getByTestId('archived-row')).toContainText(['Old spike on the laptop'])
-  for (const id of ['project-share', 'room-invite', 'workspace-nav-add', 'workspace-host-selector']) await expect(page.getByTestId(id)).toHaveCount(0)
+  for (const id of ['project-share', 'room-invite', 'workspace-nav-add']) await expect(page.getByTestId(id)).toHaveCount(0)
+  await expect(page.getByTestId('workspace-host-selector-trigger')).toHaveText('Laptop')
   const views = await page.locator('[data-testid^="workspace-view-"]').evaluateAll((items) => items.map((item) => item.dataset.testid))
   expect(views).toEqual(['workspace-view-now', 'workspace-view-activity'])
 
@@ -572,6 +573,49 @@ test('a computer that is no longer connected is connected from the empty room, a
   expect(laptop.refused).toEqual([])
 })
 
+test('the agents and teams of my other computer have their own faces in its room', async ({ page }) => {
+  // 이 PC 에도 같은 id 의 에이전트가 있고 얼굴이 다르다
+  await page.route((url) => url.pathname === '/api/registry/agent-pictures', (route) => route.fulfill({ json: { app_lead: { icon: 'review', color: 'pink', head: 'twin' } } }))
+  const card = { name: 'App Lead', description: '', model: 'GPT', effort: 'high', enabled: true, inChat: true, harness_id: 'codex', status: {} }
+  const hub = { agents: [{ ...card, id: 'app_lead', picture: { icon: 'compass', color: 'blue', head: 'helmet' } }], teams: [{ name: 'Nabla App', members: [{ agent: 'app_lead' }, { name: 'Claude Code', harness_id: 'claude-code' }] }] }
+  const team = (teamId, name) => ({ id: `team--${teamId}`, kind: 'team', teamId, name, leadName: 'App Lead', driver: 'codex', available: true, accountVersion: 'v1', refusal: null })
+  const todo = { ref: 'todo_' + '1'.repeat(32), kind: 'todo', title: 'Try it on a second PC', person: null, state: 'idle', address: null, actions: ['edit'],
+    todo: { revision: 'r1', team: { id: 'app', name: 'Nabla App' }, done_when: [], links: [], started: null, done: null, stopped: false } }
+  const laptop = computer('dev_laptop', 'Laptop', {
+    targets: [...TARGETS, team('app', 'Nabla App'), team('new', 'Made just now')],
+    board: board({ todo: [todo] }),
+    rooms: { [LAB]: { threads: [
+      thread('l-lead', 'Fix the list', { agentId: 'app_lead', agentName: 'App Lead', driver: 'codex' }),
+      thread('l-team', 'Plan the week', { agentId: 'team--app', teamId: 'app', agentName: 'Nabla App', driver: 'codex' }),
+      thread('l-base', 'Sort the notes'),
+    ], archived: [] } },
+    more: ({ key, reply }) => (key === 'GET /api/agent-hub' ? reply(hub).then(() => true) : false),
+  })
+  await openWith(page, [laptop], OPENED)
+  const face = (id) => message(page, id).locator('.room-message-face')
+  await expect(face('l-lead').locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(face('l-lead').locator('.agent-harness')).toHaveCount(1)
+  await expect(face('l-team').locator('.team-icon .agent-face')).toHaveCount(2)
+  await expect(face('l-team').locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(face('l-base').locator('.agent-face')).toHaveCount(1)
+  await expect(face('l-base').locator('.bot-face')).toHaveCount(0)
+  if (process.env.NABLA_ORG_SHOTS) await page.screenshot({ path: process.env.NABLA_ORG_SHOTS + '/room-faces.png' })
+
+  // 맡길 상대를 고를 때와 할 일에서도 같은 얼굴이다. 그 컴퓨터의 목록에 아직 없는 팀은 사람들 표지다
+  await room(page).getByTestId('room-agent').click()
+  const target = (name) => page.getByTestId('room-agent-item').filter({ hasText: name })
+  await expect(target('Nabla App').locator('.team-seat .bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(target('Made just now').locator('.team-seat')).toHaveAttribute('data-empty', '')
+  if (process.env.NABLA_ORG_SHOTS) await page.screenshot({ path: process.env.NABLA_ORG_SHOTS + '/room-targets.png' })
+  await page.keyboard.press('Escape')
+  await room(page).getByTestId('room-view-tasks').click()
+  await expect(taskCard(page, todo.ref).locator('.team-seat .bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await taskCard(page, todo.ref).getByTestId('board-card-title').click()
+  await expect(page.getByRole('dialog').locator('.team-seat .bot-face')).toHaveAttribute('data-face', 'compass blue')
+  if (process.env.NABLA_ORG_SHOTS) await page.screenshot({ path: process.env.NABLA_ORG_SHOTS + '/room-todo.png' })
+  expect(laptop.asked.filter((key) => key === 'GET /api/agent-hub')).toHaveLength(1)
+})
+
 test('someone without an organization here opens the ones on another computer from the foot of the list', async ({ page }) => {
   const laptop = computer('dev_laptop', 'Laptop', { connected: false, approve: '4821' })
   await openWith(page, [laptop])
@@ -715,4 +759,163 @@ test('on a narrow window the name and the computer fit the list, the room opens 
   await expect(page.getByTestId('workspace-lost')).toHaveText("Pat's sixteen inch travel laptop is offline")
   await expect(rows(page)).toHaveText(['lab-notes'])
   await expect(running(page)).toHaveCount(0)
+})
+
+const hostTrigger = (page) => page.getByTestId('workspace-host-selector-trigger')
+const hostPopover = (page) => page.getByTestId('workspace-host-selector-popover')
+const hostOption = (page, id) => page.getByTestId(`workspace-host-selector-option-${id}`).getByRole('option')
+const hostNotice = (page) => page.getByTestId('workspace-host-selector-notice')
+
+for (const theme of ['light', 'dark']) {
+  test(`picking another computer in Workspace opens its organization here instead of Chat (${theme})`, async ({ page }) => {
+    const betaId = `org_${'c'.repeat(32)}`
+    const betaProj = 'e'.repeat(16)
+    const beta = night([betaProj], { id: betaId, name: 'Beta Ops', workspace: { id: `ws_${'c'.repeat(32)}`, name: 'Beta Ops' } })
+    const laptop = computer('dev_laptop', 'Laptop', {
+      projects: [project(LAB, 'lab-notes'), project(betaProj, 'ops-runbook')],
+      organizations: { organizations: [night([LAB]), beta] },
+      rooms: {
+        [LAB]: { threads: [thread('l-fix', 'Fix the release script', { status: 'running', lastActivityAt: ago(0) })] },
+        [betaProj]: { threads: [thread('b-fix', 'Rotate deploy keys', { lastActivityAt: ago(2) })] },
+      },
+    })
+    await stubEngineChat(page)
+    await openWith(page, [laptop], withAcme({ theme, storage: { [LAST]: ORG, 'nabla.connect.selectedHostId': 'dev_laptop' } }))
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(switcher(page)).toHaveText('Acme')
+    await expect(hostTrigger(page)).toHaveText('Office PC')
+
+    // 고르개에서 다른 컴퓨터를 고르면 Chat 으로 튀지 않고 그 컴퓨터의 organization 이 열린다
+    await hostTrigger(page).click()
+    await expect(hostPopover(page)).toContainText('Computer')
+    await expect(page.getByTestId('workspace-host-selector-pin-dev_laptop')).toHaveCount(0)
+    await hostOption(page, 'dev_laptop').click()
+    await expect(railItem(page, 'Workspace')).toHaveAttribute('aria-current', 'page')
+    await expect(railItem(page, 'Chat')).not.toHaveAttribute('aria-current', 'page')
+    await expect(hostTrigger(page)).toHaveText('Laptop')
+    await expect(hostTrigger(page)).toBeFocused()
+    await expect(switcher(page)).toHaveText(/^Night Shift\s*Laptop\s*$/)
+    await expect(room(page)).toHaveAttribute('data-computer', 'dev_laptop')
+    await expect(message(page, 'l-fix')).toBeVisible()
+    expect(await runtimeCalls(page, 'openEnvironment')).toEqual([])
+
+    if (process.env.NABLA_WORKSPACE_COMPUTER_SHOTS) {
+      await hostTrigger(page).click()
+      await expect(hostPopover(page)).toBeVisible()
+      await page.screenshot({ path: `${process.env.NABLA_WORKSPACE_COMPUTER_SHOTS}/workspace-other-computer-${theme}.png`, animations: 'disabled' })
+      await page.keyboard.press('Escape')
+    }
+
+    // 그 컴퓨터에서 둘째 조직을 본 뒤 이 컴퓨터로 돌아오면 이 컴퓨터의 마지막 자리(Acme)로 간다
+    await switcher(page).click()
+    await places(page).filter({ hasText: 'Beta Ops' }).click()
+    await expect(switcher(page)).toHaveText(/^Beta Ops\s*Laptop\s*$/)
+    await expect(message(page, 'b-fix')).toBeVisible()
+
+    await hostTrigger(page).click()
+    await hostOption(page, 'dev_here').click()
+    await expect(railItem(page, 'Workspace')).toHaveAttribute('aria-current', 'page')
+    await expect(hostTrigger(page)).toHaveText('Office PC')
+    await expect(switcher(page)).toHaveText('Acme')
+    await expect(message(page, 't-fix')).toBeVisible()
+
+    // 다시 그 컴퓨터를 고르면 마지막에 본 조직(Beta Ops)으로 바로 돌아간다
+    await hostTrigger(page).click()
+    await hostOption(page, 'dev_laptop').click()
+    await expect(switcher(page)).toHaveText(/^Beta Ops\s*Laptop\s*$/)
+    await expect(message(page, 'b-fix')).toBeVisible()
+    expect(await runtimeCalls(page, 'openEnvironment')).toEqual([])
+  })
+}
+
+test('picking this computer with no prior local place returns to Personal', async ({ page }) => {
+  const laptop = computer('dev_laptop', 'Laptop')
+  await openWith(page, [laptop], withAcme(OPENED))
+  await expect(switcher(page)).toHaveText(/^Night Shift\s*Laptop\s*$/)
+  await expect(hostTrigger(page)).toHaveText('Laptop')
+  await hostTrigger(page).click()
+  await hostOption(page, 'dev_here').click()
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+  await expect(switcher(page)).toHaveText('Personal')
+  await expect(roomRow(page, 'docs')).toBeVisible()
+})
+
+test('picking an unconnected computer opens the Connect dialog without connecting or approving on its own', async ({ page }) => {
+  const laptop = computer('dev_laptop', 'Laptop', { connected: false, online: true, approve: '4821' })
+  await stubEngineChat(page)
+  const { net } = await openWith(page, [laptop])
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+
+  await hostTrigger(page).click()
+  await hostOption(page, 'dev_laptop').click()
+  await expect(railItem(page, 'Workspace')).toHaveAttribute('aria-current', 'page')
+  await expect(dialog(page).getByRole('heading')).toHaveText('Organizations on Laptop')
+  await expect(dialog(page).getByTestId('computer-dialog-line')).toHaveText('Connect to Laptop to open them here')
+  await expect(dialog(page).getByTestId('computer-dialog-connect')).toBeVisible()
+  expect(net.connects).toEqual([])
+  expect(net.resumes).toEqual([])
+  expect(laptop.asked).toEqual([])
+  expect(await runtimeCalls(page, 'openEnvironment')).toEqual([])
+
+  // 사람이 직접 Connect 를 눌러야만 연결이 시작된다
+  await dialog(page).getByTestId('computer-dialog-connect').click()
+  await expect(dialog(page).getByTestId('computer-dialog-line')).toHaveText('Approve 4821 on Laptop, then connect again')
+  expect(net.connects).toEqual(['dev_laptop'])
+  laptop.approve = ''
+  await dialog(page).getByTestId('computer-dialog-connect').click()
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(hostTrigger(page)).toHaveText('Laptop')
+  await expect(switcher(page)).toHaveText(/^Night Shift\s*Laptop\s*$/)
+  await expect(message(page, 'l-fix')).toBeVisible()
+})
+
+test('picking an offline computer, one without organizations, or an older Nabla stays in Workspace and says why', async ({ page }) => {
+  const offline = computer('dev_dark', 'Home PC', { connected: false, online: false, reason: 'host_offline', down: 'offline' })
+  const empty = computer('dev_empty', 'Studio', { connected: true, online: true, organizations: { organizations: [] } })
+  const older = computer('dev_old', 'Old PC', { connected: true, online: true, down: 'old' })
+  await stubEngineChat(page)
+  const { net } = await openWith(page, [offline, empty, older])
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+
+  // 꺼진 컴퓨터는 그 자리에 머물고 지금 있는 문구를 보인다
+  await hostTrigger(page).click()
+  await hostOption(page, 'dev_dark').click()
+  await expect(hostNotice(page)).toHaveText('Home PC is offline.')
+  await expect(hostPopover(page)).toBeVisible()
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+  await expect(railItem(page, 'Workspace')).toHaveAttribute('aria-current', 'page')
+
+  // 연결됐지만 organization 이 없는 컴퓨터
+  await hostOption(page, 'dev_empty').click()
+  await expect(hostNotice(page)).toHaveText('No organizations on Studio yet')
+  await expect(hostPopover(page)).toBeVisible()
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+  await expect(railItem(page, 'Workspace')).toHaveAttribute('aria-current', 'page')
+
+  // 옛 판 Nabla 는 업데이트 안내 창을 연다
+  await hostOption(page, 'dev_old').click()
+  await expect(dialog(page).getByTestId('computer-dialog-line')).toHaveText('Update Nabla on Old PC to open them here')
+  await expect(dialog(page).getByTestId('computer-dialog-connect')).toHaveCount(0)
+  await dialog(page).getByRole('button', { name: 'Close', exact: true }).last().click()
+  await expect(dialog(page)).toHaveCount(0)
+
+  expect(net.connects).toEqual([])
+  expect(await runtimeCalls(page, 'openEnvironment')).toEqual([])
+})
+
+test('a joined organization of someone else hides the computer selector', async ({ page }) => {
+  const laptop = computer('dev_laptop', 'Laptop')
+  const joinedOrg = `org_${'f'.repeat(32)}`
+  const joinedId = 'jn_1'
+  await openWith(page, [laptop], {
+    more: async ({ key, pathname, reply }) => {
+      if (key === 'GET /api/joined') { await reply({ places: [{ id: joinedId, name: "Jin's team", organization_id: joinedOrg, inviter: 'Jin Park', role: 'editor', state: 'ok' }] }); return true }
+      if (pathname === `/api/joined/${joinedId}/api/organizations/${joinedOrg}/projects`) { await reply({ projects: [{ project_id: WEB, name: 'web-app', default_branch: null }] }); return true }
+      return false
+    },
+  })
+  await expect(hostTrigger(page)).toHaveText('Office PC')
+  await switcher(page).click()
+  await places(page).filter({ hasText: "Jin's team" }).click()
+  await expect(page.getByTestId('workspace-host-selector')).toHaveCount(0)
 })

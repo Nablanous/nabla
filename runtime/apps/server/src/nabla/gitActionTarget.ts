@@ -21,8 +21,8 @@ const configForBranch = (entries: readonly string[], branch: string | null) =>
       belongsToBranch(entry, branch),
   );
 const configRevision = (entries: readonly string[]) => {
-  // URL ?? ??? ??? ?? ? ?? ??? ????. ??? ??? ????.
-  // Git? ?? ? ?? upstream ??? ??? ?? ??? ? ?? ????.
+  // The order of the other settings can change what Git does (URL rewrites), so it stays as read.
+  // Git may write a branch's upstream settings in another order, so those are sorted.
   const branchSetting = (entry: string) =>
     configKey(entry).startsWith("branch.") && configKey(entry).lastIndexOf(".") > "branch".length;
   return revisionOf([
@@ -147,7 +147,7 @@ export const make = Effect.gen(function* () {
               revision = "!";
             else {
               const [subRoot, head] = result.value.stdout.trim().split("\n");
-              // ????? ?? ?????? ?? ???? HEAD? ??? ? ??.
+              // In a submodule that is not checked out, Git answers with the HEAD of the repository above.
               revision =
                 subRoot && head && path.resolve(subRoot) === target
                   ? revisionOf([revision, head])
@@ -222,7 +222,7 @@ export const make = Effect.gen(function* () {
     ]);
     let snapshot = reviewCache.get(cwd);
     if (snapshot?.key !== key) {
-      // ?? ??? ?? ??? ?? ??? ??? ?????. ?? ??? ?? ???.
+      // Files that cannot be read stay out of the preview. Committing one of them is refused later.
       const preview = yield* git
         .prepareCommitContext(
           cwd,
@@ -360,7 +360,7 @@ export const make = Effect.gen(function* () {
         const details = yield* git.statusDetailsLocal(cwd, { includeDivergence: false });
         yield* requireCheckout(details, initial.branch);
         yield* requireFiles(details);
-        // ? ???? ?? ??? ??? ????? ?? ? ?? ??.
+        // Settings that already exist for the new branch were not part of what the person confirmed.
         if (initialCheckout.allConfig.some((entry) => belongsToBranch(entry, branch)))
           return yield* changed;
         expectedBranch = branch;

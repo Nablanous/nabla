@@ -27,7 +27,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from backend import assistant_threads, assistants, atomic_io, bot_pictures, chat_engine, chat_operate, connect_protocol as cp, connection_capabilities, connection_reach, engine_delegation as ed, engine_grants, filelock, pa_confirmation, pc_home, pc_home_callers, pc_home_self, roster, tasks
+from backend import assistant_threads, assistants, atomic_io, bot_pictures, channel_calls, chat_engine, chat_operate, connect_protocol as cp, connection_capabilities, connection_reach, engine_delegation as ed, engine_grants, filelock, pa_confirmation, pc_home, pc_home_callers, pc_home_self, roster, tasks
 
 DEFAULT_LOCAL_CONNECTION = connection_reach.HOME
 MAX_CACHED_WRITES = 256
@@ -1587,6 +1587,7 @@ async def forward(
     store: Any = None,
 ) -> None:
     settings: Any = None
+    caller_id: Optional[str] = None                             # 서명이 맞은 요청의 앱 - 그 앱이 채널에서 불렸으면 답에 함께 싣는다(D911)
     if store is not None:
         try:
             settings = await asyncio.to_thread(_remote_settings, store)
@@ -1612,6 +1613,8 @@ async def forward(
                 await reply(status=403)
             return
 
+        if caller_id is not None:
+            result = await asyncio.to_thread(channel_calls.told, result, caller_id)
         payload = pc_home.encode_json({"jsonrpc": "2.0", "id": 1, "result": {**result, "computer": pc_home_self.card(settings)}})
         for start in range(0, len(payload), cp.ENGINE_MCP_CHUNK):
             await reply(chunk=cp.b64url_encode(payload[start : start + cp.ENGINE_MCP_CHUNK]))
@@ -1639,6 +1642,7 @@ async def forward(
         await reply(status=403)
         return
 
+    caller_id = data["caller"]["id"]
     if cached is not None:
         result = cached
     else:

@@ -238,7 +238,7 @@ def test_stop_sends_the_stop_button_with_the_workspace_reason_and_replays_one_ke
 def test_the_engine_takes_the_workspace_reason_for_the_persons_stop():
     """엔진은 까닭의 글로 사람이 멈춘 것을 알아본다(계약 6a). 두 글이 갈라지면 여기서 멈춘 대화가 다른 에이전트의 메시지로 다시 돈다."""
     stopped_chat = (REPO_ROOT / "runtime/apps/server/src/nabla/stoppedChat.ts").read_text(encoding="utf-8")
-    assert f'const PERSON_STOPS = [USER_STOP_REASON, "{project_sessions.STOP_REASON}"];' in stopped_chat
+    assert f'reason === USER_STOP_REASON || reason === "{project_sessions.STOP_REASON}"' in stopped_chat
 
 
 def test_archive_stops_a_running_session_first_and_restore_brings_it_back(client, world, project):
@@ -541,6 +541,33 @@ def test_spend_of_the_last_7_days_counts_only_turns_of_those_days_in_the_usage_u
     assert overview["spend"] == {"tokens": 1200, "usd": None}
     row = sessions(client, project)["rows"][0]
     assert row["usage"] == {"tokens": 6200, "usd": None, "billing": None}
+
+
+def test_hashed_delegated_thread_usage_maps_back_to_the_real_thread_id(client, world, project):
+    """원장에 `_atom` 해시(`h-<40 hex>`)로 적힌 맡긴 스레드의 사용량도 원래 스레드 id 줄에 붙고, 화면 응답에는 해시가 새지 않는다."""
+    from backend import engine_usage
+
+    root, fake = world
+    delegated = "thread:delegated-task:command%3Amcp%3A11111111-2222-3333-4444-555555555555%3Adelegate-task%3Aworker-a"
+    atom = engine_usage._atom(delegated)
+    assert atom.startswith("h-")
+    folder = project["clones"][0]["path"]
+    fake.threads[delegated] = {
+        "threadId": delegated, "projectId": "project:test", "title": "Delegated worker", "workspacePath": folder,
+        "instanceId": "claudeAgent", "driver": "claudeAgent", "agentId": None, "model": "claude-sonnet-5-5", "effort": None,
+        "runtimeMode": "auto-accept-edits", "interactionMode": "default", "createdBy": "agent", "creationSource": "mcp",
+        "sender": "nabla", "archived": False, "updatedAt": ago(0.1), "createdAt": ago(0.2), "runs": [], "items": [], "requests": {},
+        "workspaceStrategy": "root",
+    }
+    seed(root, [("usage.sample", ago(1), {"agent_id": "engine", "turn": 1, "session_id": f"chat:{atom}",
+                                          "source": "chat", "payload": {"thread_id": atom, "tokens_total": 4321}})])
+    doc = sessions(client, project)
+    by_id = {row["threadId"]: row for row in doc["rows"]}
+    assert delegated in by_id and atom not in by_id
+    assert by_id[delegated]["usage"] == {"tokens": 4321, "usd": None, "billing": None}
+    assert atom not in json.dumps(doc)
+    overview = client.get(f"/api/projects/{project['project_id']}/overview", headers=TOKEN).json()
+    assert overview["spend"] == {"tokens": 4321, "usd": None}
 
 
 def test_activity_and_costs_filter_the_ledger_before_its_cap_and_say_when_cut(client, world, project, monkeypatch):

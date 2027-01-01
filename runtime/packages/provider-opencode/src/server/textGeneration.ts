@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -389,6 +390,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             new TextGenerationError({
               operation: input.operation,
               detail: "OpenCode did not finish generating in time.",
+              cause: new Cause.TimeoutError(),
             }),
           ),
       }),

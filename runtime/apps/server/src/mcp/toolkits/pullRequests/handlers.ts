@@ -40,6 +40,7 @@ import {
   PullRequestProjectNotFoundError,
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
+  CHECKS_ALREADY_PASSED_WATCH_NEXT,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
 
@@ -206,6 +207,11 @@ const make = Effect.gen(function* () {
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
     return yield* watches.setWatching({ threadId, target: input, watching }).pipe(
+      Effect.map((result) =>
+        result.checksState === "passing"
+          ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
+          : result,
+      ),
       Effect.catchTags({
         PullRequestWatchThreadNotFoundError: (error) =>
           threadNotFound(engine, scope, error.threadId, error.message),

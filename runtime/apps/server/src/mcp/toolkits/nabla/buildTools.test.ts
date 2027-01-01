@@ -358,6 +358,11 @@ const agent = {
   name: "CAD Designer",
   description: "Draws parts in Fusion",
   instructions: "Draw the part.",
+  check: {
+    by: "person",
+    title: "Only a person can judge drawing tolerances",
+    how: "List every flagged callout with its place for review.",
+  },
 };
 const toolItem = {
   id: "part_label",
@@ -573,6 +578,37 @@ it.layer(layer)("builder tools", (it) => {
           },
           { ...agent, id: "drafter", skills: ["cad_drawing"] },
           { ...agent, id: "auto_builder", runtimeMode: "auto", ...notion },
+          {
+            ...agent,
+            id: "researcher",
+            items: [
+              {
+                id: "studio_tool_check_quotes",
+                kind: "tool",
+                mode: "attach",
+                title: "Quotes and numbers against the sources",
+                description: "Checks quotes and numbers.",
+                icon: "quote",
+              },
+            ],
+            check: {
+              by: "tool",
+              id: "check_quotes",
+              title: "Quotes and numbers against the sources",
+              how: "Run check_quotes on the finished report and sources.",
+            },
+            leftOut: ["pdf-notes"],
+          },
+          {
+            ...agent,
+            id: "person_long",
+            instructions: "a".repeat(7_950),
+            check: {
+              by: "person",
+              title: "Only a person can judge scope",
+              how: "b".repeat(200),
+            },
+          },
         ],
       },
     ],
@@ -981,6 +1017,87 @@ it.layer(layer)("builder tools", (it) => {
       { agents: [{ ...agent, newSkills: [{ ...skill, checks: "Ask someone@shop.dev." }] }] },
     ],
     [
+      "Add `check`",
+      "nabla_build_agent",
+      {
+        agents: [
+          {
+            id: "no_check",
+            name: "No Check",
+            description: "Writes drafts",
+            instructions: "Write it.",
+          },
+        ],
+      },
+    ],
+    [
+      "must name an `id` that is in `items` (`check_quotes` is not)",
+      "nabla_build_agent",
+      {
+        agents: [
+          {
+            ...agent,
+            check: {
+              by: "tool",
+              id: "check_quotes",
+              title: "Quotes check",
+              how: "Run check_quotes.",
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "must name an `id` that is in `items` (`missing_skill` is not)",
+      "nabla_build_agent",
+      {
+        agents: [
+          {
+            ...agent,
+            check: {
+              by: "skill",
+              id: "missing_skill",
+              title: "Skill check",
+              how: "Follow missing_skill.",
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "keep them within 8000 characters",
+      "nabla_build_agent",
+      {
+        agents: [
+          {
+            ...agent,
+            instructions: "a".repeat(7_950),
+            check: {
+              by: "project",
+              title: "Project tests",
+              how: "b".repeat(100),
+            },
+          },
+        ],
+      },
+    ],
+    [
+      "CAD Designer: Instructions has an email address",
+      "nabla_build_agent",
+      {
+        agents: [
+          {
+            ...agent,
+            check: {
+              by: "project",
+              title: "Project tests",
+              how: "Report failures to someone@shop.dev.",
+            },
+          },
+        ],
+      },
+    ],
+    [
       "Fix this and call again:\nGear ratio: Line 1: `os` is not here.",
       "nabla_build_tools",
       { ...makeTools, tools: [{ ...codeTool, code: "import os" }] },
@@ -1202,6 +1319,19 @@ it.layer(layer)("builder tools", (it) => {
         next: expect.stringContaining("✓"),
       });
       expect(list).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("reports a missing check alongside other card problems in one refusal", () =>
+    Effect.gen(function* () {
+      const { check: _omitted, ...withoutCheck } = agent;
+      const result = yield* call("nabla_build_agent", {
+        agents: [{ ...withoutCheck, skills: [..."abcd"] }],
+      });
+      expect(result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringMatching(/Add `check`[\s\S]*more than 3 skills/u),
+      });
     }),
   );
 

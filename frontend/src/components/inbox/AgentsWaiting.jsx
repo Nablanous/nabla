@@ -1,6 +1,6 @@
-// Inbox 의 `Agents waiting for you`(TB4, D617) - 도는 run 이 사람을 기다리는 자리 하나마다 카드 하나. 사람 노드의 질문(`Question`) · 엣지 게이트의 인계 검토(`Review`)는
+// Inbox 에서 답하는 에이전트의 기다림(TB4, D617) - 도는 run 이 사람을 기다리는 자리 하나마다 카드 하나. 사람 노드의 질문(`Question`) · 엣지 게이트의 인계 검토(`Review`)는
 // 질문 · 인계 미리보기 · 답 칸 · Approve / Reject 이고, 답은 그 질문의 id(`ask_id`, D575)와 함께 기존 승인 라우트로 가서 그 노드의 출력이 된다(하류 에이전트가 받는다).
-// 권한 요청은 기존 `PermissionCard`(Allow · Deny) 그대로다. 같은 기다림의 다른 결정 칸(승인 띠 · 노드 패널 · 레일 Needs you)과 보내는 중의 잠금을 나눈다(D574) - 먼저 온 답만
+// 권한 요청은 기존 `PermissionCard`(Allow · Deny) 그대로다. 같은 기다림의 다른 결정 칸(승인 띠 · 노드 패널)과 보내는 중의 잠금을 나눈다(D574) - 먼저 온 답만
 // 받는다. 카드는 다음 활동 읽기에서 기다림이 풀리면 사라지고, 그 뒤의 진행 · 결과는 Tasks 의 상세에서 이어진다(`Open in Tasks`).
 // 질문 · 인계는 팀을 쓴 사람과 앞 에이전트의 글이라 글로만 그린다.
 // 엔진 줄(D651 3단계 - 설계 §4.8)은 Nabla 가 만든 채팅 엔진 스레드(위임 Task · 터미널 대화)의 기다리는 요청이다. 승인류는 Allow once · Deny 로 바로 답하고(연결이 맡긴 Task 의
@@ -15,12 +15,12 @@ import { refreshActivity } from '../../lib/liveData.js'
 import { openTaskDetail } from '../../lib/taskBoardNav.js'
 import { decisionLabel, useNodeDecision, useSendingDecision } from '../../lib/useNodeDecision.js'
 import { openInChat } from '../../features/engine-chat/engineStatus.js'
-import CountTitle from '../CountTitle.jsx'
+import { useDraft } from '../../features/workspace/drafts.js'
 import GateContextNote from '../GateContextNote.jsx'
 import { IconCheck } from '../icons.jsx'
 import Kbd from '../Kbd.jsx'
 import PermissionCard from '../PermissionCard.jsx'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import { ApprovalActions, Button } from '../ui/index.js'
 
 function Links({ row, onOpenRun }) {
@@ -34,14 +34,14 @@ function Links({ row, onOpenRun }) {
 }
 
 function AskCard({ row, onOpenRun }) {
-  const [text, setText] = useState('')
+  const ask = row.ask
+  const [text, setText] = useDraft(`answer:${ask.ask_id || row.key}`)
   const [sent, setSent] = useState(null)
   const { decide, err } = useNodeDecision(row.run_id)
   const decision = useSendingDecision(row.run_id, row.node)
-  const ask = row.ask
   const question = row.kind === 'question'
   const send = async (kind) => {
-    if (await decide(row.node, kind, text, ask.ask_id)) { setSent(kind); refreshActivity() }
+    if (await decide(row.node, kind, text, ask.ask_id)) { setSent(kind); setText(''); refreshActivity() }
   }
   const title = askTitle(row, humanizeId)
   const locked = !!decision || !!sent
@@ -72,19 +72,19 @@ function AskCard({ row, onOpenRun }) {
           </div>
         </>
       )}
-      <ErrorNote error={err ? errorText(err, { doing: 'send your answer' }) : null} />
+      <DecisionError error={err ? errorText(err, { doing: 'send your answer' }) : null} />
       <Links row={row} onOpenRun={onOpenRun} />
     </div>
   )
 }
 
 function EscalationCard({ row, onOpenRun }) {
-  const [redirecting, setRedirecting] = useState(false)
-  const [direction, setDirection] = useState('')
+  const ask = row.ask
+  const [direction, setDirection] = useDraft(`answer:${ask.ask_id || row.key}`)
+  const [redirecting, setRedirecting] = useState(!!direction)
   const [sent, setSent] = useState(null)
   const { decide, err } = useNodeDecision(row.run_id)
   const decision = useSendingDecision(row.run_id, row.node)
-  const ask = row.ask
   const esc = ask?.escalation || {}
   const issues = Array.isArray(esc.unresolved_issues) ? esc.unresolved_issues : []
   const title = askTitle(row, humanizeId)
@@ -96,7 +96,7 @@ function EscalationCard({ row, onOpenRun }) {
   const sendRedirect = async () => {
     const trimmed = direction.trim()
     if (!trimmed) return
-    if (await decide(row.node, 'approve', trimmed, ask.ask_id, 'redirect')) { setSent('redirect'); setRedirecting(false); refreshActivity() }
+    if (await decide(row.node, 'approve', trimmed, ask.ask_id, 'redirect')) { setSent('redirect'); setRedirecting(false); setDirection(''); refreshActivity() }
   }
   const sendStop = async () => {
     if (await decide(row.node, 'reject', '', ask.ask_id, 'stop')) { setSent('stop'); setRedirecting(false); refreshActivity() }
@@ -146,7 +146,7 @@ function EscalationCard({ row, onOpenRun }) {
             busy={decision === 'stop'} onClick={sendStop}>Stop</Button>
         </div>
       )}
-      <ErrorNote error={err ? errorText(err, { doing: 'send your decision' }) : null} />
+      <DecisionError error={err ? errorText(err, { doing: 'send your decision' }) : null} />
       <Links row={row} onOpenRun={onOpenRun} />
     </div>
   )
@@ -171,8 +171,9 @@ const MONO_KINDS = new Set(['command', 'file-read', 'file-change', 'dynamic_tool
 // 엔진 화면에서 먼저 답했거나(409) 그 요청 · 스레드가 없어졌다(404) - 카드는 이미 답했다고 말하고 다음 읽기에 사라진다
 const GONE_CODES = new Set(['request_not_pending', 'request_not_found', 'thread_not_found'])
 
-function Choices({ questions, sending, onAnswer }) {
-  const [answers, setAnswers] = useState({})
+function Choices({ id, questions, sending, onAnswer }) {
+  const [picked, setAnswers] = useDraft(`choices:${id}`)
+  const answers = picked || {}
   const sendsOnPick = questions.length === 1 && !questions[0].multiSelect
   const pick = ({ id, multiSelect }, value) => {
     if (sending) return
@@ -269,14 +270,14 @@ function EngineCard({ row }) {
         : <p data-testid="engine-request-detail" className="max-h-48 overflow-auto text-ink whitespace-pre-wrap break-words">{detail}</p>)}
       {done ? <p role="status" data-testid="engine-request-done" className="text-mut">{done}</p>
         : choosing ? (
-          <Choices questions={engine.questions} sending={sending?.answers}
+          <Choices id={row.key} questions={engine.questions} sending={sending?.answers}
             onAnswer={(answers) => send({ answers }, engineAnsweredText(engine.questions, answers))} />
         ) : approving ? (
           <ApprovalActions size="sm" approve={{ label: 'Allow once', testId: 'engine-request-approve', ...decide('accept') }}
             reject={{ label: 'Deny', testId: 'engine-request-decline', ...decide('decline') }}>{links}</ApprovalActions>
         ) : engine.undelivered ? <ErrorNote error={{ line: 'Your answer may not have reached the agent.' }} testId="engine-request-error" />
           : <p data-testid="engine-request-note" className="text-mut">Answer this in Chat.</p>}
-      <ErrorNote error={err ? errorText(err, { doing: 'send your answer' }) : null} testId="engine-request-error" />
+      <DecisionError error={err ? errorText(err, { doing: 'send your answer' }) : null} testId="engine-request-error" />
       {!approving && links}
     </div>
   )
@@ -287,7 +288,6 @@ export default function AgentsWaiting({ rows, onOpenRun, engineError = null }) {
   if (!rows.length && !engineError) return null
   return (
     <section aria-label="Agents waiting for you" data-testid="inbox-agents-waiting" className="space-y-2">
-      <CountTitle count={rows.length}>Agents waiting for you</CountTitle>
       <ErrorNote error={engineError ? errorText(engineError, { doing: 'load chat requests' }) : null} testId="engine-requests-error" />
       <div className="space-y-3">
         {rows.map((row) => row.kind === 'permission'

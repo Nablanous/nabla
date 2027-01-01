@@ -440,7 +440,7 @@ async def active_runs(manager: RunManager, *, recover_orphans: bool = True) -> l
         if len(states) > STATES_SHOWN:
             states = {n: states[n] for n in dict.fromkeys([*graph_nodes, *waiting]) if n in states}
         node_states = json.loads(json.dumps(states))
-        # 사람을 기다리는 질문(TB4, D617) — Inbox 의 `Agents waiting for you` 가 이 칸으로 질문 · 인계를 보이고 기존 승인 라우트로 답한다
+        # 사람을 기다리는 질문(TB4, D617) — Inbox 가 이 칸으로 질문 · 인계를 보이고 기존 승인 라우트로 답한다
         asks = run_asks.open_asks(node_states, h.events, question=getattr(r, "human_question", None), nodes=graph_nodes)
         origin = getattr(r, "origin", None)
         chat_sid = getattr(r, "chat_session_id", None)

@@ -1,6 +1,7 @@
-"""한도에 닿은 대화를 다음 구독으로 잇는다(D849).
+"""한도에 닿거나 거절된 대화를 다음 구독으로 잇는다(D849 · D906).
 
-채팅 엔진은 한 차례가 요금제의 한도에 걸려 끝나면 여기에 묻고(`begin`, 계약 4.14), 답이 있으면 같은 대화를 그 자리에서 이어 간다. 답이 없으면 예전처럼 풀릴 때까지 기다린다.
+채팅 엔진은 한 차례가 요금제의 한도에 걸리거나 계정이 거절되어 끝나면 여기에 묻고(`begin`, 계약 4.14), 답이 있으면 같은 대화를 그 자리에서 이어 간다. 답이 없으면 예전처럼 풀릴 때까지 기다린다.
+다 찼거나 회사가 거절한 계정의 에이전트에게 일을 맡기기 앞에서도 묻는다(D906). 답이 없으면 엔진은 맡기지 않는다.
 
 - **돈이 새로 나가지 않는다.** 구독이라고 확인된 계정과 모델로만 간다(`spend_gate.classify_pair`). 모르는 것은 종량으로 보고 건너뛴다(D165).
 - **찬 곳으로 되돌아가지 않는다.** 한도에 닿은 계정은 풀리는 때까지 적어 두고(`config/next-plans.json` 의 `limited`) 그동안 고르지 않는다. 모델 하나만 닫는 한도면 그 모델만이다.
@@ -46,6 +47,7 @@ FULL = 95.0                                      # 이만큼 쓴 창은 찬 것�
 SPENT = 99.0                                     # 이만큼 쓴 창은 다 쓴 것이라 풀릴 때까지 쓸 수 없다
 UNSEEN = timedelta(hours=6)                      # 남은 양을 읽지 못해 어느 창인지 모르는 한도는 이만큼만 믿고 다시 해 본다
 LONGEST = timedelta(days=32)                     # 어느 요금제의 창도 이보다 길지 않다
+REFUSED = timedelta(hours=24)                    # 회사가 계정을 거절하면 언제 풀리는지 아무도 모른다 - 하루마다 다시 해 본다
 TEXT_MAX = 4000
 
 
@@ -161,6 +163,8 @@ class Asked:
     started_at: Optional[datetime]
     reset_at: Optional[datetime]
     text: str
+    account_version: Optional[str]
+    refused: bool                                # 한도가 아니라 회사가 계정을 거절했다(구독이 끝남) - 창에는 나오지 않는다
 
 
 class Place(NamedTuple):
@@ -180,6 +184,7 @@ class Seat:
     model: Optional[str]
     effort: Optional[str]
     work: list[str]                              # 하는 일 - 다른 회사로 갈 때 모델을 고르는 재료
+    account_version: Optional[str] = None        # 팀이면 팀의 이름으로 지은 지문
     key: Optional[str] = None                    # 에이전트로 돌았으면 대신 서는 줄의 이름
     home: Optional[str] = None                   # 그 에이전트의 제 계정
     written: Optional[dict[str, Any]] = None     # 그 이름으로 적혀 있던 줄
@@ -204,7 +209,8 @@ def _asked(body: Any) -> Asked:
     text = body.get("text")
     return Asked(chat_engine._required_thread(body), instance, agent, chat_engine._optional_text(body, "model", slug, "a model name"),
                  chat_engine._optional_text(body, "effort", slug, "an effort level"), body.get("interactionMode") == "plan",
-                 whens["startedAt"], whens["resetAt"], text[:TEXT_MAX] if isinstance(text, str) else "")
+                 whens["startedAt"], whens["resetAt"], text[:TEXT_MAX] if isinstance(text, str) else "",
+                 chat_engine._optional_text(body, "accountVersion", slug, "an account fingerprint"), body.get("refused") is True)
 
 
 def begin(body: Any) -> dict[str, Any]:
@@ -218,29 +224,36 @@ def begin(body: Any) -> dict[str, Any]:
         seat = _seat(asked)
         if seat is None:
             return _stay("unknown")
-        if seat.standing and asked.started_at is not None and (_instant(seat.written.get("at")) or asked.started_at) > asked.started_at:
-            return _answer(asked, seat.home, seat.instance)      # 이 차례가 도는 동안 다른 대화가 먼저 옮겨 놓았다
+        if asked.account_version is None and seat.standing and asked.started_at is not None and (_instant(seat.written.get("at")) or asked.started_at) > asked.started_at:
+            return _answer(asked, seat.home, seat.instance)      # 옛 엔진은 차례가 도는 동안 다른 대화가 먼저 옮겼는지 시각으로 가른다
+        changed = asked.agent is not None and asked.account_version is not None and asked.account_version != seat.account_version
+        ran = _opened_seat(asked) if changed else seat
+        before = ran.instance if ran else None
         snap = _snapshot()
-        limit = _limit(seat, asked.reset_at, snap)
-        if limit is None:
+        limit = _limit(ran, asked, snap) if ran else None
+        if limit is not None:
+            _change(lambda doc: doc["limited"].update({before: limit}))
+        elif not changed:
             return _stay("not_confirmed", seat)
-        _change(lambda doc: doc["limited"].update({seat.instance: limit}))
         limits = _read()["limited"]
+        if changed and not _limited(limits, seat.instance, seat.model):
+            return _answer(asked, before, seat.instance)
+        current_limit = limits[seat.instance] if changed else limit
         for place in _places(seat, asked, limits, snap):
             if seat.move is None:
-                return _answer(asked, seat.instance, place.instance, place)
+                return _answer(asked, before, place.instance, place)
             try:
                 row = seat.move(place)
             except EngineError:
                 continue                                        # 거기서는 이 에이전트의 권한이나 앱을 지키지 못한다
-            until = seat.written["until"] if seat.standing else limit["until"]       # 돌아갈 때는 늘 제 계정이 풀리는 때다
+            until = seat.written["until"] if seat.standing else current_limit["until"]       # 돌아갈 때는 늘 제 계정이 풀리는 때다
             _stand_in(seat.key, {"until": until, "at": _now().isoformat(), **row}, seat.written)
             break
         else:
             return _stay("no_room", seat)
     with read_scope.scope():                                    # 방금 적은 줄로 다시 읽는다
         moved = _seat(asked)
-        return _answer(asked, seat.instance, moved.instance) if moved is not None and moved.standing else _stay("unknown", seat)
+        return _answer(asked, before, moved.instance) if moved is not None and moved.standing else _stay("unknown", seat)
 
 
 def _stay(why: str, seat: Optional[Seat] = None) -> dict[str, Any]:
@@ -259,8 +272,10 @@ def _answer(asked: Asked, before: Optional[str], after: str, place: Optional[Pla
     else:
         chosen = {"instanceId": place.instance, **_said_in_chat(place)}
     name = chat_engines.display_namer()
-    left, joined = _called(name(before)), _called(name(after))
-    audit.record(MOVED, f"{left} is at its limit. " + (f"This chat goes on with {joined}" if joined != left else "This chat goes on with another model"),
+    left, joined = _called(name(before)) or None, _called(name(after))
+    why = "turned this account away" if asked.refused else "is at its limit"
+    who = "This agent" if asked.agent else "This chat"
+    audit.record(MOVED, f"{left or 'This plan'} {why}. {who} goes on with {joined if joined != left else 'another model'}",
                  agent=asked.agent, detail={"threadId": asked.thread, "from": left, "to": joined, "model": chosen["model"]})
     return {"next": chosen, "why": None, "from": left, "to": joined}
 
@@ -303,13 +318,35 @@ def _instance_of(item: EngineAgent) -> Optional[str]:
     return next((row["instanceId"] for row in chat_engines._accounts()[1] if row["driver"] == driver and chat_engines._same_folder(row["home"], home)), None)
 
 
+def _opened_seat(asked: Asked) -> Optional[Seat]:
+    """세션이 열릴 때 쓴 계정. 등록을 지웠거나 폴더를 바꿔 지문이 사라졌으면 짐작하지 않는다."""
+    for row in chat_engines._accounts()[2].values():
+        if row["instanceId"] is None:
+            continue
+        account, driver = row["agentId"], row["driver"]
+        if chat_engine.account_version(asked.agent, driver, account, row["home"]) == asked.account_version:
+            return _run_seat(asked, row["instanceId"], roster.get_agent(account))
+        # 기본 폴더를 명시한 등록은 팀 리더의 목록에는 None, 특화 에이전트의 목록에는 그 경로가 들어간다.
+        if row["home"] is None and driver in chat_engine.DRIVERS.values():
+            doc = roster.get_agent(account)
+            vendor = chat_engine._vendor_of(doc)
+            if vendor in chat_engine.DRIVERS:
+                home, _ = chat_engine._home_of(doc, vendor)
+                if home and chat_engine.account_version(asked.agent, driver, account, home) == asked.account_version:
+                    return _run_seat(asked, row["instanceId"], doc)
+    return None
+
+
+def _run_seat(asked: Asked, instance: str, doc: Optional[dict[str, Any]]) -> Optional[Seat]:
+    if doc is None:
+        return None
+    found = _named(doc, asked.model)
+    return Seat(instance, doc, found.name if found else asked.model, asked.effort, [asked.text])
+
+
 def _seat(asked: Asked) -> Optional[Seat]:
     if asked.agent is None:
-        doc = _account(asked.instance)
-        if doc is None:
-            return None
-        found = _named(doc, asked.model)
-        return Seat(asked.instance, doc, found.name if found else asked.model, asked.effort, [asked.text])
+        return _run_seat(asked, asked.instance, _account(asked.instance))
     item = chat_engine.find(asked.agent)
     if item is None or item.assistant is not None or item.summary["instanceId"] != asked.instance:
         return None
@@ -318,7 +355,8 @@ def _seat(asked: Asked) -> Optional[Seat]:
     if doc is None:
         return None
     found = _named(doc, item.summary["model"])
-    here = {"instance": instance, "doc": doc, "model": found.name if found else item.summary["model"], "effort": item.summary["effort"]}
+    here = {"instance": instance, "doc": doc, "model": found.name if found else item.summary["model"], "effort": item.summary["effort"],
+            "account_version": item.summary["accountVersion"]}
     rows = _read()["stand_ins"]
     if item.team is not None:
         from backend import chat_engine_leads
@@ -363,9 +401,11 @@ def _windows(doc: dict[str, Any], snap: dict[str, Any]) -> list[dict[str, Any]]:
     return [window for window in (row.get("quota") or {}).get("all_windows") or [] if isinstance(window.get("percent"), (int, float))]
 
 
-def _limit(seat: Seat, reset_at: Optional[datetime], snap: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _limit(seat: Seat, asked: Asked, snap: dict[str, Any]) -> Optional[dict[str, Any]]:
     """`{until, scope}`. 회사가 풀리는 때를 말했으면 한도이고, 말하지 않았으면 남은 양을 읽어 확인한다 - 잠깐 몰린 것(429)을 한도로 적어 하루 종일 피하지 않는다."""
-    now = _now()
+    now, reset_at = _now(), asked.reset_at
+    if asked.refused:
+        return {"until": (now + REFUSED).isoformat(), "scope": None}
     windows = [{**window, "ends": ends} for window in _windows(seat.doc, snap) if (ends := _instant(window.get("resets_at"))) is not None and ends > now]
     full = [window for window in windows if window["percent"] >= FULL and usage.window_applies(window, seat.model)]
     ends = [window["ends"] for window in full if window["percent"] >= SPENT]

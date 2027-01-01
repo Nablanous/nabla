@@ -331,6 +331,21 @@ def test_a_connections_folder_on_another_computer_is_never_opened(spelling, neve
     assert assistant_threads._place(head + sep.join(("audit.invalid", "share", "x"))) is None
 
 
+@pytest.mark.parametrize("spelling", _ON_A_SERVER)
+def test_project_lookup_and_workspace_validation_refuse_network_paths_before_resolve(spelling, never_opened, monkeypatch):
+    head, sep = _ON_A_SERVER[spelling]
+    raw = head + sep.join(("audit.invalid", "share", "x"))
+    monkeypatch.setattr(projects, "_read", lambda _path: {"schema": 1, "projects": [{"project_key": "local/demo", "clones": []}]})
+    with pytest.raises(projects.ProjectError) as refused:
+        projects.key_for_path(raw)
+    assert "audit.invalid" not in str(refused.value)
+    assert projects._inside_git_tree(Path(raw)) is True
+    assert projects.takes_worktree(raw) is False
+    with pytest.raises(workspace.WorkspaceError) as ws_refused:
+        workspace.validate_workspace_path(raw)
+    assert "audit.invalid" not in str(ws_refused.value)
+
+
 @pytest.mark.parametrize("raw", ["C:\\work\\repo", "C:/work/repo", "/home/me/repo", "~/repo", "repo", ".", "..\\repo", "C:\\\\work", "a//b", "a\\\\b",
                                  "\\work", "/work", "\\?\\x", "C:\\??\\UNC\\x", "UNC\\server\\share", "", " "])
 def test_a_path_on_this_computer_is_not_taken_for_another_one(raw):
@@ -363,15 +378,26 @@ def test_auth_probe_only_checks_local_files(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows drive mappings")
 def test_local_looking_network_drive_is_refused_before_resolve(tmp_path, monkeypatch):
+    import subprocess
     from backend import availability
     from backend.accounts import store
 
     monkeypatch.setattr(store, "_drive_is_remote", lambda path: True)
     monkeypatch.setattr(Path, "resolve", lambda *_args, **_kwargs: pytest.fail("network path resolved"))
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: pytest.fail("network path ran subprocess"))
+    monkeypatch.setattr(projects, "_read", lambda _path: {"schema": 1, "projects": [{"project_key": "local/demo", "clones": []}]})
     with pytest.raises(EngineError):
         engine_threads.check_workspace({"path": str(tmp_path)})
     with pytest.raises(folders.FolderError):
         folders.list_dir(str(tmp_path))
     with pytest.raises(projects.ProjectError):
         projects._local_path(str(tmp_path))
+    with pytest.raises(projects.ProjectError):
+        projects.key_for_path(tmp_path)
+    assert projects._inside_git_tree(tmp_path) is True
+    assert projects.takes_worktree(str(tmp_path)) is False
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.validate_workspace_path(str(tmp_path))
+    with pytest.raises(workspace.WorkspaceError):
+        workspace._git(tmp_path, "rev-parse", "--show-toplevel")
     assert availability.login_evidence({"auth_file": str(tmp_path)}) == (False, "auth_file")

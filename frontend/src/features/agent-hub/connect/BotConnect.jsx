@@ -5,11 +5,15 @@
 //     (3) 고정 클라우드 봇에 남은 예전 열쇠를 회수한다. 열쇠 원문은 ref 에만 쥐고 글로 그리지 않으며(`Copy key`), 창을 닫으면 버린다.
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../../api.js'
+import ActivityIndicator from '../../../components/ActivityIndicator.jsx'
+import StateWord from '../../../components/StateWord.jsx'
 import { errorText } from '../../../lib/errorText.js'
 import { fmtClock, relTime } from '../../../lib/format.js'
+import { intervalWhileVisible } from '../../../lib/visiblePoll.js'
 import { IconCheck, IconCopy } from '../../../components/icons.jsx'
 import McpOAuthConnect from '../../../components/mcp/McpOAuthConnect.jsx'
 import { isConfiguredMcpUrl, quickAppForBot, resolveMcpUrl } from '../../../components/mcp/mcpApps.js'
+import { connectPhase, contactWord } from '../personalServices.js'
 import { ConnectLogo, ConnectModal, CopyField } from './ConnectParts.jsx'
 import { botIdFrom, botIdProblem, connectionClash } from './connectModel.js'
 
@@ -20,12 +24,41 @@ function BotLogo({ row, size = 28 }) {
 
 export { BotLogo }
 
-/** 봇 하나의 OAuth 연결 - 주 단추 하나 · 그 봇에서 할 일 두세 줄 · 손으로 복사하는 칸(접힘) */
-export function BotOAuth({ row, remote }) {
+/** 봇 하나의 OAuth 연결 - 주 단추 하나 · 그 봇에서 할 일 두세 줄 · 첫 호출 확인 · 손으로 복사하는 칸(접힘) */
+export function BotOAuth({ row, remote, contactAt = null, onCheck = null }) {
   const configured = isConfiguredMcpUrl(remote)
   const custom = row.id === 'other'
+  const [started, setStarted] = useState(false)
+  const pollingRef = useRef(false)
+  const checkRef = useRef(onCheck)
+  checkRef.current = onCheck
+  useEffect(() => { setStarted(false) }, [row.id])
+  const phase = connectPhase({
+    state: contactAt || row.oauthReady || row.state === 'connected' ? 'connected' : 'not_connected',
+    lastContactAt: contactAt,
+    started,
+  })
+  useEffect(() => {
+    if (phase !== 'waiting' || !checkRef.current) return undefined
+    return intervalWhileVisible(() => {
+      if (pollingRef.current) return
+      pollingRef.current = true
+      Promise.resolve(checkRef.current()).catch(() => {}).finally(() => { pollingRef.current = false })
+    }, 3000)
+  }, [phase, row.id])
   return (
     <div className="space-y-3">
+      {phase === 'waiting' && (
+        <div className="rounded-md border border-line bg-panel2 px-3 py-2" data-testid="bot-waiting">
+          <ActivityIndicator live label={`Waiting for ${row.name} to call Nabla`} className="text-xs text-dim" />
+        </div>
+      )}
+      {phase === 'connected' && (
+        <div className="rounded-md border border-line bg-panel2 px-3 py-2 flex items-center justify-between gap-2" data-testid="bot-verified" role="status">
+          <StateWord tone="ok" className="text-xs">Connected</StateWord>
+          <span className="text-xs text-mut" title={fmtClock(contactAt)}>{contactWord(contactAt)}</span>
+        </div>
+      )}
       {/* 덧말은 이 PC 가 게이트웨이일 때만이다 - 호스팅 주소의 Google 로그인은 단계가 말한다(PersonalConnect 와 같은 규칙) */}
       {!row.oauthReady && configured && (
         <p className="text-xs text-dim" data-testid="bot-oauth-note">
@@ -33,8 +66,9 @@ export function BotOAuth({ row, remote }) {
         </p>
       )}
       <McpOAuthConnect inline app={quickAppForBot(row.id)} mcpUrl={resolveMcpUrl(remote)} configured={configured} appLabel={row.app || null} steps={row.steps}
-        warn={row.warn || null} unverified={row.unverified || null} urlFieldTestId="bot-address-field" urlTestId="bot-address" stepsTestId="bot-steps"
-        warnTestId="bot-warn" unverifiedTestId="bot-unverified" actionTestId="bot-primary-action" messageTestId="bot-message" />
+        warn={row.warn || null} unverified={row.unverified || null} onStart={() => setStarted(true)}
+        urlFieldTestId="bot-address-field" urlTestId="bot-address" stepsTestId="bot-steps"
+        warnTestId="bot-warn" unverifiedTestId="bot-unverified" actionTestId="bot-primary-action" messageTestId="bot-message" verifyTestId="bot-verify-message" />
     </div>
   )
 }

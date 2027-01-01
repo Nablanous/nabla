@@ -125,10 +125,11 @@ describe("the engine web's chrome inside and outside Nabla", () => {
     await expect
       .element(page.getByText("Connect an agent in Agent Hub to send a message"))
       .toBeInTheDocument();
-    await userEvent.click(page.getByRole("button", { name: "Open Agent Hub" }));
-    expect(opened(host)).toEqual([{ place: "agents" }]);
+    await userEvent.click(page.getByRole("button", { name: "Connect a provider" }));
+    expect(opened(host)).toEqual([{ place: "agents", providers: true }]);
 
     // Nabla's own dialog creates the project.
+    await userEvent.click(page.getByTestId("nabla-project-filter"));
     await userEvent.click(page.getByRole("button", { name: "Create project" }));
     expect(opened(host).at(-1)).toEqual({ place: "workspace", action: "create-project" });
 

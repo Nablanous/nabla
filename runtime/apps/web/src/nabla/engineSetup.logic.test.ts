@@ -222,19 +222,23 @@ describe("editing an engine on its setup page", () => {
 });
 
 describe("framed engine pages", () => {
-  it("draws the setup and framed settings pages without the thread sidebar, and nothing else", () => {
+  it("draws the setup, card and framed settings pages without the thread sidebar, and nothing else", () => {
     expect(isNablaFramedPagePath("/nabla/engines/codex")).toBe(true);
     expect(isNablaFramedPagePath("/nabla/engines/add")).toBe(true);
     expect(isNablaFramedPagePath("/nabla/settings/chat")).toBe(true);
+    expect(isNablaFramedPagePath("/nabla/card/thread-1/item-1")).toBe(true);
+    expect(isNablaFramedPagePath("/nabla/card")).toBe(false);
+    expect(isNablaFramedPagePath("/nabla/card-x")).toBe(false);
     expect(isNablaFramedPagePath("/nabla/settings")).toBe(false);
     expect(isNablaFramedPagePath("/nabla/inbox")).toBe(false);
     expect(isNablaFramedPagePath("/nabla/engines-x")).toBe(false);
     expect(isNablaFramedPagePath("/")).toBe(false);
   });
 
-  it("has both routes in the generated route tree", () => {
+  it("has the framed routes in the generated route tree", () => {
     expect(routeTreeSource).toContain("'/_chat/nabla/engines/$instanceId'");
     expect(routeTreeSource).toContain("'/_chat/nabla/engines/add'");
+    expect(routeTreeSource).toContain("'/_chat/nabla/card/$threadId/$itemId'");
   });
 });
 

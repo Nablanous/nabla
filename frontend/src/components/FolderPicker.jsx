@@ -207,7 +207,7 @@ export default function FolderPicker({ value = '', onSelect, onClose, title = 'C
               <button key={e.path} onClick={() => go(e.path)} disabled={loading}
                 className="w-full text-left px-3 py-1.5 flex items-center gap-2 hover:bg-hover text-xs">
                 <IconFolder size={13} className={e.is_git ? 'text-ink shrink-0' : 'text-dim shrink-0'} />
-                <span className="truncate text-ink font-mono">{e.name}</span>
+                <span className="truncate text-ink font-mono" title={e.name}>{e.name}</span>
                 {e.is_git && <span className="chip">git</span>}
               </button>
             ))}
@@ -255,12 +255,13 @@ function Shortcuts({ title, rows, empty, onPick, current }) {
         const off = r.exists === false || !!r.wsl
         const why = r.wsl ? 'WSL path — this runner cannot work inside WSL paths yet'
           : r.exists === false ? 'Folder no longer exists' : r.path
+        const tip = r.name && !String(why).includes(r.name) ? `${r.name} · ${why}` : why
         return (
-          <button key={r.path} onClick={() => !off && onPick(r.path)} disabled={off} title={why}
+          <button key={r.path} onClick={() => !off && onPick(r.path)} disabled={off} title={tip}
             className={`w-full text-left px-2 py-1 rounded flex items-center gap-1.5 text-xs ${
               off ? 'text-dim opacity-50 cursor-not-allowed' : current === r.path ? 'bg-hover text-head' : 'text-mut hover:bg-hover hover:text-ink'}`}>
             <IconFolder size={12} className="shrink-0" />
-            <span className="truncate font-mono">{r.name}</span>
+            <span className="truncate font-mono" title={tip}>{r.name}</span>
             {r.wsl && <span className="chip ml-auto">wsl</span>}
           </button>
         )

@@ -139,11 +139,11 @@ function BotThreadRow(props: {
 }
 
 /** The conversations of personal agents the sidebar lists: none outside Nabla. */
-function useListedBotChats(searchQuery: string): readonly NablaBotChatThread[] {
+function useListedBotChats(searchQuery: string, here: boolean): readonly NablaBotChatThread[] {
   const embedded = useNablaEmbedded();
   const rows = useNablaBotChats();
   const query = searchQuery.trim().toLowerCase();
-  return embedded
+  return embedded && here
     ? rows.filter((row) =>
         [row.title, row.botName, row.botAccount].some((text) =>
           text?.toLowerCase().includes(query),
@@ -152,8 +152,9 @@ function useListedBotChats(searchQuery: string): readonly NablaBotChatThread[] {
     : [];
 }
 
-export function useNablaBotRows(searchQuery: string) {
-  const found = useListedBotChats(searchQuery);
+/** `here`: the list shows this computer's chats. Personal agents' conversations are this Nabla's. */
+export function useNablaBotRows(searchQuery: string, here = true) {
+  const found = useListedBotChats(searchQuery, here);
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const activeSessionId = useLocation({

@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from backend import chat_engine
 
@@ -20,6 +20,33 @@ BOUND = 3.0                     # 저장소의 문장 · 잠금 대기의 상한
 HEAD = "## Memory"
 
 
+def _routine_context(thread: str, body: dict[str, Any]) -> tuple[bool, Optional[str]]:
+    """이 대화가 Routine 에서 왔는지와, 알 수 있으면 그 Routine 의 반복 틀(`task.template`). 실패해도 대화를 막지 않는다."""
+    from backend import engine_threads
+
+    if body.get("routine") is True:
+        return True, None
+    try:
+        record = engine_threads.read_record(thread)
+    except Exception:  # noqa: BLE001 - 기록을 못 읽으면 글과 기억만으로 가른다
+        return False, None
+    caller = record.get("caller") if isinstance(record, dict) else None
+    if not isinstance(caller, dict) or caller.get("kind") != "routine":
+        return False, None
+    routine_id = caller.get("key")
+    if not isinstance(routine_id, str) or not routine_id:
+        return True, None
+    try:
+        from backend.automations import store as automation_store
+
+        defn = automation_store.definition(routine_id)
+    except Exception:  # noqa: BLE001 - 정의가 없거나 못 읽으면 전체를 루틴 글로 본다
+        return True, None
+    task = defn.get("task") if isinstance(defn, dict) else None
+    template = task.get("template") if isinstance(task, dict) and isinstance(task.get("template"), str) else None
+    return True, template
+
+
 def begin(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     """`{text}` — 첫 말 앞에 붙일 글이고, 알릴 것이 없으면 비어 있다. `previousThreadId` 를 실으면 `previousChat` 도 답한다: 이어도 되면 `open`, 아니면 `closed`."""
     if not isinstance(body, dict):
@@ -28,17 +55,20 @@ def begin(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     if not isinstance(query, str):
         raise chat_engine.EngineError(400, "invalid", "query must be text")
     caller = chat_engine.memory_caller(conn, body)
-    return {"text": _memory(caller, query[:QUERY_MAX]),
+    thread = chat_engine._required_thread(body)
+    routine, template = _routine_context(thread, body)
+    return {"text": _memory(caller, query[:QUERY_MAX], routine=routine, template=template),
             **({} if previous is None else {"previousChat": _previous(chat_engine._required_thread({"threadId": previous}))})}
 
 
-def _memory(caller: Any, query: str) -> str:
+def _memory(caller: Any, query: str, *, routine: bool = False, template: Optional[str] = None) -> str:
     from backend.memory import brief, lock_notes
     from backend.memory.store import default_store
 
+    extra = {**({"routine": True} if routine else {}), **({"template": template} if template else {})}
     try:
         text, _notes = brief.start(default_store(), caller, query, search=lock_notes.CHAT_SEARCH, read=lock_notes.CHAT_READ,
-                                   notes_tool=lock_notes.CHAT_CORE, bound=BOUND)
+                                   notes_tool=lock_notes.CHAT_CORE, bound=BOUND, **extra)
     except Exception as exc:  # noqa: BLE001 - 기억은 선택 기능이다. 저장소의 어떤 실패도 대화의 시작을 막지 않는다
         _log.warning("chat memory: a new chat started without a word about its memories (%s)", type(exc).__name__)
         return ""

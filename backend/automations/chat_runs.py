@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import agent_ids, chat_engine, chat_engine_leads, engine_threads, projects, roster, storage, task_conditions, task_threads
+from backend import agent_ids, chat_engine, chat_engine_leads, engine_threads, optional_modules, projects, roster, storage, task_conditions, task_threads
 from backend.automations import schedule
 from backend.chat_engine import EngineError
+
+log = logging.getLogger(__name__)
+_people_todos = optional_modules.lazy('backend.people_todos')
 
 #: 화면과 Chat 의 권한 다섯 → 엔진의 (런타임 모드, 대화 모드)
 PERMISSIONS = {'plan': ('approval-required', 'plan'), 'ask': ('approval-required', 'default'), 'edits': ('auto-accept-edits', 'default'),
@@ -88,10 +92,18 @@ def _chat_problem(agent_id: Any) -> tuple[Optional[str], Optional[str]]:
     return f"can't run in Chat: {refusal['message']}", None
 
 
+def _limits_unread() -> bool:
+    """사람이 둔 상한의 파일을 읽지 못했는가. 그때 목록의 상한은 정의의 것뿐이라 실제보다 넓을 수 있다."""
+    return chat_engine.settings_state()[1] is not None
+
+
 def _owner_and_ceiling(agent_id: Optional[str]) -> tuple[Optional[chat_engine.EngineAgent], Optional[str]]:
     own = chat_engine.find(agent_id)
     own = own and (own.own or own)  # 다른 계정으로 돌아도 본래 담당의 모델과 상한을 쓴다(D849).
-    return own, own.summary['runtimeModeCeiling'] if own is not None else None
+    if own is None:
+        return None, None
+    # 모르는 상한은 가장 좁은 상한으로 본다. 어느 담당에게나 되는 plan 과 ask 만 남는다.
+    return own, chat_engine.RUNTIME_MODES[0] if _limits_unread() else own.summary['runtimeModeCeiling']
 
 
 def permission_choices(owner: dict[str, str]) -> list[str]:
@@ -131,7 +143,8 @@ def validate(owner: dict[str, str], value: Any, *, folder: Optional[Path]) -> tu
     own, ceiling = _owner_and_ceiling(agent_id)
     permission = given.get('permission') or ('ask' if _above('edits', ceiling) else 'edits')
     if _above(permission, ceiling):
-        errors.append(f'{who} may not run with {permission} access')
+        errors.append(f'Nabla could not read config/engine-agents.json, so it cannot check whether {who[0].lower()}{who[1:]} may run with '
+                      f'{permission} access. Fix that file, then try again' if _limits_unread() else f'{who} may not run with {permission} access')
     elif permission != 'plan' and own is not None and (hands := chat_engine_leads.who_else_edits(own)) is not None:
         warnings.append(_only_reads(who, hands))
     out = {'permission': permission, 'conversation': given.get('conversation', 'new'), 'worktree': given.get('worktree', False)}
@@ -244,17 +257,22 @@ def _send(routine: dict[str, Any], plan: Plan, rid: str, kept: Any) -> dict[str,
     """`kept` 는 앞 회차의 대화(`state['chat']`)다: 이어 가는 Routine 이고 아직 맞으면 거기에 보내고, 지워졌거나 보관됐으면 새 대화를 연다. 첫 말은 적힌 과제 그대로다."""
     ident, chat, text = routine['id'], routine['chat'], routine['task']['template']
     thread_id = kept.get('thread_id') if isinstance(kept, dict) else None
-    if thread_id and chat['conversation'] != 'new' and kept.get('fingerprint') == plan.fingerprint:
-        try:
-            made = engine_threads.send(thread_id, text=text, sender='person', request_key=rid, fresh=chat['conversation'] == 'fresh')
-            return {'thread_id': thread_id, 'message_id': made['messageId'], 'run_id': made['runId']}
-        except EngineError as exc:
-            if exc.code not in ('thread_not_found', 'thread_archived'):
-                if engine_threads.definitive(exc):
-                    engine_threads.close(thread_id, reason='round_refused')
-                raise
-    if thread_id:
-        engine_threads.forget(thread_id)
+    retire = None
+    if thread_id and chat['conversation'] != 'new':
+        if kept.get('fingerprint') == plan.fingerprint:
+            try:
+                made = engine_threads.send(thread_id, text=text, sender='person', request_key=rid, fresh=chat['conversation'] == 'fresh')
+                return {'thread_id': thread_id, 'message_id': made['messageId'], 'run_id': made['runId']}
+            except EngineError as exc:
+                if exc.code not in ('thread_not_found', 'thread_archived'):
+                    if engine_threads.definitive(exc):
+                        engine_threads.close(thread_id, reason='round_refused')
+                    raise
+            # 지워졌거나 보관된 대화는 이미 끝났다 - 새 회차의 `sent` 와 섞이지 않게 바로 잊는다
+            engine_threads.forget(thread_id)
+            thread_id = None
+        else:
+            retire = thread_id
     mode, interaction = PERMISSIONS[chat['permission']]
     try:
         made = engine_threads.start(caller_kind='routine', caller_key=ident, sender='person', target=plan.target, workspace=plan.workspace,
@@ -265,6 +283,13 @@ def _send(routine: dict[str, Any], plan: Plan, rid: str, kept: Any) -> dict[str,
         if place is not None:
             engine_threads.forget(place['thread_id'])                    # 엔진이 열지 않은 대화다
         raise
+    if retire:
+        try:
+            engine_threads.settle(retire, request_key=f'settle:{rid}')
+        except EngineError as exc:
+            log.warning('Could not settle previous routine chat %s (%s)', retire, exc.code)
+    if thread_id:
+        engine_threads.forget(thread_id)
     return {'thread_id': made['threadId'], 'message_id': made['messageId'], 'run_id': made['runId']}
 
 
@@ -355,3 +380,31 @@ def release(seat: Any, *, keep: bool = False) -> None:
         engine_threads.close(thread_id, reason='round_ended')
     else:
         engine_threads.forget(thread_id)
+
+
+def _turn_since(thread_id: str, since: datetime) -> bool:
+    """그 대화에서 `since` 뒤에 시작한 차례가 있는가 - 사람의 말, 다른 에이전트의 메시지, 맡긴 일의 결과가 모두 차례를 연다. 시작하지 않고 걷힌 차례는 `startedAt` 이 없다."""
+    try:
+        runs = engine_threads.peek(thread_id)['runs']
+    except EngineError:
+        return False
+    return any(run.get('startedAt') and schedule.instant(run['startedAt']) > since for run in runs)
+
+
+def _todo_since(routine: dict[str, Any], since: datetime) -> bool:
+    """그 팀의 열린 조직 할 일이 `since` 뒤에 서거나 바뀌었는가."""
+    team, project = routine['owner'].get('team_id'), routine.get('project_id')
+    if not (team and project and optional_modules.present('backend.people_todos')):
+        return False
+    try:
+        return _people_todos.given_since(storage.root(), project, team, since)
+    except _people_todos.OrgRefusal:
+        return False
+
+
+def called(routine: dict[str, Any], state: dict[str, Any]) -> Optional[str]:
+    """쉬기 시작한 뒤에 이 Routine 을 부른 것 → `'turn'` · `'todo'` · None(D907). 엔진이나 할 일이 닿지 않으면 없는 것으로 본다 - 쉬는 채로 두고 다음 때에 다시 본다."""
+    since, kept = schedule.instant(state['rest']['at']), state.get('chat')
+    if kept and routine['chat']['conversation'] != 'new' and _turn_since(kept['thread_id'], since):
+        return 'turn'
+    return 'todo' if _todo_since(routine, since) else None

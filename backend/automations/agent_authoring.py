@@ -82,6 +82,7 @@ _LIMIT_KEY_MAP = {
 
 RUNS_IN = ("report", "chat")
 TURN_OFF_SEPARATELY = "Send turnOff alone in a routine update. Make any edits in a separate call."
+REST_SEPARATELY = "Send rest alone in a routine update. Make any edits in a separate call."
 TURNED_OFF = "This changes what the routine does, what runs it or how long it may run, so it is now turned off. The user turns it back on in Nabla Routines."
 
 
@@ -175,6 +176,35 @@ def roster_id(instance: str) -> str:
     """기본 에이전트의 엔진 instance(`claudeAgent`, 호출자의 꼴은 `basic:claudeAgent`) → 로스터의 id. 표에 없는 것은 그대로다."""
     driver = instance.removeprefix("basic:")
     return _ENGINE_DRIVER_TO_ROSTER.get(driver, driver)
+
+
+def caller_names() -> Callable[[Any], str]:
+    """부른 에이전트의 id(`by`)를 사람이 아는 이름으로 푸는 함수. 둘째 계정, 팀 리드, 바깥 앱은 그 id 로 로스터에 없어 화면이 풀지 못한다. 모르면 빈 글이다.
+    이름은 덤이라, 로스터를 읽지 못해도 목록과 승인을 막지 않는다."""
+    from backend.memory import names
+
+    known = names.namer()
+
+    def name_of(by: Any) -> str:
+        if not isinstance(by, str):
+            return ""
+        try:
+            agent = roster.get_agent(roster_id(by))
+        except (KeyError, ValueError, OSError):
+            agent = None
+        return str(agent.get("name") or "") if agent else known(by)
+
+    return name_of
+
+
+def with_who_turned_off(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """목록과 카드에 실을 정의의 `turned_off` 에 끈 에이전트의 이름(`name`)을 더한다. 저장본에는 적지 않는다."""
+    name_of, out = caller_names(), []
+    for row in rows:
+        off = row.get("turned_off")
+        name = name_of(off.get("by")) if isinstance(off, dict) else ""
+        out.append({**row, "turned_off": {**off, "name": name}} if name else row)
+    return out
 
 
 def resolve_default_owner(caller_agent: Optional[str] = None, *, chat: bool = False) -> dict[str, str]:
@@ -518,11 +548,28 @@ def update_routine_with_state(
     *,
     by: str,
     turn_off: str | None = None,
+    rest: dict[str, Any] | None = None,
+    thread_id: str | None = None,
     now: Optional[datetime] = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """Nabla 가 관리하는 Routine 하나를 잠금 안에서 원자적으로 부분 수정한다 → (저장된 정의, 상태 스냅샷, 경고 목록)."""
     if not isinstance(routine_id, str) or not store.ID.fullmatch(routine_id):
         raise RoutineAuthoringError(400, "invalid_request", "routineId must be a valid routine id")
+    if rest is not None:
+        if patch or turn_off is not None:
+            raise RoutineAuthoringError(422, "invalid_request", REST_SEPARATELY)
+        try:
+            return authoring.rest(routine_id, rest["until"], rest["reason"], thread_id=thread_id, by=by, now=now)
+        except authoring.RoutineNotFoundError as exc:
+            raise RoutineAuthoringError(404, "not_found", str(exc)) from None
+        except authoring.RoutineForbiddenError as exc:
+            raise RoutineAuthoringError(403, "denied", str(exc)) from None
+        except authoring.RoutineValidationError as exc:
+            raise RoutineAuthoringError(422, "invalid_request", str(exc)) from None
+        except ValueError as exc:
+            raise RoutineAuthoringError(409, "conflict", str(exc)) from None
+        except OSError:
+            raise RoutineAuthoringError(503, "unavailable", "Nabla could not update this routine right now") from None
 
     def change(current: dict[str, Any], at: datetime) -> tuple[dict[str, Any] | None, tuple[list[str], bool]]:
         on = current.get("enabled") is True
@@ -628,6 +675,7 @@ def format_detail(
     st = store.state(ident) if state is None else state
     st = st if isinstance(st, dict) else {}
     last_status, last_run_at, next_run_at = state_summary(st)
+    rest = st.get("rest") if row.get("enabled") is True else None
     seat = st.get("active_chat") if isinstance(st.get("active_chat"), dict) else {}
     limit = {key: limits[key] if isinstance(limits.get(key), int) else None for key in authoring.LIMITS}
     detail = {
@@ -661,6 +709,7 @@ def format_detail(
         "last_run_at": last_run_at,
         "last_thread_id": seat.get("thread_id") or st.get("last_thread"),
         "next_run_at": next_run_at,
+        "rest": {"until": rest["until"], "reason": redact(rest["reason"], 200)} if rest else None,
         "pending_proposals": proposals.pending_count(ident) if is_team else 0,
     }
     return _camel(detail) if camel else detail

@@ -949,4 +949,149 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
       await expect.element(maxRadio).toBeChecked();
     }
   });
+
+  it("shows a muted picture note for non-vision models and agents without blocking send, and clears on model switch or removal", async () => {
+    using stack = new DisposableStack();
+    setupNabla(stack, { insideNabla: true });
+    await using _viewport = await setViewport(1280, 800);
+
+    const codexWithModalities = {
+      ...CODEX_WITH_EFFORT,
+      models: [
+        {
+          slug: "deepseek-r1",
+          name: "DeepSeek R1",
+          isCustom: false,
+          isDefault: true,
+          acceptsImages: false,
+          capabilities: EFFORT_CAPABILITIES,
+        },
+        {
+          slug: "vision-model",
+          name: "Vision Model",
+          isCustom: false,
+          acceptsImages: true,
+          capabilities: EFFORT_CAPABILITIES,
+        },
+        {
+          slug: "unknown-model",
+          name: "Unknown Model",
+          isCustom: false,
+          capabilities: EFFORT_CAPABILITIES,
+        },
+      ],
+    };
+    const delTextOnly = {
+      ...DEL_PROVIDER,
+      models: DEL_PROVIDER.models.map((model) => ({ ...model, acceptsImages: false })),
+    };
+
+    stack.use(
+      installFakeEnvironment([], {
+        providers: [codexWithModalities, delTextOnly],
+        capabilities: { fileAttachments: { maxUploadBytes: 10_000_000 } },
+        settings: {
+          providerInstances: {
+            [DEL.instanceId]: {
+              driver: "codex",
+              displayName: DEL.name,
+              enabled: true,
+            },
+          },
+        },
+      }),
+    );
+    refreshFakeServerConfig();
+    listNablaAgents(stack, [DEL]);
+
+    const draftId = DraftId.make("draft-picture-note");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-chat-provider-model-picker-label]")?.textContent).toBe(
+        "DeepSeek R1",
+      ),
+    );
+    expect(document.querySelector('[data-nabla-picture-note="true"]')).toBeNull();
+
+    // A plain text file alone does not trigger the picture note.
+    const fileInput = document.querySelector<HTMLInputElement>(
+      '[data-chat-composer-form="true"] input[type="file"]',
+    );
+    expect(fileInput).not.toBeNull();
+    const notesFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+    await userEvent.upload(fileInput!, notesFile);
+    await expect.element(page.getByText("notes.txt")).toBeVisible();
+    expect(document.querySelector('[data-nabla-picture-note="true"]')).toBeNull();
+
+    // Attaching a PNG image shows the muted status note directly under the image without blocking send.
+    const pngBytes = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+      ),
+      (char) => char.charCodeAt(0),
+    );
+    const shotFile = new File([pngBytes], "shot.png", { type: "image/png" });
+    await userEvent.upload(fileInput!, shotFile);
+
+    const note = page.getByText("DeepSeek R1 can't see pictures");
+    await expect.element(note).toBeVisible();
+    await expect.element(note).toHaveAttribute("role", "status");
+    const submitButton = page.getByRole("button", { name: "Submit message" });
+    await expect.element(submitButton).toBeEnabled();
+
+    // The note sits directly below the image thumbnail and above the editor, with plain muted text (no icon).
+    const noteEl = document.querySelector<HTMLElement>('[data-nabla-picture-note="true"]');
+    const imageEl = document.querySelector<HTMLElement>(
+      '[data-chat-composer-expanded-image="true"]',
+    );
+    const editorEl = document.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+    expect(noteEl).not.toBeNull();
+    expect(imageEl).not.toBeNull();
+    expect(editorEl).not.toBeNull();
+    expect(noteEl!.querySelector("svg")).toBeNull();
+    expect(noteEl!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      imageEl!.getBoundingClientRect().bottom - 1,
+    );
+    expect(noteEl!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      editorEl!.getBoundingClientRect().top + 1,
+    );
+
+    // Switching to a model with acceptsImages: true removes the note immediately.
+    await page.getByRole("button", { name: /^DeepSeek R1/ }).click();
+    await page.getByRole("option", { name: /^Vision Model/ }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByText(/can't see pictures/)).not.toBeInTheDocument();
+
+    // Switching to a model with omitted acceptsImages (unknown) keeps it hidden.
+    await page.getByRole("button", { name: /^Vision Model/ }).click();
+    await page.getByRole("option", { name: /^Unknown Model/ }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByText(/can't see pictures/)).not.toBeInTheDocument();
+
+    // Switching to a specialized agent (nabla-*) with acceptsImages: false shows its model note.
+    await page.getByRole("button", { name: /^Unknown Model/ }).click();
+    await page.getByRole("button", { name: "Agents" }).click();
+    await page.getByRole("option", { name: /^Del/ }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByText("Luna (OpenRouter) can't see pictures")).toBeVisible();
+    await expect.element(submitButton).toBeEnabled();
+
+    // Narrow 390px viewport wraps without clipping or overflowing horizontally.
+    await page.viewport(390, 844);
+    const narrowNoteEl = document.querySelector<HTMLElement>('[data-nabla-picture-note="true"]');
+    expect(narrowNoteEl).not.toBeNull();
+    expect(narrowNoteEl!.scrollWidth).toBeLessThanOrEqual(narrowNoteEl!.clientWidth + 1);
+    expect(getComputedStyle(narrowNoteEl!).textOverflow).not.toBe("ellipsis");
+
+    // Removing the image clears the note immediately.
+    await page.getByRole("button", { name: "Remove shot.png" }).click();
+    await expect.element(page.getByText(/can't see pictures/)).not.toBeInTheDocument();
+  });
 });

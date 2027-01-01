@@ -5,7 +5,6 @@ import {
   type ThreadId,
 } from "@nabla-engine/contracts";
 import { nablaCapabilityActions } from "@nabla-engine/shared/nablaCapabilityActions";
-import { useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 
@@ -14,6 +13,7 @@ import type { NablaBuilder } from "../builder/builderHost";
 import { createBuilderActions } from "../builder/capabilityActions";
 import { openChatTakesActions } from "../builder/capabilityScope";
 import { readChatNabla, useChatNabla } from "../builder/chatNabla";
+import { useChatRouter } from "../native/chatRouter";
 import { createNablaAgentOpener } from "../openAgent";
 
 type Actions = ReturnType<typeof nablaCapabilityActions>;
@@ -137,7 +137,7 @@ function chatActions(
 
 /** This chat's actions, for a row of its timeline. */
 export function useChatActions(environmentId: EnvironmentId, threadId: ThreadId): ChatActions {
-  const router = useRouter();
+  const router = useChatRouter();
   const { builder, computer } = useChatNabla(environmentId);
   return chatActions(
     builder,

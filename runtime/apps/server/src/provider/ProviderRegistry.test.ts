@@ -954,7 +954,7 @@ it.layer(
       }),
     );
 
-    it.effect("shows Codex usage that answers after three seconds inside the probe budget", () =>
+    it.effect("shows Codex model inputs and usage after a four-second delay", () =>
       Effect.gen(function* () {
         const usageRequested = yield* Deferred.make<void>();
         const spawner = ChildProcessSpawner.make(() =>
@@ -976,7 +976,19 @@ it.layer(
               },
               "config/read": { config: {}, origins: {} },
               "skills/list": { data: [] },
-              "model/list": { data: [] },
+              "model/list": {
+                data: [["text"], ["text", "image"], undefined].map((inputModalities, index) => ({
+                  id: String(index),
+                  model: String(index),
+                  displayName: String(index),
+                  description: "",
+                  hidden: false,
+                  isDefault: false,
+                  defaultReasoningEffort: "medium",
+                  supportedReasoningEfforts: [],
+                  inputModalities,
+                })),
+              },
             };
             const answer = (line: string) => {
               const { id, method } = JSON.parse(line) as { id?: number; method?: string };
@@ -1031,6 +1043,11 @@ it.layer(
         assert.strictEqual(status.auth.status, "authenticated");
         assert.isUndefined(status.usageLimits?.unavailable);
         assert.strictEqual(status.usageLimits?.windows[0]?.usedPercent, 42);
+        assert.deepStrictEqual(
+          status.models.map((model) => model.acceptsImages),
+          [false, true, undefined],
+        );
+        assert.notProperty(status.models[2]!, "acceptsImages");
       }),
     );
 
@@ -1089,6 +1106,22 @@ it.layer(
         }),
         "/plain",
         provider,
+      );
+
+      const known = { ...provider, models: [{ ...machineModel, acceptsImages: false }] };
+      const checking = ProviderRegistry.mergeProviderSnapshot(known, {
+        ...provider,
+        status: "warning",
+      });
+      assert.strictEqual(checking.models[0]?.acceptsImages, false);
+      const refreshed = ProviderRegistry.mergeProviderSnapshot(checking, {
+        ...provider,
+        models: [{ ...machineModel, acceptsImages: true }],
+      });
+      assert.strictEqual(refreshed.models[0]?.acceptsImages, true);
+      assert.notProperty(
+        ProviderRegistry.mergeProviderSnapshot(refreshed, provider).models[0]!,
+        "acceptsImages",
       );
 
       const unchanged = ProviderRegistry.mergeProviderSnapshot(withCatalog, provider);

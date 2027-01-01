@@ -1010,9 +1010,12 @@ describe("card replies", () => {
     for (const message of elsewhere) expect(after(PLAN, message)).toEqual({});
     expect(after(PLAN, ...elsewhere, said(6, "here"))).toEqual({ closedBy: "here" });
     expect(after(PLAN, ...elsewhere, said(6, own))).toEqual({ reply: own });
-    // Wherever it is written, a message answers what the agent asked.
+    // Wherever a person wrote it, their message answers what the agent asked.
     expect(after(QUESTION, elsewhere[0])).toEqual({ closedBy: `${AWAY_PREFIX}1` });
     expect(after(QUESTION, elsewhere[1])).toEqual({ closedBy: "on a phone" });
+    // A message the server sent (such as a scheduled Routine round) does not answer a question.
+    expect(after(QUESTION, elsewhere[2])).toEqual({});
+    expect(after(QUESTION, elsewhere[3])).toEqual({});
   });
 
   it("resolves AgentCard RuntimeMode options per driver and clamps safely without escalating", () => {

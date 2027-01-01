@@ -20,17 +20,20 @@ import { HUB_FACE, HubCard } from './HubCards.jsx'
 const NONE = []
 const faceOf = (member) => ({ name: member.name, profileIcon: member.icon, profileColor: member.color, profileHead: member.head })
 
-/** 아직 더하지 않은 팀. `teams` 는 이 PC 의 팀 목록이고 바뀌면(더하거나 지우면) 다시 읽는다. 읽지 못하면 선반이 없을 뿐이다 */
+/** 아직 더하지 않은 팀 `{ rows, loaded }`. `teams` 는 이 PC 의 팀 목록이고 바뀌면(더하거나 지우면) 다시 읽는다. 읽지 못하면 선반이 없을 뿐이다 */
 export function useReadyTeams(active, teams) {
-  const [rows, setRows] = useState(NONE)
+  const [state, setState] = useState({ rows: NONE, loaded: false })
   const known = teams?.map((team) => team.meta.id).join(' ')
   useEffect(() => {
     if (!active || known == null) return undefined
     let stale = false
-    api.readyTeams().then(({ teams: found = NONE }) => { if (!stale) setRows(found.filter((team) => !team.team)) }, () => {})
+    api.readyTeams().then(
+      ({ teams: found = NONE }) => { if (!stale) setState({ rows: found.filter((team) => !team.team), loaded: true }) },
+      () => { if (!stale) setState((prev) => ({ ...prev, loaded: true })) },
+    )
     return () => { stale = true }
   }, [active, known])
-  return rows
+  return state
 }
 
 /** 선반의 카드 - Agent Hub 의 다른 카드와 같은 모양이다 */

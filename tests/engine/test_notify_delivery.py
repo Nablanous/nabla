@@ -287,6 +287,14 @@ def test_routine_alerts_follow_its_notify_policy(result, notice, expected):
         assert "SECRET" not in json.dumps(notifications.render("buzz", alert))
 
 
+def test_the_title_of_a_report_leaves_without_a_path_or_a_key(root):
+    """Chat 에서 돈 회차의 제목은 에이전트가 쓴 답의 첫 줄이다(D900)."""
+    doc = _doc(routine={"daily": {"channels": [OPS], "events": ["routine_result"]}})
+    said = "Moved C:/Users/someone/private/plan.md with api_key=sk-ant-REDACTED0123456789abcdef and kept src/app.py"
+    [(_, alert)] = notifications.plan_routine_end(doc, {"id": "daily", "name": "Daily brief", "run_id": "", "result": "completed", "notice": "notify.sent", "title": said})
+    assert alert.lines[1].startswith("Report: Moved ") and "someone" not in alert.lines[1] and "sk-ant" not in alert.lines[1]
+
+
 # ── 보내기 ──────────────────────────────────────────────────────────────
 
 async def test_buzz_sends_header_secret_and_stable_json(root):

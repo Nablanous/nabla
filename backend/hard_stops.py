@@ -92,9 +92,10 @@ MEDIA_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
                               ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".webm",
                               ".mov", ".pdf"})
 MAX_FILES = 512
-# 문서도 전문을 검증한다. 분할된 결정 로그를 포함해 파일당 2 MiB, 전체·diff 상한은 유지한다.
+# 문서도 전문을 검증한다. 분할된 결정 로그를 포함해 파일당 2 MiB 다. 전체 상한은 시간과 메모리를 묶을 뿐이다 - 앞뒤의 글을 모두 세므로, 큰 공용 문서와
+# 엔진 파일 몇 개에 닿는 PR 하나가 14 MiB, 판 하나의 변경이 60 MiB 다. 이보다 좁으면 보호 경로에 닿지 않은 변경도 읽지 못해 주인에게 간다.
 MAX_FILE_BYTES = 2_097_152
-MAX_TOTAL_BYTES = 8_388_608
+MAX_TOTAL_BYTES = 67_108_864
 MAX_DIFF_BYTES = 2_097_152
 GIT_TIMEOUT = 20
 
@@ -292,11 +293,16 @@ def _changed_lines(before: str, after: str) -> list[str]:
     return _changed_lines_from_opcodes(old, new, _opcodes(old, new))
 
 
+def _git_lines(text: str) -> list[str]:
+    """git 이 세는 줄 - `\n` 에서만 나눈다. `splitlines` 는 U+2028 같은 글자에서도 나누어, 그런 글자가 든 파일의 조각은 줄 번호가 맞지 않는다."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def _validate_patch(before: str, after: str, patch: str) -> bool:
     """0문맥 조각을 원문에 적용해 완결성을 잰다. diff 알고리즘의 줄 짝짓기에는 기대지 않는다."""
-    original, expected = before.splitlines(), after.splitlines()
+    original, expected = _git_lines(before), _git_lines(after)
     output, cursor, index = [], 0, 0
-    lines = patch.splitlines()
+    lines = _git_lines(patch)
     while index < len(lines):
         line = lines[index]
         if not line.startswith("@@"):

@@ -1389,6 +1389,9 @@ def _hermetic_usage_snapshot(monkeypatch):
     monkeypatch.setattr(usage, "_claude_feed", None)
     monkeypatch.setattr(usage, "_claude_oauth", None)
     monkeypatch.setattr(usage, "_claude_cache_stamp", None)
+    monkeypatch.setattr(usage, "_engine_claude_usage", {})
+    monkeypatch.setattr(usage, "_engine_claude_read_at", (None, 0.0))
+    monkeypatch.setattr(usage, "_claude_sign_in_at", None)
     monkeypatch.setattr(usage, "_rate_limit_streaks", {})
     monkeypatch.setattr(usage, "_rate_limit_pacing", {})
     monkeypatch.setattr(usage, "_failure_backoff", {})
@@ -1820,6 +1823,27 @@ def _hermetic_cli_profile_env(monkeypatch):
     """부모의 벤더 홈이 테스트의 Path.home 봉인을 우회하지 않게 한다. env 선택을 재는 시험은 자기 tmp로 다시 심는다."""
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_installed_skills(monkeypatch):
+    """시험이 진짜 사용자 홈의 CLI 스킬 폴더를 읽지 않게 한다. `Path.home` 을 임시 폴더로 바꾸거나 `home` 인자를 주면 그대로 읽는다."""
+    from backend import optional_modules
+
+    if not optional_modules.present("backend.installed_skills"):
+        return
+    from backend import installed_skills
+
+    real_home = Path.home()
+    orig_scan = installed_skills.scan
+
+    def _sealed(home=None):
+        target = Path.home() if home is None else Path(home)
+        if target == real_home:
+            return []
+        return orig_scan(home=target)
+
+    monkeypatch.setattr(installed_skills, "scan", _sealed)
 
 
 @pytest.fixture(autouse=True)

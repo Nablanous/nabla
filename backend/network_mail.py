@@ -724,14 +724,16 @@ def auto_execute_allowed(sender: dict[str, Any], recipient: dict[str, Any]) -> b
 
 
 def display_name(conn: Any) -> str:
-    """연결의 화면 이름 — 그 연결에 묶인 개인 에이전트의 이름(사람이 정한다), 없으면 연결 id. 화면에만 쓴다(모델용 렌더에는 id 만)."""
+    """연결의 화면 이름 — 그 연결에 묶인 개인 에이전트의 이름(사람이 정한다), 없으면 아는 비서의 이름(D909), 그것도 없으면 연결 id. 화면에만 쓴다(모델용 렌더에는 id 만)."""
     from backend import chat_operate
 
     try:
         name = chat_operate._display_name(conn) if isinstance(conn, dict) else ""
     except Exception:  # noqa: BLE001 - 이름을 못 읽으면 id 로 적는다
         name = ""
-    return text_clean.one_line(name, NAME_CHARS) or str((conn or {}).get("id") or "")
+    ident = str((conn or {}).get("id") or "")
+    name = text_clean.one_line(name, NAME_CHARS)
+    return name if name and name != ident else assistants.TITLES.get(ident, ident)
 
 
 # ── 받는 이 판정 ───────────────────────────────────────────────────────────────────────────
@@ -2165,10 +2167,13 @@ def engine_send(
             plan.append((entry, key, target))
     _note_recipients([directory[t.ident] for _, _, t in plan if isinstance(t, Target) and t.kind == "thread"])
     wakes_me = not session and (directory.get(thread_id) or {}).get("why", SESSION_ROW) is None
+    # 비서의 주소만으로는 사람이 누구인지 모른다 - 보낸 대화의 줄이 이 이름을 적는다(D909)
+    called = {key: {"to_name": display_name(c)} for _, key, t in plan if isinstance(t, Target) and t.kind == "pa"
+              for c in owner_conns if c.get("id") == t.ident}
     if len(plan) == 1:
-        entry, _, target = plan[0]
+        entry, key, target = plan[0]
         out, created = _engine_send_one(thread_id, self_meta, entry, target, text, stripped, parsed["request_id"], reply)
-        return _delivered([out], wakes_me=wakes_me, until=until)[0], created
+        return _delivered([{**out, **called.get(key, {})}], wakes_me=wakes_me, until=until)[0], created
     results: list[dict[str, Any]] = []
     created_any = False
     for entry, key, target in plan:
@@ -2183,7 +2188,7 @@ def engine_send(
             reply,
             group=parsed["request_id"],
         )
-        results.append({**out, "created": created})
+        results.append({**out, **called.get(key, {}), "created": created})
         created_any = created_any or created
     sent = sum(1 for r in results if r.get("state") == "queued")
     state = "queued" if sent == len(results) else ("refused" if sent == 0 else "partial")

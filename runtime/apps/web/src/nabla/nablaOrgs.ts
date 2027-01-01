@@ -31,11 +31,13 @@ export interface NablaTeamSession {
   readonly updatedAt: string;
 }
 
-interface AwayOrganization {
+/** An organization on another computer of the person's own (Nabla D887). */
+export interface AwayOrganization {
   readonly orgId: string;
   readonly computer: string;
   readonly environmentId: string;
   readonly problem: string;
+  /** With a problem, the ones Nabla knew last, so none moves to the personal list meanwhile. */
   readonly threads: ReadonlyArray<{
     readonly threadId: string;
     readonly title: string;
@@ -138,7 +140,7 @@ function readAway(item: unknown): AwayOrganization | null {
   const orgId = text(row.orgId, 160);
   const computer = text(row.computer, 80);
   const environmentId = row.problem && row.environmentId === "" ? "" : text(row.environmentId, 256);
-  const items = list(row.threads, row.problem ? 0 : NABLA_ORGS_LIMITS.threads);
+  const items = list(row.threads, environmentId ? NABLA_ORGS_LIMITS.threads : 0);
   if (
     !orgId ||
     !/^own:[A-Za-z0-9_-]+\/.+$/u.test(orgId) ||

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend import atomic_io, connect_hooks, filelock, hermes_connect
 from backend._winexec import UnsafeShimError
 from backend.api_auth import require_human, require_session
-from backend.automations import authoring, proposals, store, team_routines, webhook
+from backend.automations import agent_authoring, authoring, proposals, store, team_routines, webhook
 from backend.automations.authoring import agent_view
 from backend.chat_engine import EngineError
 from backend.executor.adapters.cli_common import clean_env, run_sync
@@ -138,9 +138,9 @@ def import_jobs(body: Import, proof: dict = Depends(require_human)):
 
 @router.get('/automations/routines')
 def agent_routines(project_id: str | None = None):
-    return {'routines': [agent_view(row) for row in store.list_definitions()
-                         if authoring.is_managed_routine(row)
-                         and (project_id is None or row.get('project_id') == project_id)]}
+    return {'routines': agent_authoring.with_who_turned_off([
+        agent_view(row) for row in store.list_definitions()
+        if authoring.is_managed_routine(row) and (project_id is None or row.get('project_id') == project_id)])}
 
 
 @router.get('/hermes-import/status')

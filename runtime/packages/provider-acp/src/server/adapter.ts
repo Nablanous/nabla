@@ -425,6 +425,7 @@ export interface AcpAdapterV2Flavor {
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
     modeState: AcpSessionModeState | undefined,
     modelState: EffectAcpSchema.SessionModelState | null | undefined,
+    promptImage: boolean | undefined,
   ) => Effect.Effect<void>;
   readonly onUrlElicitation?: (input: {
     readonly elicitationId: string;
@@ -7051,11 +7052,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 notification.update.sessionUpdate === "config_option_update" ||
                 notification.update.sessionUpdate === "current_mode_update"
               ) {
+                const setup = yield* Ref.get(activeSessionSetup);
                 yield* (
                   flavor.onSessionConfigurationUpdate?.(
                     yield* runtime.getConfigOptions,
                     yield* runtime.getModeState,
-                    (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models,
+                    setup?.sessionSetupResult.models,
+                    setup?.initializeResult.agentCapabilities?.promptCapabilities?.image,
                   ) ?? Effect.void
                 );
               }
@@ -8174,7 +8177,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }),
             );
           }
-          for (const selection of flavor.sessionConfigForPolicy?.(runtimePolicy) ?? []) {
+          const policyConfig = flavor.sessionConfigForPolicy?.(runtimePolicy) ?? [];
+          for (const selection of policyConfig) {
             const option = (yield* runtime.getConfigOptions).find(
               (candidate) => candidate.id === selection.id,
             );
@@ -8209,8 +8213,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             modeOption?.type === "select"
               ? modeOption.currentValue
               : (yield* runtime.getModeState)?.currentModeId;
+          const policyControlsMode =
+            policyMode !== undefined ||
+            policyConfig.some(({ id, value }) => id === modeOption?.id && value === modeNow);
           if (
-            policyMode === undefined &&
+            !policyControlsMode &&
             modeNow !== undefined &&
             !isAcpAskingModeId(modeNow) &&
             acpPolicyAsks(runtimePolicy) &&
@@ -8261,36 +8268,52 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           } else {
             const nativeBuild = nativeBuildConfigurationBySessionId.get(startResult.sessionId);
             if (nativeBuild !== undefined) {
-              if (
-                nativeBuild.modeId !== undefined &&
-                effectiveModeState?.currentModeId !== nativeBuild.modeId &&
-                effectiveModeState?.availableModes.some(
-                  (mode) => mode.id === nativeBuild.modeId,
-                ) === true
-              ) {
-                yield* runtime.setMode(nativeBuild.modeId);
+              // The saved mode ran under the same server ceiling, but the chat may now ask first.
+              const restoreMode = (value: string, choices: ReadonlyArray<string>) => {
+                if (
+                  keepsAsking({ id: ACP_SESSION_MODE_OPTION_ID, value }) &&
+                  choices.includes(value)
+                ) {
+                  return value;
+                }
+                return choices.includes("default") ? "default" : undefined;
+              };
+              if (!policyControlsMode && nativeBuild.modeId !== undefined && effectiveModeState) {
+                const mode = restoreMode(
+                  nativeBuild.modeId,
+                  effectiveModeState.availableModes.map(({ id }) => id),
+                );
+                if (mode !== undefined && mode !== effectiveModeState.currentModeId) {
+                  yield* runtime.setMode(mode);
+                }
               }
               for (const saved of nativeBuild.configOptions) {
-                const option = effectiveConfigOptions.find(
-                  (candidate) => candidate.type === "select" && candidate.id === saved.id,
+                const option = planSensitiveOptions.find(({ id }) => id === saved.id);
+                if (
+                  option === undefined ||
+                  (policyControlsMode && option.category === "mode") ||
+                  policyConfig.some(({ id }) => id === saved.id)
+                )
+                  continue;
+                const value = restoreMode(
+                  saved.value,
+                  flattenSelectChoices(option.options).map((choice) => choice.value),
                 );
-                if (option === undefined || option.type !== "select") continue;
-                const choices = option.options.flatMap((entry) =>
-                  "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
-                );
-                if (option.currentValue !== saved.value && choices.includes(saved.value)) {
-                  yield* runtime.setConfigOption(option.id, saved.value);
+                if (value !== undefined && option.currentValue !== value) {
+                  yield* runtime.setConfigOption(option.id, value);
                 }
               }
               nativeBuildConfigurationBySessionId.delete(startResult.sessionId);
             }
           }
           yield* validateModelSelection(modelSelection);
+          const setup = yield* Ref.get(activeSessionSetup);
           yield* (
             flavor.onSessionConfigurationUpdate?.(
               yield* runtime.getConfigOptions,
               yield* runtime.getModeState,
-              (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models,
+              setup?.sessionSetupResult.models,
+              setup?.initializeResult.agentCapabilities?.promptCapabilities?.image,
             ) ?? Effect.void
           );
         });

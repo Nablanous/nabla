@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { isNablaTeamSessionId, nablaOrgThreadTarget, readNablaOrgsPayload } from "./nablaOrgs";
 import {
+  nablaAwayHomes,
+  nablaOrgEntries,
   nablaOrgHoldsOlder,
   nablaOrgNeedYou,
   nablaOrgRunningCount,
@@ -91,6 +93,12 @@ describe("the nabla:orgs reader", () => {
     });
     expect(read?.sessions).toHaveLength(2);
     expect(readNablaOrgsPayload({ ...data, sessions: [session({ orgId })] })).toBeNull();
+    // While it does not answer, Nabla names the threads it knew last, and no teammate's session.
+    const quiet = { ...data, away: [{ ...remote, problem: "offline" }], sessions: [session()] };
+    expect(readNablaOrgsPayload(quiet)?.away).toEqual(quiet.away);
+    const nowhere = { ...remote, problem: "offline", environmentId: "" };
+    expect(readNablaOrgsPayload({ ...quiet, away: [nowhere] })).toBeNull();
+    expect(readNablaOrgsPayload({ ...quiet, away: [{ ...nowhere, threads: [] }] })).not.toBeNull();
     for (const bad of [
       { extra: true },
       { computer: " " },
@@ -359,6 +367,78 @@ describe("the sidebar's organization split", () => {
     expect(region.view.orgs.away![0]!.threads.map((t) => t.threadId)).toEqual(["live", "older"]);
     expect(region.regionThreads).toEqual([]);
     expect(orgs.away[0]!.threads).toHaveLength(4);
+  });
+
+  it("keeps another computer's rows in the sidebar's order and says once why it is quiet", () => {
+    const away = (org: string, problem: string, threadIds: ReadonlyArray<string>) => ({
+      orgId: `own:${org}`,
+      computer: "Desk",
+      environmentId: "desk",
+      problem,
+      threads: threadIds.map((threadId) => ({ threadId, projectName: "Web", title: threadId })),
+    });
+    const remote = (id: string) => ({ id, environmentId: "desk" });
+    const homes = (
+      rows: ReadonlyArray<ReturnType<typeof away>>,
+      connected: ReadonlyArray<string>,
+      settled: ReadonlyArray<string> = [],
+    ) => {
+      const { nablaOrg } = splitNablaOrgThreads(
+        {
+          pinnedThreads: [remote("pinned")],
+          activeThreads: [remote("first"), remote("second")],
+          workingThreads: [],
+          snoozedThreads: [],
+          settledThreads: settled.map(remote),
+        },
+        { orgs: { ...view(null).orgs, away: rows }, scope: null, open: true },
+      );
+      return nablaAwayHomes(nablaOrg!, connected).map(({ home, rows: shown, problem }) => [
+        home.orgId,
+        shown.map(({ named, thread }) => `${named.threadId}${thread ? "" : " (not loaded)"}`),
+        problem,
+      ]);
+    };
+    // The host names the newest first; "older" is one this client has not loaded.
+    const named = ["older", "second", "first", "pinned"];
+    const rows = ["pinned", "first", "second", "older (not loaded)"];
+    expect(homes([away("desk/acme", "", named)], ["desk"])).toEqual([
+      ["own:desk/acme", rows, null],
+    ]);
+    // Nabla could not ask it, while Chat still talks to it: nothing moves and nothing is said.
+    const quiet = [away("desk/acme", "unreachable", named), away("desk/beta", "unreachable", [])];
+    expect(homes(quiet, ["desk"])).toEqual([["own:desk/acme", rows, null]]);
+    expect(homes(quiet, [])).toEqual([["own:desk/acme", rows, "unreachable"]]);
+    // The same while all it has is put away, but not where none of it is known.
+    const settled = [away("desk/acme", "offline", ["done"])];
+    expect(homes(settled, ["desk"], ["done"])).toEqual([]);
+    expect(homes([away("desk/acme", "offline", [])], ["desk"])).toEqual([
+      ["own:desk/acme", [], "offline"],
+    ]);
+    // What the person must do stands, whoever still answers.
+    expect(homes([away("desk/acme", "connect", ["first"])], ["desk"])).toEqual([
+      ["own:desk/acme", ["first"], "connect"],
+    ]);
+  });
+
+  it("finds the organization of a thread on its own computer only", () => {
+    const orgs = {
+      ...view(null).orgs,
+      threads: [{ threadId: "same", orgId: "acme", projectName: "api" }],
+      away: [
+        {
+          orgId: "own:desk/acme",
+          computer: "Desk",
+          environmentId: "desk",
+          problem: "",
+          threads: [{ threadId: "same", projectName: "Web", title: "Same" }],
+        },
+      ],
+    };
+    const { entryFor } = nablaOrgEntries(orgs, "here");
+    expect(entryFor({ id: "same", environmentId: "here" })?.projectName).toBe("api");
+    expect(entryFor({ id: "same", environmentId: "desk" })?.projectName).toBe("Web");
+    expect(entryFor({ id: "same", environmentId: "elsewhere" })).toBeUndefined();
   });
 
   it("leaves the partition itself untouched without an organization view", () => {

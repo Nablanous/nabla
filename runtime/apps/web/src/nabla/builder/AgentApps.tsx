@@ -1,20 +1,98 @@
 import {
+  checkMatchesItem,
   NABLA_CAPABILITY_ITEM_KINDS,
+  type NablaBuildAgent,
   type NablaCapabilityAction,
   type NablaProposalItem,
   proposalBinding,
   proposalKey,
 } from "@nabla-engine/contracts";
+import { BookOpenIcon, CircleCheckIcon, UserIcon } from "lucide-react";
+import type { ReactElement } from "react";
 
+import { cn } from "../../lib/utils";
 import type { NablaApp, NablaAppTarget } from "../connectApps/appConnections";
 import type { PartAsks } from "../inlineCard/askChat";
 import type { InlineCardHandlers } from "../inlineCard/cardAnswers";
+import { CardName } from "../inlineCard/CardName";
 import { appStatusOf, cardText, type Shown } from "../inlineCard/inlineCard.logic";
+import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { NablaCardItem } from "../inlineCard/NablaCardItem";
 import { appStanding } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
 import { AgentParts, inOrder, partLook } from "./parts";
 import type { AgentReview } from "./useBuildCard";
+
+/**
+ * A non-interactive row in `AgentParts` for a check without a card item, or an installed skill the
+ * specialized agent will not have. Matches `NablaCardItem` columns, type and color.
+ */
+function InfoRow(props: {
+  readonly steps: boolean;
+  readonly step?: string | undefined;
+  readonly icon: ReactElement;
+  readonly title: string;
+  readonly about?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly choosing: boolean;
+  readonly mark: Readonly<Record<string, string>>;
+}) {
+  const { steps, step, icon, title, about, reason, choosing, mark } = props;
+  return (
+    <div
+      {...mark}
+      role="group"
+      aria-label={title}
+      className="col-span-full grid min-h-11 min-w-0 grid-cols-subgrid items-center rounded-md px-2 text-sm text-foreground"
+    >
+      {steps ? (
+        step ? (
+          <span className="relative hidden min-w-0 items-center gap-3 self-stretch text-muted-foreground @[30rem]:flex">
+            <span className="truncate">{step}</span>
+            <span aria-hidden className="h-px min-w-6 flex-1 bg-input" />
+          </span>
+        ) : (
+          <span className="hidden @[30rem]:block" />
+        )
+      ) : null}
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span
+          aria-hidden
+          className="flex size-6 shrink-0 items-center justify-center text-muted-foreground"
+        >
+          {icon}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <CardName title={title} target={title} about={about} size="line" />
+          {step ? (
+            <span className="truncate text-xs text-muted-foreground @[30rem]:hidden">{step}</span>
+          ) : null}
+          {reason ? (
+            <span
+              className={cn(
+                "truncate text-xs text-muted-foreground",
+                steps ? "@[40rem]:hidden" : "@[30rem]:hidden",
+              )}
+            >
+              {reason}
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <span
+        className={cn(
+          "hidden min-w-0 text-muted-foreground",
+          steps ? "@[40rem]:line-clamp-2" : "@[30rem]:line-clamp-2",
+        )}
+      >
+        {reason ?? ""}
+      </span>
+      <div className="flex shrink-0 items-center justify-end gap-0.5">
+        {choosing ? <span aria-hidden className="size-7" /> : null}
+      </div>
+    </div>
+  );
+}
 
 /**
  * What a new agent comes with, a line each: its skills, its tools, then its apps. Before it is saved
@@ -28,6 +106,8 @@ export function AgentItems(props: {
   /** The agent's own action, which saves every part it keeps. */
   readonly parent: NablaCapabilityAction;
   readonly items: ReadonlyArray<NablaProposalItem>;
+  readonly check?: NablaBuildAgent["check"];
+  readonly leftOut?: NablaBuildAgent["leftOut"];
   readonly catalog: ReadonlyArray<NablaApp> | null;
   /** Undefined for an agent without apps, whose list nobody has to read. */
   readonly connections: NablaBuilder["apps"] | undefined;
@@ -46,10 +126,19 @@ export function AgentItems(props: {
   readonly connecting: AgentReview["connecting"];
   readonly asks: PartAsks;
 }) {
-  const { asks, registered, catalog, connections } = props;
-  const items = inOrder(props.items);
-  if (!items.length) return null;
-  const steps = items.some(({ step }) => step);
+  const copy = useInlineCardCopy();
+  const { asks, registered, catalog, connections, check } = props;
+  const leftOut = props.leftOut ?? [];
+  const matched = check ? props.items.find((item) => checkMatchesItem(check, item)) : undefined;
+  const matchedKey = matched ? proposalKey(matched) : undefined;
+  const items = inOrder(props.items).map((item) =>
+    matchedKey !== undefined && proposalKey(item) === matchedKey && !item.step
+      ? { ...item, step: copy.checkStep }
+      : item,
+  );
+  const standaloneCheck = check && matchedKey === undefined ? check : null;
+  if (!items.length && standaloneCheck === null && !leftOut.length) return null;
+  const steps = items.some(({ step }) => step) || standaloneCheck !== null;
   return (
     <AgentParts steps={steps}>
       {items.map((item, at) => {
@@ -194,6 +283,44 @@ export function AgentItems(props: {
           />
         );
       })}
+      {standaloneCheck ? (
+        <InfoRow
+          steps={steps}
+          step={copy.checkStep}
+          icon={
+            standaloneCheck.by === "person" ? (
+              <UserIcon size={18} strokeWidth={1.75} />
+            ) : (
+              <CircleCheckIcon size={18} strokeWidth={1.75} />
+            )
+          }
+          title={
+            standaloneCheck.by === "person"
+              ? copy.checkYou
+              : cardText(standaloneCheck.title, copy.hidden)
+          }
+          about={cardText(standaloneCheck.how, "")}
+          reason={
+            standaloneCheck.by === "person"
+              ? cardText(standaloneCheck.title, copy.hidden)
+              : undefined
+          }
+          choosing={props.choosing}
+          mark={{ "data-agent-check": standaloneCheck.by }}
+        />
+      ) : null}
+      {leftOut.map((name) => (
+        <InfoRow
+          key={`left-out:${name}`}
+          steps={steps}
+          icon={<BookOpenIcon size={18} strokeWidth={1.75} />}
+          title={cardText(name, copy.hidden)}
+          about={copy.notIncludedNote}
+          reason={copy.notIncluded}
+          choosing={props.choosing}
+          mark={{ "data-agent-left-out": name }}
+        />
+      ))}
     </AgentParts>
   );
 }

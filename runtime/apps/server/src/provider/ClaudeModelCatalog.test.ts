@@ -212,6 +212,11 @@ describe("Claude model catalog", () => {
       ],
     );
 
+    const documented = BUNDLED_CLAUDE_MODEL_CATALOG.models.find(({ model }) =>
+      model.aliases?.includes("fable"),
+    );
+    assert.strictEqual(documented?.model.acceptsImages, true);
+    for (const model of listed) assert.notProperty(model, "acceptsImages");
     assert.deepStrictEqual(
       listed.map(({ slug, name }) => [slug, name]),
       [

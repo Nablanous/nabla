@@ -85,13 +85,15 @@ function ReadRuns({ active, on }) {
   )
 }
 
-export default function MemoryAutomation({ active = true }) {
+export default function MemoryAutomation({ active = true, onReady = null }) {
   const [doc, setDoc] = useState(null)
   const [missing, setMissing] = useState(false)
   const [saving, setSaving] = useState('')          // 저장 중인 칸 - 그동안 그 칸만 잠근다
   const [err, setErr] = useState('')
   const { askConfirm, askEl } = useAsk()
   const { registry } = useRegistryView(active)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   useEffect(() => {
     if (!active) return undefined
@@ -99,6 +101,7 @@ export default function MemoryAutomation({ active = true }) {
     api.memorySettings()
       .then((d) => { if (live) setDoc(d && typeof d === 'object' ? d : null) })
       .catch(() => { if (live) setMissing(true) })
+      .finally(() => { if (live) onReadyRef.current?.() })
     return () => { live = false }
   }, [active])
 
@@ -139,7 +142,7 @@ export default function MemoryAutomation({ active = true }) {
             <label htmlFor="memory-curator-agent">Pick out key facts</label>{' '}
             <InfoTip label="Pick out key facts" text="An agent reads each finished run and keeps the facts and decisions that last." />
           </span>
-          <select id="memory-curator-agent" className="input w-auto" value={agent} disabled={saving === 'curator'}
+          <select id="memory-curator-agent" className="input w-auto max-w-[60%] shrink-0" value={agent} disabled={saving === 'curator'}
             onChange={(e) => choose(e.target.value)} data-testid="memory-curator-agent">
             <option value="">Off</option>
             {choices.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}

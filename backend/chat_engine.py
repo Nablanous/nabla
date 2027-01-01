@@ -505,6 +505,16 @@ def spare_bases() -> dict[str, str]:
     return _bases_on(HARNESS_BASE_DRIVERS)
 
 
+def harnesses_here(*, check: bool = True) -> list[str]:
+    """켜져 있는 설치된 에이전트의 벤더들 - 일하는 방식의 표(`expertise.ways`, D905)가 여기서 되는 것만 말하게 거른다. `check` 면 이 PC 에 깔린 것만이고, 하나도 못 찾으면 켜진 것 전부다
+    (다른 컴퓨터의 답을 읽는 화면이나 갓 깐 PC 에서 방식이 통째로 사라지지 않게). 벤더 명령은 띄우지 않는다."""
+    from backend import agent_status
+
+    on = [(vendor, doc) for doc in roster.list_agents() if roster.agent_class(doc) == roster.BASE and doc.get("enabled") is not False and (vendor := _vendor_of(doc))]
+    here = [vendor for vendor, doc in on if agent_status.installation(doc, cached_only=True, entry=roster.declared_entry(doc))[0] is not False] if check else []
+    return sorted(set(here or [vendor for vendor, _ in on]))
+
+
 def _base_of(doc: dict[str, Any], setting: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Optional[dict[str, str]]]:
     """이 편이 도는 기반 등록(계정)과 거절. v2 는 바인딩(`config/agent-bindings`), v1 은 Agent Hub 가 고른 기반(`config/engine-agents.json` 의 `base_agent`) 또는
     그 편 자신(모델 행과 `engine.env` 의 계정 폴더를 그대로 쓴다)이다."""
@@ -1014,9 +1024,9 @@ def _memory_read_only(ceiling: Optional[str]) -> bool:
 
 def _fingerprint(item: EngineAgent) -> str:
     """이 편이 엔진에 주는 모든 것의 지문 - 요약 칸 · 지침 글 · 막는 도구 · 앱의 판. soul · 스킬 파일만 고쳐도, 앱을 잇거나 끄거나 지워도 판이 바뀐다(엔진의 오버레이
-    캐시가 풀린다 - D661 3). 앱의 판은 비밀이 없는 앱 id 와 세대뿐이고, 앱이 없는 편의 지문은 앱의 판이 생기기 전과 같은 바이트다. 팀장의 이름(`leadName`)은 목록에만
-    보이는 칸이라 뺀다 - 이름을 바꿨다고 도는 팀 대화를 다시 열지 않는다(D884)."""
-    view = {key: value for key, value in item.summary.items() if key not in ("revision", "leadName")}
+    캐시가 풀린다 - D661 3). 앱의 판은 비밀이 없는 앱 id 와 세대뿐이고, 앱이 없는 편의 지문은 앱의 판이 생기기 전과 같은 바이트다. 팀장의 이름(`leadName`)과 팀의 얼굴들(`faces`)은
+    목록에만 보이는 칸이라 뺀다 - 이름이나 얼굴을 바꿨다고 도는 팀 대화를 다시 열지 않는다(D884)."""
+    view = {key: value for key, value in item.summary.items() if key not in ("revision", "leadName", "faces")}
     doc: dict[str, Any] = {"summary": view, "instructions": item.instructions, "disallowed": item.disallowed}
     if item.apps:
         doc["apps"] = item.apps
@@ -1735,12 +1745,15 @@ def _memory_error(exc: Exception) -> EngineError:
 def memory_entry(entry: dict[str, Any]) -> dict[str, Any]:
     """기억 항목을 엔진 계약으로 옮기고 출처와 컨텍스트 열쇠를 싣는다."""
     from backend.memory import brief, contexts
+    from backend.memory.models import CATEGORY_TAG_PREFIX
 
     prov = entry.get("provenance") if isinstance(entry.get("provenance"), dict) else {}
     title, body = brief.split_title(entry.get("body"))
     key = entry.get("task_id") if entry.get("scope") == "task" and contexts.is_context(entry.get("task_id")) else None
     kind = (MEMORY_PROJECT if key.startswith(contexts.PROJECT) else MEMORY_TEAM) if key else entry.get("scope")
-    return {"id": entry.get("id"), "title": title, "body": body, "kind": kind, "tags": list(entry.get("tags") or []),
+    tags = [t for t in (entry.get("tags") or []) if not (isinstance(t, str) and t.startswith(CATEGORY_TAG_PREFIX))]
+    return {"id": entry.get("id"), "title": title, "body": body, "kind": kind, "tags": tags,
+            **({"category": entry["category"]} if entry.get("category") else {}),
             "createdAt": entry.get("created_at"), "updatedAt": entry.get("updated_at"),
             "source": prov.get("session_id") or prov.get("origin") or "unknown", "agent": prov.get("agent"),
             **({"context": key} if key else {}),
@@ -1771,7 +1784,7 @@ def memory_lookup(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     found = memory_search(conn, body)
     terms = brief.terms_of(body.get("query") or "")
     found["entries"] = [{**entry, "body": brief.listed(entry["title"], entry["body"], terms)} for entry in found["entries"]]
-    if not _own_engine(conn) or body.get("scope") is not None or body.get("kind") is not None:
+    if not _own_engine(conn) or body.get("scope") is not None or body.get("kind") is not None or body.get("category") is not None:
         return found
     return {**found, "entries": [*found["entries"], *(note_entry(note) for note in notes.find(_required_thread(body), body.get("query") or ""))]}
 
@@ -1797,9 +1810,19 @@ def memory_search(conn: dict[str, Any], body: Any) -> dict[str, Any]:
             scopes = list(raw_scope)
         else:
             raise _invalid("scope must be a scope name or list of scope names")
+    raw_category = body.get("category")
+    categories = None
+    if raw_category is not None:
+        if isinstance(raw_category, str):
+            categories = [raw_category]
+        elif isinstance(raw_category, list) and all(isinstance(c, str) for c in raw_category):
+            categories = list(raw_category)
+        else:
+            raise _invalid("category must be a category name or list of category names")
     task_id = body.get("taskId") if body.get("taskId") is not None else body.get("task_id")
     owner_agent = body.get("ownerAgentId") if body.get("ownerAgentId") is not None else body.get("owner_agent_id")
-    asked = SearchQuery(query=query, scopes=scopes, task_id=task_id or None, owner_agent_id=owner_agent or None, limit=limit)
+    asked = SearchQuery(query=query, scopes=scopes, categories=categories, task_id=task_id or None,
+                        owner_agent_id=owner_agent or None, limit=limit)
     try:
         store = default_store()
         found = store.search(caller, asked)
@@ -1836,7 +1859,7 @@ def memory_read(conn: dict[str, Any], entry_id: str, params: dict[str, Any]) -> 
 
 
 def memory_ask(conn: dict[str, Any], entry_id: str, body: Any) -> dict[str, Any]:
-    """잠근 기억을 읽게 해 달라는 청(D785) - 답은 지금의 상태다. 사람은 그 대화의 화면 · Needs you · Inbox 에서 답한다. 같은 청을 되풀이해도 요청은 하나다."""
+    """잠근 기억을 읽게 해 달라는 청(D785) - 답은 지금의 상태다. 사람은 그 대화의 화면이나 Inbox 에서 답한다. 같은 청을 되풀이해도 요청은 하나다."""
     from backend.memory import lock_notes
     from backend.memory.models import MemoryRequestError
     from backend.memory.store import default_store
@@ -1941,7 +1964,8 @@ def memory_write(conn: dict[str, Any], body: Any) -> dict[str, Any]:
         task_id = _context_key(caller, kind, body.get("context"), own=contexts.project_of_key(place[0]))
         kind = "task"
     request = WriteRequest(scope=kind, body=stored, tags=tags if tags is not None else [],
-                           task_id=task_id, owner_agent_id=owner_agent)
+                           task_id=task_id, owner_agent_id=owner_agent,
+                           category=body.get("category"), replaces=body.get("replaces"))
     try:
         from backend.memory import graph as memory_graph
 
@@ -1949,7 +1973,8 @@ def memory_write(conn: dict[str, Any], body: Any) -> dict[str, Any]:
         written = store.write(caller, request)
         if written.get("id") and not written.get("merged"):
             memory_graph.auto_link_silent(store, caller, written["id"])
-        return {"entry": memory_entry(store.read(caller, written["id"]))}
+        return {"entry": memory_entry(store.read(caller, written["id"])),
+                **({"replaces": written["replaces"]} if written.get("replaces") else {})}
     except MemoryRequestError as exc:
         raise _memory_error(exc) from None
 
@@ -2096,7 +2121,20 @@ def skills_search(body: Any) -> dict[str, Any]:
 
 #: 우리만의 안내서(`backend/guides/own`, D807)와 그것이 쓰는 법을 적은 엔진 - 그 엔진이 없는 판에서는 같은 이름의 짧은 판(`backend/guides/skills`)을 읽는다
 _OWN_GUIDES = {"build_agent": "backend.agent_kit", "build_team": "backend.agent_kit", "build_swarm": "backend.executor.swarm_engine",
-               "build_tools": "backend.toolsmith", "build_tests": "backend.evaluation"}
+               "build_tools": "backend.toolsmith", "build_tests": "backend.evaluation", "ways_to_work": "backend.expertise"}
+
+
+def _guide_marks() -> tuple[tuple[str, str, Any], ...]:
+    """안내서의 표시와 그 자리를 채우는 모듈 - 모델을 고를 때 말할 수 있는 분야(D802), 전문 도구를 고를 때의 일의 갈래(D857), 일의 모양과 그 모양에 맞는 방식(D905)."""
+    from backend import optional_modules
+
+    lazy = optional_modules.lazy
+    return (
+        ("{fields}", "backend.selection", lambda: lazy("backend.selection.building").field_names()),
+        ("{kinds}", "backend.expertise", lambda: lazy("backend.expertise.needs").kinds()),
+        ("{shapes}", "backend.expertise", lambda: lazy("backend.expertise.ways").kinds()),
+        ("{ways}", "backend.expertise", lambda: lazy("backend.expertise.ways").guide(harnesses_here(check=not os.environ.get("NABLA_MOCK")))),
+    )
 
 
 def _guide(name: str) -> Any:
@@ -2110,9 +2148,8 @@ def _guide(name: str) -> Any:
 
 
 def skills_read(name: Any) -> dict[str, Any]:
-    """스킬 하나 - 도서관에 없으면 Nabla 에 딸린 빌더 스킬(`_guide`)이다. 빌더 스킬의 `{mcp_servers}` 는 지금 에이전트에 붙일 수 있는 MCP 서버고, `{fields}` 는
-    모델을 고를 때 말할 수 있는 분야(D802), `{kinds}` 는 전문 도구를 고를 때 말할 수 있는 일의 갈래다(D857). 고르는 엔진이나 스웜 · 도구 · 시험의 엔진이 없는 판(D807)에서는
-    그것을 말하는 줄이 빠진다."""
+    """스킬 하나 - 도서관에 없으면 Nabla 에 딸린 빌더 스킬(`_guide`)이다. 빌더 스킬의 `{mcp_servers}` 는 지금 에이전트에 붙일 수 있는 MCP 서버고, 나머지 표시는
+    `_guide_marks` 가 채운다. 고르는 엔진이나 스웜 · 도구 · 시험의 엔진이 없는 판(D807)에서는 그것을 말하는 줄이 빠진다."""
     from backend import optional_modules, skill_hub, skill_store
 
     known = isinstance(name, str) and skill_store.NAME_RE.fullmatch(skill_store.stem(name))
@@ -2127,13 +2164,11 @@ def skills_read(name: Any) -> dict[str, Any]:
     if is_guide:
         servers = ", ".join(f"`{sid}`" for sid, row in _registry_mcp_map().items() if _overlay_mcp_entry(row)) or "없음"
         body = body.replace("{mcp_servers}", servers)
-        absent = [f"`{each}`" for each in _OWN_GUIDES if _guide(each) is None] + [
-            mark for mark, module in (("{fields}", "backend.selection"), ("{kinds}", "backend.expertise")) if not optional_modules.present(module)]
+        absent = [f"`{each}`" for each in _OWN_GUIDES if _guide(each) is None] + [mark for mark, module, _ in _guide_marks() if not optional_modules.present(module)]
         body = "\n".join(line for line in body.split("\n") if not any(mark in line for mark in absent))
-        if "{fields}" in body:
-            body = body.replace("{fields}", optional_modules.lazy("backend.selection.building").field_names())
-        if "{kinds}" in body:
-            body = body.replace("{kinds}", optional_modules.lazy("backend.expertise.needs").kinds())
+        for mark, _, text in _guide_marks():
+            if mark in body:
+                body = body.replace(mark, text())
         if alias:
             body = body.replace("nabla_build_team", "nabla_build_squad").replace("nabla_teams_list", "nabla_squads_list")
     result = {"name": "build_squad" if is_guide and alias else skill.name, "title": redact_secrets(skill.title or skill.name), "body": redact_secrets(body)}
@@ -2330,7 +2365,7 @@ def inbox_submit(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     """Inbox 보고 하나(계약 4.4) - `reportKey` 로 멱등이다(같은 키 · 같은 내용은 처음 보고, 다른 내용은 409). 보낸 쪽은 기억의 쓴 쪽과 같다 - 특화 에이전트 id,
     기본 에이전트는 `basic:<instance>`(기본 instance 의 이름이 Nabla 에이전트 id 와 같아도 그 에이전트가 보낸 것으로 읽히지 않게). 엔진 연결의 보고
     상한(`reports.REPORT_LIMIT`)이 걸린다."""
-    from backend import reports, tasks
+    from backend import inbox_questions, reports, tasks
 
     body = _object(body)
     thread = _required_thread(body)
@@ -2339,14 +2374,20 @@ def inbox_submit(conn: dict[str, Any], body: Any) -> dict[str, Any]:
     if not isinstance(key, str) or not _REPORT_KEY_RE.fullmatch(key):
         raise _invalid("reportKey must be 1-128 letters, digits, dots, underscores, colons or hyphens")
     try:
+        question = inbox_questions.parse(body)
         doc, created = reports.submit_engine_report(str(conn.get("id") or ""), report_key=key, title=body.get("title"),
                                                     body=body.get("body"), sender=who, thread_id=thread,
                                                     agent_id=item.agent_id if item else None, instance_id=instance,
-                                                    now=reports.utc_now())
+                                                    now=reports.utc_now(), question=question)
     except tasks.TaskError as exc:
         raise EngineError(exc.status, "rate_limited" if exc.status == 429 else "conflict" if exc.status == 409 else "invalid",
                           str(exc)) from None
-    return {"id": doc["id"], "created": created}
+    result = {"id": doc["id"], "created": created}
+    if question is not None:
+        result["question"] = (doc.get("question") or {}).get("state", "duplicate")
+        if result["question"] == "duplicate" or (not created and result["question"] == "open"):
+            result["note"] = "This question is already waiting for an answer. Keep working."
+    return result
 
 
 def _query_int(params: dict[str, Any], key: str, default: int, maximum: int) -> int:
@@ -2788,6 +2829,23 @@ def _place_routine(payload: dict[str, Any], thread: str, *, new: bool) -> list[s
     return []
 
 
+def _routine_reason(reason: Any, field: str) -> str:
+    """사람에게 남기는 까닭 한 줄(`turnOff`, `rest.reason`)."""
+    from backend.automations import agent_authoring
+
+    if isinstance(reason, str):
+        # 전각 공백과 줄바꿈 없는 공백은 보통 공백으로 읽는다. 글자와 이모지를 잇는 ZWNJ 와 ZWJ 는 보통 글에도 있다.
+        reason = "".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in reason)
+    if (not isinstance(reason, str) or len(reason) > 200 or not roster.visible_name(reason)
+            or not reason.replace("\u200c", "").replace("\u200d", "").isprintable()):
+        raise EngineError(422, "invalid_request", f"Give the user one line of up to 200 characters with visible text for {field}.")
+    try:
+        agent_authoring._check_agent_text({field: reason})
+    except agent_authoring.RoutineAuthoringError as exc:
+        raise _routine_error(exc) from None
+    return _redacted_text(reason, 200)
+
+
 def _routine_write_input(body: Any, *, update: bool = False) -> tuple[dict[str, Any], dict[str, str], bool]:
     """직접 저장과 설정 요청이 같은 호출자 권한, 담당 이름, 출처를 쓴다."""
     from backend.memory import keys as memory_keys
@@ -2804,20 +2862,18 @@ def _routine_write_input(body: Any, *, update: bool = False) -> tuple[dict[str, 
     if "turnOff" in payload:
         from backend.automations import agent_authoring
 
-        reason = payload["turnOff"]
         if not update or turn_on or len(payload) != 1:
             raise EngineError(422, "invalid_request", agent_authoring.TURN_OFF_SEPARATELY)
-        if isinstance(reason, str):
-            # 전각 공백과 줄바꿈 없는 공백은 보통 공백으로 읽는다. 글자와 이모지를 잇는 ZWNJ 와 ZWJ 는 보통 글에도 있다.
-            reason = "".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in reason)
-        if (not isinstance(reason, str) or len(reason) > 200 or not roster.visible_name(reason)
-                or not reason.replace("\u200c", "").replace("\u200d", "").isprintable()):
-            raise EngineError(422, "invalid_request", "Give the user one line of up to 200 characters with visible text for turnOff.")
-        try:
-            agent_authoring._check_agent_text({"turnOff": reason})
-        except agent_authoring.RoutineAuthoringError as exc:
-            raise _routine_error(exc) from None
-        payload["turnOff"] = _redacted_text(reason, 200)
+        payload["turnOff"] = _routine_reason(payload["turnOff"], "turnOff")
+    elif "rest" in payload:
+        from backend.automations import agent_authoring
+
+        asked = payload["rest"]
+        if not update or turn_on or len(payload) != 1:
+            raise EngineError(422, "invalid_request", agent_authoring.REST_SEPARATELY)
+        if not isinstance(asked, dict) or set(asked) != {"until", "reason"}:
+            raise EngineError(422, "invalid_request", "rest takes until and reason.")
+        payload["rest"] = {**asked, "reason": _routine_reason(asked["reason"], "rest.reason")}
     elif payload.get("permission") == "full":
         raise EngineError(422, "invalid_request", "The user gives auto or full access in Nabla Routines. Only auto can be requested.")
     origin = {"kind": "agent", "source": "chat_engine", "agent_id": who, "thread_id": thread}
@@ -2874,18 +2930,19 @@ def routine_update(conn: dict[str, Any], routine_id: Any, body: Any) -> dict[str
 
     patch, origin, turn_on = _routine_write_input(body, update=True)
     turn_off = patch.pop("turnOff", None)
+    rest = patch.pop("rest", None)
     _place_routine(patch, origin["thread_id"], new=False)
     try:
         if turn_on:
             if not isinstance(routine_id, str):
                 raise _invalid("Invalid routine ID")
             return _routine_request(patch, origin, routine_id=routine_id)
-        if turn_off is None and patch.get("permission") == "auto":
+        if turn_off is None and rest is None and patch.get("permission") == "auto":
             current = agent_authoring.read_routine_definition(routine_id)
             if (chat_runs.chat_of(current) or {}).get("permission") != "auto":
                 return _routine_request(patch, origin, routine_id=routine_id, turn_on=current.get("enabled") is True)
         saved, state, warnings = agent_authoring.update_routine_with_state(
-            routine_id, patch, by=origin["agent_id"], turn_off=turn_off)
+            routine_id, patch, by=origin["agent_id"], turn_off=turn_off, rest=rest, thread_id=origin["thread_id"])
     except agent_authoring.RoutineAuthoringError as exc:
         raise _routine_error(exc) from None
     return {

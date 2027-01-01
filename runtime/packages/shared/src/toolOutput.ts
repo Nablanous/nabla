@@ -134,6 +134,14 @@ interface ResultEnvelope {
   failed: boolean;
 }
 
+interface NetworkMessageAnswer {
+  to: string;
+  /** What Nabla calls an assistant, whose address says less. */
+  name?: string;
+  state: "sent" | "refused";
+  note?: string;
+}
+
 interface CompactToolOutput {
   isError?: true;
   threadId?: string;
@@ -156,7 +164,13 @@ interface CompactToolOutput {
   unlinkedCount?: number;
   sentMessage?: string;
   /** What became of an organization message, which the sender's chat shows as a line of its own. */
-  orgMessage?: { state: "delivered" | "held" | "refused"; note?: string };
+  orgMessage?: {
+    state: "delivered" | "held" | "waiting" | "refused";
+    note?: string;
+    deadlineAt?: string;
+  };
+  /** The same for a Nabla network message: one entry for each recipient, by its address. */
+  networkMessages?: Array<NetworkMessageAnswer>;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -232,15 +246,63 @@ function readOrgMessageAnswer(
   data: Record<PropertyKey, unknown>,
 ): CompactToolOutput["orgMessage"] | undefined {
   const kept = Predicate.isObject(data.orgMessage) ? data.orgMessage : undefined;
-  const { state, note } = kept ?? data;
-  if (state !== "delivered" && state !== "held" && state !== "refused") return undefined;
+  const { state, note, deadlineAt } = kept ?? data;
+  if (state !== "delivered" && state !== "held" && state !== "waiting" && state !== "refused") {
+    return undefined;
+  }
   const answers =
     state === "refused"
       ? typeof data.code === "string"
       : typeof data.id === "string" && data.id.startsWith("om_");
   if (kept === undefined && !answers) return undefined;
+  const deadline =
+    typeof deadlineAt === "string" && deadlineAt.trim().length > 0 && deadlineAt.length <= 64
+      ? { deadlineAt: deadlineAt.trim() }
+      : {};
+  return { state, ...noteOf(note), ...deadline };
+}
+
+const noteOf = (note: unknown) => {
   const why = typeof note === "string" ? note.trim().slice(0, MAX_ORG_NOTE_LENGTH) : "";
-  return { state, ...(why === "" ? {} : { note: why }) };
+  return why === "" ? {} : { note: why };
+};
+
+/** A message goes to at most eight recipients. */
+const MAX_NETWORK_RECIPIENTS = 8;
+const NETWORK_ADDRESS = /^(?:thread|pa|chat):\S/;
+
+/**
+ * The answer of `nabla_network_send`: `{ id: "nm_…", to, to_name?, state, … }` for a recipient that
+ * has the message, `{ to, state: "refused", code, note }` for one that does not, and
+ * `{ messages: […] }` with one of these for each of several; or what an earlier pass kept of it. Why
+ * a message did not go is kept; the other notes tell the agent what to do next.
+ */
+function readNetworkMessages(
+  data: Record<PropertyKey, unknown>,
+): Array<NetworkMessageAnswer> | undefined {
+  const kept = Array.isArray(data.networkMessages) ? data.networkMessages : undefined;
+  const rows = kept ?? (Array.isArray(data.messages) ? data.messages : [data]);
+  if (rows.length === 0 || rows.length > MAX_NETWORK_RECIPIENTS) return undefined;
+  const messages: Array<NetworkMessageAnswer> = [];
+  for (const row of rows) {
+    if (!Predicate.isObject(row)) return undefined;
+    const to = boundedId(row.to);
+    const refused = row.state === "refused";
+    const answers =
+      kept !== undefined
+        ? refused || row.state === "sent"
+        : refused
+          ? typeof row.code === "string"
+          : typeof row.id === "string" && row.id.startsWith("nm_");
+    if (to === undefined || !answers || !(refused || NETWORK_ADDRESS.test(to))) return undefined;
+    const name = boundedId(kept === undefined ? row.to_name : row.name);
+    messages.push({
+      to,
+      ...(name === undefined ? {} : { name }),
+      ...(refused ? { state: "refused", ...noteOf(row.note) } : { state: "sent" }),
+    });
+  }
+  return messages;
 }
 
 export function compactDynamicToolOutput(value: unknown): CompactToolOutput | undefined {
@@ -295,7 +357,10 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       const target = boundedId(data.request.routineId);
       if (id !== undefined && target !== undefined) output.request = { id, routineId: target };
     }
-    const orgMessage = readOrgMessageAnswer(data);
+    // The refusal of an organization message names no recipient.
+    const networkMessages = readNetworkMessages(data);
+    const orgMessage = networkMessages === undefined ? readOrgMessageAnswer(data) : undefined;
+    if (networkMessages !== undefined) output.networkMessages = networkMessages;
     if (orgMessage !== undefined) output.orgMessage = orgMessage;
 
     if (Array.isArray(data.threads)) {

@@ -2,7 +2,6 @@ import { runRanAfter } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@nabla-engine/shared/projectSettings";
 import {
   CommandId,
-  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunAttemptId,
@@ -18,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -25,6 +25,9 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { goesOnAfterRestart, questionsKeptOpen } from "../nabla/restartOutcome.ts";
+import { isUnread, lostWords } from "../nabla/restartUnread.ts";
+import type { Steer } from "../nabla/stoppedChat.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -84,6 +87,20 @@ export class ProviderRuntimeRecoveryService extends Context.Service<
       trigger: "startup" | "shutdown",
     ) => Effect.Effect<ProviderRuntimeReconciliationSummary, ProviderRuntimeRecoveryError>;
     readonly prepareForShutdown: Effect.Effect<void, ProviderRuntimeRecoveryError>;
+    /** Of these threads, those whose work an orderly restart leaves whole (Nabla D903). */
+    readonly goingOnAfterRestart: (
+      threadIds: ReadonlyArray<ThreadId>,
+    ) => Effect.Effect<ReadonlySet<ThreadId>>;
+    /**
+     * Cuts these threads and sets them up to go on, as a restart does, while the engine runs on
+     * (Nabla D903). `release` ends their agents' processes. False, and nothing is cut, when one of
+     * the threads is not `ready`.
+     */
+    readonly restartThreads: (input: {
+      readonly threadIds: ReadonlyArray<ThreadId>;
+      readonly ready: (projection: ProjectionStore.ProjectionRuntimeRecoveryState) => boolean;
+      readonly release: Effect.Effect<void>;
+    }) => Effect.Effect<boolean, ProviderRuntimeRecoveryError>;
     readonly recover: Effect.Effect<ProviderRuntimeRecoverySummary, ProviderRuntimeRecoveryError>;
   }
 >()("@nabla-engine/server/orchestration-v2/ProviderRuntimeRecoveryService") {}
@@ -275,6 +292,7 @@ export const make = Effect.gen(function* () {
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
+      planned = false,
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
@@ -308,20 +326,7 @@ export const make = Effect.gen(function* () {
       );
       // The lost provider callback cannot resume; persisted questions can be
       // answered by a new user message in threads that accept messages.
-      const questions = pendingRequests.filter(
-        (request) =>
-          request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
-          projection.turnItems.some(
-            (item) =>
-              item.type === "user_input_request" &&
-              item.requestId === request.id &&
-              item.nodeId === request.nodeId &&
-              item.questions.length > 0 &&
-              item.questions.every((question) => question.question.trim().length > 0),
-          ) &&
-          !isProviderNativeSubagentThread(projection.thread),
-      );
+      const questions = questionsKeptOpen(projection);
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
       const messageRequestNodeIds = new Set(
         pendingRequests
@@ -440,21 +445,20 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      // A saved user message the provider never accepted stays available through the held queue.
-      const retryableRuns = unstartedRuns.filter((run) =>
-        retryableMessageIds.has(run.userMessageId),
-      );
       // Nobody reviews a delegated, agent-sent or scheduled prompt, so it is sent again instead.
       const unattendedRuns = continueAfterRestart
-        ? unstartedRuns.filter((run) =>
-            queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                !retryableMessageIds.has(message.id) &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            ),
+        ? unstartedRuns.filter(
+            (run) =>
+              // Nabla: this had joined a turn that a restart cut. Nobody queued it to wait.
+              run.restartUnreadOfRunId !== undefined ||
+              queuedMessages.some(
+                (message) =>
+                  message.id === run.userMessageId &&
+                  !retryableMessageIds.has(message.id) &&
+                  message.notification === undefined &&
+                  message.delegatedCompletion === undefined &&
+                  (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+              ),
           )
         : [];
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
@@ -512,6 +516,10 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
+      // A saved user message the provider never accepted stays available through the held queue.
+      const retryableRuns = unstartedRuns.filter(
+        (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
+      );
       const keptRuns = [...retryableRuns, ...resentRuns];
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
@@ -691,6 +699,7 @@ export const make = Effect.gen(function* () {
           },
         });
       }
+      const unreadItems: Array<readonly [(typeof runs)[number], Steer]> = [];
       for (const run of runs) {
         events.push({
           id: yield* allocateEventId(),
@@ -774,7 +783,9 @@ export const make = Effect.gen(function* () {
           (candidate) =>
             candidate.runId === run.id &&
             !unsentResumePromptIds.has(candidate.id) &&
-            (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
+            (candidate.nodeId === null ||
+              !messageRequestNodeIds.has(candidate.nodeId) ||
+              isUnread(ids.derive, candidate, run)) &&
             !isAppOwnedDelegationItem(candidate) &&
             // A link card waits on the user, not the run, and answers by message.
             candidate.type !== "link_request" &&
@@ -786,6 +797,9 @@ export const make = Effect.gen(function* () {
           if (run.status === "waiting") recordCancelledBackgroundItem(item);
           else if (item.type === "subagent" && item.origin === "provider_native")
             recordCancelledBackgroundItem(item);
+          const cancelled = cancelledItem(item, now);
+          const unread = isUnread(ids.derive, item, run);
+          if (unread) unreadItems.push([run, item]);
           events.push({
             id: yield* allocateEventId(),
             type: "turn-item.updated",
@@ -794,7 +808,10 @@ export const make = Effect.gen(function* () {
             ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
-            payload: cancelledItem(item, now),
+            payload:
+              unread && cancelled.type === "user_message"
+                ? { ...cancelled, unreadAtStop: true }
+                : cancelled,
           });
         }
         // Queued runs and unsent resumes leave no visible turn behind, so there is nothing to explain.
@@ -1002,9 +1019,33 @@ export const make = Effect.gen(function* () {
               now,
             )
           : undefined;
-      let processLossCount = 1;
+      // Nabla: a turn that goes on brings back what its agent had not read (`restartUnread.ts`), and
+      // so does an open question once it has its answer. Otherwise the chat says it here.
+      const waitsForAnswer =
+        questions.length > 0 &&
+        projection.thread.archivedAt === null &&
+        projection.thread.deletedAt === null;
+      for (const [run, item] of waitsForAnswer ? [] : unreadItems) {
+        // Ahead of an orderly shutdown the continuation is written before the turn is cut.
+        const continuation = yield* outbox.get(`effect:restart-continuation:${run.id}`).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
+        if (continuationRun?.id === run.id || Option.isSome(continuation)) continue;
+        const agent = projection.providerThreads.find(({ id }) => id === run.providerThreadId);
+        const line = lostWords(ids.derive, item, run, agent?.driver, now);
+        if (line !== undefined) events.push({ id: yield* allocateEventId(), ...line });
+      }
+      let processLossCount = planned ? 0 : 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (
+        !planned &&
         continuationRun?.restartContinuationOfRunId !== undefined &&
         continuationRun.status !== "completed" &&
         continuationRun.status !== "waiting"
@@ -1249,11 +1290,117 @@ export const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause })),
   );
 
+  const goingOnAfterRestart = Effect.fn("ProviderRuntimeRecoveryService.goingOnAfterRestart")(
+    function* (threadIds: ReadonlyArray<ThreadId>) {
+      const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      const now = yield* DateTime.now;
+      const goingOn = new Set<ThreadId>();
+      yield* Effect.forEach(
+        threadIds,
+        (threadId) =>
+          Effect.gen(function* () {
+            const projection = yield* rewindUnacceptedRuns(
+              yield* projections.getRuntimeRecoveryProjection(threadId),
+            );
+            const goesOn = yield* goesOnAfterRestart({
+              projection,
+              now,
+              continues:
+                current !== null &&
+                resolveProjectSettings(current, projection.thread.projectId).settings
+                  .continueThreadsAfterServerUpdate,
+              messageOf: (run) =>
+                projections
+                  .getMessagesById(threadId, [run.userMessageId])
+                  .pipe(Effect.map((messages) => messages.get(run.userMessageId))),
+              wordsOf: (run) =>
+                projections
+                  .getThreadRecords(threadId, ["turnItems"], {
+                    turnItemRunIds: [run.id],
+                    turnItemTypes: ["user_message", "notification"],
+                  })
+                  .pipe(Effect.map(({ turnItems }) => turnItems)),
+              stopsOf: () =>
+                projections.getThreadRecords(threadId, ["runs", "turnItems"], {
+                  turnItemTypes: ["run_interrupt_request"],
+                }),
+            });
+            if (goesOn) goingOn.add(threadId);
+          }).pipe(
+            // A thread that cannot be judged counts as one the restart would cut.
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to judge a thread ahead of a restart", { threadId, cause }),
+            ),
+          ),
+        { concurrency: 2, discard: true },
+      );
+      return goingOn;
+    },
+  );
+
+  const restartThreads: ProviderRuntimeRecoveryService["Service"]["restartThreads"] = Effect.fn(
+    "ProviderRuntimeRecoveryService.restartThreads",
+  )(
+    function* ({ threadIds, ready, release }) {
+      const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      // Whether a turn can go on is decided by the sessions as they were before their end.
+      const live = new Map<string, RecoverySession>();
+      for (const threadId of threadIds) {
+        const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
+        if (!ready(projection)) return false;
+        for (const session of projection.providerSessions)
+          if (session.status !== "stopped" && session.status !== "error")
+            live.set(session.id, session);
+      }
+      yield* release;
+      for (const threadId of threadIds) {
+        yield* Effect.gen(function* () {
+          const projection = yield* projections.getRuntimeRecoveryProjection(threadId);
+          const enabled =
+            current !== null &&
+            resolveProjectSettings(current, projection.thread.projectId).settings
+              .continueThreadsAfterServerUpdate;
+          const { cancelledEffectIds, resends } = yield* reconcileProjection(
+            projection,
+            "startup",
+            enabled,
+            live,
+            true,
+          );
+          if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+          if (resends.length > 0)
+            yield* eventSink.writeWithEffects({ events: [], effects: resends });
+        }).pipe(
+          // Its agent is gone by now, so a busy database must not leave the thread half cut.
+          Effect.catchDefect(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({ operation: "reconcile", threadId, cause }),
+          ),
+          Effect.retry({ times: 5, schedule: Schedule.exponential("100 millis") }),
+        );
+      }
+      return true;
+    },
+    Effect.mapError((cause) =>
+      isProviderRuntimeRecoveryError(cause)
+        ? cause
+        : new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+    ),
+    // Half a restart would leave a chat that looks at work without an agent.
+    Effect.uninterruptible,
+  );
+
   const recover = Effect.gen(function* () {
     return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
   });
 
-  return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
+  return ProviderRuntimeRecoveryService.of({
+    reconcile,
+    prepareForShutdown,
+    goingOnAfterRestart,
+    restartThreads,
+    recover,
+  });
 });
 
 export const layer = Layer.effect(ProviderRuntimeRecoveryService, make);

@@ -1,19 +1,14 @@
+import type { OrchestrationV2TurnItem } from "@nabla-engine/contracts";
 import {
-  isNablaBuildToolName,
-  type NablaBuildToolName,
-  type OrchestrationV2TurnItem,
-} from "@nabla-engine/contracts";
-import { resolveEngineMcpToolId } from "@nabla-engine/shared/engineMcpToolPresentation";
-import { compactDynamicToolOutput } from "@nabla-engine/shared/toolOutput";
+  ASK_PREFIX,
+  AWAY_PREFIX,
+  buildToolOf,
+  REPLY_PREFIX,
+} from "@nabla-engine/shared/nablaBuildCards";
 
 import { nablaCommandAsTyped } from "../nablaSlashCommands";
 
-/** Starts the id of a message that a builder card sent. */
-export const REPLY_PREFIX = "nabla-build:";
-/** Starts the id of a request a card's part sent, which leaves the card open (`useAskChat`). */
-export const ASK_PREFIX = "nabla-ask:";
-/** Starts the id of a message written where the chat's cards can't be pressed (`composerMessageId`). */
-export const AWAY_PREFIX = "nabla-away:";
+export { ASK_PREFIX, AWAY_PREFIX, buildToolOf, REPLY_PREFIX };
 
 /**
  * A message as the person reads it. Only the agent reads what a card sent past its first line, and
@@ -29,14 +24,6 @@ export const shownText = ({
   messageId?.startsWith(REPLY_PREFIX) || messageId?.startsWith(ASK_PREFIX)
     ? text.replace(/\n.*/su, "")
     : nablaCommandAsTyped(text);
-
-/** The `nabla_build_*` tool a call ran, once Nabla accepted it: its row is a card, not a log line. */
-export function buildToolOf(item: OrchestrationV2TurnItem): NablaBuildToolName | undefined {
-  if (item.type !== "dynamic_tool" || item.status !== "completed") return undefined;
-  const tool = resolveEngineMcpToolId(item.toolName);
-  if (tool === null || !isNablaBuildToolName(tool)) return undefined;
-  return compactDynamicToolOutput(item.output)?.isError === true ? undefined : tool;
-}
 
 type TimelineRowLike =
   | {

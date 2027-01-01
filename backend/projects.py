@@ -434,13 +434,22 @@ def key_for_path(path: str | Path) -> str | None:
     등록부는 바꾸지 않는다. 저장소 신원으로만 잰다 — 경로로 재면 등록된 클론 안에 든 다른 저장소(중첩 클론 · 다른 저장소의 worktree)가 바깥 프로젝트로 묶여 공유 기억이 다른 조직으로 샌다.
     저장소가 아닌 폴더는 프로젝트 없음(None)이다. 그러나 그 폴더나 그 위에 `.git` 이 있는데 git 이 신원을 답하지 못하면 "프로젝트 없음" 이 아니라 조회의 실패다(`ProjectError`, D599) —
     부르는 쪽(기억의 자리 판정 `policy.project_for`)이 그 세션을 Personal 로 읽지 않게 올린다."""
+    raw = os.fspath(path)
+    if "\0" in raw or safepath.network_path(raw):
+        raise ProjectError("Network (UNC) and WSL paths are not supported; choose a local folder")
     doc = _read(_registry_path())
     if not doc["projects"]:
         return None
+    candidate = Path(raw)
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(candidate):
+            raise ProjectError("Network (UNC) and WSL paths are not supported; choose a local folder")
     try:
-        repo = repo_id(_git_path(Path(path), "--git-common-dir"))
+        repo = repo_id(_git_path(candidate, "--git-common-dir"))
     except (ProjectError, OSError, subprocess.SubprocessError):
-        if _inside_git_tree(Path(path)):
+        if _inside_git_tree(candidate):
             raise ProjectError("Could not look up the project of this folder with git") from None
         return None
     for project in doc["projects"]:
@@ -451,6 +460,14 @@ def key_for_path(path: str | Path) -> str | None:
 
 def _inside_git_tree(path: Path) -> bool:
     """그 폴더나 그 위 어딘가에 `.git` 이 있는가 — 있으면 git 의 실패는 "저장소가 아님" 이 아니라 조회의 실패다(D599). 잴 수 없으면 있는 쪽으로 본다(닫는 쪽)."""
+    raw = os.fspath(path)
+    if "\0" in raw or safepath.network_path(raw):
+        return True
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(path):
+            return True
     try:
         current = path.resolve()
         return any((folder / ".git").exists() for folder in (current, *current.parents))

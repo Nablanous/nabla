@@ -8,7 +8,7 @@
 import { test, expect, request } from '@playwright/test'
 import { readToken } from './auth.js'
 import { decideLater } from './approvalWindow.js'
-import { inboxCount, openInbox as openInboxView, openRailPopover, pickTab, quietBotChats, quietDecisions, railItem } from './frame.js'
+import { expectWaiting, inboxCount, needRow, needRows, openInbox as openInboxView, openNeed, openTasks, pickTab, quietBotChats, quietDecisions, waitingMark } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -29,27 +29,6 @@ async function openInbox(page, waiting = 0) {
   await decideLater(page, waiting)
   await openInboxView(page)
   await expect(page.getByTestId('inbox-tab')).toBeVisible()
-}
-
-// 레일 Needs you 의 줄들은 팝오버를 열어야 보인다(app-frame) - 열린 채로 두면 다음 동작(Inbox 화면)을 가리므로 확인하고 Esc 로 닫는다.
-/** 줄 하나의 글을 확인한다. 팝오버를 열고 자동 재시도로 읽은 뒤 닫는다 */
-async function expectNeedsYouRow(page, testId, text) {
-  const popover = await openRailPopover(page, 'Needs you')
-  await expect(popover.getByTestId(testId)).toHaveText(text)
-  await page.keyboard.press('Escape')
-  await expect(popover).toHaveCount(0)
-}
-
-/** 줄이 없다 - 다른 기다림이 없으면 항목 자체가 없고, 있으면 열어 보니 그 줄이 없다. 어느 쪽이든 맞으므로 다시 읽으며 기다린다 */
-async function expectNoNeedsYouRow(page, testId) {
-  await expect.poll(async () => {
-    const item = railItem(page, 'Needs you')
-    if ((await item.count()) === 0) return 0
-    try { await item.click({ timeout: 2000 }) } catch { return 0 }
-    const rows = await page.getByTestId(testId).count()
-    await page.keyboard.press('Escape')
-    return rows
-  }, { timeout: 15000 }).toBe(0)
 }
 
 // ── 진짜 흐름 (격리 mock 서버) ─────────────────────────────────────────────────────────────────────
@@ -99,7 +78,7 @@ async function cleanup({ admin, agent, conn, teamId, taskIds }) {
 
 const card = (page) => page.getByTestId('run-request-card')
 
-// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 Bot chats 구역과 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
+// 다른 스펙이 같은 인스턴스에 남긴 봇 대화가 Inbox 의 `Needs you` 와 레일의 수에 끼지 않게 한다(D654 - 그 수가 봇 대화의 기다림을 센다)
 test.beforeEach(async ({ page }) => { await quietBotChats(page); await quietDecisions(page) })
 
 test.describe('on an isolated mock server', () => {
@@ -112,7 +91,8 @@ test.describe('on an isolated mock server', () => {
       const stored = await (await seeded.admin.get(`/api/tasks/${taskId}`)).json()
       expect(stored).toMatchObject({ status: 'requested', source: { kind: 'run_request' }, runs: [] })
       await openInbox(page, 1)
-      await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 1')
+      await expect(needRows(page, 'run')).toHaveCount(1)
+      await expect(needRow(page, `run:${taskId}`)).toContainText('Run request bot')
       await expect(card(page)).toBeVisible()
       await expect(card(page).getByRole('heading', { level: 3 })).toHaveText('Run request reviewer')      // 팀 이름 - id 와 다른, 사람이 읽는 이름
       await expect(card(page)).not.toContainText(seeded.teamId, { useInnerText: true })                            // 보이는 글(innerText)에는 팀 id 가 없다 - 접힌 Technical details 에 있다
@@ -142,7 +122,7 @@ test.describe('on an isolated mock server', () => {
       await expect(card(page).getByTestId('run-request-role-prompt')).toContainText('Review the work and report.')
       await expect(card(page).locator('img:not(.agent-face img)')).toHaveCount(0)        // 바깥 글이 그림이 되지 않는다 - 앱이 그린 보낸 이 얼굴만 있다
       expect(await page.evaluate(() => window.runRequestInjected)).toBeUndefined()
-      await expectNeedsYouRow(page, 'needs-you-run-requests', '1 team run to approve')
+      await expect(waitingMark(page)).toBeVisible()                                         // 레일의 Chat 항목이 센다
       // 사람이 누르기 전에는 run 이 없다
       const again = await (await seeded.admin.get(`/api/tasks/${taskId}`)).json()
       expect(again.runs).toEqual([])
@@ -159,16 +139,15 @@ test.describe('on an isolated mock server', () => {
       await expect(card(page).getByTestId('run-request-share')).toBeChecked()               // 기본 켬(Q-H)
       await card(page).getByTestId('run-request-share').uncheck()
       await card(page).getByRole('button', { name: 'Approve', exact: true }).click()
-      await expect(page.getByTestId('inbox-run-requests')).toHaveCount(0)
-      await expectNoNeedsYouRow(page, 'needs-you-run-requests')
+      await expect(needRows(page, 'run')).toHaveCount(0)
+      await expect(card(page)).toHaveCount(0)
       const task = await (await seeded.admin.get(`/api/tasks/${taskId}`)).json()
       expect(task.approval).toMatchObject({ state: 'approved', by: 'human', proof: 'session' })    // 토큰이 아니라 브라우저 세션
       expect(task.share_result).toBe(false)
       expect(task.runs).toHaveLength(1)
-      // 시작된 Task 는 Inbox 에서 Handled 줄이고(D590) 출처와 공유 선택은 Tasks 의 상세가 보인다 - 격리 서버에는 앞 시험들의 닫힌 Task 가 남아 있어 줄을 Task id 로 찾는다
-      const row = page.locator(`[data-testid="inbox-handled-row"][data-task-id="${taskId}"]`)
-      await expect(row.getByTestId('inbox-handled-word')).toContainText('Approved')
-      await row.getByRole('button', { name: 'Open in Tasks', exact: true }).click()
+      // 시작된 Task 의 출처와 공유 선택은 Tasks 의 상세가 보인다 - 격리 서버에는 앞 시험들의 닫힌 Task 가 남아 있어 줄을 Task id 로 찾는다
+      await openTasks(page)
+      await page.locator(`[data-testid="task-row"][data-ref="${taskId}"]`).getByRole('button').first().click()
       const facts = page.getByTestId('task-detail-facts')
       await expect(facts).toContainText('From Run request bot')
       await expect(page.getByTestId('task-detail-status')).toHaveText(/Running|Done/)     // 날 상태(`running` · `completed`)가 아니라 낱말 - mock run 은 곧 끝날 수 있다
@@ -180,14 +159,17 @@ test.describe('on an isolated mock server', () => {
     // 연결 상한 edits · 노드가 edits 를 적었다. plan 으로 청한 요청(기본)에서 그 노드는 plan 으로 돈다 - plan run 은 천장이다. edits 로 청하면 edits.
     const seeded = await seed(page, 'effective', { requests: 2, cap: 'edits', nodePermission: 'edits', permissions: ['plan', 'edits'] })
     try {
+      const [planned, edited] = seeded.taskIds
       await openInbox(page, 2)
-      await expect(card(page)).toHaveCount(2)
-      const planned = page.getByTestId('run-request-card').filter({ hasText: 'Check the leads (1)' })
-      const edited = page.getByTestId('run-request-card').filter({ hasText: 'Check the leads (2)' })
-      await expect(planned.getByTestId('run-request-permission')).toHaveText('Read-only')
-      await expect(planned.getByTestId('run-request-declared')).toHaveText('Declared: Can edit files')
-      await expect(edited.getByTestId('run-request-permission')).toHaveText('Can edit files')
-      await expect(edited.getByTestId('run-request-declared')).toHaveCount(0)
+      await expect(needRows(page, 'run')).toHaveCount(2)
+      await openNeed(page, `run:${planned}`)
+      await expect(card(page)).toContainText('Check the leads (1)')
+      await expect(card(page).getByTestId('run-request-permission')).toHaveText('Read-only')
+      await expect(card(page).getByTestId('run-request-declared')).toHaveText('Declared: Can edit files')
+      await openNeed(page, `run:${edited}`)
+      await expect(card(page)).toContainText('Check the leads (2)')
+      await expect(card(page).getByTestId('run-request-permission')).toHaveText('Can edit files')
+      await expect(card(page).getByTestId('run-request-declared')).toHaveCount(0)
     } finally { await cleanup(seeded) }
   })
 
@@ -220,13 +202,12 @@ test.describe('on an isolated mock server', () => {
     try {
       const [first, second] = seeded.taskIds
       await openInbox(page, 2)
-      await expect(card(page)).toHaveCount(2)
-      const rejected = page.getByTestId('run-request-card').filter({ hasText: 'Check the leads (1)' })
-      await rejected.getByLabel('Reason for rejecting').fill('Not now, run it tomorrow')
-      await rejected.getByRole('button', { name: 'Reject', exact: true }).click()
-      await expect(card(page)).toHaveCount(1)
-      const withdrawn = page.getByTestId('run-request-card').filter({ hasText: 'Check the leads (2)' })
-      await withdrawn.getByRole('button', { name: 'Withdraw', exact: true }).click()
+      await expect(needRows(page, 'run')).toHaveCount(2)
+      await openNeed(page, `run:${first}`)
+      await card(page).getByLabel('Reason for rejecting').fill('Not now, run it tomorrow')
+      await card(page).getByRole('button', { name: 'Reject', exact: true }).click()
+      await expect(card(page)).toContainText('Check the leads (2)')                      // 답한 자리에 남은 요청이 저절로 선다
+      await card(page).getByRole('button', { name: 'Withdraw', exact: true }).click()
       await expect(card(page)).toHaveCount(0)
       const one = await (await seeded.admin.get(`/api/tasks/${first}`)).json()
       const two = await (await seeded.admin.get(`/api/tasks/${second}`)).json()
@@ -496,6 +477,7 @@ test.describe('with a stubbed API', () => {
     await expect(stale.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled()
     await expect(stale.getByRole('button', { name: 'Reject', exact: true })).toBeEnabled()
     await expect(stale.getByRole('button', { name: 'Withdraw', exact: true })).toBeEnabled()
+    await openNeed(page, `run:${expired.id}`)
     const late = page.getByTestId('run-request-card').filter({ hasText: 'Expired request' })
     await expect(late.getByTestId('run-request-expiry')).toHaveText('Expired')
     await expect(late.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled()
@@ -611,7 +593,7 @@ test.describe('with a stubbed API', () => {
     await expect(card(page).getByTestId('run-request-nodes')).toBeVisible()              // 주기보다 늦게 와도 버려지지 않는다
   })
 
-  test('an approval card beyond the latest 200 tasks is counted once and the finished tasks stay out of the to-do list', async ({ page }) => {
+  test('an approval card beyond the latest 200 tasks is counted once and the finished tasks stay out of the Inbox', async ({ page }) => {
     const pending = runRequest({ id: 'task_' + 'e5'.repeat(16), brief: { task: 'Old pending request', context: '', completion_criteria: [] } })
     const done = Array.from({ length: 200 }, (_, i) => ({ id: 'task_' + i.toString(16).padStart(32, '0'), connection: 'desktop-test', service: 'claude',
       status: 'completed', assignee: { agent_id: 'codex' }, permission: 'plan', brief: { task: `Finished ${i}` }, runs: [], approval: { state: 'auto' } }))
@@ -619,11 +601,8 @@ test.describe('with a stubbed API', () => {
     const state = { tasks: [...done, pending], details: { [pending.id]: detailOf(pending) } }
     await stubTasks(page, state)
     await openInbox(page, 1)
-    await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 1')
-    // 끝난 Task 는 사람이 할 일이 아니다 - `Tasks` 목록에 없고 Handled 줄(최근 다섯)이다. 진행 · 결과는 Tasks 에서 이어진다(D590)
-    await expect(page.getByTestId('inbox-tasks')).toHaveCount(0)
-    await expect(page.getByTestId('inbox-task')).toHaveCount(0)
-    await expect(page.getByTestId('inbox-handled-row')).toHaveCount(5)
+    await expect(needRows(page, 'run')).toHaveCount(1)
+    await expect(needRows(page)).toHaveCount(1)                                           // 끝난 Task 는 사람이 할 일이 아니다 - 진행 · 결과는 Tasks 에 있다
   })
 
   test('a truncated approval list says so and shows the full count', async ({ page }) => {
@@ -632,10 +611,9 @@ test.describe('with a stubbed API', () => {
     const state = { tasks: rows, requestedTotal: 7, runRequestsTotal: 7, details: Object.fromEntries(rows.map((r) => [r.id, detailOf(r)])) }
     await stubTasks(page, state)
     await openInbox(page, 2)
-    await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 7')
-    await expect(page.getByTestId('run-requests-truncated')).toHaveText('Showing the latest 2 of 7')
-    await expect(card(page)).toHaveCount(2)
-    await expectNeedsYouRow(page, 'needs-you-run-requests', '7 team runs to approve')
+    await expect(needRows(page, 'run')).toHaveCount(2)
+    await expect(page.getByTestId('run-requests-truncated')).toHaveText('Showing the latest 2 of 7 team runs')
+    await expectWaiting(page, 7)
   })
 
   test('a details read that never finishes is cut off, says so and recovers on the next read', async ({ page }) => {
@@ -781,21 +759,20 @@ test.describe('with a stubbed API', () => {
     await stubTasks(page, state)
     await openInbox(page)
     await expect(card(page)).toHaveCount(1)
-    await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 1')
+    await expect(needRows(page, 'run')).toHaveCount(1)
     await expect(page.getByTestId('run-requests-truncated')).toHaveCount(0)
-    await expectNeedsYouRow(page, 'needs-you-run-requests', '1 team run to approve')
-    await expect(page.getByTestId('inbox-tasks')).toContainText('Tasks 200')
+    await expectWaiting(page, 201)                                                    // 목록에서 잘린 것도 서버의 총수로 센다
+    await expect(needRows(page, 'task')).toHaveCount(200)
   })
 
   test('waiting run requests that could not be listed are announced instead of hidden', async ({ page }) => {
     const state = { tasks: [], requestedTotal: 3, runRequestsTotal: 3 }                  // 서버는 셋이 기다린다고 말하지만 목록에는 한 건도 없다
     await stubTasks(page, state)
     await openInbox(page)
-    await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 3')
-    await expect(page.getByTestId('run-requests-truncated')).toHaveText('Refresh to load them')
+    await expect(page.getByTestId('run-requests-truncated')).toHaveText('Refresh to load the team runs')
     await expect(card(page)).toHaveCount(0)
-    await expectNeedsYouRow(page, 'needs-you-run-requests', '3 team runs to approve')
-    await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)                  // 기다리는 요청이 있는데 "No reports yet" 빈 안내가 같이 뜨지 않는다
+    await expectWaiting(page, 3)
+    await expect(page.getByTestId('inbox-empty-detail')).toHaveCount(0)                  // 기다리는 요청이 있는데 `Nothing needs you` 가 함께 서지 않는다
   })
 
   test('leaving the Inbox cuts off a read that is still waiting', async ({ page }) => {
@@ -877,45 +854,47 @@ test.describe('with a stubbed API', () => {
     expect(tries).toBe(2)
   })
 
-  test('a 409 because the request was closed meanwhile re-reads the list and drops the card at once', async ({ page }) => {
-    // 주기 읽기가 끼어들어 카드를 치우지 못하게 시계를 멈춘다 - 카드가 빠지는 것은 결정이 실패한 바로 뒤의 다시 읽기 때문이어야 한다
+  test('a 409 because the request was closed meanwhile re-reads the list at once, and the card stays with the reason until the person moves on', async ({ page }) => {
+    // 주기 읽기가 끼어들어 줄을 치우지 못하게 시계를 멈춘다 - 줄이 빠지는 것은 결정이 실패한 바로 뒤의 다시 읽기 때문이어야 한다
     await page.clock.install()
     await page.clock.pauseAt(new Date())
     const task = runRequest({ id: 'task_' + '9'.repeat(32) })
-    const state = { tasks: [task], details: { [task.id]: detailOf(task) } }
+    const left = runRequest({ id: 'task_' + '7'.repeat(32), brief: { task: 'The other request', context: '', completion_criteria: [] } })
+    const state = { tasks: [task, left], details: { [task.id]: detailOf(task), [left.id]: detailOf(left) } }
     await stubTasks(page, state)
     await page.route(`**/api/tasks/${task.id}/approve`, (route) => {
       task.status = 'withdrawn'
       task.approval = { state: 'withdrawn', by: 'system', reason: 'team_changed' }
       return route.fulfill({ status: 409, json: { detail: 'This team changed after the run was requested. Ask the agent to request it again' } })
     })
-    await openInbox(page, 1)
+    await openInbox(page, 2)
+    await openNeed(page, `run:${task.id}`)
     await card(page).getByRole('button', { name: 'Approve', exact: true }).click()
-    await expect(page.getByTestId('inbox-run-requests')).toHaveCount(0)                  // 목록을 다시 읽어 닫힌 요청이 카드에서 빠진다
-    // 닫힌 요청은 Handled 줄이고 닫힌 이유를 그 줄이 말한다(D590 - 사람이 할 일의 목록에는 없다)
-    await expect(page.getByTestId('inbox-task')).toHaveCount(0)
-    const row = page.locator(`[data-testid="inbox-handled-row"][data-task-id="${task.id}"]`)
-    await expect(row.getByTestId('inbox-handled-word')).toContainText('Withdrawn')
-    await expect(row.getByTestId('closed-reason')).toHaveText('The team changed after this was requested, so the request was closed.')
+    await expect(needRows(page)).toHaveCount(1)                                          // 목록을 다시 읽어 닫힌 요청의 줄이 빠진다
+    // 승인되지 않았다는 것을 사람이 알아야 한다 - 받아들여진 답처럼 말없이 다음 카드로 넘어가지 않는다
+    await expect(card(page)).toHaveAttribute('data-task-id', task.id)
+    await expect(card(page).getByTestId('run-request-error')).toContainText('This team changed after the run was requested')
+    await openNeed(page, `run:${left.id}`)
+    await expect(card(page)).toHaveAttribute('data-task-id', left.id)
+    await expect(card(page).getByTestId('run-request-error')).toHaveCount(0)
   })
 
-  test('Needs you counts team runs apart from other tasks and the badge counts both', async ({ page }) => {
+  test('team runs and other tasks are rows of one list, and the count holds both', async ({ page }) => {
     const rr = [runRequest({ id: 'task_' + 'a'.repeat(32) }), runRequest({ id: 'task_' + 'b'.repeat(32) })]
     const plain = { id: 'task_' + 'c'.repeat(32), connection: 'desktop-test', service: 'claude', status: 'requested', assignee: { agent_id: 'codex' },
       permission: 'plan', brief: { task: 'A not-started task' }, runs: [], approval: { state: 'pending' } }
     const state = { tasks: [...rr, plain], details: Object.fromEntries(rr.map((t) => [t.id, detailOf(t)])) }
     await stubTasks(page, state)
     await openInbox(page, 2)
-    await expectNeedsYouRow(page, 'needs-you-run-requests', '2 team runs to approve')
-    await expectNeedsYouRow(page, 'needs-you-inbox', '1 task not started')
+    await expectWaiting(page, 3)
     await expect.poll(() => inboxCount(page)).toBe(3)                                     // Inbox 의 수(D660 - 엔진 사이드바의 Inbox 줄)
-    await expect(page.getByTestId('inbox-run-requests')).toContainText('Team runs to approve 2')
-    await expect(page.getByTestId('inbox-tasks')).toContainText('Tasks 1')              // 일반 목록에는 실행 요청이 다시 세어지지 않는다
+    await expect(needRows(page, 'run')).toHaveCount(2)
+    await expect(needRows(page)).toHaveCount(3)                                          // 실행 요청이 다른 일로 한 번 더 서지 않는다
     state.tasks = state.tasks.filter((t) => t !== plain)
     state.tasks = [rr[0]]
     await page.getByRole('button', { name: 'Refresh inbox' }).click()
-    await expectNeedsYouRow(page, 'needs-you-run-requests', '1 team run to approve')
-    await expectNoNeedsYouRow(page, 'needs-you-inbox')                     // 읽지 않은 보고도 다른 Task 도 없으면 줄이 없다
+    await expectWaiting(page, 1)
+    await expect(needRows(page)).toHaveCount(1)
   })
 
   test('the Activity kind filter lists the two new closing kinds', async ({ page }) => {

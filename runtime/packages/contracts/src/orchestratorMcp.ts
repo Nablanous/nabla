@@ -202,6 +202,9 @@ export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTas
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+/** For a task that the provider's own safety system stopped: new words stop at the same place. */
+export const ORCHESTRATOR_MCP_SAFETY_STOP_NEXT =
+  "Do not give this work to the same model again in other words. Give it to another agent, or tell the person.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -412,7 +415,6 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   /** Defaults to `"web"` when omitted. */
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   status: OrchestratorMcpThreadStatus,
-  latestRunId: Schema.optional(Schema.NullOr(RunId)),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
   runtimeMode: RuntimeMode,
@@ -541,7 +543,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   visibility: Schema.optional(Schema.Literals(["local", "inherited", "synthetic"])),
   /** Defaults to the target thread id when omitted. */
   sourceThreadId: Schema.optional(ThreadId),
-  itemId: TurnItemId,
+  /** Omitted when the whole text is here. A cut-off text is read on by this and `textOffset`. */
+  itemId: Schema.optional(TurnItemId),
   subagentId: Schema.optional(NodeId),
   runId: Schema.optional(Schema.NullOr(RunId)),
   messageId: Schema.optional(Schema.NullOr(MessageId)),

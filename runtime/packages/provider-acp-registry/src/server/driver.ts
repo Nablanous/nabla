@@ -167,6 +167,22 @@ const makeUnsupportedTextGeneration = (): ProviderTextGeneration => {
   };
 };
 
+// A session may rule images out for all models. It cannot confirm support for any one model.
+function withPromptImage(
+  models: ReadonlyArray<ServerProviderModel>,
+  promptImage: boolean | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (promptImage === undefined) return models;
+  const support = promptImage ? undefined : false;
+  if (models.every((model) => model.acceptsImages === support)) return models;
+  return models.map((model) => {
+    if (!promptImage) return { ...model, acceptsImages: false };
+    if (model.acceptsImages === undefined) return model;
+    const { acceptsImages: _previous, ...rest } = model;
+    return rest;
+  });
+}
+
 function modelsFromDiscovery(
   discovery:
     | Pick<
@@ -344,7 +360,10 @@ function baseSnapshot(
             : input.settings.agentId.length > 0),
     },
     ...(input.message ? { message: input.message } : {}),
-    models: modelsFromDiscovery(input.probe?.probe, input.settings.customModels),
+    models: withPromptImage(
+      modelsFromDiscovery(input.probe?.probe, input.settings.customModels),
+      input.probe?.promptImage,
+    ),
     ...(input.probe === undefined
       ? {}
       : {
@@ -411,7 +430,7 @@ export function applyAcpRegistryLiveConfiguration(
   return {
     ...snapshot,
     status: provider.enabled ? "ready" : provider.status,
-    models:
+    models: withPromptImage(
       !useLiveCatalog && configuration.configOptions.length === 0
         ? withAcpRegistryDefaultModel(provider.models, selectedProbedModelId)
         : modelsFromDiscovery(
@@ -419,6 +438,12 @@ export function applyAcpRegistryLiveConfiguration(
             customModels,
             previousModels.filter((model) => !model.isCustom),
           ),
+      configuration.promptImage ??
+        (provider.models.length > 0 &&
+        provider.models.every((model) => model.acceptsImages === false)
+          ? false
+          : undefined),
+    ),
   };
 }
 

@@ -366,6 +366,8 @@ def test_a_chat_finds_a_note_opens_it_and_is_then_not_saved_to_memory(vault, dep
     assert whole["body"].endswith("Do not save it as a memory unless they ask.)")
     # 연 대화는 자동 저장하지 않고, 찾기만 한 대화는 그대로다
     assert ask(searcher) and finish_turn(searcher) == "saved" and finish_turn(reader) == "notes"
+    # 성격(`category`)으로 거른 찾기에는 주인의 노트를 덧붙이지 않는다
+    assert ask(searcher, category="decision") == []
 
 
 def test_reading_a_note_writes_one_mark_and_nothing_into_the_folder(vault, deploy, tmp_path):

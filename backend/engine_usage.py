@@ -50,6 +50,7 @@ _ATOM_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,69}$")
 _ORDINAL_RE = re.compile(r":ordinal:(\d{1,9})(?::|$)")
 _PROJECT_ID = re.compile(r"[0-9a-f]{16}")
 _MODEL_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,256}$")      # provider 가 보고한 모델 이름 - 제어 글자만 막는다(꼴이 틀린 400 은 엔진이 그 보고를 버린다)
+_EFFORT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_INT = 2 ** 53
 
 
@@ -104,6 +105,44 @@ PROJECT_KEY_CACHE = 4096
 _project_keys: "OrderedDict[str, Optional[str]]" = OrderedDict()
 _project_version: list[Optional[str]] = [None]   # 프로젝트 등록부의 (mtime, 크기) - 바뀌면 위 표를 비운다
 _project_lock = threading.Lock()                 # 표만 지킨다 - git 은 잠금 밖에서 돈다
+
+# 비용 문이 받은 차례의 노력 단계를 이 프로세스에서 잠시 쥔다 - 사용량 보고에는 effort 가 없다(D914)
+EFFORT_CACHE = 4096
+_efforts: "OrderedDict[tuple[Optional[str], Optional[str]], str]" = OrderedDict()
+_effort_lock = threading.Lock()
+
+
+def note_effort(run_id: Optional[str], attempt_id: Optional[str], effort: Any) -> None:
+    """허락한 차례의 effort 를 (run_id, attempt_id) 로 기억한다(가장 최근 4,096개). 꼴이 안 맞거나 둘 다 비면 적지 않는다."""
+    if not isinstance(effort, str) or not _EFFORT_RE.fullmatch(effort):
+        return
+    run = run_id if isinstance(run_id, str) and run_id else None
+    attempt = attempt_id if isinstance(attempt_id, str) and attempt_id else None
+    if run is None and attempt is None:
+        return
+    key = (run, attempt)
+    with _effort_lock:
+        _efforts[key] = effort
+        _efforts.move_to_end(key)
+        while len(_efforts) > EFFORT_CACHE:
+            _efforts.popitem(last=False)
+
+
+def _effort_of(run_id: Optional[str], attempt_id: Optional[str]) -> Optional[str]:
+    run = run_id if isinstance(run_id, str) and run_id else None
+    attempt = attempt_id if isinstance(attempt_id, str) and attempt_id else None
+    if run is None and attempt is None:
+        return None
+    with _effort_lock:
+        if (run, attempt) in _efforts:
+            return _efforts[(run, attempt)]
+        if run is not None and attempt is not None and (run, None) in _efforts:
+            return _efforts[(run, None)]
+        if run is not None and attempt is None:
+            for (k_run, _), value in reversed(_efforts.items()):
+                if k_run == run:
+                    return value
+    return None
 
 
 def _invalid(message: str) -> EngineError:
@@ -541,6 +580,8 @@ def record(conn: dict[str, Any], body: Any, *, data_root: Optional[Path] = None)
         seconds = round((completed - started).total_seconds(), 3)
     other = usage.get("otherUsage") or {}
     project = reported_project_key(req["workspacePath"])
+    thread_atom = _atom(req["threadId"])
+    parent_atom = _atom(req["parentThreadId"]) if req["parentThreadId"] else None
     # 칸 순서가 중요하다 - 원장은 4 KiB 를 넘는 칸을 뒤에서부터 버린다(`audit._emit`). 셈에 쓰는 칸이 앞이고 긴 id 는 뒤다
     payload = {
         "transport": TRANSPORT, "span_id": span, "status": req["status"],
@@ -552,15 +593,15 @@ def record(conn: dict[str, Any], body: Any, *, data_root: Optional[Path] = None)
         "usage_status": usage["usageStatus"], "floor": sums["floor"], "has_subagents": usage["hasSubagents"],
         "other_in": other.get("inputTokens"), "other_out": other.get("outputTokens"),
         "tokens_cache_creation": usage["cacheCreationTokens"], "tokens_reasoning": usage["reasoningTokens"],
-        "seconds": seconds, "model": req["model"], "instance": req["instanceId"], "driver": req["driver"],
+        "seconds": seconds, "model": req["model"], "effort": _effort_of(req["runId"], req["attemptId"]),
+        "instance": req["instanceId"], "driver": req["driver"],
         "subagent": req["subagent"],
         "started_at": started.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z") if started else None,
         "completed_at": completed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z") if completed else None,
-        "thread_id": req["threadId"], "parent_thread_id": req["parentThreadId"],
+        "thread_id": thread_atom, "parent_thread_id": parent_atom,
         "engine_run_id": req["runId"], "attempt_id": req["attemptId"],
     }
     payload = {key: value for key, value in payload.items() if value is not None}
-    thread_atom = _atom(req["threadId"])
     ledger = _ledger(root)
     with ledger.record_lock:
         seen = _seen_set(root, ledger)
@@ -596,10 +637,14 @@ def iter_turns(start: Optional[str], end: Optional[str], *, data_root: Optional[
         yield {"date": day, "at": moment.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
                "agent_id": None if doc.get("agent_id") == BASIC_AGENT else doc.get("agent_id"),
                "instance": payload.get("instance"), "driver": payload.get("driver"), "model": payload.get("model"),
+               "effort": payload.get("effort") if isinstance(payload.get("effort"), str) and payload.get("effort") else None,
+               "status": payload.get("status") if isinstance(payload.get("status"), str) and payload.get("status") else None,
+               "seconds": _number(payload.get("seconds")),
                "tokens_total": payload.get("tokens_total"), "floor": bool(payload.get("floor")),
                "project_key": doc.get("project_key"),
                "project_id": payload["project_id"] if _PROJECT_ID.fullmatch(str(payload.get("project_id") or "")) else None,
                "thread_id": payload.get("thread_id"),
+               "parent_thread_id": payload.get("parent_thread_id"),
                "connection": doc.get("connection") if isinstance(doc.get("connection"), str) and doc.get("connection") else None,
                "subagent": bool(payload.get("subagent"))}
 
@@ -615,3 +660,5 @@ def _reset_for_tests() -> None:
     with _project_lock:
         _project_keys.clear()
         _project_version[0] = None
+    with _effort_lock:
+        _efforts.clear()

@@ -13,7 +13,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { readToken } from './auth.js'
-import { openInbox, railItem } from './frame.js'
+import { needRow, openInbox, openNeed, railItem } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
 test.describe.configure({ timeout: 180000 })
@@ -152,7 +152,7 @@ async function botUntil(c, sid, pred, timeout = 45000) {
 }
 
 const answers = (view) => view.messages.filter((m) => m.role === 'assistant')
-const historyRow = (page, sid) => page.getByTestId('inbox-bot-chats').locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
+const historyRow = (page, sid) => page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
 const dialog = (page) => page.getByTestId('bot-chat-dialog')
 // 열린 봇 대화 창이 있으면 닫는다 - 창은 뒤의 화면을 막는다
 async function closeView(page) {
@@ -170,7 +170,8 @@ async function closeChats(ctx, base) {
 
 async function openView(page, sid) {
   await closeView(page)
-  await historyRow(page, sid).click()
+  await openNeed(page, `chat:${sid}`)
+  await historyRow(page, sid).getByRole('button', { name: 'Open chat' }).click()
   const view = dialog(page).locator(`[data-testid="operated-chat"][data-session-id="${sid}"]`)
   await expect(view).toBeVisible()
   return view
@@ -200,7 +201,7 @@ test('bots on MCP show their own names and faces in Inbox, the project room and 
     expect(jay.waiting[0].caller).toEqual({ id: 'marlow-pm', name: MARLOW_PM })
     expect(dotChat.waiting[0].caller).toBeUndefined()
 
-    // ── Inbox › Chats to approve(D654) - 다섯 대화 모두 첫 지시의 승인을 기다린다 ──
+    // ── Inbox(D654) - 다섯 대화 모두 첫 지시의 승인을 기다린다 ──
     await page.goto('/')
     await openInbox(page)                                                                 // Inbox 는 레일에 없다(D660) - 팔레트로 연다
     const rows = [
@@ -208,8 +209,8 @@ test('bots on MCP show their own names and faces in Inbox, the project room and 
       [dotChat, 'dot', 'dot-avatar'], [museChat, 'Muse', 'muse-avatar'],
     ]
     for (const [chat, name, faceOf] of rows) {
+      await openNeed(page, `chat:${chat.session_id}`)
       const row = historyRow(page, chat.session_id)
-      await expect(row).toBeVisible({ timeout: 20000 })
       // 둘째 줄은 시작한 봇뿐이다(D790 - 꼬리표도, 봇이 부리는 에이전트의 이름도 없다)
       await expect(row.getByTestId('inbox-bot-chat-line')).toHaveText(name)
       await expect(row).not.toContainText('MCP')
@@ -220,7 +221,7 @@ test('bots on MCP show their own names and faces in Inbox, the project room and 
       }
     }
     // 다른 봇의 얼굴을 빌리지 않는다 - 그림이 없는 Beacon PM 은 봇들의 그림이 아니라 Grok Bot 의 기본 얼굴이다
-    await expect(historyRow(page, bcn.session_id).locator('[data-bot-face="caller"]')).toHaveCount(0)
+    await expect(needRow(page, `chat:${bcn.session_id}`).locator('[data-bot-face="caller"]')).toHaveCount(0)
     await shot(page, '01-inbox-bot-chats')
 
     // ── 봇 대화 보기: Nablanous PM 의 대화 - 머리 표지 · 승인 카드 · 지시와 답의 머리 줄 ──
@@ -316,7 +317,6 @@ test('a running instruction shows the face and name of the bot that sent it', as
       { id: 'nablanous-pm', name: NABLANOUS_PM, avatar: NABLANOUS })
     await page.goto('/')
     await openInbox(page)                                                                 // Inbox 는 레일에 없다(D660) - 팔레트로 연다
-    await expect(historyRow(page, chat.session_id)).toBeVisible({ timeout: 20000 })
     const view = await openView(page, chat.session_id)
     await view.getByTestId('operated-approve').click()
     const running = view.getByTestId('operated-running')

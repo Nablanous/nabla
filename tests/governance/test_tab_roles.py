@@ -28,7 +28,7 @@ def _tab_ids(app: str, name: str) -> list[str]:
 def test_inbox_tasks_and_skills_leave_the_rail_but_stay_tabs():
     """레일의 주 탭은 넷이다(D698). Inbox · Tasks 는 레일 밖의 `TABS_CHAT_VIEWS` 에 들고(D660 6 - 엔진 사이드바의 줄이 연다), Skills 는 `TABS_STUDIO_VIEWS` 에 든다(D698 -
     주인의 앱에서는 Studio 의 Skills 보기를 연다). 두 배열은 `TABS` 에 들어 goSidebar · 팔레트 · 깊은 연결이 그대로 찾는다 - `TABS` 에서 빠지면 `goSidebar` 의 거름이
-    Needs you · 팔레트 · Open in Tasks · ⌘K 의 Skills 를 조용히 버린다. 멤버의 레일은 Tasks 와 Skills 를 그대로 갖는다(D698 D6)."""
+    Open Inbox · 팔레트 · Open in Tasks · ⌘K 의 Skills 를 조용히 버린다. 멤버의 레일은 Tasks 와 Skills 를 그대로 갖는다(D698 D6)."""
     app = APP.read_text(encoding='utf-8')
     assert _tab_ids(app, 'TABS_NABLA') == ['chat', 'project', 'agents', 'automations']
     assert _tab_ids(app, 'TABS_CHAT_VIEWS') == ['inbox', 'tasks']

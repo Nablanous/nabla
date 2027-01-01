@@ -1,5 +1,6 @@
-import type {
-  CheckpointId,
+import {
+  NABLA_ORG_NOTICES_ROW,
+  type CheckpointId,
   MessageId,
   NodeId,
   OrchestrationV2Checkpoint,
@@ -79,6 +80,20 @@ export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): Orches
   return bounded.diffStr === diffStr && bounded.oldStr === oldStr && bounded.newStr === newStr
     ? item
     : bounded;
+}
+
+/** Keep the bounded notices payload (`notices` and `text`) intact for the chat row (Nabla D915). */
+function boundOrgNoticesOutput(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return summarizeDynamicValue(value);
+  }
+  const record = value as Record<string, unknown>;
+  const notices = Array.isArray(record.notices) ? record.notices.slice(0, 8) : [];
+  const text =
+    typeof record.text === "string"
+      ? truncateDetail(record.text, MAX_DETAIL_STRING_BYTES)
+      : undefined;
+  return { notices, ...(text === undefined ? {} : { text }) };
 }
 
 function summarizeDynamicValue(value: unknown): unknown {
@@ -327,6 +342,19 @@ const WIRE_KNOWN_REASONS: ReadonlyArray<readonly [start: string, words: string]>
     "This chat is open in another Codex app. Close it there and try again.",
   ],
   ["The agent did not accept the model ", "Model unavailable. Choose another model."],
+  // Claude billing and plan refusals: signing in again does not grant access.
+  [
+    "Claude Code can't use your Claude subscription",
+    "Your Claude plan may have ended, or a payment is past due. Check Billing on claude.ai, then try again.",
+  ],
+  [
+    "Claude Code isn't included in your plan",
+    "Claude Code is not part of this account's plan. Upgrade the plan on claude.ai, or choose another account.",
+  ],
+  [
+    "Credit balance is too low",
+    "This account's credit balance is too low. Add credit, then try again.",
+  ],
   ["The goal objective is ", GOAL_TOO_LONG],
   ["Codex rejected the goal: goal objective must be at most ", GOAL_TOO_LONG],
   [
@@ -686,6 +714,13 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
         result: item.result === null ? null : (truncateDetail(item.result) ?? null),
       };
     case "dynamic_tool": {
+      if (item.toolName === NABLA_ORG_NOTICES_ROW) {
+        return {
+          ...item,
+          input: summarizeDynamicValue(item.input),
+          ...(item.output === undefined ? {} : { output: boundOrgNoticesOutput(item.output) }),
+        };
+      }
       const { output: rawOutput, ...projected } = item;
       const compacted = compactDynamicToolOutput(rawOutput);
       const output =

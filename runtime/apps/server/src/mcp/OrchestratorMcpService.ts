@@ -7,6 +7,7 @@ import {
   NABLA_MEMORY_CHECKPOINT_TITLE,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  ORCHESTRATOR_MCP_SAFETY_STOP_NEXT,
   TurnItemId,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -126,6 +127,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { memberApproval } from "../nabla/memberApproval.ts";
 import * as NablaDelegation from "../nabla/nablaDelegation.ts";
 import { continuedRunId } from "../nabla/NablaNextPlan.ts";
+import { isReportRead } from "../nabla/reports/NablaReports.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1031,7 +1033,6 @@ function listItemFromShell(
     ...(!compact || shell.createdBy !== "user" ? { createdBy: shell.createdBy } : {}),
     ...(!compact || shell.creationSource !== "web" ? { creationSource: shell.creationSource } : {}),
     status: listedThreadStatus(shell),
-    ...(!compact || shell.latestRunId !== null ? { latestRunId: shell.latestRunId } : {}),
     providerInstanceId: shell.modelSelection.instanceId,
     model: shell.modelSelection.model,
     runtimeMode: shell.runtimeMode,
@@ -1241,7 +1242,12 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "subagent":
       return item.result ?? item.progress ?? item.prompt;
     case "dynamic_tool":
-      return jsonText({ toolName: item.toolName, input: item.input, output: item.output });
+      return jsonText({
+        toolName: item.toolName,
+        input: item.input,
+        // Nabla: a problem report's text stays in the chat that read it.
+        output: isReportRead(item) ? "Left out: only the chat that read it has it." : item.output,
+      });
   }
 }
 
@@ -1293,7 +1299,7 @@ function timelineItem(input: {
     ...(!compact || input.row.sourceThreadId !== input.targetThreadId
       ? { sourceThreadId: input.row.sourceThreadId }
       : {}),
-    itemId: input.row.sourceItemId,
+    ...(!compact || textTruncated ? { itemId: input.row.sourceItemId } : {}),
     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
     ...(!compact || (input.view === "activity" && input.row.item.runId !== null)
       ? { runId: input.row.item.runId }
@@ -1694,8 +1700,14 @@ const make = Effect.gen(function* () {
           `No V2 provider adapter is registered for driver ${requestedDriver}.`,
         );
       }
-      const healthyCandidates = candidates.filter(
-        (candidate) => providerConstraints(candidate, true).length === 0,
+      // Nabla: an account with room, as long as one has it.
+      const healthyCandidates = yield* NablaDelegation.withRoom(
+        candidates.filter((candidate) => providerConstraints(candidate, true).length === 0),
+        (candidate) =>
+          input.target?.model ??
+          (candidate.instanceId === input.parent.thread.modelSelection.instanceId
+            ? input.parent.thread.modelSelection.model
+            : candidate.models[0]?.slug),
       );
       const inheritedCandidate = healthyCandidates.find(
         (candidate) => candidate.instanceId === input.parent.thread.modelSelection.instanceId,
@@ -1765,6 +1777,10 @@ const make = Effect.gen(function* () {
       );
     }
     if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, requestedModel);
+    // Nabla: an account that is used up or was turned away takes no child (D906). A replay starts none.
+    if (input.skipProjectEnablementFilter !== true) {
+      yield* NablaDelegation.refuseClosed({ instanceId, model }, input.providers);
+    }
     const advertised = advertisedModel(provider, model);
     const descriptors = advertised?.capabilities?.optionDescriptors;
     const requestedOptions = withLegacyUltracodeEffort(descriptors, input.target?.options);
@@ -1980,7 +1996,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
-      ...(stop === undefined ? {} : { code: stop.code }),
+      ...(stop === undefined ? {} : { code: stop.code, next: ORCHESTRATOR_MCP_SAFETY_STOP_NEXT }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2175,7 +2191,9 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       summary: task.result,
-      ...(task.safetyStop === undefined ? {} : { code: task.safetyStop.code }),
+      ...(task.safetyStop === undefined
+        ? {}
+        : { code: task.safetyStop.code, next: ORCHESTRATOR_MCP_SAFETY_STOP_NEXT }),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -2717,6 +2735,7 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const targets = yield* NablaDelegation.delegationTargets(providers);
+      const closedConstraints = yield* NablaDelegation.closedConstraints(providers);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -2744,6 +2763,9 @@ const make = Effect.gen(function* () {
             enabledForCaller ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          // Nabla: its account may be used up, or turned away.
+          const room = closedConstraints(provider, own);
+          const canRunChildTask = constraints.length === 0 && !room.closed;
           const favoriteSlugs = new Set(
             (settings.favorites ?? []).flatMap((favorite) =>
               favorite.provider === provider.instanceId
@@ -2780,9 +2802,9 @@ const make = Effect.gen(function* () {
             provider.supportedRuntimeModes.length === 0
               ? {}
               : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
+            canRunChildTask,
+            canRunCrossProviderChildTask: canRunChildTask,
+            constraints: [...constraints, ...room.constraints],
           };
         }),
         features: {

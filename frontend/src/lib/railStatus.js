@@ -1,5 +1,5 @@
 // 레일 아래 묶음(RailFooter)의 순수 판정 - React 를 부르지 않는다(node 로 직접 읽는다: tests/surface/test_footer_status_logic.py).
-// 화면(SidebarNeedsYou · SidebarUsage · UpdateBanner · AccountMenu)은 보이는 때 · 수 · 글 · 호 길이를 전부 여기서 받는다.
+// 화면(SidebarUsage · UpdateBanner · AccountMenu)은 보이는 때 · 수 · 글 · 호 길이를 전부 여기서 받는다.
 import { PROVIDERS, SEVERITY_WARN, displayedPercent, formatAge, formatResetDuration, percentText, resetMs, sidebarLines, summaryText } from './usageBar.js'
 
 /* ── 고리 호 - 사용률 고리와 업데이트 진행 고리가 나눠 쓴다 ── */
@@ -124,41 +124,10 @@ export function usageNote(rows, emptyText = '') {
   return notes.join(' · ')
 }
 
-/* ── Needs you ── */
+/* ── 사람을 기다리는 것 ── */
 
-/** 사람을 기다리는 일의 목록과 수. 게이트 행(권한 요청이 아닌 기다림 + 이미 승인 목록에 있는 것은 뺀다) 뒤에 승인 행이 오고, 수는 행 + 보고 + 시작 전 Task + 계획 +
- *  엔진 요청 + 봇 대화 + 기억 요청 + 조직 메시지 + 그 밖의 결정이다 - 행을 빼면 Inbox 의 수(App 의 `inboxCount`)가 세는 것과 같다. 팀 실행 요청(D472)은 시작 전 Task 안에 들어 있으므로 따로 센다(`teamRuns`) - 나머지만 `plainTasks`. 채팅 엔진의 Del 이 승인을 청한 계획(D652, Inbox 의
- *  Design plans)은 `designPlans`, Nabla 가 만든 엔진 스레드에서 사람의 답을 기다리는 요청(D651 3단계, Inbox 의 Agents waiting for you 의 엔진 줄)은 `engineRequests`,
- *  지시가 사람의 시작 승인을 기다리는 봇 대화(D587, Inbox 의 Bot chats - `features/bot-chats/botChats.js` 의 `waitingBotChats`)는 `botChats`, 잠근 기억을 읽게 해 달라는 요청(D785,
- *  Inbox 의 Locked memory)은 `memoryRequests`, 받는 주인의 허락을 기다리는 조직 메시지(D676, Inbox 의 Messages to allow)는 `orgMessages`, Inbox 의 다섯 카드(하드 스톱 · 검증 기준선 ·
- *  Task 가 아닌 비용 승인 · 깨우기 · 이어받기 - `lib/waitingDecisions.js`)는 `decisions` 다 - 모두 0 이상의 정수만 센다.
- *  봇 대화는 레일의 Inbox 항목이 걷힌 뒤(D660 6) 엔진이 꺼진 동안 셸에서 그 승인을 세는 유일한 자리다 - run 이 아직 없어 게이트 · 승인 행에 들지 않으므로 두 번 세지 않는다. */
-export function needsYou({ waitingRuns, approvals, unreadReports = 0, requestedTasks = 0, runRequests = 0, designPlans = 0, engineRequests = 0, botChats = 0, memoryRequests = 0,
-  orgMessages = 0, decisions = 0 } = {}) {
-  const pending = Array.isArray(approvals) ? approvals : []
-  const gates = (Array.isArray(waitingRuns) ? waitingRuns : []).filter((row) =>
-    row.reason !== 'awaiting_permission'
-    && !pending.some((a) => (a.run_id || a.cli_run_id) === row.run_id && a.node === row.node))
-  const rows = [...gates, ...pending.map((a) => ({ run_id: a.run_id, node: a.node, name: a.agent || 'Agent', approval: a }))]
-  const inboxCount = unreadReports + requestedTasks
-  const teamRuns = Math.min(Math.max(0, runRequests), requestedTasks)     // 시작 전 Task 안에 든 팀 실행 요청 - 합이 어긋나도 음수가 되지 않게
-  const counted = (n) => (Number.isInteger(n) && n > 0 ? n : 0)
-  const plans = counted(designPlans)
-  const engine = counted(engineRequests)
-  const bots = counted(botChats)
-  const memory = counted(memoryRequests)
-  const messages = counted(orgMessages)
-  const others = counted(decisions)
-  return { rows, inboxCount, unreadReports, teamRuns, plainTasks: requestedTasks - teamRuns, designPlans: plans, engineRequests: engine, botChats: bots, memoryRequests: memory,
-    orgMessages: messages, decisions: others, count: rows.length + inboxCount + plans + engine + bots + memory + messages + others }
-}
-
-/** 읽지 않은 보고의 수를 말로 - 무엇이 안 읽혔는지까지 말한다. */
-export const unreadText = (count) => (count > 0 ? `${count} unread ${count === 1 ? 'report' : 'reports'}` : '')
-
-/** Needs you 항목의 상태 글(툴팁 둘째 줄 · 숨은 설명) - 수는 표지에 있으나 표지는 이름에 섞지 않는다. 읽지 않은 보고(`unread`)는 답을 기다리는 일이 아니라 따로 말한다.
- *  기다리는 것이 없으면 빈 글. */
-export const needsYouStatus = (count, unread = 0) => [count > unread ? `${count - unread} waiting for you` : '', unreadText(unread)].filter(Boolean).join(', ')
+/** 사람의 답을 기다리는 것의 수를 말로 - 표지의 수는 이름에 섞지 않으므로 툴팁 둘째 줄과 숨은 설명이 말한다. 없으면 빈 글 */
+export const waitingText = (count) => (count > 0 ? `${count} waiting for you` : '')
 
 /* ── 업데이트 ── */
 
@@ -187,7 +156,7 @@ export function menuStatus(aux, updateMark) {
 
 /* ── 숨은 알림 ── */
 
-/** 화면 읽기 프로그램에 알리는 한 줄 - 옛 `Needs you` 수의 `aria-live` 와 절전 방지 표시의 `role="status"` 가 이 한 곳으로 이사했다. 둘 다 없으면 빈 글. */
-export function liveText({ needsCount = 0, unread = 0, awake = false } = {}) {
-  return [needsYouStatus(needsCount, unread), awake ? 'Keeping PC awake' : ''].filter(Boolean).join('. ')
+/** 화면 읽기 프로그램에 알리는 한 줄 - 사람의 답을 기다리는 것의 수와 절전 방지다. 둘 다 없으면 빈 글. */
+export function liveText({ waiting = 0, awake = false } = {}) {
+  return [waitingText(waiting), awake ? 'Keeping PC awake' : ''].filter(Boolean).join('. ')
 }

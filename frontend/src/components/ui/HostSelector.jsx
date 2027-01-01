@@ -23,6 +23,7 @@ export default function HostSelector({
   pinnedValue = null,
   onPin = null,
   openInChatOnRemoteSelect = false,
+  connectOnSelect = true,
   hideIfSingle = false,
   compact = false,
   disabled = false,
@@ -35,12 +36,17 @@ export default function HostSelector({
   const connect = useConnectHosts(!customMode)
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState('')
+  const [checkingId, setCheckingId] = useState(null)
+  const selectSeqRef = useRef(0)
   const rootRef = useRef(null)
   const triggerRef = useRef(null)
   const close = () => {
+    selectSeqRef.current += 1
+    setCheckingId(null)
     setOpen(false)
     setNotice('')
   }
+  useEffect(() => () => { selectSeqRef.current += 1 }, [])
 
   // 창 안에 선 고르기의 Esc 는 목록만 닫고 창은 둔다. 초점은 단추로 돌아온다
   useEscape(() => { close(); triggerRef.current?.focus() }, { enabled: open, overlay: false })
@@ -77,13 +83,16 @@ export default function HostSelector({
   if (items.length === 0) return null
   if (hideIfSingle && items.length <= 1) return null
 
-  const activeId = customMode ? value : (value || connect.selectedId)
+  const activeId = customMode || own ? value : connect.selectedId
   const activePin = customMode ? pinnedValue : connect.pinnedId
-  // Chat만 여는 자리(Routines · Workspace · Personal Agents)의 목록은 늘 이 컴퓨터 것이다.
-  const activeItem = openInChatOnRemoteSelect ? items.find((item) => item.isSelf) : items.find((item) => item.id === activeId) || items[0]
+  // Chat만 여는 자리(Routines · Personal Agents)의 목록은 늘 이 컴퓨터 것이다.
+  const activeItem = openInChatOnRemoteSelect
+    ? items.find((item) => item.isSelf)
+    : (activeId ? items.find((item) => item.id === activeId) : own ? items.find((item) => item.isSelf) : null) || items[0]
   if (!activeItem) return null
 
   const handleSelect = async (item) => {
+    const seq = ++selectSeqRef.current
     setNotice('')
     if (customMode) {
       onChange?.(item.id, item.raw)
@@ -91,14 +100,31 @@ export default function HostSelector({
       return
     }
     const host = item.raw
-    const picked = () => {
-      onChange?.(host.id, host)
+    const finish = (said) => {
+      if (seq !== selectSeqRef.current) return
+      if (typeof said === 'string' && said) {
+        setNotice(said)
+        return
+      }
       setOpen(false)
       if (!openInChatOnRemoteSelect || host.isSelf) triggerRef.current?.focus()
     }
+    const picked = async () => {
+      const result = onChange?.(host.id, host)
+      if (result && typeof result.then === 'function') {
+        setCheckingId(host.id)
+        try {
+          finish(await result)
+        } finally {
+          setCheckingId((id) => (id === host.id ? null : id))
+        }
+        return
+      }
+      finish(result)
+    }
     if (host.isSelf) {
       if (!own) setSelectedHostId(host.id)
-      picked()
+      await picked()
       return
     }
     if (!host.connected) {
@@ -106,7 +132,12 @@ export default function HostSelector({
         setNotice(`${host.label} is offline.`)
         return
       }
+      if (!connectOnSelect) {
+        await picked()
+        return
+      }
       const res = await connectSiblingHost(host, { select: !own })
+      if (seq !== selectSeqRef.current) return
       if (res.status === 'approval_required') {
         setNotice(
           res.verificationCode
@@ -119,14 +150,14 @@ export default function HostSelector({
         setNotice(res.error || `Could not connect to ${host.label}.`)
         return
       }
-      picked()
+      await picked()
       if (openInChatOnRemoteSelect && res.environmentId) {
         openEnvironmentInChat(res.environmentId, { label: res.label || host.label })
       }
       return
     }
     if (!own) setSelectedHostId(host.id)
-    picked()
+    await picked()
     if (openInChatOnRemoteSelect && host.environmentId) {
       openEnvironmentInChat(host.environmentId, { label: host.label })
     }
@@ -172,7 +203,9 @@ export default function HostSelector({
             {items.map((item) => {
               const selected = item.id === activeItem.id
               const pinned = activePin === item.id
-              const busy = !customMode && connect.connectingId === item.id
+              const connecting = !customMode && connect.connectingId === item.id
+              const checking = !customMode && checkingId === item.id
+              const busy = connecting || checking
               const showPin = !own && (!customMode || typeof onPin === 'function')
               return (
                 <div
@@ -191,7 +224,7 @@ export default function HostSelector({
                     <IconServer size={14} className="text-dim" />
                     <span className="min-w-0 flex-1 truncate text-left">
                       {item.label}
-                      {item.subtitle && <span className="ml-1.5 text-xs text-dim">{busy ? 'Connecting…' : item.subtitle}</span>}
+                      {item.subtitle && <span className="ml-1.5 text-xs text-dim">{connecting ? 'Connecting…' : checking ? 'Checking…' : item.subtitle}</span>}
                     </span>
                     {selected && <IconCheck size={14} />}
                   </button>

@@ -25,10 +25,11 @@ Agents with write access can prepare a routine for approval in Nabla Chat or sav
      - `conversation`: `new` (default) opens a chat for each run, `same` goes on in one chat and remembers, `fresh` stays in one chat but starts each run without the earlier ones.
      - `worktree: true`: a new Git worktree instead of the project folder.
      - `model` and `effort`: leave them out for the agent's defaults. A specialized agent or a team always uses its own.
+     - `task` may start with a command of the agent it runs on, such as `/goal`, `/code-review` or `$review-agent`. The command has to be its very first text.
 5. Choose an owner:
    - Single-agent routine (`agentId` / `agent_id`): a registered agent. One that saves a report must enforce read-only unattended execution (for example `claude` or `codex`); one that works in Chat must be able to run there. Omit to let Nabla pick an eligible default.
    - Team routine (`teamId` / `team_id`): with `runsIn: chat` its lead gets the task in a chat and gives the members their parts, as when the user picks the team in Chat. Write only what to do in the task: the team knows its members and their jobs. Without it, `mode` decides: `research` reads and reports, `maintain` and `build` change a registered `projectId` / `project_id` and open pull requests.
-6. Keep `network: false` unless a routine that saves a report genuinely needs internet access, and use `notify: "changed"` unless the user asks for `"every_run"` or `"never"`.
+6. Keep `network: false` unless a routine that saves a report genuinely needs internet access, and use `notify: "changed"` unless the user asks for `"every_run"` or `"never"`. Nabla tells every run how to report: its answer goes to the user's Inbox with the first line as the title, and an answer of only `Nothing new.` stays out of it. Leave that out of the task.
 
 ## Activation safety
 
@@ -45,4 +46,5 @@ Agents with write access can prepare a routine for approval in Nabla Chat or sav
 - Tell the user the routine's name, schedule, owner, and that they can review it, try it with **Run now** and turn it on in **Routines**.
 - Updating a routine preserves its origin. Changing what it does (its task, owner, project, mode, `network` or any Chat setting), which webhook requests run it, or raising its time limit turns it off. Say so, and ask the user to review it and turn it on again.
 - In Chat, use `nabla_routine_update` with `turnOff` to stop future runs immediately without approval. Give the user a visible reason in one line of 1 to 200 characters. A current run continues. Send `turnOff` alone and make edits in a separate call.
+- From a recurring Chat routine's own chat, send `rest: { "until": "<ISO time with UTC offset, at most 24 hours ahead>", "reason": "<one visible line>" }` alone in `nabla_routine_update` to skip scheduled rounds until `until` when nothing it watches can change before then; a new turn in that chat, a changed to-do of its team, an edit, or **Run now** ends the rest.
 - Without `turnOff`, its `enabled` state stays when you change only its name, description, schedule, `notify` or daily runs or shorten its time limit, and when it is a read-only report without `network` both before and after the change. Raising the time limit turns such a report off too.

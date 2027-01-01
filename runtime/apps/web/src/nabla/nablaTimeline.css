@@ -309,6 +309,14 @@
   overflow-wrap: anywhere;
   color: var(--foreground);
 }
+/* An assistant's or a chat's words are drawn as a message is; a long one scrolls in its place. */
+:root[data-nabla-look] [data-nabla-org-message-body="drawn"] {
+  white-space: normal;
+}
+:root[data-nabla-look] [data-nabla-org-message-body="drawn"][data-nabla-mail-short] {
+  max-height: 24rem;
+  overflow: auto;
+}
 :root[data-nabla-look] [data-nabla-mail-note] {
   margin-bottom: 0.5rem;
   font-size: 0.75rem;

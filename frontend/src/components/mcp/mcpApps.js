@@ -3,6 +3,8 @@
 // 웹 링크는 https:// 만(`isSafeOpenLink`), Grok Bot 앱 실행 링크는 `grokbot://app/v1/prompt?text=...` 만(`isSafeAppLink`) 허용한다.
 
 export const DEFAULT_MCP_URL = 'https://mcp.nablanous.com/mcp'
+// 처음 이을 때 비서가 가벼운 읽기 도구 하나로 Nabla 를 한 번 불러 연결을 확인하게 한다(새 도구를 만들지 않는다)
+export const VERIFY_CONNECT_MESSAGE = 'Call workspace_overview in Nabla now to confirm the connection.'
 // 호스팅된 주소의 로그인은 아직 초대한 Google 계정만 받는다. 누구에게나 여는 날 이 값을 '' 로 비우면 말하는 자리(비서 연결 창 둘 · 빠른 연결 패널 · Settings › Computers)가 모두 사라진다
 const HOSTED_INVITE_NOTE = 'For now, only an invited Google account can sign in here'
 /** 그 주소가 초대한 계정만 받을 때의 한 줄, 아니면 빈 글 - 이 PC 의 게이트웨이로 바로 붙는 주소에는 말하지 않는다 */
@@ -100,7 +102,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'open',
       link: (url) => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Nabla&connectorUrl=${encodeURIComponent(url)}`,
     }),
-    steps: Object.freeze(['Customize → Connectors → Add custom connector']),
+    steps: Object.freeze(['Customize → Connectors → Add custom connector', 'Ask Claude to call Nabla once to confirm.']),
   }),
   Object.freeze({
     id: 'claude-duet',
@@ -110,7 +112,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'open',
       link: (url) => `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Nabla&connectorUrl=${encodeURIComponent(url)}`,
     }),
-    steps: Object.freeze(['Add Nabla in Claude connectors — Claude Duet shares your Claude connectors.']),
+    steps: Object.freeze(['Add Nabla in Claude connectors — Claude Duet shares your Claude connectors.', 'Ask Claude Duet to call Nabla once to confirm.']),
   }),
   Object.freeze({
     id: 'chatgpt',
@@ -120,7 +122,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-url',
       link: 'https://chatgpt.com/plugins',
     }),
-    steps: Object.freeze(['Open chatgpt.com/plugins → + → Add custom MCP server → Paste URL → Choose OAuth']),
+    steps: Object.freeze(['Open chatgpt.com/plugins → + → Add custom MCP server → Paste URL → Choose OAuth', 'Ask ChatGPT to call Nabla once to confirm.']),
   }),
   Object.freeze({
     id: 'gemini',
@@ -130,7 +132,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-url',
       link: 'https://gemini.google.com/apps',
     }),
-    steps: Object.freeze(['Settings → Connected Apps → Custom apps → Add → Paste URL', 'Gemini offers custom apps in the US, in English, with a personal Google account.']),
+    steps: Object.freeze(['Settings → Connected Apps → Custom apps → Add → Paste URL', 'Gemini offers custom apps in the US, in English, with a personal Google account.', 'Ask Gemini to call Nabla once to confirm.']),
   }),
   Object.freeze({
     id: 'grok-bot',
@@ -140,7 +142,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-message',
       link: 'https://x.ai/bot',
       appLink: (msg) => `${GROK_APP_PROMPT_PREFIX}${encodeURIComponent(msg)}`,
-      message: (url) => `Add the MCP server ${url} and connect it. Then send your name and profile picture to Nabla.`,        // 봇이 제 이름과 사진을 스스로 올린다(D873)
+      message: (url) => `Add the MCP server ${url} and connect it. Then call workspace_overview in Nabla once to confirm the connection, and send your name and profile picture to Nabla.`,        // 첫 호출로 연결을 확인하고 봇이 제 이름과 사진을 올린다(D873)
     }),
     steps: Object.freeze(['Send this message to your Grok Bot, then sign in with Google.']),
   }),
@@ -151,7 +153,7 @@ export const MCP_QUICK_APPS = Object.freeze([
     handoff: Object.freeze({
       kind: 'copy-message',
       link: 'https://muse.ai',
-      message: (url) => `Create a custom connector for the MCP server ${url}.`,
+      message: (url) => `Create a custom connector for the MCP server ${url}, then call workspace_overview in Nabla once to confirm the connection.`,
     }),
     steps: Object.freeze(['Send this message to Muse, then sign in with Google.']),
   }),
@@ -216,7 +218,7 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-url',
       link: null,
     }),
-    steps: Object.freeze(['Add a remote MCP server with OAuth and paste the URL']),
+    steps: Object.freeze(['Add a remote MCP server with OAuth and paste the URL', 'Ask your app to call Nabla once to confirm.']),
   }),
 ])
 

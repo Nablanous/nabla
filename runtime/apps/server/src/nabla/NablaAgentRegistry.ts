@@ -15,7 +15,9 @@ import {
 import { writeFileStringAtomically } from "@nabla-engine/shared/atomicWrite";
 import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -253,6 +255,8 @@ export const subscribeAgents: Stream.Stream<NablaAgentsSnapshot> = Stream.unwrap
 
 /** Failed reads in a row (a minute at the default 10 s poll) before the listed agents read as refused. */
 export const STALE_READ_LIMIT = 6;
+/** How long the first list waits for its agents to be registered: clients show no agent until then. */
+const FIRST_REGISTRATION_LIMIT = Duration.seconds(3);
 const NABLA_UNREACHABLE: NablaReason = {
   code: "nabla_unreachable",
   message: "Nabla has not answered for a while. This agent comes back when it does.",
@@ -459,15 +463,23 @@ export const make = Effect.gen(function* () {
     // Every subscribed client receives each published list, so an unchanged one is skipped. No client
     // reads `connectable`: the tool that does asks Nabla each time.
     const { connectable: _, ...published } = listed.value;
-    if (!NodeUtil.isDeepStrictEqual(yield* directory.snapshot, published)) {
-      yield* directory.replace(published);
-    }
-    yield* reconcile(listed.value.agents).pipe(
+    const current = yield* directory.snapshot;
+    const register = reconcile(listed.value.agents).pipe(
       Effect.andThen(Ref.set(lastFailure, undefined)),
       Effect.catch((error) =>
         reportFailure("Could not reconcile Nabla agents with provider instances", error),
       ),
     );
+    if (!NablaAgentDirectory.hasListed(current)) {
+      // A start that waits for this list reads its agent's instance the moment it comes, and the
+      // saved one may name the account or provider the agent had before the engine stopped.
+      const registering = yield* Effect.forkChild(register);
+      yield* Fiber.await(registering).pipe(Effect.timeoutOption(FIRST_REGISTRATION_LIMIT));
+      yield* directory.replace(published);
+      return yield* Fiber.join(registering);
+    }
+    if (!NodeUtil.isDeepStrictEqual(current, published)) yield* directory.replace(published);
+    yield* register;
   });
 
   const oneAtATime = yield* Semaphore.make(1);

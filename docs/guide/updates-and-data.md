@@ -8,9 +8,11 @@ Nabla looks for a new version when it starts, every four hours, and when you com
 
 1. When there is a new version, an **Update available** icon appears at the bottom of the left rail. Select it.
 2. Select **Update and restart**. The new version downloads while you keep working. Then Nabla closes, installs it and opens again.
-3. If agents are still working when the download is done, nothing stops. The card says **Update ready**. Select **Review and restart** to see what would stop, then choose **Stop and update** or **Later**.
+3. If the update would stop something, such as a team run, it waits when the download is done. The card says **Update ready**. Select **Review and restart** to see what would stop, then choose **Stop and update** or **Later**.
 
-An update stops the team runs you started in the app, closes open terminals and cuts off chat replies that are still being written. You can resume the runs afterwards. If you have unsaved work, Nabla first asks you to choose **Save**, **Discard** or **Cancel**.
+Most chats do not hold an update. An agent that is working pauses, and goes on by itself once Nabla is open again. A question it asked you stays open, and a message it had not read yet reaches it then. Nabla asks you first when a chat waits for your approval, or when a message you sent waits in its queue for the next turn. Before closing, Nabla waits up to 90 seconds for running chats to finish their current step, and you can choose **Restart now** or **Cancel** while it waits.
+
+An update stops the team runs you started in the app and closes open terminals. You can resume the runs afterwards. If you have unsaved work, Nabla first asks you to choose **Save**, **Discard** or **Cancel**. You can also update by opening the Windows installer (`nabla-windows-setup.exe`) yourself while Nabla is open. From version 0.7.12 on, the installer asks the same questions and waits for running chats in the same way. Close the Nabla window if you do not want to wait.
 
 To look for a new version yourself, open **Settings › About** and select **Check for updates**.
 

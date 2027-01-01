@@ -10,6 +10,10 @@ export function isAutomaticCompletionRun(
   );
 }
 
+const byQueuePosition = (left: OrchestrationV2Run, right: OrchestrationV2Run) =>
+  (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+  left.ordinal - right.ordinal;
+
 export function queuedRunsInDeliveryOrder(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
 ): ReadonlyArray<OrchestrationV2Run> {
@@ -18,13 +22,7 @@ export function queuedRunsInDeliveryOrder(
       .filter((message) => message.delegatedCompletion !== undefined)
       .map((message) => message.id),
   );
-  const queued = projection.runs
-    .filter((run) => run.status === "queued")
-    .toSorted(
-      (left, right) =>
-        (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
-        left.ordinal - right.ordinal,
-    );
+  const queued = projection.runs.filter((run) => run.status === "queued").toSorted(byQueuePosition);
   const completions = queued.filter((run) => automaticCompletionMessageIds.has(run.userMessageId));
   const messages = queued.filter((run) => !automaticCompletionMessageIds.has(run.userMessageId));
   // Completions and messages each keep their queue order and interleave by request time,
@@ -38,8 +36,13 @@ export function queuedRunsInDeliveryOrder(
     if (completion === undefined || message === undefined) {
       return [...ordered, ...completions.slice(completionIndex), ...messages.slice(messageIndex)];
     }
+    // What a restart left unread went back to its old place, so its new request time says nothing.
+    const unread = completion.restartUnreadOfRunId ?? message.restartUnreadOfRunId;
     if (
-      DateTime.toEpochMillis(completion.requestedAt) <= DateTime.toEpochMillis(message.requestedAt)
+      unread === undefined
+        ? DateTime.toEpochMillis(completion.requestedAt) <=
+          DateTime.toEpochMillis(message.requestedAt)
+        : byQueuePosition(completion, message) < 0
     ) {
       ordered.push(completion);
       completionIndex += 1;

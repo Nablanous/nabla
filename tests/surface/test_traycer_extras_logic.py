@@ -1436,7 +1436,7 @@ def test_a_one_time_run_reads_as_a_date_and_time_in_its_zone(tmp_path):
                 ("onceText", ["2026-12-31T23:30:00Z", {**at, "timeZone": "Asia/Seoul"}]),          # 그 시간대에서는 다음 해다
                 ("onceText", ["2026-11-01T09:00:00+09:00", {**at, "timeZone": "Not/AZone"}]),      # 모르는 시간대로 짐작하지 않는다
                 ("onceText", ["garbage", {**at, "timeZone": "UTC"}]), ("onceText", ["", at]), ("onceText", [None, at]),
-                ("onceText", [5, None]), ("onceText", ["2026-11-01T11:00:00Z", "__undef__"]))
+                ("onceText", [5, None]), ("onceText", ["2026-11-01T11:00:00Z", at]))
     assert got[:6] == ["Once on Nov 1 at 09:00", "Once on Nov 1 at 00:00", "Once on Jan 5, 2027 at 09:30",
                        "Once on Jan 1, 2027 at 08:30", "", ""]
     assert got[6:9] == ["", "", ""]

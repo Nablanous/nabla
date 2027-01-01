@@ -347,8 +347,10 @@ function ModelPickerList({
           onLayout={updateScrollFades}
           onScroll={updateScrollFades}
           onReady={updateScrollFades}
+          // Legend counts style padding (not class padding) in its size and scroll-into-view bounds.
+          style={{ paddingTop: 6, paddingBottom: 6 }}
           className={cn(
-            "scrollbar-gutter-stable h-full overflow-x-hidden overscroll-y-contain py-1.5 [&::-webkit-scrollbar-track]:my-2",
+            "scrollbar-gutter-stable h-full overflow-x-hidden overscroll-y-contain [&::-webkit-scrollbar-track]:my-2",
             getVirtualizedScrollFadeClassName({
               top: showTopScrollFade,
               bottom: showBottomScrollFade,
@@ -992,7 +994,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         ref={pickerContentRef}
         className={cn(
           "relative flex w-screen flex-row overflow-hidden",
-          insideNabla ? "max-w-[min(27.5rem,calc(100vw-1.5rem))]" : "max-w-90",
+          insideNabla ? "max-w-[min(34rem,calc(100vw-1.5rem))]" : "max-w-90",
           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
@@ -1179,6 +1181,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             ) : null}
 
             <ModelPickerList
+              // A list of its own per tab: a shared one keeps the scroll place of the tab before.
+              key={isSearching ? "search" : selectedInstanceId}
               listRef={modelListRef}
               itemKeys={filteredItemKeys}
               extraData={modelListExtraData}
@@ -1213,6 +1217,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       value={modelKey}
                       name={model.name}
                       driverKind={model.driverKind}
+                      environmentId={props.environmentId}
                       nablaAgent={model.nablaAgent}
                       heading={agentHeadings.get(model)}
                       jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}

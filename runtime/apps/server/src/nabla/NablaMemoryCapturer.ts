@@ -24,7 +24,9 @@ import * as NablaControlPlane from "./NablaControlPlane.ts";
 import { classifyTurnItemEvidence, NABLA_MEMORY_CHECKPOINT_TITLE } from "./NablaMemoryLifecycle.ts";
 import * as NablaOrgDirectory from "./NablaOrgDirectory.ts";
 import * as NablaTaskThreads from "./NablaTaskThreads.ts";
+import { isReportRead } from "./reports/NablaReports.ts";
 import { isRetryable } from "./NablaUsageReporter.ts";
+import { handedOutIn } from "./wordsOfOthers.ts";
 
 // Captures completed substantive Chat turns via `/engine/memory/capture` off the hot path.
 // Nabla enforces `capture` settings, DLP scrubbing, dedupe, and workspace isolation; never logs text.
@@ -109,17 +111,6 @@ const noticeOf = (
 ): ChatMessage | undefined =>
   projection.messages.find((m) => m.role === "user" && m.runId === runId && isEngineNotice(m));
 
-/** The run that handed out the work a notice speaks of. */
-const handedOutIn = (
-  projection: OrchestrationV2ThreadProjection,
-  notice: ChatMessage,
-): RunId | null => {
-  if (notice.delegatedCompletion !== undefined) return notice.delegatedCompletion.parentRunId;
-  const source = notice.notification?.source;
-  const taskIds = source?.kind === "delegated_task" ? source.taskIds : [];
-  return projection.subagents.find((task) => taskIds.includes(task.id))?.runId ?? null;
-};
-
 /** What the person asked for: a run that a notice opened belongs to the run that handed the work out. */
 const requestOf = (
   projection: OrchestrationV2ThreadProjection,
@@ -136,7 +127,7 @@ const requestOf = (
     const opened = noticeOf(projection, current);
     if (opened === undefined) break;
     notice = opened;
-    at = handedOutIn(projection, opened);
+    at = handedOutIn(projection.subagents, opened);
   }
   if (notice === undefined) return undefined;
   return projection.messages.slice(0, projection.messages.indexOf(notice)).findLast(isRequest);
@@ -198,6 +189,8 @@ export const captureRequestOf = (
   if (thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom != null) {
     return undefined;
   }
+  // Every chat reads the memory, and a problem report's text may hold an attack.
+  if (projection.turnItems.some(isReportRead)) return undefined;
 
   const request = requestOf(projection, signal.runId);
   if (isUnfinished(projection, signal.runId, request)) return undefined;

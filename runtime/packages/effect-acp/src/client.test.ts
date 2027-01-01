@@ -768,7 +768,8 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         }),
       );
 
-      yield* Fiber.join(initializeFiber);
+      const initialized = yield* Fiber.join(initializeFiber);
+      assert.isUndefined(initialized.agentCapabilities?.promptCapabilities?.image);
       assert.deepEqual(yield* Fiber.join(extFiber), { ok: true });
 
       const sessionFiber = yield* acp.agent

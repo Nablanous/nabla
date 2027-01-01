@@ -30,6 +30,7 @@ import { VoiceSettingsPanel } from "../components/settings/VoiceSettingsPanel";
 import { WorktreesSettingsPanel } from "../components/settings/WorktreesSettings";
 import { SettingsPageContainer, SettingsSection } from "../components/settings/settingsLayout";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { AfterToolScan } from "./AfterToolScan";
 import { ComputerUseSettingsPanel } from "./ComputerUseSettings";
 import { useNablaEmbedded } from "./nablaEmbedded";
 import { openInNabla } from "./nablaOpen";
@@ -195,7 +196,9 @@ const NABLA_SETTINGS_PAGE_DEFINITIONS: Readonly<Record<NablaSettingsPage, PageDe
     render: () => (
       <>
         <SourceControlSettingsPanel />
-        <WorktreesSettingsPanel />
+        <AfterToolScan>
+          <WorktreesSettingsPanel />
+        </AfterToolScan>
       </>
     ),
   },

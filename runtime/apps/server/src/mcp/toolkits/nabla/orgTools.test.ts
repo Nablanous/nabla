@@ -5,6 +5,8 @@ import {
   NablaInstanceId,
   type NablaOrgClaimResponse,
   type NablaOrgMessageSendResponse,
+  type NablaOrgTodosRequest,
+  type NablaOrgTodosResponse,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -68,6 +70,7 @@ const writer = {
   instanceId: NablaInstanceId.make("nabla-writer"),
   delegatable: true,
   model: "writer-model",
+  allowedModels: ["writer-model"],
 };
 const website = {
   id: ProjectId.make("chat:website"),
@@ -142,7 +145,10 @@ const scopeFor = (
 
 const ORG_TOOL_CALLS: ReadonlyArray<readonly [keyof typeof NablaToolkit.tools, Schema.Json]> = [
   ["nabla_org_sessions", {}],
-  ["nabla_org_message_send", { to: "sess-2", text: "Hold off on auth.", requestId: "req-m1" }],
+  [
+    "nabla_org_message_send",
+    { kind: "tell", to: "sess-2", text: "Hold off on auth.", requestId: "req-m1" },
+  ],
   ["nabla_org_claims", {}],
   ["nabla_org_claim", { paths: ["src/auth/**"], note: "Token refresh", requestId: "req-c1" }],
   ["nabla_org_claim_release", { claimId: "claim-1" }],
@@ -244,6 +250,17 @@ const todo = {
   future: 42,
 } as const;
 const listed = { team: todo.team, total: 1, todos: [todo] };
+/** The same to-do in a list, where the stand-in does not say whose words it holds. */
+const todoRow = {
+  id: todo.id,
+  title: todo.title,
+  state: todo.state,
+  team: todo.team.id,
+  steps: 1,
+  revision: todo.revision,
+  links: todo.links,
+  wordsOfOthers: true,
+};
 const refused = { state: "refused", code: "stale_revision", note: "Read again.", todo } as const;
 
 const makeHarness = Effect.fn("makeOrgHarness")(function* (
@@ -257,6 +274,18 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
     readonly folder?: "new" | "raced";
     readonly sendResponse?: NablaOrgMessageSendResponse;
     readonly claimResponse?: NablaOrgClaimResponse;
+    readonly todosFor?: (request: NablaOrgTodosRequest) => NablaOrgTodosResponse;
+    readonly noticesResponse?: {
+      readonly text: string;
+      readonly ids: ReadonlyArray<string>;
+      readonly notices: ReadonlyArray<{
+        readonly id: string;
+        readonly kind: "tell" | "answer";
+        readonly from: { readonly address: string; readonly agent: string };
+        readonly sentAt: string;
+        readonly text: string;
+      }>;
+    };
   } = {},
 ) {
   const calls = yield* Ref.make<ReadonlyArray<{ operation: string; request?: unknown }>>([]);
@@ -371,6 +400,12 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
           orgSessions: (request) => answer("orgSessions", request, sessionsResponse),
           orgMessageSend: (request) =>
             answer("orgMessageSend", request, options.sendResponse ?? heldSendResponse),
+          orgNotices: (request) =>
+            options.noticesResponse === undefined
+              ? Effect.succeed({ text: "", ids: [], notices: [] })
+              : answer("orgNotices", request, options.noticesResponse),
+          orgNoticesAck: (request) =>
+            answer("orgNoticesAck", request, { told: request.ids.length }),
           orgClaims: (request) => answer("orgClaims", request, { claims: [sampleClaim] }),
           orgClaim: (request) =>
             answer(
@@ -399,7 +434,7 @@ const makeHarness = Effect.fn("makeOrgHarness")(function* (
                   projectId: options.standsIn ?? request.id,
                   ...(options.standsIn === undefined ? {} : { announced: false }),
                 }),
-          orgTodos: (request) => answer("orgTodos", request, listed),
+          orgTodos: (request) => answer("orgTodos", request, options.todosFor?.(request) ?? listed),
           orgTodoAdd: (request) => answer("orgTodoAdd", request, { state: "added" as const, todo }),
           orgTodoUpdate: (request) =>
             answer(
@@ -435,14 +470,20 @@ it.effect("forwards organization tools as basic and specialized callers", () =>
         expect(
           yield* call(
             "nabla_org_message_send",
-            { to: "sess-2", text: "Hold off on auth.", requestId: "req-1" },
+            { kind: "tell", to: "sess-2", text: "Hold off on auth.", requestId: "req-1" },
             scope,
           ),
         ).toEqual(heldSendResponse);
         expect(
           yield* call(
             "nabla_org_message_send",
-            { to: "sess-2", text: "Thanks.", replyTo: "msg-0", requestId: "req-2" },
+            {
+              kind: "answer",
+              to: "sess-2",
+              text: "Thanks.",
+              replyTo: "msg-0",
+              requestId: "req-2",
+            },
             scope,
           ),
         ).toEqual(heldSendResponse);
@@ -471,9 +512,10 @@ it.effect("forwards organization tools as basic and specialized callers", () =>
         expect(yield* call("nabla_org_claim_release", { claimId: " claim-1 " }, scope)).toEqual({
           state: "released",
         });
-        expect(yield* call("nabla_org_todos", { team: "mine", state: "open" }, scope)).toEqual(
-          listed,
-        );
+        expect(yield* call("nabla_org_todos", { team: "mine", state: "open" }, scope)).toEqual({
+          ...listed,
+          todos: [todoRow],
+        });
         expect(
           yield* call("nabla_org_todo_add", { title: todo.title, requestId: "r1" }, scope),
         ).toEqual({ state: "added", todo });
@@ -495,6 +537,7 @@ it.effect("forwards organization tools as basic and specialized callers", () =>
         request: {
           threadId,
           agentId,
+          kind: "tell",
           to: "sess-2",
           text: "Hold off on auth.",
           replyTo: null,
@@ -506,6 +549,7 @@ it.effect("forwards organization tools as basic and specialized callers", () =>
         request: {
           threadId,
           agentId,
+          kind: "answer",
           to: "sess-2",
           text: "Thanks.",
           replyTo: "msg-0",
@@ -567,6 +611,130 @@ it.effect("forwards organization tools as basic and specialized callers", () =>
       ...expectedFor(basicOrgThreadId, "basic:claudeAgent"),
       ...expectedFor(agentOrgThreadId, "code_reviewer"),
     ]);
+  }),
+);
+
+it.effect("lists to-dos by what picks one, and answers a whole to-do to whoever starts it", () =>
+  Effect.gen(function* () {
+    const session = { address: `thread:${basicOrgThreadId}`, mine: true, future: 1 };
+    const working = {
+      ...todo,
+      state: "working" as const,
+      team: null,
+      doneWhen: [],
+      links: [],
+      session,
+      wordsOfOthers: false,
+    };
+    const harness = yield* makeHarness({
+      todosFor: () => ({ team: null, total: 62, todos: [working, todo] }),
+    });
+    yield* Effect.gen(function* () {
+      const scope = scopeFor(basicOrgThreadId);
+      const { future: _future, ...own } = session;
+      expect(yield* call("nabla_org_todos", {}, scope)).toEqual({
+        team: null,
+        total: 62,
+        todos: [
+          {
+            id: todo.id,
+            title: todo.title,
+            state: "working",
+            team: null,
+            steps: 0,
+            revision: todo.revision,
+            session: own,
+          },
+          todoRow,
+        ],
+      });
+      const ref = { id: todoRow.id, baseRevision: todoRow.revision };
+      expect(yield* call("nabla_org_todo_update", { ...ref, start: true }, scope)).toEqual({
+        state: "updated",
+        todo,
+      });
+      for (const change of [
+        { links: ["https://github.com/owner/repo/pull/2"] },
+        { doneWhen: ["Sign-in works", "Docs say so"] },
+        { before: "end" },
+        { reopen: true },
+      ]) {
+        expect(yield* call("nabla_org_todo_update", { ...ref, ...change }, scope)).toEqual({
+          state: "updated",
+          todo: todoRow,
+        });
+      }
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("reads one to-do in full, also where the project's list leaves it out", () =>
+  Effect.gen(function* () {
+    const id = (digit: string) => `todo_${digit.repeat(32)}`;
+    const [first, teams, finished, elsewhere] = ["1", "2", "3", "4"].map((digit) => ({
+      ...todo,
+      id: id(digit),
+    }));
+    const lists: Record<string, NablaOrgTodosResponse> = {
+      "open ": { team: todo.team, total: 62, todos: [first!] },
+      "open mine": { team: todo.team, total: 1, todos: [teams!] },
+      "open other": { team: todo.team, total: 1, todos: [elsewhere!] },
+      "done ": { team: todo.team, total: 1, todos: [finished!] },
+    };
+    const harness = yield* makeHarness({
+      todosFor: ({ state, team }) =>
+        lists[`${state} ${team ?? ""}`] ?? { team: todo.team, total: 0, todos: [] },
+    });
+    const asked = (
+      ...filters: ReadonlyArray<{ readonly state: "open" | "done"; readonly team?: string }>
+    ) =>
+      filters.map((filter) => ({
+        operation: "orgTodos",
+        request: { threadId: basicOrgThreadId, agentId: "basic:claudeAgent", ...filter },
+      }));
+    let before = 0;
+    yield* Effect.gen(function* () {
+      const scope = scopeFor(basicOrgThreadId);
+      for (const [input, answer, requests] of [
+        [{ id: id("1") }, { todo: first }, asked({ state: "open" })],
+        [
+          { id: id("2") },
+          { todo: teams },
+          asked({ state: "open" }, { state: "open", team: "mine" }),
+        ],
+        [
+          { id: id("3"), state: "open" },
+          { todo: finished },
+          asked({ state: "open" }, { state: "open", team: "mine" }, { state: "done" }),
+        ],
+        [
+          { id: id("4") },
+          expect.objectContaining({
+            code: "not_found",
+            message: expect.stringContaining("Pass its team id"),
+          }),
+          asked({ state: "open" }, { state: "open", team: "mine" }, { state: "done" }),
+        ],
+        [
+          { id: id("4"), team: "other" },
+          { todo: elsewhere },
+          asked({ state: "open", team: "other" }),
+        ],
+        [
+          { id: id("5"), team: "other" },
+          expect.objectContaining({
+            code: "not_found",
+            message: "This project has no to-do with this id.",
+          }),
+          asked({ state: "open", team: "other" }, { state: "done", team: "other" }),
+        ],
+      ] as const) {
+        expect(yield* call("nabla_org_todos", input, scope)).toEqual(answer);
+        const calls = yield* harness.calls;
+        expect(calls.slice(before)).toEqual(requests);
+        before = calls.length;
+      }
+    }).pipe(Effect.provide(harness.layer));
   }),
 );
 
@@ -944,7 +1112,7 @@ it.effect("returns refused sends and claimed_by_other outcomes as normal tool re
       expect(
         yield* call(
           "nabla_org_message_send",
-          { to: "sess-2", text: "Hi", requestId: "req-r1" },
+          { kind: "tell", to: "sess-2", text: "Hi", requestId: "req-r1" },
           scope,
         ),
       ).toEqual(refused);
@@ -1123,5 +1291,90 @@ it.effect.each([
       );
       expect(result, tool).toMatchObject({ _tag: "NablaMcpFailure", ...expected });
     }
+  }),
+);
+
+it.effect("forwards ask/tell fields and attaches pending notices to sessions, claims, and claim", () =>
+  Effect.gen(function* () {
+    const waitingReply: NablaOrgMessageSendResponse = {
+      id: "om_ask1",
+      to: "sess-2",
+      state: "delivered",
+      deadlineAt: "2026-12-31T05:20:00Z",
+      note: "You are woken once, when all your answers are in or at 05:20 UTC.",
+    };
+    const pendingNotices = {
+      text: "## Notices from other sessions\n- [2026-12-31 04:00 UTC] Codex",
+      ids: ["om_n1"],
+      notices: [
+        {
+          id: "om_n1",
+          kind: "tell" as const,
+          from: { address: "sess-2", agent: "Codex" },
+          sentAt: "2026-12-31T04:00:00Z",
+          text: "Rebased dev.",
+        },
+      ],
+    };
+    const harness = yield* makeHarness({
+      sendResponse: waitingReply,
+      noticesResponse: pendingNotices,
+    });
+    const scope = scopeFor(basicOrgThreadId);
+    yield* Effect.gen(function* () {
+      expect(
+        yield* call(
+          "nabla_org_message_send",
+          {
+            kind: "ask",
+            to: "sess-2",
+            text: "Can I touch auth?",
+            about: "auth-lock",
+            waitMinutes: 30,
+            otherwise: "Wait until next sprint.",
+            requestId: "req-ask-1",
+          },
+          scope,
+        ),
+      ).toEqual(waitingReply);
+
+      expect(yield* call("nabla_org_sessions", {}, scope)).toEqual({
+        ...sessionsResponse,
+        notices: pendingNotices.text,
+      });
+      expect(yield* call("nabla_org_claims", {}, scope)).toEqual({
+        claims: [sampleClaim],
+        notices: pendingNotices.text,
+      });
+      expect(
+        yield* call(
+          "nabla_org_claim",
+          { paths: ["src/auth/**"], note: "Token refresh", requestId: "req-c9" },
+          scope,
+        ),
+      ).toEqual({
+        state: "claimed",
+        claim: sampleClaim,
+        notices: pendingNotices.text,
+      });
+    }).pipe(Effect.provide(harness.layer));
+
+    const recorded = yield* harness.calls;
+    expect(recorded[0]).toEqual({
+      operation: "orgMessageSend",
+      request: {
+        threadId: basicOrgThreadId,
+        agentId: "basic:claudeAgent",
+        kind: "ask",
+        to: "sess-2",
+        text: "Can I touch auth?",
+        about: "auth-lock",
+        waitMinutes: 30,
+        otherwise: "Wait until next sprint.",
+        replyTo: null,
+        requestId: "req-ask-1",
+      },
+    });
+    expect(recorded.filter((entry) => entry.operation === "orgNoticesAck")).toHaveLength(3);
   }),
 );

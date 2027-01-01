@@ -22,11 +22,11 @@ export const MARKER_DIRECTORY = "nabla-task-threads";
 export const holdsOnlyNabla = (capabilities: ReadonlySet<string> | undefined) =>
   capabilities !== undefined && capabilities.has("nabla") && !capabilities.has("orchestration");
 
-const TaskThreadMarker = Schema.Struct({
+const ThreadMarker = Schema.Struct({
   version: Schema.Literal(1),
   threadId: Schema.String,
 });
-const encodeMarker = Schema.encodeEffect(Schema.fromJsonString(TaskThreadMarker));
+const encodeMarker = Schema.encodeEffect(Schema.fromJsonString(ThreadMarker));
 
 export class NablaTaskThreadMarkError extends Schema.TaggedError<NablaTaskThreadMarkError>()(
   "NablaTaskThreadMarkError",
@@ -55,46 +55,64 @@ export class NablaTaskThreads extends Context.Service<
   }
 >()("@nabla-engine/server/nabla/NablaTaskThreads") {}
 
-export const make = Effect.gen(function* () {
+/**
+ * Marks on threads that outlive a restart: one file per thread in `directoryName` under the engine
+ * state folder, never removed. A mark that cannot be read counts, so an error never widens access.
+ */
+export const makeThreadMarks = Effect.fn("nabla.makeThreadMarks")(function* (
+  directoryName: string,
+) {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
-  const directory = path.join(stateDir, MARKER_DIRECTORY);
+  const directory = path.join(stateDir, directoryName);
   // Engine ids hold `:` and `%`, so a file is named by the id's digest.
   const markerPath = (threadId: ThreadId) =>
     digest
       .digest(Digest.sha256, new TextEncoder().encode(threadId))
       .pipe(Effect.map((bytes) => path.join(directory, `${Hex.encode(bytes)}.json`)));
-  // Only marks are remembered: a thread found unmarked may be marked by the next create.
+  // Only marks are remembered: a thread found unmarked may be marked later.
   const known = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
   const remember = (threadId: ThreadId) =>
     Ref.update(known, (threads) => new Set([...threads, threadId]));
 
-  return NablaTaskThreads.of({
-    mark: Effect.fn("NablaTaskThreads.mark")(function* (threadId) {
+  return {
+    mark: Effect.fn("ThreadMarks.mark")(function* (threadId: ThreadId) {
       if ((yield* Ref.get(known)).has(threadId)) return;
       const filePath = yield* markerPath(threadId);
       yield* encodeMarker({ version: 1, threadId }).pipe(
         Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
-        Effect.mapError((cause) => new NablaTaskThreadMarkError({ threadId, cause })),
       );
       yield* remember(threadId);
     }),
-    isTaskThread: Effect.fn("NablaTaskThreads.isTaskThread")(function* (threadId) {
+    isMarked: Effect.fn("ThreadMarks.isMarked")(function* (threadId: ThreadId) {
       if ((yield* Ref.get(known)).has(threadId)) return true;
       return yield* fileSystem.exists(yield* markerPath(threadId)).pipe(
         Effect.tap((marked) => (marked ? remember(threadId) : Effect.void)),
         Effect.catch((error) =>
-          Effect.logWarning("Could not read whether a thread runs a task Nabla delegated", {
+          Effect.logWarning("Could not read whether a thread is marked", {
+            directory: directoryName,
             threadId,
             error: error.message,
           }).pipe(Effect.as(true)),
         ),
       );
     }),
+  } as const;
+});
+
+export const make = Effect.gen(function* () {
+  const marks = yield* makeThreadMarks(MARKER_DIRECTORY);
+  return NablaTaskThreads.of({
+    mark: Effect.fn("NablaTaskThreads.mark")((threadId) =>
+      marks
+        .mark(threadId)
+        .pipe(Effect.mapError((cause) => new NablaTaskThreadMarkError({ threadId, cause }))),
+    ),
+    isTaskThread: marks.isMarked,
   });
 });
 

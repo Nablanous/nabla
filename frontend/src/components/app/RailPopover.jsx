@@ -1,19 +1,18 @@
 // 레일 팝오버(app-frame PRD §4.6) - 레일 오른쪽 8px(창 왼쪽에서 56px)에 열리고, 아래 묶음의 항목은 트리거의 아래 끝에 맞춰 위로 자란다.
-// 계정 메뉴 · Needs you 같은 항목의 몸통(children)이 이 안에 선다. 너비는 내용이 정하고 높이는 창 높이 - 16px 에서 넘치면 안에서 스크롤한다.
+// 계정 메뉴 · 터미널 목록 같은 항목의 몸통(children)이 이 안에 선다. 너비는 내용이 정하고 높이는 창 높이 - 16px 에서 넘치면 안에서 스크롤한다.
 //
 // 한 번에 하나만 열리는 규칙은 상태를 쥔 쪽(App)의 몫이다 - 여기는 닫는 길만 안다: Esc(맨 위 한 겹, useEscape), 바깥 mousedown, 포커스가 밖으로 나감.
 // 바깥 mousedown 은 capture 단계다 - React Flow(d3-zoom)가 캔버스 mousedown 의 bubble 을 끊는다(계정 메뉴가 이미 그렇게 한다).
 // 닫히면 포커스는 트리거(앵커)로 돌아온다. 열려 있는 동안 웹 칸이 숨는 일은 useEscape 의 덮개가 이미 한다.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { PopoverScope } from '../../lib/popoverScope.js'
 import { EDGE, pinEdge, placePopover } from '../../lib/railTooltip.js'
 import { useEscape } from '../../lib/useEscape.js'
 import { anchorElement, useRailTooltipBlock } from './RailTooltip.jsx'
 
 // 포커스를 받을 수 있는 요소
 const FOCUSABLE_SEL = 'a[href], button, input, select, textarea, summary, [contenteditable="true"], [tabindex]:not([tabindex="-1"])'
-// 팝오버 몸통의 행(Needs you · 터미널 목록)이 쓰는 키보드 포커스 표시 - 팝오버 바탕 위에서는 배경색 변화만으로는 안 보여 억양색 테두리를 같이 준다
+// 팝오버 몸통의 행(터미널 목록)이 쓰는 키보드 포커스 표시 - 팝오버 바탕 위에서는 배경색 변화만으로는 안 보여 억양색 테두리를 같이 준다
 export const FOCUS_RING = 'focus:outline-2 focus:outline-blue focus:outline-offset-[-2px]'
 
 /**
@@ -27,25 +26,8 @@ export default function RailPopover({ open, anchor, label, onClose, testId, id, 
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   const [pos, setPos] = useState(null)
-  // 몸통이 portal 로 body 에 그리는 창(Modal portal)은 DOM 으로는 밖이다 - 그 창이 자기 DOM 을 여기 등록하면 안쪽으로 센다(lib/popoverScope.js).
-  // 안 세면 창 안의 첫 누름이 팝오버를 닫고, 몸통이 사라지면서 그 몸통이 연 창도 같이 사라진다
-  const layers = useRef(new Set())
-  const scope = useMemo(() => ({
-    add: (ref) => {
-      layers.current.add(ref)
-      return () => { layers.current.delete(ref) }
-    },
-  }), [])
 
   useRailTooltipBlock(open)
-
-  // 몸통이 연 창(Modal portal) 가운데 지금 떠 있는 맨 위 것의 대화상자 - 등록한 DOM 이 문서에 붙어 있으면 떠 있다(Set 은 등록 순서라 마지막이 맨 위).
-  // 없으면 null. 포커스를 잃었을 때 되돌릴 곳을 고르는 데 쓴다
-  const openChildDialog = () => {
-    let top = null
-    for (const ref of layers.current) if (ref.current && ref.current.isConnected) top = ref.current
-    return top ? top.querySelector('[role="dialog"]') || top : null
-  }
 
   // Esc 는 맨 위 한 겹만 닫는다 - 창 스택(useEscape)이 보장한다. 닫으면 포커스는 트리거로 돌아간다
   useEscape(() => {
@@ -81,11 +63,9 @@ export default function RailPopover({ open, anchor, label, onClose, testId, id, 
     let raf = requestAnimationFrame(function tick() {
       place()
       // 열려 있는 동안 포커스를 쥐었던 요소가 사라져(행이 빠짐 · 받기가 시작돼 단추가 없어짐) 포커스가 문서로 떨어졌으면 팝오버 루트가 받는다 -
-      // 안 그러면 키보드 사용자의 포커스가 길을 잃는다(다음 Tab 이 문서 처음에서 시작한다).
-      // 단 몸통이 연 창(aria-modal)이 떠 있는 동안은 루트가 아니라 그 창이 받는다 - 루트는 창 뒤에 있어, 창 안의 승인 단추가 사라진 순간(Allow 를
-      // 키보드로 누름) 루트가 포커스를 가져가면 다음 Tab 이 창 밖(뒤의 팝오버 줄)으로 나간다. 창의 대화상자가 받으면 창의 Tab 가두기가 이어 돈다
+      // 안 그러면 키보드 사용자의 포커스가 길을 잃는다(다음 Tab 이 문서 처음에서 시작한다)
       const at = document.activeElement
-      if (rootRef.current && (!at || at === document.body)) (openChildDialog() || rootRef.current).focus({ preventScroll: true })
+      if (rootRef.current && (!at || at === document.body)) rootRef.current.focus({ preventScroll: true })
       raf = requestAnimationFrame(tick)
     })
     window.addEventListener('resize', place)
@@ -99,11 +79,7 @@ export default function RailPopover({ open, anchor, label, onClose, testId, id, 
   useEffect(() => {
     if (!open) return undefined
     const root = rootRef.current
-    const inLayer = (t) => {
-      for (const ref of layers.current) if (ref.current && ref.current.contains(t)) return true
-      return false
-    }
-    const inside = (t) => !!t && ((root && root.contains(t)) || !!anchorElement(anchorRef.current)?.contains(t) || inLayer(t))
+    const inside = (t) => !!t && ((root && root.contains(t)) || !!anchorElement(anchorRef.current)?.contains(t))
     const onDown = (e) => {
       // 앵커 누름은 닫지 않는다 - 열고 닫는 토글은 앵커의 onClick 이 맡는다(여기서 닫으면 같은 누름에 다시 열린다)
       if (inside(e.target)) return
@@ -144,7 +120,7 @@ export default function RailPopover({ open, anchor, label, onClose, testId, id, 
   }, [open])
 
   // 대화상자 꼴 팝오버의 Tab 경계 - 팝오버는 body 끝에 portal 되어 있어 마지막 요소의 Tab · 첫 요소(나 루트)의 Shift+Tab 이 본문의 엉뚱한 곳으로 튄다.
-  // 경계에서는 닫고 트리거로 돌아간다(`role="menu"` 팝오버는 제 키보드 처리기가 Tab 을 맡는다). 안쪽 창(portal)의 Tab 은 그 창이 가둔다
+  // 경계에서는 닫고 트리거로 돌아간다(`role="menu"` 팝오버는 제 키보드 처리기가 Tab 을 맡는다)
   const onKeyDown = (e) => {
     if (e.key !== 'Tab' || e.defaultPrevented || role === 'menu') return
     const root = rootRef.current
@@ -173,7 +149,7 @@ export default function RailPopover({ open, anchor, label, onClose, testId, id, 
   const node = (
     <div ref={rootRef} id={id} role={role} aria-label={label} data-testid={testId} tabIndex={-1}
       style={style} onKeyDown={onKeyDown} className="fixed z-popover flex flex-col overflow-y-auto rounded-lg rail-glass rail-menu">
-      <PopoverScope.Provider value={scope}>{children}</PopoverScope.Provider>
+      {children}
     </div>
   )
   // 서버(정적 마크업)에는 document 가 없다 - 그때는 제자리에 그린다

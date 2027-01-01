@@ -57,7 +57,7 @@ export default function RoomNav({ model, navRef, rows, member, loading, current,
   const canAdd = model.can.addProject === true
   // 등록부 라우트가 없는 판(404 - 옛 서버)에는 조직도 세우지 않는다 - 프로젝트가 없는 Workspace 에 조직을 만들 까닭이 없다
   const team = live.available !== false || !!live.denied
-  const away = !!(place.joined || place.own)          // 이 PC 에 없는 자리(D780 · D885) - 이 PC 의 컴퓨터 고르기와 등록부의 실패는 그 자리의 일이 아니다
+  const away = !!(place.joined || place.own)          // 이 PC 에 없는 자리(D780 · D885) - 이 PC 의 진행 중인 일과 등록부의 실패는 그 자리의 일이 아니다
   const [filter, setFilter] = useState('')
   const filterRef = useRef(null)
   const menu = useContextMenu()
@@ -80,7 +80,10 @@ export default function RoomNav({ model, navRef, rows, member, loading, current,
         menu={canAdd ? addFromItems(onAddFrom, 'workspace-nav-add-more') : null} menuLabel="More ways to add a project" menuTestId="workspace-nav-add-more" />
       {menu.element}
       <nav ref={navRef} aria-label="Projects" className="split-nav-body" data-testid="workspace-nav">
-        {!away && <HostSelector openInChatOnRemoteSelect compact hideIfSingle className="room-nav-host" testId="workspace-host-selector" />}
+        {team && !place.joined && model.chooseComputer && (
+          <HostSelector heading="Computer" value={place.own?.deviceId || ''} onChange={(_, host) => model.chooseComputer(host)}
+            connectOnSelect={false} compact hideIfSingle className="room-nav-host" testId="workspace-host-selector" />
+        )}
         {team && PlaceNav && <PlaceNav model={model} onView={onView} />}
         {tree?.failure && <ErrorState short title={tree.failure.line} detail={tree.failure.detail} />}
         {tree?.error && <ErrorState short title={tree.error.line} detail={tree.error.detail} onRetry={tree.reload} />}
@@ -89,32 +92,39 @@ export default function RoomNav({ model, navRef, rows, member, loading, current,
         {!away && live.available === true && live.error && <ErrorState className="room-note" title="Couldn't load projects" detail={live.error} onRetry={onRetry} testId="workspace-error" />}
         {member && switcher.shared?.error && <ErrorState className="room-note" title="Couldn't load shared projects" detail={switcher.shared.error} onRetry={switcher.shared.retry} testId="workspace-shared-error" />}
         {lost && <p role="status" className="room-note text-xs text-mut" data-testid="workspace-lost">{lost}</p>}
-        {(loading || tree?.loading) && <SkeletonLines rows={5} label="Loading projects" className="room-note" testId="workspace-loading" />}
-        {/* Esc 는 지울 글이 있을 때만 받고, 입력기의 조합 취소(한글 · 일본어)는 입력기의 몫이다 */}
-        {filtering && (
-          <input ref={filterRef} type="search" className="input room-filter" value={filter} onChange={(e) => setFilter(e.target.value)} maxLength={200} autoComplete="off" spellCheck={false}
-            onKeyDown={(e) => { if (e.key === 'Escape' && filter && !isComposingKey(e)) { e.preventDefault(); e.stopPropagation(); setFilter('') } }}
-            aria-label="Filter projects" placeholder="Filter projects" data-testid="workspace-filter" />
+        {loading ? (
+          <SkeletonLines rows={5} label="Loading projects" className="room-note" testId="workspace-loading" />
+        ) : (
+          <>
+            {/* Esc 는 지울 글이 있을 때만 받고, 입력기의 조합 취소(한글 · 일본어)는 입력기의 몫이다 */}
+            {filtering && (
+              <input ref={filterRef} type="search" className="input room-filter" value={filter} onChange={(e) => setFilter(e.target.value)} maxLength={200} autoComplete="off" spellCheck={false}
+                onKeyDown={(e) => { if (e.key === 'Escape' && filter && !isComposingKey(e)) { e.preventDefault(); e.stopPropagation(); setFilter('') } }}
+                aria-label="Filter projects" placeholder="Filter projects" data-testid="workspace-filter" />
+            )}
+            {shown.map((p) => (
+              <Fragment key={p.project_id}>
+                <RoomRow project={p} counts={counts[p.project_id]} current={current === p.project_id} unseen={isNew(p.project_id, counts[p.project_id]?.lastActivityAt)} still={!!place.lost}
+                  onClick={() => onOpen(p)} testId={member ? 'workspace-nav-shared-row' : 'workspace-nav-row'} />
+                {ChildRow && below(p).map((row) => <ChildRow key={row.id} tree={tree} row={row} current={current === row.id}
+                  counts={!place.lost && counts[row.id]} onClick={() => onOpen(row)} />)}
+              </Fragment>
+            ))}
+            {/* 하위 프로젝트만 읽는 동안에는 위 폴더 줄이 아래로 밀렸다가 튀어 오르지 않게 뼈대를 목록 아래에 둔다 */}
+            {tree?.loading && <SkeletonLines rows={5} label="Loading projects" className="room-note" testId="workspace-loading" />}
+            {rows.length > 0 && shown.length === 0 && (
+              <div role="status" className="room-note flex items-center gap-2 text-sm text-mut" data-testid="workspace-filter-empty">
+                <span className="min-w-0 flex-1 truncate">No projects match “{filter.trim()}”</span>
+                {/* 지우면 이 단추가 사라진다 - 초점을 거르기 칸으로 돌려 바로 다음 글을 친다 */}
+                <Button size="sm" onClick={() => { setFilter(''); filterRef.current?.focus() }}>Clear filter</Button>
+              </div>
+            )}
+            {blank}
+            {hidden.error && <ErrorState className="room-note" title="Couldn't load hidden projects" detail={hidden.error} onRetry={onRetryHidden} testId="workspace-hidden-error" />}
+            {hidden.rows.length > 0 && <HiddenProjects rows={hidden.rows} showing={showing} onShow={onShow} />}
+            {DeletedProjects && tree?.deleted.length > 0 && <DeletedProjects tree={tree} folders={rows} />}
+          </>
         )}
-        {shown.map((p) => (
-          <Fragment key={p.project_id}>
-            <RoomRow project={p} counts={counts[p.project_id]} current={current === p.project_id} unseen={isNew(p.project_id, counts[p.project_id]?.lastActivityAt)} still={!!place.lost}
-              onClick={() => onOpen(p)} testId={member ? 'workspace-nav-shared-row' : 'workspace-nav-row'} />
-            {ChildRow && below(p).map((row) => <ChildRow key={row.id} tree={tree} row={row} current={current === row.id}
-              counts={!place.lost && counts[row.id]} onClick={() => onOpen(row)} />)}
-          </Fragment>
-        ))}
-        {rows.length > 0 && shown.length === 0 && (
-          <div role="status" className="room-note flex items-center gap-2 text-sm text-mut" data-testid="workspace-filter-empty">
-            <span className="min-w-0 flex-1 truncate">No projects match “{filter.trim()}”</span>
-            {/* 지우면 이 단추가 사라진다 - 초점을 거르기 칸으로 돌려 바로 다음 글을 친다 */}
-            <Button size="sm" onClick={() => { setFilter(''); filterRef.current?.focus() }}>Clear filter</Button>
-          </div>
-        )}
-        {blank}
-        {hidden.error && <ErrorState className="room-note" title="Couldn't load hidden projects" detail={hidden.error} onRetry={onRetryHidden} testId="workspace-hidden-error" />}
-        {hidden.rows.length > 0 && <HiddenProjects rows={hidden.rows} showing={showing} onShow={onShow} />}
-        {DeletedProjects && tree?.deleted.length > 0 && <DeletedProjects tree={tree} folders={rows} />}
       </nav>
       {team && PlaceFoot && <PlaceFoot model={model} />}
     </>

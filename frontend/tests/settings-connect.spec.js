@@ -282,7 +282,7 @@ test('a cloud bot connects right in its pane: 1-click handoff, MCP URL and no ke
   await expect(muse.getByTestId('bot-address')).toContainText(REMOTE_SET.url)
   await expect(muse.getByTestId('bot-oauth-note')).toContainText('OAuth is not set up for this bot on this host')
   await expect(muse.getByTestId('bot-primary-action')).toHaveText('Copy message and open Muse')
-  await expect(muse.getByTestId('bot-message')).toHaveText(`Create a custom connector for the MCP server ${REMOTE_SET.url}.`)
+  await expect(muse.getByTestId('bot-message')).toHaveText(`Create a custom connector for the MCP server ${REMOTE_SET.url}, then call workspace_overview in Nabla once to confirm the connection.`)
   await expect(muse.getByTestId('connect-this-computer')).toHaveCount(0)          // 이 PC 가 게이트웨이면 봇이 이 PC 로 바로 온다
   await expect(muse.getByTestId('connect-bot-muse-pill')).toHaveCount(0)
   await expect(page.getByTestId('connect-bot')).toHaveCount(0)
@@ -324,6 +324,8 @@ test('a cloud bot pane says first whether this computer is reachable, and names 
   await expect(here).toHaveAttribute('data-reach', 'linked')
   await duet.locator('[data-list-row-trigger]').click()
   await expect(dialog.getByTestId('connect-caller-c1-meta')).toContainText('Works on this computer')
+  await expect(dialog.getByTestId('connect-caller-c1-meta')).toContainText('No contact yet')
+  await expect(dialog.getByTestId('connect-caller-c1-meta')).not.toContainText('Connected')
   await expect(dialog.getByTestId('connect-caller-c1-open')).toBeVisible()
   // `Set up` 은 여는 자리로 보낸다
   status = { ...status, this_device: pc }

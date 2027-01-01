@@ -79,7 +79,7 @@ describe('Inbox approval cards on screen', () => {
     await page.evaluate(() => window.__T__.refresh())
     await page.getByTestId('inbox-error').waitFor()
     await until([])
-    assert.equal(await page.getByTestId('inbox-run-requests').count(), 1)          // 앞서 읽은 카드는 그려진 채다
+    assert.equal(await page.getByTestId('need-row').count(), 1)                    // 앞서 읽은 줄과 카드는 그려진 채다
     assert.deepEqual(await last(), [])
 
     listDown = false

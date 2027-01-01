@@ -45,6 +45,7 @@ const ClaudeCodeCompatibilitySchema = Schema.Struct({
 );
 
 export const ClaudeModelAdapterSchema = Schema.Struct({
+  acceptsImages: Schema.optional(Schema.Boolean),
   claudeCode: Schema.optional(ClaudeCodeCompatibilitySchema),
 });
 

@@ -1293,7 +1293,7 @@ def _next_seq(scope: str, key: str) -> int:
 
 def request_approval(*, scope: str, key: str, fingerprint: str, items: list[dict[str, Any]], estimate_doc: dict[str, Any], plan_id: str = "",
                      chat_id: str = "", replaces: str = "", seq: Optional[int] = None, task_id: str = "", plan_digest: str = "") -> dict[str, Any]:
-    """`pending` 승인을 만든다(없을 때만 — 같은 일은 같은 승인이다). Inbox 의 `Cost approvals` 에서 사람이 누른다. 승인을 대체하는 요청(`replaces`)이나 번호를 정한 요청(`seq`)이 아니고
+    """`pending` 승인을 만든다(없을 때만 — 같은 일은 같은 승인이다). Inbox 에서 사람이 누른다. 승인을 대체하는 요청(`replaces`)이나 번호를 정한 요청(`seq`)이 아니고
     같은 범위 · 열쇠 · 지문의 대기 승인이 이미 있으면 그것을 돌려준다 - 번호는 닫힌 승인까지 세므로 되풀이된 호출이 대기 승인을 둘로 만들지 않게 한다."""
     if seq is None and not replaces:
         for waiting in list_approvals(states=("pending",), scope=scope):
@@ -1355,9 +1355,9 @@ def _check(*, structure: dict[str, Any], source: Any, origin: Any, resume_from: 
         open_doc = request_approval(scope=scope, key=key, fingerprint=fingerprint, items=items, estimate_doc=estimate_doc, plan_id=plan_id,
                                     chat_id=chat_id, replaces=replaces, plan_digest=digest)
     if action == ESTIMATE_GREW:
-        raise refusal(409, ESTIMATE_GREW, "The estimate grew since this was approved. Approve the new estimate in Inbox > Cost approvals",
+        raise refusal(409, ESTIMATE_GREW, "The estimate grew since this was approved. Approve the new estimate in Inbox",
                       **card_payload(open_doc), reason="estimate_grew")
-    raise refusal(202, NEEDS_COST_APPROVAL, "This run uses a paid API. Approve the cost in Inbox > Cost approvals, then start it again",
+    raise refusal(202, NEEDS_COST_APPROVAL, "This run uses a paid API. Approve the cost in Inbox, then start it again",
                   **card_payload(open_doc), reason=decision.get("reason", "no_approval"))
 
 
@@ -1590,7 +1590,7 @@ def node_chat_door(*, run_id: str, node_id: str, spec: dict[str, Any], entry: di
         approval = request_approval(scope="node_chat", key=key, fingerprint=fingerprint, items=[item], estimate_doc=plan_estimate([item]),
                                     chat_id=key, replaces=(approval or {}).get("approval_id", ""))
     return {"action": "refused", "code": NEEDS_COST_APPROVAL, "status": 202,
-            "message": "This node chat uses a paid API. Approve the cost in Inbox > Cost approvals, then send the message again",
+            "message": "This node chat uses a paid API. Approve the cost in Inbox, then send the message again",
             "payload": card_payload(approval)}
 
 

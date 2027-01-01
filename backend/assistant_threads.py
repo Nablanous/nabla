@@ -13,6 +13,7 @@
 - **기록.** `inbox/assistant-threads/` 에 스레드마다 하나 - 누가 열었나, 사람이 무엇에 답했나, 요청의 상태다. 보낼 글은 요청이 끝날 때까지만 둔다.
 - **팀(D813).** 저장한 팀은 Chat 에서 한 에이전트로 서므로 스레드를 팀에게 열 수 있다.
 - **맡은 프로젝트(D813).** 사람이 비서에게 말로 프로젝트를 맡기면(`project_manage`), 비서는 그 폴더에서 연 스레드의 일을 매번 묻지 않는다(`project_managers.rule`).
+- **채널(D911).** 주인이 이 비서를 부른 채널은 `channel:` 로 시작하는 스레드로 읽고 답한다. 엔진의 스레드가 아니라서 판정은 `channel_calls` 가 한다.
 - **비용.** 여기서 모델을 부르지 않는다. 차례마다 엔진이 비용 문(D649)을 지난다.
 """
 from __future__ import annotations
@@ -31,7 +32,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, TypeVar
 
-from backend import (atomic_io, audit, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
+from backend import (atomic_io, audit, channel_calls, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
                      filelock, network_mail, pa_confirmation, pa_questions, pc_home, read_scope, redact, roster, safepath, storage, task_conditions, tasks, text_clean)
 from backend.chat_engine import EngineError
 from backend.chat_engine_leads import team_agent_id
@@ -690,6 +691,8 @@ def _who(team: bool, name: str, execution: Mapping[str, Any]) -> str | pa_questi
 def send(caller: Caller, thread_id: Any, body: Any) -> dict[str, Any]:
     """`thread_send` — 스레드에 말 하나. 쉬는 스레드는 차례를 시작하고 도는 스레드는 지금 차례에서 읽거나 다음 차례로 기다린다."""
     body = chat_operate._only(body, ("request_id", "message", "confirmation_id", "human_confirmed"), ("request_id", "message"))
+    if channel_calls.addressed(thread_id):
+        return channel_calls.reply(caller.key, thread_id, message=body["message"], request_id=chat_operate._request_id(body["request_id"]), bot=(caller.bot or {}).get("id"))
     thread_id = _thread_id(thread_id)
     request_id, text = chat_operate._request_id(body["request_id"]), _text(body["message"])
     digest = _digest("send", text, {})
@@ -1009,6 +1012,8 @@ def open_rows(caller: Caller, charge: Optional[project_rule.Charge] = None) -> t
 
 def get(caller: Caller, thread_id: Any, *, after: Optional[int] = None) -> dict[str, Any]:
     """`thread_get` — 상태, 이 호출자의 요청, 마지막 차례들의 답. `after` 를 주면 그 자리 다음의 대화도 싣는다(0 은 처음부터)."""
+    if channel_calls.addressed(thread_id):
+        return channel_calls.read(caller.key, thread_id)
     thread_id = _thread_id(thread_id)
     sync(caller, thread_id)
     return _view(caller, thread_id, after=after)
@@ -1118,6 +1123,10 @@ async def get_waiting(load: Callable[[], Caller], thread_id: Any, *, after: Opti
         before = _pulse(caller, _thread_id(thread_id)) if pulse else None        # 읽기보다 먼저 - 그 사이의 변화를 놓치지 않는다
         return before, _reach(caller), get(caller, thread_id, after=after)
 
+    if channel_calls.addressed(thread_id):                       # 채널에는 기다릴 차례가 없다
+        view = await asyncio.to_thread(call, lambda: get(load(), thread_id))
+        await still_there()
+        return view
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
     before, reach, view = await asyncio.to_thread(call, look, wait > 0)

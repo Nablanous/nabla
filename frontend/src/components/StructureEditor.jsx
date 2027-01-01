@@ -52,6 +52,7 @@ import { studioError } from '../lib/studioError.js'
 import StudioError from './studio/StudioError.jsx'
 import Notice from './Notice.jsx'
 import { Button } from './ui/index.js'
+import { soon } from './Skeleton.jsx'
 import { IconChevronRight } from './icons.jsx'
 import { PrivateInline } from './PrivateText.jsx'
 
@@ -181,14 +182,16 @@ export default function StructureEditor({
   useEffect(() => { if (workingId) onCurrentTeam?.(workingId) }, [workingId])
   const [attachId, setAttachId] = useState(null)
   useEffect(() => { setHistoryOpen(false) }, [workingId])
+  const attachRunning = (list, teamId) => {
+    const mine = !startingRef.current && (list || []).find((r) => r.structure_id === teamId && r.run_id)
+    if (mine) { runA.attach(mine.run_id); flash('Reattached to the run in progress') }
+  }
   useEffect(() => {
     if (!active || !attachId || attachId !== workingId || !runIdle) return undefined
     let stale = false
     api.activeRuns()
       .then((list) => {
-        if (stale || startingRef.current) return
-        const mine = (list || []).find((r) => r.structure_id === attachId && r.run_id)
-        if (mine) { runA.attach(mine.run_id); flash('Reattached to the run in progress') }
+        if (!stale) attachRunning(list, attachId)
       })
       .catch(() => {})
     return () => { stale = true }
@@ -336,12 +339,14 @@ export default function StructureEditor({
   const openFailed = (e, id) => (e?.status === 404 ? flashError('This team was deleted or never saved') : flashFailure(e, 'open the team', id))
   // 열 때 한 번 그릴 좌표를 저장 좌표 자리에 담는다(lib/graph.js adoptLayout — 112px 타일 시절의 저장 좌표는 자동 배치로, 좌표 없는 노드는 그려질 자리로, D641).
   // 메모리 안의 일이고 불러온 판도 같은 좌표라 미저장 변경이 아니다. 새 좌표는 Save 나 Tidy up 을 누를 때만 저장된다
-  const fetchTeam = (id, my, same = false) => api.structure(id)
-    .then((fetched) => {
+  // 도는 실행을 팀과 함께 읽는다 - 툴바의 Run 이 뒤늦게 Stop 으로 바뀌며 옆 단추를 밀지 않게. 목록이 늦으면 팀을 먼저 그리고 재부착 효과가 따로 묻는다
+  const fetchTeam = (id, my, same = false) => Promise.all([api.structure(id), active && !same ? soon(api.activeRuns()) : null])
+    .then(([fetched, runs]) => {
       if (loadSeq.current !== my) return
       const s = adoptLayout(fetched)
       settleSwitch(same)
       loadedSnap.current = JSON.stringify(s); resetHist(s); setWorking(clone(s)); setAttachId(s.meta.id)
+      attachRunning(runs, s.meta.id)
       clearError()   // 앞서 실패한 열기 · 저장의 오류 줄은 이 팀의 일이 아니다
     })
     .catch((e) => { if (loadSeq.current === my) openFailed(e, id) })

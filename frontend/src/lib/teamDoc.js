@@ -1,6 +1,6 @@
 import { removeNodes } from './graphEdit.js'
 import { defaultModelName, friendlyModelLabel } from './format.js'
-import { defaultSpecialists, DYNAMIC, forgetMembers, isPool, isSwarm, poolMembers, setMode, setSwarmSetting, specialistsOf, SWARM } from './orchestration.js'
+import { conductorOf, defaultSpecialists, DYNAMIC, forgetMembers, isPool, isSwarm, poolMembers, setMode, setSwarmSetting, specialistsOf, SWARM, swarmSettings, teamMode } from './orchestration.js'
 import { NEW_DOCUMENT_VERSION } from './repositoryMerge.js'
 
 export const UNTITLED_TEAM = 'Untitled team'
@@ -88,6 +88,26 @@ export function poolTeam({ name, goal = '', members, lead, existing = null, mode
     delete doc.policy.on_node_failure
   }
   return doc
+}
+
+/** 풀 팀에 에이전트 하나를 멤버로 더한 문서를 돌려준다 — TeamForm 이 저장하는 것과 같은 꼴의 노드와 스웜 설정이다. */
+export function addPoolMember(doc, agentId, roster = []) {
+  if (!doc || !agentId || !isPool(doc)) return doc
+  const existing = poolMembers(doc).filter((node) => node.agent_ref)
+  if (existing.some((node) => node.agent_ref === agentId)) return doc
+  const mode = teamMode(doc)
+  const leadId = conductorOf(doc, roster)
+  const lead = existing.find((node) => node.id === leadId) || existing[0]
+  return poolTeam({
+    name: doc.meta?.name || UNTITLED_TEAM,
+    goal: doc.meta?.description || '',
+    members: [...existing, { agent_ref: agentId }],
+    lead,
+    existing: doc,
+    mode,
+    swarm: swarmSettings(doc),
+    roster,
+  })
 }
 
 export function modelForAgent(agent, models = [], override) {

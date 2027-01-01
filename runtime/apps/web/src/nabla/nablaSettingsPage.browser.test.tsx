@@ -1,16 +1,22 @@
 import "~/index.css";
 
 import { createMemoryHistory } from "@tanstack/react-router";
-import { type NablaSettingsPage } from "@nabla-engine/contracts";
+import {
+  WS_METHODS,
+  type NablaSettingsPage,
+  type SourceControlDiscoveryResult,
+} from "@nabla-engine/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@nabla-engine/contracts/settings";
 import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { getRouter, type AppRouter } from "~/router";
-import { installFakeEnvironment, threadWithHistory } from "../../test/fakeEnvironment";
+import { answerRpc, installFakeEnvironment, threadWithHistory } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
 // The framed settings route loads its panels lazily; importing it here keeps its first transform out of waitFor.
 import "./NablaSettingsPage";
@@ -208,6 +214,48 @@ const PAGES: ReadonlyArray<
 ];
 
 describe("framed settings pages inside Nabla", () => {
+  it("draws the settings below the Git tools once their first scan has sized the list", async () => {
+    using stack = new DisposableStack();
+    setup(stack);
+    let resolveDiscovery: ((result: SourceControlDiscoveryResult) => void) | null = null;
+    stack.use(
+      answerRpc(WS_METHODS.serverDiscoverSourceControl, () =>
+        Effect.promise<SourceControlDiscoveryResult>(
+          () =>
+            new Promise((resolve) => {
+              resolveDiscovery = resolve;
+            }),
+        ),
+      ),
+    );
+    const router = await openFramedPage("projects-git");
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await waitForFramedPage("projects-git");
+    await vi.waitFor(() => expect(resolveDiscovery).not.toBeNull());
+    // Drawn beside the skeletons, the sections below would move when the tools' rows land.
+    expect(document.getElementById("source-control-writing-style")).toBeNull();
+    expect(document.getElementById("storage-worktrees")).toBeNull();
+
+    resolveDiscovery!({
+      versionControlSystems: [
+        {
+          kind: "git",
+          implemented: true,
+          label: "Git",
+          status: "available",
+          version: Option.some("git version 2.50.0"),
+          installHint: "Install Git",
+          detail: Option.none(),
+        },
+      ],
+      sourceControlProviders: [],
+    });
+    await vi.waitFor(() => {
+      expect(document.getElementById("source-control-writing-style")).not.toBeNull();
+      expect(document.getElementById("storage-worktrees")).not.toBeNull();
+    });
+  });
+
   it.for(PAGES)(
     "%s draws its rows without the engine's navigation",
     async ([name, shown, hidden, text]) => {

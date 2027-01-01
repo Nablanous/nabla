@@ -44,7 +44,7 @@ import { agentHubStatus } from './lib/agentMeter.js'
 import { SHELL_DATA_WAIT_MS, refreshRegistry, setShellDataOpen, useLiveEngineRequests, useLiveRegistry, useLiveInboxCounts, useLiveSessionState, useWaitingDecisions } from './lib/liveData.js'
 import { intervalWhileVisible } from './lib/visiblePoll.js'
 import { waitingBotChats } from './features/bot-chats/botChats.js'
-import { engineRequestCount, waitingCount as agentsWaitingCount } from './lib/agentsWaiting.js'
+import { waitingCount as agentsWaitingCount } from './lib/agentsWaiting.js'
 import Rail from './components/app/Rail.jsx'
 import RailFooter from './components/app/RailFooter.jsx'
 import CommandPalette from './components/app/CommandPalette.jsx'
@@ -195,10 +195,10 @@ const MEMBER_ACTIONS = new Set(['settings'])
 // 슬롯은 앱 수명 동안 그대로라 훅의 수가 바뀌지 않는다
 const noDesignPlans = () => 0
 const { useCount: useDesignPlanCount = noDesignPlans } = extensionSlot('assistant')?.inbox || {}
-// 받는 주인의 허락을 기다리는 조직 메시지의 수(D676 - `team` 슬롯의 `inbox`, M2) - Inbox 의 Messages to allow 구역에 서므로 알약이 함께 센다. 슬롯이 없는 판에는 읽기도 수도 없다
+// 받는 주인의 허락을 기다리는 조직 메시지의 수(D676 - `team` 슬롯의 `inbox`, M2) - Inbox 의 `Needs you` 에 서므로 그 수에 든다. 슬롯이 없는 판에는 읽기도 수도 없다
 const { inbox: orgInbox, forgetKept } = extensionSlot('team')
 const { useCount: useOrgMessageCount = noDesignPlans } = orgInbox || {}
-// 에이전트가 잠근 기억을 읽게 해 달라고 청한 수(D785 - `people` 슬롯의 `inbox`) - Inbox 의 Locked memory 구역에 서므로 Inbox 의 수와 Needs you 가 함께 센다
+// 에이전트가 잠근 기억을 읽게 해 달라고 청한 수(D785 - `people` 슬롯의 `inbox`) - Inbox 의 `Needs you` 에 서므로 그 수에 든다
 const { useCount: useMemoryRequestCount = noDesignPlans } = extensionSlot('people').inbox || {}
 
 // 내 모델을 갖추는 화면(D810 - `labs` 슬롯). 없는 판(공개판)에는 그리로 가는 단추도 팔레트 줄도 없다
@@ -380,9 +380,9 @@ function AppContent() {
     lastWho.current = who
     forgetAnswers()
     forgetAgentStatuses()
-    // 앞사람이 읽은 Tasks 보드(목록 · 거름 · 열린 상세)도 남지 않는다 - 주인 뒤의 멤버 판에 주인의 일이 한 번도 그려지지 않게(D601). 멤버의 첫 거름은 Organization 이다
+    // 앞사람이 읽은 Tasks 보드(목록 · 거름 · 열린 상세)도 남지 않는다 - 주인 뒤의 멤버 판에 주인의 일이 한 번도 그려지지 않게(D601). 멤버는 조직 보드만 읽는다
     setTaskPick(null)
-    resetTaskBoard(member ? { scope: 'workspace' } : {})
+    resetTaskBoard()
   }, [who])  // eslint-disable-line react-hooks/exhaustive-deps
   // 같은 창에 멤버가 들어오면(주인이 로그아웃한 덮개에서 Google 로) 앞사람이 열어 둔 주인의 탭 · Studio · Labs · 팔레트 · 레일 팝오버 · 터미널 창에 남지 않고 멤버의 첫 화면으로 간다.
   // 숨은 화면은 그대로 산다(앱은 덮개 아래에 그대로다) - 멤버는 그 화면으로 가는 길이 없고, 거기서 도는 읽기는 입구가 꽂은 거름이 보내지 않는다. 주인이 다시 들어오면 레일만 넓어진다
@@ -588,14 +588,14 @@ function AppContent() {
     } else queueView(view, pick)
     openChat()
   })
-  // 승인 알림(Needs you · Tasks 의 `Open in Inbox` · 비용 승인 `Open Inbox`)으로 Inbox 를 열 때는 앞서 연 보고 선택을 비워 대기 카드가 맨 위에 바로 서게 한다
+  // 승인 알림(Tasks 의 `Open in Inbox` · 비용 승인 · 엔진이 없는 Chat 의 `Open Inbox`)으로 Inbox 를 열 때는 앞서 연 보고 선택을 비워 대기 카드가 맨 위에 바로 서게 한다
   const openInboxRequests = () => { if (!member) openChatView('inbox', null) }
 
   // 레일로 오는 이동(`restore`)은 Agent Hub 가 이미 보이면 연 상세를 그대로 두고, 다른 탭 · 화면(Settings 칸 · Studio 가 덮은 때 포함)에서 오면 홈을 연다(D746 - 옛 규칙은
   // 레일로 돌아와도 상세를 유지했다). Open Agent Hub · 팔레트의 명시 목적지는 에이전트 관리 목록을 드러낸다(옛 Chat 의 Manage agents 는 D654 에서 걷었다).
   // 제 도착지를 스스로 여는 길(`keep` - 에이전트 상세 · New agent · New team)은 목록 신호를 올리지 않는다 - 그 신호가 연 화면을 다시 닫는다.
   // `apps` 는 그 목록 신호(agentsRequest)를 올리지 않는다 — 그 신호가 연 상세를 닫고 홈으로 돌린다. Apps 는 appsRequest 하나다(연 에이전트 상세는 그대로 두고 그 앱 자리를 편다).
-  // 주인의 Inbox · Tasks(Needs you · 팔레트 · `Open Inbox` · Tasks 의 `Open in Inbox`)는 Chat 의 엔진 보기로 간다(`openChatView`) - 멤버의 Tasks 는 레일의 탭 그대로다
+  // 주인의 Inbox · Tasks(팔레트 · `Open Inbox` · Tasks 의 `Open in Inbox`)는 Chat 의 엔진 보기로 간다(`openChatView`) - 멤버의 Tasks 는 레일의 탭 그대로다
   const goSidebar = (id, { restore = false, keep = false } = {}) => {
     const place = tabPlace(id)
     if (place.settings) { go(id); return }
@@ -708,6 +708,7 @@ function AppContent() {
 
   // Workspace 에서 그 프로젝트(id) 또는 Add project 창(add)을 연다(엔진의 `nabla:open`). nonce 는 같은 프로젝트를 다시 골라도 열리게 한다
   const [projectRequest, setProjectRequest] = useState(null)
+  const openTaskRoom = board => leaveSettings(() => { setProjectRequest({ board }); go('project') })
   const openProject = (id, add = false) => leaveSettings(() => { setProjectRequest({ id, add, nonce: Date.now() }); go('project') })
   const inviteRef = useRef('')                       // 받았으나 아직 열지 않은 초대 링크 - 첫 실행 안내가 떠 있으면 안내가 끝난 뒤에 연다
   const openInvite = () => {
@@ -754,22 +755,21 @@ function AppContent() {
   // 셋 다 PC 주인의 것이다(도는 run · 승인 · Inbox · 터미널) - 멤버의 앱은 이 주기 읽기에 자리를 두지 않는다(옛 앱의 3초마다의 403 이 여기서 났다)
   const activity = useAgentActivity(polling)
   const inbox = useLiveInboxCounts(polling)
-  // 사람을 기다리는 에이전트(TB4, D617 - PRD §13 Q4 권고)는 Inbox 의 `Agents waiting for you` 에 서므로 Inbox 알약이 센다. `requestedCount` 에 접지 않는다 -
-  // 레일의 Needs you 는 같은 기다림을 제 줄(게이트 · 권한 요청)로 이미 세서, 접으면 그 수에 두 번 든다. Nabla 가 만든 채팅 엔진 스레드의 기다리는 요청(D651 3단계)도 같은
-  // 구역의 엔진 줄이라 알약이 함께 세고, Needs you 는 `N chat requests to answer` 한 줄로 센다
+  // 사람을 기다리는 에이전트(TB4, D617 - PRD §13 Q4 권고)는 Inbox 의 `Needs you` 에 서므로 그 수에 든다. Nabla 가 만든 채팅 엔진 스레드의
+  // 기다리는 요청(D651 3단계)도 거기에 선다
   const engineRequests = useLiveEngineRequests(polling)
   const agentsWaiting = agentsWaitingCount({ waitingRuns: activity.waitingRuns, approvals: activity.approvals, engineRequests: engineRequests.rows })
-  // 봇 대화의 지시가 사람의 승인을 기다린다(D551 · D587) - 그 승인은 Inbox 의 Bot chats 구역이 연다(D654). 세션 상태(WP22)의 공용 주기가 센다
+  // 봇 대화의 지시가 사람의 승인을 기다린다(D551 · D587) - 그 승인은 Inbox 가 연다(D654). 세션 상태(WP22)의 공용 주기가 센다
   const sessionStates = useLiveSessionState(polling)
-  // 채팅 엔진의 Del 이 승인을 청한 계획(D652) - Inbox 의 Design plans 구역에 서므로 알약과 Needs you 가 함께 센다
+  // 채팅 엔진의 Del 이 승인을 청한 계획(D652) - Inbox 의 `Needs you` 에 선다
   const designPlans = useDesignPlanCount(polling)
   const orgMessages = useOrgMessageCount(polling)
   const memoryRequests = useMemoryRequestCount(polling)
   // Inbox 의 나머지 결정 카드(하드 스톱 · 검증 기준선 · 비용 승인 · 깨우기 · 이어받기) - 카드는 보이는 Inbox 에서만 읽으므로 앱이 30초마다 따로 센다
   const decisions = useWaitingDecisions(polling)
-  // 시작 승인을 기다리는 봇 대화의 수는 엔진 줄의 Inbox 수와 레일의 Needs you 가 함께 센다 - 레일의 Inbox 항목이 걷힌 뒤(D660 6) 엔진이 꺼져 있으면 Needs you 만 남는다
-  const botChatsWaiting = waitingBotChats(sessionStates.sessions)
-  const inboxCount = inbox.unreadCount + inbox.requestedCount + agentsWaiting + botChatsWaiting + designPlans + orgMessages + memoryRequests + decisions
+  // Inbox 에서 사람의 답을 기다리는 것의 수다(D900) - Chat 사이드바의 Inbox 줄과 레일의 Chat 항목이 같은 수를 센다. 읽지 않은 소식은 답할 것이 아니라서 세지 않고,
+  // Inbox 줄이 굵은 글씨로 알린다
+  const inboxWaiting = inbox.requestedCount + agentsWaiting + waitingBotChats(sessionStates.sessions) + designPlans + orgMessages + memoryRequests + decisions
   // 연결(열쇠 · MCP)이 연 터미널(D491) - 에이전트가 열면 새로 고침 없이 사이드바에 줄이 늘고, 줄을 누르면 그 터미널의 창이 열린다
   const agentTerminals = useAgentTerminals(polling)
   const [terminalView, setTerminalView] = useState(null)     // {id} - 창에서 고른 터미널
@@ -777,7 +777,7 @@ function AppContent() {
   const waitingCount = activity.waitingRuns.length
   const liveDot = waitingCount ? 'waiting' : activity.anyLive ? 'busy' : null
   // 레일 주 탭 항목의 표지와 툴팁 둘째 줄 — 탭 id 로 고르는 일은 여기서 한다(레일은 id 를 모른다, components/app/Rail.jsx).
-  // Agent Hub: 일하는 에이전트가 있으면 도는 호이고(다른 run 이 사람을 기다려도 돈다), 둘째 줄에는 그 뜻에 옛 사이드바 `Agents` 의 미터 글(일하는 · 기다리는 에이전트 수)이 이어진다. 기다림은 Needs you 와 Inbox 의
+  // Agent Hub: 일하는 에이전트가 있으면 도는 호이고(다른 run 이 사람을 기다려도 돈다), 둘째 줄에는 그 뜻에 옛 사이드바 `Agents` 의 미터 글(일하는 · 기다리는 에이전트 수)이 이어진다. 기다림은 Inbox 의
   // 수가 센다(TB4, D617) - 여기에는 표지를 달지 않고 둘째 줄이 말한다(D769)
   const railItemProps = {
     ...(extraTab && { [extraTab.id]: extra.itemProps }),
@@ -788,10 +788,10 @@ function AppContent() {
     // Workspace: 둘째 줄은 지금 자리 - Workspace 가 올린 조직 이름, 자리가 없으면(조직 없음 · 아직 안 읽음) `Personal` 이다(D669)
     project: { badge: null, status: workspacePlace || 'Personal' },
   }
-  // Inbox 의 수와 Tasks 의 점은 런타임 사이드바의 두 줄에 선다(D660 6 - 호스트의 `badges`, features/chat/runtimeHost.js). 값은 옛 레일 항목 그대로다 -
-  // 안 읽은 보고 + 사람을 기다리는 요청(시작 전 Task · 앱 연결 · handoff) + 사람을 기다리는 에이전트 + 지시 승인을 기다리는 봇 대화 + 승인을 기다리는 Del 의 계획, Tasks 는
-  // 도는 일이 있는가. 멤버의 앱에는 Chat 이 없다
-  useEffect(() => { if (!member) setViewCounts({ inbox: inboxCount, live: activity.anyLive }) }, [member, inboxCount, activity.anyLive])
+  // Inbox 의 수 · 읽지 않은 소식의 표지와 Tasks 의 도는 호는 런타임 사이드바의 두 줄에 선다(D660 6 · D900 - 호스트의 `badges`, features/chat/runtimeHost.js).
+  // 멤버의 앱에는 Chat 이 없다
+  const newsUnread = inbox.unreadCount > 0
+  useEffect(() => { if (!member) setViewCounts({ inbox: inboxWaiting, unread: newsUnread, live: activity.anyLive }) }, [member, inboxWaiting, newsUnread, activity.anyLive])
 
   // 런타임이 청한 Nabla 자리(`openPlace`, D670 - 계약 6절). 호스트(features/chat/runtimeHost.js)가 꼴을 닫힌 목록으로 이미 쟀다.
   // 여기서는 셸 자신의 입구로 그 자리를 열 뿐이다 - 아무것도 쓰거나 돌리지 않고, 받은 주소로 옮겨 가지 않으며, 청을 담아 두지 않는다
@@ -892,15 +892,16 @@ function AppContent() {
   // Chat 안의 Inbox · Tasks 보기가 받는 props(features/chat/ChatViews.jsx) - 전체 화면 Inbox · Tasks 와 같은 상태와 입구다
   // 값은 보이는지 · 고른 줄이 바뀔 때만 새로 만든다 - 입구 함수는 셸의 최신 것을 ref 로 부른다(셸이 그려질 때마다 Chat 안의 Inbox · Tasks 가 같이 그려지지 않는다)
   const chatShell = useRef(null)
-  chatShell.current = { openRun, openStudio, go, openInOrg, openInboxRequests }
+  chatShell.current = { openProject, openTaskRoom, openRun, openStudio, go, openInOrg, openInboxRequests }
   const profile = useMemo(() => profileOf(access), [access])
   const chatViewProps = useMemo(() => ({
     chatVisible,
     profile,
     inbox: { selected: inboxPick, onSelect: setInboxPick, onOpenRun: (id, opts) => chatShell.current.openRun(id, opts),
       onOpenTeam: (id) => chatShell.current.openStudio('workflows', id), onOpenChat: () => chatShell.current.go('chat') },
-    tasks: { selected: taskPick, onSelect: setTaskPick, onOpenRun: (id, opts) => chatShell.current.openRun(id, opts),
+    tasks: { onWorkspace: board => chatShell.current.openTaskRoom(board), selected: taskPick, onSelect: setTaskPick, onOpenRun: (id, opts) => chatShell.current.openRun(id, opts),
       onOpenTeam: (id) => chatShell.current.openInOrg(id), onOpenInbox: () => chatShell.current.openInboxRequests() },
+    onOpenProject: (id) => chatShell.current.openProject(id),
   }), [chatVisible, profile, inboxPick, taskPick])
 
   // 탭은 한번 방문하면 유지(숨김) — 채팅·편집 상태가 탭 전환에 날아가지 않게.
@@ -927,14 +928,10 @@ function AppContent() {
       <div className="flex flex-1 min-h-0">
       {/* 아이콘 레일(app-frame) — 48px, 보이는 글자 없음. 주 탭은 TABS_NABLA 를 nav 에 그리고(`end: true` 인 Workspace 는 Routines 바로 아래), 아래 묶음(RailFooter)이
           상태 항목 · 사용률 · 계정을 든다. Settings 칸이 열린 동안은 본문 아래 탭(Chat 등)이 레일에서 활성으로 켜지지 않는다. Chat 이 보이는 채 Chat 항목을 다시 누르면 Chat pane 에 초점을 준다 */}
-      <Rail tabs={member ? MEMBER_RAIL : TABS_NABLA} extraTab={extraTab} current={settings ? null : tab} chatVisible={chatVisible}
+      <Rail tabs={member ? MEMBER_RAIL : TABS_NABLA} extraTab={extraTab} current={settings ? null : tab} chatVisible={chatVisible} inboxWaiting={inboxWaiting}
         onSelect={(id, opts) => goSidebar(id, opts)} onHome={() => goSidebar(home, { restore: true })} homeLabel={member ? 'Go to Workspace' : 'Go to Chat'}
         itemProps={railItemProps} onIntent={preloadRailScreen}>
-        <RailFooter popover={railPop} onPopover={setRailPop} member={member}
-          waitingRuns={activity.waitingRuns} approvals={activity.approvals}
-          unreadReports={inbox.unreadCount} requestedTasks={inbox.requestedCount} runRequests={inbox.runRequestCount} designPlans={designPlans}
-          engineRequests={engineRequestCount(engineRequests.rows)} botChats={botChatsWaiting} memoryRequests={memoryRequests} orgMessages={orgMessages} decisions={decisions}
-          onOpenRun={openRun} onOpenRuns={() => goSidebar('runs')} onOpenInbox={openInboxRequests}
+        <RailFooter popover={railPop} onPopover={setRailPop} member={member} inboxWaiting={inboxWaiting}
           terminalRows={agentTerminals.rows} onOpenTerminal={(id) => setTerminalView({ id })}
           onNotifyBlocked={setToast}
           updateMark={updateMark} onReviewUpdate={() => setUpdateOpen(true)}
@@ -957,11 +954,11 @@ function AppContent() {
             보고 목록은 본문의 왼쪽 칸이다(D654 - 옛 대화 기록 판의 Inbox 탭 목록은 걷었다). handoff 의 터미널 칸은 Chat 탭의 pane 트리에 서므로 Chat 으로 간다 */}
         {pane('inbox', <Inbox active={inboxVisible} selected={inboxPick} onSelect={setInboxPick} onApprovalsShown={setInboxCards}
           onOpenRun={openRun} onOpenTeam={(id) => openStudio('workflows', id)} onOpenChat={() => go('chat')} />)}
-        {/* 맡긴 일(D590) - 프로젝트 목록은 본문의 왼쪽 칸이다. 상세는 `taskPick` 이고 세 입구가 같은 사건으로 연다 */}
+        {/* 모든 프로젝트의 일(D900) - 프로젝트는 머리에서 고른다. 상세는 `taskPick` 이고 세 입구가 같은 사건으로 연다 */}
         {/* 사람마다 새로 올린다(`key`) - 앞사람이 연 결과 창 · 그 창이 읽어 둔 결과 글 같은 화면 안의 상태가 다음 사람에게 남지 않게(#431 쌓은 가지 Codex 1 차) */}
         {pane('tasks', member
-          ? <Tasks key={who} member active={tasksVisible} selected={taskPick} onSelect={setTaskPick} />
-          : <Tasks key={who} active={tasksVisible} selected={taskPick} onSelect={setTaskPick}
+          ? <Tasks key={who} onWorkspace={openTaskRoom} member active={tasksVisible} selected={taskPick} onSelect={setTaskPick} />
+          : <Tasks key={who} onWorkspace={openTaskRoom} active={tasksVisible} selected={taskPick} onSelect={setTaskPick}
             onOpenRun={openRun} onOpenTeam={openInOrg} onOpenInbox={openInboxRequests} />)}
         {extraTab && pane(extraTab.id, <ExtraScreen key={extra.key} {...extra.props} />)}
         {/* 멤버의 Skills(D698 D6) - Studio 없이 혼자 서는 Skills 보기. 주인의 `skills` 는 Studio 를 연다(`go`) */}

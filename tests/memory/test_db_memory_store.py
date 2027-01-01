@@ -5,6 +5,7 @@ CI 의 Postgres 잡은 pgvector 이미지다. 시계는 주입한다.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import threading
@@ -1325,3 +1326,119 @@ def test_a_failed_status_read_on_the_sqlite_store_leaves_the_index_alone(memdb, 
         assert noted == [] and st["reason"] == "The memory database is busy or cannot be opened right now"
     else:
         assert noted == ["memory status"] and st["reason"] == "The Nabla database is not reachable right now"
+
+
+def test_category_is_stored_in_tags_and_filters_search_without_schema_change(memdb, clock):
+    """지식의 성격(decision · fact · procedure)은 DB 열을 바꾸지 않고 태그(`category:*`)로 저장하고 검색에서 거른다."""
+    from backend.memory.models import write_request
+
+    s = _store(clock)
+    dec = s.write(CLAUDE, write_request({"scope": "personal", "body": "Use SQLite WAL mode for local memory.", "category": "decision", "tags": ["sqlite"]}))
+    fact = s.write(CLAUDE, write_request({"scope": "personal", "body": "The SQLite file lives under memory/.", "category": "fact"}))
+    proc = s.write(CLAUDE, write_request({"scope": "personal", "body": "Run SQLite integrity_check before backup.", "category": "procedure"}))
+    plain = s.write(CLAUDE, write_request({"scope": "personal", "body": "SQLite handles single-user workloads."}))
+
+    assert dec["category"] == "decision" and fact["category"] == "fact" and proc["category"] == "procedure"
+    assert "category" not in plain
+    assert _row(dec["id"]).kind == "semantic" and "category:decision" in _row(dec["id"]).tags
+    assert s.read(CLAUDE, dec["id"])["category"] == "decision"
+
+    only_dec = s.search(HUMAN, SearchQuery(query="sqlite", categories=["decision"], mode="keyword"))
+    assert [r["id"] for r in only_dec["results"]] == [dec["id"]]
+    dec_or_proc = s.search(HUMAN, SearchQuery(query="sqlite", categories=["decision", "procedure"], mode="keyword"))
+    assert {r["id"] for r in dec_or_proc["results"]} == {dec["id"], proc["id"]}
+
+    # 에이전트에게는 성격이 적히지 않은 옛 기억도 뒤에 선다(D916) - 다른 성격의 것은 서지 않고, 자리가 없으면 싣지 않는다
+    asked = SearchQuery(query="sqlite", categories=["decision"])
+    assert [r["id"] for r in s.search(CLAUDE, asked)["results"]] == [dec["id"], plain["id"]]
+    assert [r["id"] for r in s.search(CLAUDE, dataclasses.replace(asked, limit=1))["results"]] == [dec["id"]]
+    assert [r["id"] for r in s.search(CLAUDE, dataclasses.replace(asked, query=""))["results"]] == [dec["id"], plain["id"]]
+
+    # 교체 때 category 를 바꾸거나 생략해도 의도대로 유지 · 갱신된다
+    updated = s.write(CLAUDE, write_request({"operation": "replace", "id": dec["id"], "expected_version": 1,
+                                             "body": "Use SQLite WAL mode for local memory.", "category": "procedure"}))
+    assert updated["changed"] is True and updated["category"] == "procedure"
+    assert s.read(CLAUDE, dec["id"])["tags"] == ["sqlite", "category:procedure"]
+
+    with pytest.raises(MemoryInvalid, match="category must be"):
+        s.write(CLAUDE, write_request({"scope": "personal", "body": "Bad category.", "category": "opinion"}))
+    with pytest.raises(MemoryInvalid, match="different category"):
+        s.write(CLAUDE, write_request({"scope": "personal", "body": "Conflict.", "category": "decision", "tags": ["category:fact"]}))
+
+
+def test_replaces_supersedes_links_and_retires_old_memory_without_deleting_it(memdb, clock):
+    """`replaces` 는 새 기억을 쓰고 `supersedes` 링크를 만든 뒤 옛 기억을 지우지 않고 폐기한다. 기본 검색에서는 빠지고, 폐기 포함 검색에서는 새것 뒤로 간다."""
+    from backend.memory import graph as memory_graph
+    from backend.memory.models import write_request
+
+    s = _store(clock)
+    old = s.write(CLAUDE, write_request({"scope": "personal", "body": "Release deploys happen on Tuesdays.", "category": "decision"}))
+    clock.advance(hours=1)
+    # 비슷한 문장(근접 중복)이어도 `replaces` 대상에 합쳐지지 않고 새 기억으로 대체한다
+    new = s.write(CLAUDE, write_request({"scope": "personal", "body": "Release deploys happen on Wednesdays.",
+                                         "category": "decision", "replaces": old["id"], "request_id": "rep-1"}))
+    assert new["id"] != old["id"] and new["replaces"] == old["id"]
+    assert new["supersedes_link"]["relation"] == "supersedes"
+    assert (new["supersedes_link"]["source"], new["supersedes_link"]["target"]) == (new["id"], old["id"])
+
+    # 같은 request_id 의 재전송은 옛 기억이 이미 폐기됐어도 처음 답을 그대로 돌려준다
+    assert s.write(CLAUDE, write_request({"scope": "personal", "body": "Release deploys happen on Wednesdays.",
+                                          "category": "decision", "replaces": old["id"], "request_id": "rep-1"}))["id"] == new["id"]
+
+    # 옛 기억은 지워지지 않고 읽기와 이력과 그래프에 남는다
+    old_read = s.read(CLAUDE, old["id"])
+    assert old_read["status"] == "retired" and old_read["retired_reason"] == "superseded" and "Tuesdays" in old_read["body"]
+    sub = memory_graph.subgraph(s, CLAUDE, new["id"], include_retired=True)
+    assert any(e["relation"] == "supersedes" and e["source"] == new["id"] and e["target"] == old["id"] for e in sub["links"])
+
+    # 기본 찾기에서는 옛 기억이 빠지고, 폐기를 포함해 찾아도 새 기억 뒤에 선다
+    live = s.search(CLAUDE, SearchQuery(query="release deploys", mode="keyword"))
+    assert [r["id"] for r in live["results"]] == [new["id"]]
+    with_retired = s.search(CLAUDE, SearchQuery(query="release deploys Tuesdays", statuses=["inferred", "confirmed", "retired"], mode="keyword"))
+    ids = [r["id"] for r in with_retired["results"]]
+    assert new["id"] in ids and old["id"] in ids and ids.index(new["id"]) < ids.index(old["id"])
+
+
+def test_replaces_enforces_write_permissions_and_blocks_confirmed_or_others(memdb, clock):
+    """에이전트는 사람이 확정한 기억이나 남의 기억을 대신한 것으로 만들 수 없고, 거절 시 새 기억도 쓰지 않는다."""
+    from backend.memory.models import write_request
+
+    s = _store(clock)
+    confirmed = s.write(HUMAN, write_request({"scope": "personal", "body": "Confirmed billing rule."}))
+    claude_note = s.write(CLAUDE, write_request({"scope": "personal", "body": "Claude draft billing rule."}))
+    chat_a = Caller(kind="agent", agent_id="agent-a", connection="chat-engine", at_home=True, session_id="engine:t1")
+    chat_b = Caller(kind="agent", agent_id="agent-b", connection="chat-engine", at_home=True, session_id="engine:t2")
+    chat_note = s.write(chat_a, write_request({"scope": "personal", "body": "Chat A billing note."}))
+
+    with pytest.raises(MemoryDenied):
+        s.write(CLAUDE, write_request({"scope": "personal", "body": "Override confirmed.", "replaces": confirmed["id"]}))
+    with pytest.raises(MemoryDenied):
+        s.write(CODEX, write_request({"scope": "personal", "body": "Override Claude.", "replaces": claude_note["id"]}))
+    with pytest.raises(MemoryDenied):
+        s.write(chat_b, write_request({"scope": "personal", "body": "Override Chat A.", "replaces": chat_note["id"]}))
+
+    # 거절된 시도에서는 새 기억이 한 건도 남지 않는다(원자적 롤백)
+    assert s.search(HUMAN, SearchQuery(query="Override", mode="keyword"))["results"] == []
+    assert _row(confirmed["id"]).status == "confirmed"
+    assert _row(claude_note["id"]).status == "inferred"
+    assert _row(chat_note["id"]).status == "inferred"
+
+    # 사람은 자신이 읽을 수 있는 확정 기억을 대신할 수 있고, 이미 폐기된 기억을 다시 대신하려는 요청은 거절한다
+    replaced = s.write(HUMAN, write_request({"scope": "personal", "body": "Updated billing rule.", "replaces": confirmed["id"]}))
+    assert _row(confirmed["id"]).status == "retired" and replaced["replaces"] == confirmed["id"]
+    with pytest.raises(MemoryInvalid, match="retired"):
+        s.write(HUMAN, write_request({"scope": "personal", "body": "Again.", "replaces": confirmed["id"]}))
+
+
+def test_manual_supersedes_link_demotes_superseded_entry_behind_replacement_in_search(memdb, clock):
+    """폐기되지 않고 `supersedes` 링크만 있는 옛 기억도 찾기의 답에서 새것 뒤로 간다."""
+    from backend.memory import graph as memory_graph
+
+    s = _store(clock)
+    old = _w(s, HUMAN, "Cache policy: cache cache cache TTL is 60 seconds.")
+    new = _w(s, HUMAN, "Cache TTL is 300 seconds.")
+    memory_graph.link(s, HUMAN, new["id"], old["id"], "supersedes")
+
+    res = s.search(HUMAN, SearchQuery(query="cache TTL", mode="keyword"))
+    ids = [r["id"] for r in res["results"]]
+    assert ids == [new["id"], old["id"]]

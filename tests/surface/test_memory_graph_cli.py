@@ -187,6 +187,23 @@ def test_exit_codes(client, capsys, error, code, text):
     assert text in capsys.readouterr().err and client.closed
 
 
+def test_memory_search_and_add_support_category_and_replaces(client, capsys):
+    """`nabla memory search` · `nabla memory add` 가 `--category` 와 `--replaces` 를 같은 REST 로 보낸다."""
+    old = "mem_" + "a" * 32
+    new = "mem_" + "b" * 32
+    client.reply = {"id": new, "scope": "personal", "status": "confirmed", "category": "decision", "replaces": old}
+    assert cli.main(["memory", "add", "Use pnpm.", "--category", "decision", "--replaces", old]) == 0
+    assert client.calls[-1] == ("POST", "/api/memory", {"scope": "personal", "body": "Use pnpm.", "kind": "semantic",
+                                                        "category": "decision", "replaces": old})
+    assert f"saved {new} (personal replacing {old})" in capsys.readouterr().out
+
+    client.reply = {"mode": "keyword", "results": [{"id": new, "status": "confirmed", "category": "decision", "body": "Use pnpm."}]}
+    assert cli.main(["memory", "search", "pnpm", "--category", "decision"]) == 0
+    assert client.calls[-1] == ("GET", "/api/memory/search?limit=20&q=pnpm&category=decision")
+    out = capsys.readouterr().out
+    assert "confirmed · decision" in out and "Use pnpm." in out
+
+
 def test_building_the_nabla_parser_reads_neither_the_http_client_nor_the_memory_store(tmp_path):
     """`nabla` 가 서브파서를 지을 때 `memory.graph_cli` 는 읽어도 HTTP(`cli_api`) · 기억 저장소 · 그래프 모듈은 읽지 않는다(G11)."""
     (tmp_path / "registry").mkdir()

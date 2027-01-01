@@ -26,15 +26,16 @@ from _paths import REPO_ROOT
 
 MODULE = (REPO_ROOT / "frontend" / "src" / "features" / "workspace" / "roomModel.js").as_uri()
 SESSIONS = (REPO_ROOT / "frontend" / "src" / "lib" / "projectSessions.js").as_uri()
+HUB = (REPO_ROOT / "frontend" / "src" / "lib" / "hubFaces.js").as_uri()
 
 
 def node(tmp_path, body: str):
-    """`body` 는 `room`(roomModel.js) · `lib`(projectSessions.js) 를 쓰고 `out(값)` 으로 답한다. 날짜는 이 PC 의 시간대로 읽으므로 UTC 로 고정한다."""
+    """`body` 는 `room`(roomModel.js) · `lib`(projectSessions.js) · `hub`(hubFaces.js)를 쓰고 `out(값)` 으로 답한다. 날짜는 이 PC 의 시간대로 읽으므로 UTC 로 고정한다."""
     exe = shutil.which("node")
     if exe is None:
         (pytest.fail if os.environ.get("NABLA_REQUIRE_FRONTEND_TOOLS") else pytest.skip)("node is not installed")
     runner = tmp_path / "runner.mjs"
-    runner.write_text(f"import * as room from {json.dumps(MODULE)}\nimport * as lib from {json.dumps(SESSIONS)}\n"
+    runner.write_text(f"import * as room from {json.dumps(MODULE)}\nimport * as lib from {json.dumps(SESSIONS)}\nimport * as hub from {json.dumps(HUB)}\n"
                       f"const out = (v) => process.stdout.write(JSON.stringify(v))\n{body}\n", encoding="utf-8")
     done = subprocess.run([exe, str(runner)], capture_output=True, text=True, encoding="utf-8", timeout=60, env={**os.environ, "TZ": "UTC"})
     assert done.returncode == 0, done.stderr
@@ -169,6 +170,24 @@ out({ same: faceOf(row('codex')) === faceOf(row('codex')), known: faceOf(row('co
 """)
     # 저장한 팀은 리더의 로고가 아니라 팀의 얼굴이다
     assert got == {"same": True, "known": "Codex", "other": {"agentRef": "claudeAgent"}, "bare": {"agentRef": "x"}, "team": {"team": "shop"}, "deleted": {"team": "gone"}}
+
+
+def test_agents_and_teams_of_another_computer_are_drawn_from_its_own_list(tmp_path):
+    """같은 id 의 이 PC 의 팀이나 에이전트로 그리지 않는다(D888). 팀은 이름으로 찾고, 이름이 겹치면 어느 쪽인지 말하지 않는다."""
+    got = node(tmp_path, """
+const lead = { id: 'app_lead', name: 'App Lead', harness_id: 'codex', picture: { icon: 'pen', color: 'blue' } }
+const photo = (image) => ({ image })
+const { agents, pictures, teams } = hub.hubFaces({
+  agents: [lead, { id: 'ok', name: 'Photo', picture: photo('data:image/png;base64,AAAA') }, { id: 'web', name: 'Web', picture: photo('https://tracker.example/a.png') }, { id: 'del', name: 'Del', picture: null }],
+  teams: [{ name: 'Nabla App', members: [{ agent: 'app_lead' }, { name: 'Claude Code', harness_id: 'claude-code' }] }, { name: 'Twins', members: [{ agent: 'app_lead' }] }, { name: 'Twins', members: [] }, { name: 'Broken' }] })
+const faceOf = room.facesOf([...agents.values()], null, teams)
+const row = (id, name, over = {}) => ({ agent: { id, name, base: 'claudeAgent', ...over } })
+out({ pictures: [...pictures.keys()], agent: faceOf(row('app_lead', 'App Lead')).agent.name, lead: faceOf({ ...row('team--app', 'Nabla App', { teamId: 'app' }), lead: { id: 'app_lead', name: 'App Lead' } }).agent.name,
+      team: faceOf(row('team--app', 'Nabla App', { teamId: 'app' })).members.map((m) => m.name), twins: faceOf(row('team--twins', 'Twins', { teamId: 'twins' })), broken: teams.get('Broken'),
+      stranger: faceOf(row('acct-7', 'Somebody')), two: [faceOf(row('team--a', 'Nabla App', { teamId: 'a' })).members.length, faceOf(row('team--a', 'Gone', { teamId: 'a' })).members.length] })
+""")
+    assert got == {"pictures": ["app_lead", "ok", "del"], "agent": "App Lead", "lead": "App Lead", "team": ["App Lead", "Claude Code"], "twins": {"members": []}, "broken": [],
+                   "stranger": {"agentRef": "claudeAgent"}, "two": [2, 0]}
 
 
 def test_a_chat_a_bot_opened_stands_under_the_bots_own_name_and_face(tmp_path):

@@ -1,15 +1,20 @@
 /*
  * The runtime's styles inside Nabla's page (D685 Milestone 3). Nabla's stylesheet owns the page;
  * this one adds the runtime's tokens and utilities and does not restyle Nabla's own elements:
- *   - it scans only this app's sources, so it emits no rule for a class only Nabla uses;
  *   - a utility both stylesheets compile (`rounded-xl`, `border`, `bg-sidebar`) compiles to the same
  *     rule here, and Nabla's theme variables win on `:root` (the build's `theme.runtime` sub-layer);
+ *   - it comes later in the same `utilities` layer, so it scans Nabla's sources too: a width variant
+ *     only Nabla uses (`xl:grid-cols-4`) has to come after the plain class both use (`grid-cols-2`);
  *   - Nabla's build scopes the runtime's document rules (`html`, `body`, `#root`, `*`, `:focus-visible`,
  *     `::selection`, scrollbars) to the runtime's views (`runtimeStyleScope`, `vite/nablaStyleScope.ts`).
  * No Inter: Nabla's own typeface stands (D843).
  */
 @import "../../index.css" source(none);
 @source "../..";
+@source "../../../../../../frontend/src";
+/* Shadows of Nabla's theme. In this one the names are colors, and would paint those shadows away. */
+@source not inline("shadow-{card,popover}");
+@source not inline("[&>*]:shadow-{card,popover}");
 
 /* Nabla's radii, hairline (D197), smallest text and sidebar surface, the way Nabla's stylesheet
    compiles them. */

@@ -13,6 +13,7 @@ import {
   type ProjectId,
   isCompactionCommandMessage,
   NABLA_LAST_CHAT_ROW,
+  NABLA_ORG_NOTICES_ROW,
   parseGoalCommand,
   RunId,
   RunAttemptId,
@@ -41,6 +42,11 @@ import * as NablaAdmission from "../nabla/NablaAdmission.ts";
 import * as NablaChatStart from "../nabla/NablaChatStart.ts";
 import { isNextPlanRun } from "../nabla/NablaNextPlan.ts";
 import { redactDiagnosticError } from "../nabla/diagnosticLog.ts";
+import {
+  continuesWakeConversation,
+  isPromptlessWake,
+  missingWakeMessageIds,
+} from "../nabla/promptlessWake.ts";
 import { stopRefusedProviderWake } from "../nabla/providerWake.ts";
 import { makeReadyForMessage } from "../nabla/readyForMessage.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -473,25 +479,48 @@ export const layer: Layer.Layer<
           .filter((transfer) => transfer.type === "subagent_result")
           .map((transfer) => transfer.id),
       );
-      const isPendingForRun = (handoff: OrchestrationV2ContextHandoff, anyProviderThread = false) =>
-        handoff.status === "ready" &&
-        (handoff.targetRunId === run.id ||
-          ((anyProviderThread || handoff.toProviderThreadId === run.providerThreadId) &&
-            projection.runs.some(
-              (source) =>
-                source.id === handoff.targetRunId &&
-                (source.status === "failed" ||
-                  source.status === "interrupted" ||
-                  source.status === "cancelled" ||
-                  (source.status === "completed" &&
-                    handoff.delivery === undefined &&
-                    // Compaction and /goal turns defer history to the next turn.
-                    projection.messages.some(
-                      (message) =>
-                        message.id === source.userMessageId &&
-                        (isCompactionCommandMessage(message) || parseGoalCommand(message) !== null),
-                    ))),
-            )));
+      const missingIds = missingWakeMessageIds(projection, run);
+      const contextMessages =
+        missingIds.length === 0
+          ? projection.messages
+          : [
+              ...projection.messages,
+              ...(yield* projectionStore.getMessagesById(input.threadId, missingIds)).values(),
+            ];
+      const isPendingForRun = (
+        handoff: OrchestrationV2ContextHandoff,
+        anyProviderThread = false,
+      ) => {
+        if (handoff.status !== "ready") return false;
+        if (handoff.targetRunId === run.id) return true;
+        const matchesThread =
+          anyProviderThread || handoff.toProviderThreadId === run.providerThreadId;
+        if (!matchesThread && handoff.delivery !== undefined) return false;
+        const source = projection.runs.find((candidate) => candidate.id === handoff.targetRunId);
+        if (!source) return false;
+        if (
+          source.status === "failed" ||
+          source.status === "interrupted" ||
+          source.status === "cancelled"
+        ) {
+          return matchesThread;
+        }
+        if (source.status !== "completed" || handoff.delivery !== undefined) return false;
+        const previous = contextMessages.find((candidate) => candidate.id === source.userMessageId);
+        if (!previous) return false;
+        if (isCompactionCommandMessage(previous) || parseGoalCommand(previous) !== null) {
+          return matchesThread;
+        }
+        const wakeThread = projection.providerThreads.find(
+          (thread) => thread.id === source.providerThreadId,
+        );
+        return (
+          isPromptlessWake(previous, wakeThread?.driver) &&
+          (matchesThread ||
+            (wakeThread?.id === handoff.toProviderThreadId &&
+              continuesWakeConversation(wakeThread, providerThread)))
+        );
+      };
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
@@ -929,6 +958,7 @@ export const layer: Layer.Layer<
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
+      const promptlessWake = isPromptlessWake(message, session.driver);
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -940,11 +970,12 @@ export const layer: Layer.Layer<
         runs: projection.runs,
         providerTurns: projection.providerTurns,
         compactionMessageIds: new Set(
-          projection.messages
+          contextMessages
             .filter(
               (candidate) =>
                 isCompactionCommandMessage(candidate) ||
-                (goalDriver && parseGoalCommand(candidate) !== null),
+                (goalDriver && parseGoalCommand(candidate) !== null) ||
+                isPromptlessWake(candidate, session.driver),
             )
             .map((candidate) => candidate.id),
         ),
@@ -1446,7 +1477,8 @@ export const layer: Layer.Layer<
             handoffs: [...handoffs, ...resumedRetryHandoff],
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
-            deferInline: isCompactionCommandMessage(providerMessage) || goalCommand,
+            deferInline:
+              isCompactionCommandMessage(providerMessage) || goalCommand || promptlessWake,
             alreadyDeliveredItemIds: context.deliveredItemIds,
             persist: () => Effect.void,
           }).pipe(
@@ -1810,6 +1842,7 @@ export const layer: Layer.Layer<
           isNewChat,
           todosOnly: continuingRoutine,
           freshSession: run.freshContext === true,
+          delegation: { runs: projection.runs, subagents: projection.subagents },
           discovery,
           supportsMcpTools: session.providerSession.capabilities.tools?.supportsMcpTools === true,
           canLookUp: session.canLookUpMemories?.(run.modelSelection) ?? Effect.succeed(true),
@@ -1866,6 +1899,56 @@ export const layer: Layer.Layer<
             }),
         ),
       );
+      let orgNotices: NablaChatStart.NablaOrgNoticesResult | undefined;
+      const recordOrgNotices = Effect.fn("ProviderTurnStartService.recordOrgNotices")(
+        function* (delivered: NablaChatStart.NablaOrgNoticesResult) {
+          const recordedAt = yield* DateTime.now;
+          yield* eventSink.writeIfRunCurrent({
+            threadId: projection.thread.id,
+            runId: run.id,
+            activeAttemptId: attempt.id,
+            expectedStatus: "running",
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                type: "turn-item.updated",
+                threadId: projection.thread.id,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: recordedAt,
+                payload: {
+                  // Stable per run, so a run that starts again keeps one row.
+                  id: idAllocator.derive.runSignalTurnItem({ runId, signal: "nabla-org-notices" }),
+                  threadId: projection.thread.id,
+                  runId,
+                  nodeId: rootNode.id,
+                  providerThreadId: providerThread.id,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 0,
+                  status: "completed",
+                  title: null,
+                  startedAt: recordedAt,
+                  completedAt: recordedAt,
+                  updatedAt: recordedAt,
+                  type: "dynamic_tool",
+                  toolName: NABLA_ORG_NOTICES_ROW,
+                  input: { count: delivered.notices.length },
+                  output: { notices: delivered.notices, text: delivered.text },
+                },
+              },
+            ],
+          });
+        },
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () =>
+            Effect.logWarning("Failed to record delivered organization notices", {
+              runId: run.id,
+            }),
+        ),
+      );
       const persistHandoff = Effect.fn("ProviderTurnStartService.persist")(function* (
         handoff: OrchestrationV2ContextHandoff,
       ) {
@@ -1888,9 +1971,10 @@ export const layer: Layer.Layer<
       });
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+          const deferInline = compact || goalCommand || promptlessWake;
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff],
-            deferInline: compact || goalCommand,
+            deferInline,
             providerThread: runningProviderThread,
             budget,
             alreadyDeliveredItemIds: deliveredItemIds,
@@ -1909,9 +1993,7 @@ export const layer: Layer.Layer<
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
-            sideChatHandoff === undefined || compact || goalCommand
-              ? ""
-              : sideChatHandoff.summaryText;
+            sideChatHandoff === undefined || deferInline ? "" : sideChatHandoff.summaryText;
           const context = [
             goalCommand || compact ? "" : nablaStart,
             delivery.context,
@@ -1957,6 +2039,9 @@ export const layer: Layer.Layer<
           yield* Effect.forEach(
             [
               delivery.delivered,
+              ...(orgNotices === undefined || goalCommand || compact
+                ? []
+                : [recordOrgNotices(orgNotices), orgNotices.ack(run.id)]),
               ...(sideChatContext === "" || sideChatHandoff === undefined || nativeThreadId == null
                 ? []
                 : [
@@ -2002,13 +2087,25 @@ export const layer: Layer.Layer<
       const freshSession =
         !nativeThreadHasTurns &&
         (nativeForkTransfer === undefined || portableForkFallback !== undefined);
-      if (
-        (freshSession || continuingRoutine) &&
+      const hasPromptTurn =
         !(manualResume && unsentResumeMessage === undefined) &&
         !noteContinuation &&
-        !userText.trimStart().startsWith("/")
-      ) {
+        !userText.trimStart().startsWith("/");
+      if ((freshSession || continuingRoutine) && hasPromptTurn) {
         yield* beginNablaChat;
+      }
+      if (hasPromptTurn && !promptlessWake && !goalCommand) {
+        orgNotices = yield* (
+          nablaChatStart.notices?.(projection.thread, run.providerInstanceId) ?? Effect.undefined
+        ).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.undefined,
+          ),
+        );
+        if (orgNotices !== undefined && orgNotices.text !== "") {
+          nablaStart = nablaStart === "" ? orgNotices.text : `${nablaStart}\n\n${orgNotices.text}`;
+        }
       }
       const deliverySession =
         nablaStart === "" &&

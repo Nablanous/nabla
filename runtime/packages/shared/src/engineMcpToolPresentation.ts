@@ -1,6 +1,7 @@
 import {
   LEGACY_NABLA_TEAM_TOOLS,
   NABLA_LAST_CHAT_ROW,
+  NABLA_ORG_NOTICES_ROW,
   NABLA_STUDIO_SAVE_TOOLS,
 } from "@nabla-engine/contracts";
 
@@ -13,6 +14,7 @@ export interface EngineMcpToolPresentation {
 }
 
 export type EngineMcpToolSummaryAction =
+  | "tool-search"
   | "capabilities"
   | "delegate"
   | "task-status"
@@ -122,6 +124,9 @@ export type EngineMcpToolSummaryAction =
   | "nabla-spend"
   | "nabla-inbox"
   | "nabla-report-problem"
+  | "nabla-reports-list"
+  | "nabla-report-read"
+  | "nabla-report-update"
   | "nabla-teams"
   | "nabla-team-run"
   | "nabla-runs"
@@ -130,8 +135,13 @@ export type EngineMcpToolSummaryAction =
   | "nabla-apps"
   | "nabla-agent-kit"
   | "nabla-build"
+  | "nabla-network-team"
+  | "nabla-network-send"
+  | "nabla-network-inbox"
+  | "nabla-network-status"
   | "nabla-org-sessions"
   | "nabla-org-message-send"
+  | "nabla-org-notices"
   | "nabla-org-claims"
   | "nabla-org-claim"
   | "nabla-org-projects"
@@ -305,6 +315,7 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
     "read-pr-guide",
     "pull-request",
   ),
+  tool_search: tool(["Search", "Searching", "Searched", "for tools"], "tool-search"),
   orchestrator_capabilities: tool(
     ["Get", "Getting", "Got", "orchestration capabilities"],
     "capabilities",
@@ -626,6 +637,12 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
     ["Report", "Reporting", "Reported", "a Nabla problem"],
     "nabla-report-problem",
   ),
+  nabla_reports_list: tool(["List", "Listing", "Listed", "problem reports"], "nabla-reports-list"),
+  nabla_report_read: tool(["Read", "Reading", "Read", "a problem report"], "nabla-report-read"),
+  nabla_report_update: tool(
+    ["Update", "Updating", "Updated", "a problem report"],
+    "nabla-report-update",
+  ),
   nabla_inbox_submit: tool(
     ["Send", "Sending", "Sent", "a report to the Nabla Inbox"],
     "nabla-inbox",
@@ -657,6 +674,22 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
     ["Offer", "Offering", "Offered", "to connect a provider"],
     "nabla-build",
   ),
+  nabla_network_team: tool(
+    ["List", "Listing", "Listed", "agents to message"],
+    "nabla-network-team",
+  ),
+  nabla_network_send: tool(
+    ["Send", "Sending", "Sent", "a message to another agent"],
+    "nabla-network-send",
+  ),
+  nabla_network_inbox: tool(
+    ["Check", "Checking", "Checked", "messages from other agents"],
+    "nabla-network-inbox",
+  ),
+  nabla_network_status: tool(
+    ["Check", "Checking", "Checked", "a sent message"],
+    "nabla-network-status",
+  ),
   nabla_org_sessions: tool(
     ["List", "Listing", "Listed", "organization sessions"],
     "nabla-org-sessions",
@@ -665,6 +698,8 @@ const NABLAENGINE_MCP_TOOLS: Readonly<Record<string, EngineMcpToolDefinition>> =
     ["Send", "Sending", "Sent", "an organization message"],
     "nabla-org-message-send",
   ),
+  // Not a tool an agent calls: the row of notices prepended to a turn in an organization chat.
+  [NABLA_ORG_NOTICES_ROW]: tool(["Read", "Reading", "Read", "notices"], "nabla-org-notices"),
   nabla_org_claims: tool(["List", "Listing", "Listed", "organization claims"], "nabla-org-claims"),
   nabla_org_claim: tool(["Claim", "Claiming", "Claimed", "organization work"], "nabla-org-claim"),
   nabla_org_claim_release: tool(
@@ -847,6 +882,13 @@ export function resolveEngineMcpToolDefinition(
 ): EngineMcpToolDefinition | null {
   const name = toolName == null ? null : resolveEngineMcpToolName(toolName);
   if (name === null || !Object.hasOwn(NABLAENGINE_MCP_TOOLS, name)) return null;
+  if (name === NABLA_ORG_NOTICES_ROW) {
+    const count = asSummaryInput(input)?.count;
+    if (typeof count === "number" && Number.isInteger(count) && count > 0) {
+      const noun = count === 1 ? "notice" : "notices";
+      return tool(["Read", "Reading", "Read", `${count} ${noun}`], "nabla-org-notices");
+    }
+  }
   if (name === "nabla_org_project_delete" && asSummaryInput(input)?.restore === true) {
     return tool(["Restore", "Restoring", "Restored", "a project"], "nabla-org-project-delete");
   }

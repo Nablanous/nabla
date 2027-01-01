@@ -26,7 +26,6 @@ ALLOWED = {
     "frontend/src/api.js": "`plainError` 가 문장으로 바꾼다",
     "frontend/src/lib/errorText.js": "서버의 글을 알아보는 낱말이다",
     "frontend/src/features/agent-hub/connect/keyNextStepModel.js": "서버의 글을 알아보는 낱말이다",
-    "frontend/src/components/inbox/RequestedTasks.jsx": "Status 는 낱말이다(`Status: Running`)",
     "runtime/apps/web/src/cloud/relayClientInstallDialog.ts": "오류 객체의 글이라 화면 앞에서 문장이 된다",
     "runtime/apps/web/src/components/media/mediaContent.ts": "오류 객체의 글이라 화면 앞에서 문장이 된다",
     "runtime/apps/web/src/environments/primary/auth.ts": "오류 객체의 글이라 화면 앞에서 문장이 된다",

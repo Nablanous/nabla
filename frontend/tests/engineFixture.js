@@ -43,6 +43,10 @@ export const runtimeGo = (page, view) => page.evaluate((v) => window.__fakeRunti
 export const hostValue = (page, name) => page.evaluate((n) => window.__fakeRuntime?.host()?.[n].current() ?? null, name)
 
 export const runtimeWaits = (page, threadIds) => page.evaluate((ids) => window.__fakeRuntime.wait(ids), threadIds)
+/** Inbox · Tasks 줄이 든 런타임의 사이드바가 보인다(`true`) · 접혔다(`false`) */
+export const runtimeRows = (page, shown) => page.evaluate((s) => window.__fakeRuntime.rows(s), shown)
+/** 런타임의 화면에 그 대화가 떠 있다(`null` 이면 아직 보내지 않은 새 대화) */
+export const runtimeShows = (page, threadId) => page.evaluate((id) => window.__fakeRuntime.showChat(id), threadId)
 
 /** 런타임이 Nabla 의 자리 하나를 청한다(호스트의 `openPlace`, 계약 6절 「Open a Nabla place」) */
 export const runtimeOpensPlace = (page, place) => page.evaluate((p) => window.__fakeRuntime.host().openPlace(p), place)

@@ -6,9 +6,8 @@
 // 셸의 전체 상태(`useDesktopUpdate`)를 구독하는 것은 이 부품(과 업데이트 창 · Menu 의 Update 항목)뿐이라 받는 동안 진행률이 바뀌어도 앱 전체가 다시 그리지 않는다.
 import { useEffect, useRef, useState } from 'react'
 import { IconArrowDownCircle, IconRefresh } from '../icons.jsx'
-import Notice from '../Notice.jsx'
 import ProgressBar from '../ProgressBar.jsx'
-import Button from '../ui/Button.jsx'
+import { Button, Notice } from '../ui/index.js'
 import { occludesWebView } from '../../features/browser/browserBridge.js'
 import { desktopActions, updateBanner, updateNotes, useDesktopUpdate } from '../../lib/desktopBridge.js'
 import { ringArc, ringDash, ringLength, updateGlyph, updateStatusText, UPDATE_RING_GAP, UPDATE_RING_R } from '../../lib/railStatus.js'
@@ -40,14 +39,15 @@ function UpdateGlyph({ glyph }) {
 
 /** 팝오버 안의 카드. 첫 포커스는 `Update and restart` 단추가 아니라 카드 자신이다 - 키보드로 열자마자 Enter 한 번이 재시작을 걸면 안 된다.
  *  자식의 effect 가 RailPopover 의 effect 보다 먼저 돌아 안에 포커스가 이미 있으므로 RailPopover 는 그것을 그대로 둔다. */
-function UpdateCard({ view, notes, busy, onPress, onNotes }) {
+function UpdateCard({ view, notes, busy, onPress, onSecondary, onNotes }) {
   const ref = useRef(null)
   useEffect(() => { if (ref.current) ref.current.focus({ preventScroll: true }) }, [])
-  const { action } = view
+  const { action, secondaryAction } = view
   const preview = !view.restarting && view.tone !== 'err' ? notes.slice(0, 3) : []
   return (
     <section ref={ref} tabIndex={-1} aria-labelledby="update-banner-title" data-testid="update-banner" className="w-72 max-w-full p-3 space-y-3 outline-none">
       <Notice surface="plain" tone={view.tone} icon={view.tone !== 'info'} title={<span id="update-banner-title">{view.title}</span>} detail={view.tone !== 'info' && view.detail} />
+      {view.resting && <p className="text-xs text-mut leading-relaxed" data-testid="update-banner-resting">{view.detail}</p>}
       {preview.length > 0 && (
         <div className="space-y-1.5 text-xs text-mut" data-testid="update-banner-notes">
           <ul aria-label="What&apos;s new" className="space-y-1 list-disc pl-4">
@@ -57,13 +57,22 @@ function UpdateCard({ view, notes, busy, onPress, onNotes }) {
         </div>
       )}
       {view.progress !== null && <ProgressBar value={view.progress / 100} label="Download progress" testId="update-banner-progress" />}
-      {action && (
+      {action && secondaryAction ? (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" data-testid="update-banner-cancel" onClick={onSecondary} disabled={busy}>
+            {secondaryAction.label}
+          </Button>
+          <Button variant="primary" data-testid="update-banner-action" onClick={onPress} disabled={busy}>
+            {action.label}
+          </Button>
+        </div>
+      ) : action ? (
         // 홀로 선 동작(D742 2) - 설치를 거는 주 동작은 앞 아이콘을 들고(실패 뒤의 `Try again` 은 다시 하기), 업데이트 창을 여는 `Review and restart` 는 흐린 보조 동작이다
         <Button variant={action.kind === 'review' ? 'secondary' : 'primary'} solo icon={action.kind === 'review' ? null : view.tone === 'err' ? IconRefresh : IconArrowDownCircle}
           className="w-full" data-testid="update-banner-action" onClick={onPress} disabled={busy}>
           {action.label}
         </Button>
-      )}
+      ) : null}
     </section>
   )
 }
@@ -91,9 +100,21 @@ export default function UpdateBanner({ popover, onPopover, onReview }) {
     }
     setBusy(true)
     try {
-      await desktopActions.updateAndRestart()
+      if (view.action.kind === 'restart-now') await desktopActions.restartNow()
+      else await desktopActions.updateAndRestart()
     } catch {
       // 받기 · 설치의 실패는 셸이 상태(error)로 말한다 - 여기서 다시 말하지 않는다
+    } finally {
+      setBusy(false)
+    }
+  }
+  const secondary = async () => {
+    if (!view.secondaryAction) return
+    setBusy(true)
+    try {
+      if (view.secondaryAction.kind === 'cancel-restart') await desktopActions.cancelRestart()
+    } catch {
+      // 취소의 결과는 셸의 상태가 말한다
     } finally {
       setBusy(false)
     }
@@ -105,7 +126,7 @@ export default function UpdateBanner({ popover, onPopover, onReview }) {
         <UpdateGlyph glyph={glyph} />
       </RailItem>
       <RailPopover open={open} anchor={btn} label={view.title} id={POPOVER_ID} onClose={close}>
-        <UpdateCard view={view} notes={notes} busy={busy} onPress={press} onNotes={openReview} />
+        <UpdateCard view={view} notes={notes} busy={busy} onPress={press} onSecondary={secondary} onNotes={openReview} />
       </RailPopover>
     </>
   )

@@ -92,7 +92,7 @@ export default function AgentApps({ agent, native, apps, onClose }) {
   }
 
   return (
-    <Modal portal onClose={onClose} label="Apps" size="md" boxTestId="agent-apps-view" className="flex max-h-[88vh] flex-col overflow-hidden"
+    <Modal portal onClose={onClose} label="Apps" size="md" align="top" boxTestId="agent-apps-view" className="flex max-h-[calc(90vh-1rem)] flex-col overflow-hidden"
       closeOnBackdrop={!running} escapeWhen={() => !document.activeElement?.closest('.xterm')}>
       <ModalHeader title="Apps" onClose={onClose} className="px-4 pt-4">
         <span ref={setTools} className="flex items-center gap-2" />

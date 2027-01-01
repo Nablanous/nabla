@@ -176,6 +176,7 @@ export const ProjectionStoreV2Error = Schema.Union([
 export type ProjectionStoreV2Error = typeof ProjectionStoreV2Error.Type;
 
 export type ProjectionRecoveryKind =
+  | "unread-steers"
   | "queued-runs"
   | "runtime"
   | "restart-continuations"
@@ -4855,6 +4856,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       ) {
         const candidates = (() => {
           switch (kind) {
+            case "unread-steers":
+              // Start with indexed Stop requests and open questions; runtime recovery omits cancelled items.
+              return sql`
+                SELECT stop.thread_id FROM orchestration_v2_projection_turn_items AS stop
+                CROSS JOIN orchestration_v2_projection_runs AS run ON run.run_id = stop.run_id
+                WHERE stop.type = 'run_interrupt_request' AND run.status = 'interrupted'
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+                    WHERE item.thread_id = stop.thread_id AND item.run_id = stop.run_id
+                      AND item.type = 'user_message' AND item.status = 'cancelled'
+                      AND CASE WHEN json_valid(item.payload_json)
+                        THEN json_extract(item.payload_json, '$.unreadAtStop') = 1 ELSE 0 END
+                  )
+                UNION
+                SELECT req.thread_id
+                FROM orchestration_v2_projection_runtime_requests AS req
+                WHERE req.status = 'pending'
+                  AND req.kind = 'user_input'
+                  AND CASE WHEN json_valid(req.payload_json)
+                    THEN json_extract(req.payload_json, '$.responseCapability.type') = 'message'
+                    ELSE 0 END
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+                    JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+                    WHERE item.thread_id = req.thread_id
+                      AND run.status = 'cancelled'
+                      AND item.status = 'cancelled'
+                      AND (
+                        (item.type = 'user_message'
+                          AND CASE WHEN json_valid(item.payload_json)
+                            THEN json_extract(item.payload_json, '$.unreadAtStop') = 1 ELSE 0 END)
+                        OR item.type = 'notification'
+                      )
+                  )
+              `;
             case "queued-runs":
               return sql`
                 SELECT thread_id FROM orchestration_v2_projection_runs
@@ -5014,7 +5050,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             AND thread_id IN (${candidates})
             ${projects?.include === undefined ? sql`` : sql`AND project_id IN (SELECT value FROM json_each(${encodeIdList(projects.include)}))`}
             ${projects?.exclude === undefined ? sql`` : sql`AND project_id NOT IN (SELECT value FROM json_each(${encodeIdList(projects.exclude)}))`}
-            ${kind === "queued-runs" ? sql`AND archived_at IS NULL` : sql``}
+            ${kind === "queued-runs" || kind === "unread-steers" ? sql`AND archived_at IS NULL` : sql``}
           ORDER BY updated_at ASC, thread_id ASC
         `;
         return rows.map((row) => ThreadId.make(row.thread_id));
@@ -8367,6 +8403,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       sql
         .withTransaction(
           Effect.gen(function* () {
+            const cutoff = DateTime.formatIso(
+              DateTime.subtract(yield* DateTime.now, { minutes: 10 }),
+            );
             const rows = yield* sql<SettlementThreadRow>`
             SELECT t.thread_id, t.payload_json,
               r.run_id AS latest_run_id,
@@ -8421,6 +8460,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     AND parent.deleted_at IS NULL
                     AND json_extract(parent.payload_json, '$.archivedAt') IS NULL
                     AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'settled'
+                )
+                -- MAX is NULL without a matching task. Native tasks have no delivery record.
+                OR (
+                  SELECT MAX(task.updated_at) < ${cutoff} AND MIN(
+                    CASE WHEN task.origin = 'provider_native'
+                      THEN task.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+                      ELSE ${settledSubagent(sql`task`)}
+                    END
+                  )
+                  FROM orchestration_v2_projection_subagents task
+                    INDEXED BY orchestration_v2_projection_subagents_child_thread_idx
+                  WHERE task.child_thread_id = t.thread_id
+                    AND task.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
                 )
               )
               AND NOT EXISTS (

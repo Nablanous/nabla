@@ -28,11 +28,14 @@ import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProv
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import { describe, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -42,15 +45,19 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "../orchestration-v2/ProviderTurnControlService.ts";
 import * as ProviderTurnStart from "../orchestration-v2/ProviderTurnStartService.ts";
+import { continuationStartRetryDelayMs } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as RunExecutionService from "../orchestration-v2/RunExecutionService.ts";
 import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
@@ -58,6 +65,7 @@ import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestServic
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { projectTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import * as ComputerUse from "./computer/ComputerUse.ts";
 import * as NablaAdmission from "./NablaAdmission.ts";
@@ -286,6 +294,8 @@ const makeHarness = <DoorError = never>(input: {
   readonly layerDoor?: Layer.Layer<NablaAgentDirectory.NablaAgentDirectory, DoorError>;
   /** What a new provider session is told; nothing without it. */
   readonly begin?: Begin;
+  readonly notices?: (typeof NablaChatStart.NablaChatStart)["Service"]["notices"];
+  readonly startTurnEffect?: Effect.Effect<void, ProviderAdapter.ProviderAdapterTurnStartError>;
   readonly thread?: (
     projection: OrchestrationV2ThreadProjection,
   ) => OrchestrationV2ThreadProjection;
@@ -295,7 +305,9 @@ const makeHarness = <DoorError = never>(input: {
   if (input.thread !== undefined) projection = input.thread(projection);
   const events: Array<OrchestrationV2DomainEvent> = [];
   const requests: Array<NablaAdmissionRequest> = [];
-  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
+  const startTurn = vi.fn(
+    (_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => input.startTurnEffect ?? Effect.void,
+  );
   const interruptTurn = vi.fn(
     (_interrupt: ProviderAdapter.ProviderAdapterV2InterruptInput) => Effect.void,
   );
@@ -449,13 +461,17 @@ const makeHarness = <DoorError = never>(input: {
     ),
     Layer.provideMerge(layerDoor),
     Layer.provide(
-      input.begin === undefined
+      input.begin === undefined && input.notices === undefined
         ? Layer.empty
-        : Layer.succeed(NablaChatStart.NablaChatStart, { begin: input.begin }),
+        : Layer.succeed(NablaChatStart.NablaChatStart, {
+            begin: input.begin ?? (() => Effect.undefined),
+            ...(input.notices === undefined ? {} : { notices: input.notices }),
+          }),
     ),
   );
   return {
     layer,
+    layerStubDoor,
     events,
     requests,
     open,
@@ -483,6 +499,147 @@ const settledFailure = (harness: ReturnType<typeof makeHarness>, signal: string)
 };
 
 describe("turn start through the cost door", () => {
+  it.effect("starts the saved agent once when the first list arrives late", () => {
+    const harness = makeHarness({
+      instanceId: reviewer,
+      admit: (request) =>
+        Effect.succeed(
+          request.agentId === null
+            ? {
+                decision: "refuse",
+                ticket: null,
+                billingClass: "subscription",
+                reason: {
+                  code: "unknown_agent",
+                  message: "A specialized agent's chat instance must name its agent.",
+                },
+              }
+            : allow,
+        ),
+    });
+    return Effect.gen(function* () {
+      const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
+      const pending = yield* harness.start.pipe(Effect.forkChild);
+      yield* TestClock.adjust("2400 millis");
+      expect(harness.open).not.toHaveBeenCalled();
+      yield* directory.replace({
+        revision: "agents-1",
+        agents: [{ ...agent, runtimeModeCeiling: null }],
+        installed: [],
+      });
+      yield* Fiber.join(pending);
+      expect(harness.requests).toMatchObject([
+        { phase: "turn.start", instanceId: reviewer, agentId: agent.agentId },
+      ]);
+      expect(harness.startTurn).toHaveBeenCalledOnce();
+      expect(harness.startTurn.mock.calls[0]?.[0].runtimePolicy.agentProfile).toEqual({
+        id: agent.agentId,
+        revision: agent.revision,
+      });
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("shows a missing list as unreachable and keeps a restart eligible for retry", () => {
+    const harness = makeHarness({
+      instanceId: reviewer,
+      admit: () => Effect.die("No list arrived"),
+      thread: (projection) => ({
+        ...projection,
+        runs: projection.runs.map((run) => ({
+          ...run,
+          restartContinuationOfRunId: RunId.make("run-before-restart"),
+        })),
+      }),
+    });
+    return Effect.gen(function* () {
+      const pending = yield* harness.start.pipe(Effect.forkChild);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(pending);
+      expect(settledFailure(harness, "nabla-cost-door")).toMatchObject({
+        run: "failed",
+        item: { message: "Nabla is not reachable, so this turn was not started." },
+      });
+      const projection = harness.projection();
+      expect(continuationStartRetryDelayMs(projection.runs[0]!, projection)).toBe(60_000);
+      expect(harness.requests).toEqual([]);
+      expect(harness.open).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("Stop interrupts a starting run before the first list arrives", () =>
+    Effect.gen(function* () {
+      const entering = yield* Deferred.make<void>();
+      const harness = makeHarness({ instanceId: reviewer, admit: () => Effect.succeed(allow) });
+      const openSession = vi.fn(() => Effect.die("Stopped turns must never open a session"));
+      const replay = ProviderReplayHarness.layerWithRegistry(
+        { name: "stop-before-agent-list", runtimePolicyOverride: { cwd: process.cwd() } },
+        ProviderAdapterRegistry.layerSingle({
+          instanceId: reviewer,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession,
+        }),
+        { runEffectWorker: false },
+      ).pipe(
+        Layer.updateService(NablaAdmission.NablaAdmission, (door) => ({
+          ...door,
+          admitTurnStart: (input) =>
+            Deferred.succeed(entering, undefined).pipe(Effect.andThen(door.admitTurnStart(input))),
+        })),
+        Layer.provideMerge(harness.layerStubDoor),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:gate"),
+          threadId,
+          projectId: ProjectId.make("project:gate"),
+          title: "Review",
+          modelSelection: { instanceId: reviewer, model: "claude-sonnet-5-5" },
+          runtimeMode: "auto-accept-edits",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send:gate"),
+          threadId,
+          messageId,
+          text: "Review the diff",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const pending = yield* worker.drain().pipe(Effect.forkChild);
+        yield* Deferred.await(entering);
+        yield* TestClock.adjust("1 second");
+        expect(harness.requests).toEqual([]);
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop:gate"),
+          threadId,
+        });
+        yield* Fiber.join(pending);
+        const status = orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map((projection) => projection.runs[0]?.status));
+        expect(yield* status).toBe("interrupted");
+        yield* directory.replace({ revision: "agents-1", agents: [agent], installed: [] });
+        expect(harness.requests).toEqual([]);
+        expect(yield* status).toBe("interrupted");
+        expect(openSession).not.toHaveBeenCalled();
+      }).pipe(Effect.provide(replay));
+    }),
+  );
+
   it.effect("settles a refused start in the thread and never opens the provider", () => {
     const harness = makeHarness({
       instanceId: claude,
@@ -1112,6 +1269,135 @@ describe("what a conversation starts with (D794)", () => {
         expect(sent.message.text).toBe("Review the diff");
         expect(sent.inlineContextLength).toBeUndefined();
         expect(rows(harness)).toEqual([]);
+      }
+    }),
+  );
+
+  it.effect(
+    "prepends pending notices on an ongoing turn, records nabla_org_notices, and acknowledges after acceptance (D915)",
+    () => {
+      const acked: Array<string> = [];
+      const noticeText = "## Notices from other sessions\nRebased dev.";
+      const noticeItems = [
+        {
+          id: "om_1",
+          kind: "tell" as const,
+          from: { address: "thread:other", agent: "Nabla Engine" },
+          sentAt: "2026-12-31T04:00:00Z",
+          text: "Rebased dev.",
+        },
+      ];
+      const notices = vi.fn(() =>
+        Effect.succeed({
+          text: noticeText,
+          ids: ["om_1"],
+          notices: noticeItems,
+          ack: (acceptedRunId: string) =>
+            Effect.sync(() => {
+              acked.push(acceptedRunId);
+            }),
+        }),
+      );
+      const harness = makeHarness({
+        instanceId: claude,
+        admit: () => Effect.succeed(allow),
+        begin: telling(),
+        notices,
+        thread: continuing,
+      });
+      return Effect.gen(function* () {
+        yield* harness.start;
+
+        expect(notices).toHaveBeenCalledOnce();
+        const sent = harness.startTurn.mock.calls[0]![0];
+        expect(sent.message.text).toBe(`${noticeText}\n\nUser message:\nReview the diff`);
+        expect(sent.message.text.slice(sent.inlineContextLength)).toBe("Review the diff");
+        expect(acked).toEqual([runId]);
+        const recorded = rows(harness);
+        expect(recorded).toMatchObject([
+          {
+            runId,
+            status: "completed",
+            toolName: "nabla_org_notices",
+            input: { count: 1 },
+            output: { notices: noticeItems, text: noticeText },
+          },
+        ]);
+        expect(projectTurnItemForWire(recorded[0]!)).toMatchObject({
+          toolName: "nabla_org_notices",
+          output: { notices: noticeItems, text: noticeText },
+        });
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("does not acknowledge notices when the provider refuses the turn (D915)", () => {
+    const acked: Array<string> = [];
+    const notices = vi.fn(() =>
+      Effect.succeed({
+        text: "## Notices from other sessions\nRebased dev.",
+        ids: ["om_1"],
+        notices: [
+          {
+            id: "om_1",
+            kind: "tell" as const,
+            from: { address: "thread:other", agent: "Nabla Engine" },
+            sentAt: "2026-12-31T04:00:00Z",
+            text: "Rebased dev.",
+          },
+        ],
+        ack: (acceptedRunId: string) =>
+          Effect.sync(() => {
+            acked.push(acceptedRunId);
+          }),
+      }),
+    );
+    const harness = makeHarness({
+      instanceId: claude,
+      admit: () => Effect.succeed(allow),
+      notices,
+      startTurnEffect: Effect.fail(
+        new ProviderAdapter.ProviderAdapterTurnStartError({
+          driver: ProviderDriverKind.make("claudeAgent"),
+          threadId,
+          providerThreadId,
+          runId,
+          cause: new Error("provider refused"),
+        }),
+      ),
+      thread: continuing,
+    });
+    return Effect.gen(function* () {
+      yield* Effect.exit(harness.start);
+      expect(notices).toHaveBeenCalledOnce();
+      expect(acked).toEqual([]);
+      expect(rows(harness)).toEqual([]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("skips notices on slash commands and manual resume of an already-sent run (D915)", () =>
+    Effect.gen(function* () {
+      const manualResume = (projection: OrchestrationV2ThreadProjection) => {
+        const base = continuing(projection);
+        return {
+          ...base,
+          runs: base.runs.map((run) =>
+            run.id === runId
+              ? { ...run, manualContinuationOfRunId: RunId.make("run-earlier") }
+              : run,
+          ),
+        };
+      };
+      for (const thread of [saying("  /init"), manualResume]) {
+        const notices = vi.fn(() => Effect.undefined);
+        const harness = makeHarness({
+          instanceId: claude,
+          admit: () => Effect.succeed(allow),
+          notices,
+          thread,
+        });
+        yield* harness.start.pipe(Effect.provide(harness.layer));
+        expect(notices).not.toHaveBeenCalled();
       }
     }),
   );

@@ -1,20 +1,22 @@
 // Tasks(D590) 끝에서 끝까지 - 격리 mock 인스턴스(임시 데이터 뿌리 · mock 어댑터)에서 사람이 쓰는 흐름 그대로 잰다. 씨앗은 실제 모듈 함수가 심은 위임 Task · Chat 대화 ·
 // 끝난 run 과, 이 인스턴스에서 진짜로 돈 run 둘(실패한 팀 · 사람의 검토를 기다리는 팀)이다. 무엇을 심었는지는 매니페스트(`NABLA_TASKS_E2E_MANIFEST`)가 말한다 -
-// 매니페스트가 없으면(상주 인스턴스 · 다른 판) 이 파일은 건너뛴다(사람의 데이터에 기대지 않는다).
+// 매니페스트가 없으면(상주 인스턴스 · 다른 판) 첫 묶음은 건너뛴다(사람의 데이터에 기대지 않는다).
 // 화면 사진은 `NABLA_TASKS_SHOTS=1` 일 때만 `test-results/pictures/tasks-tab/` 에 쓴다(밝은 · 어두운 판).
-// D597 뒤로 본문은 범위(Personal · Organization)와 두 묶음(In progress · Done)의 줄이다 - 이 파일은 조직이 없는 판(Free)을 잰다. 범위 · 계약은 `tasks-scopes.spec.js`.
+// 프로젝트의 구분과 거름은 tasks-scopes.spec.js 가 잰다.
 import { readFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from './nablaTest.js'
+import { fixture, stubOwnerName } from './chatFixture.js'
 import { decideLater } from './approvalWindow.js'
-import { inboxCount, openInbox, openTasks as openTasksView } from './frame.js'
+import { inboxCount, needRows, openInbox, openTasks as openTasksView } from './frame.js'
 
 const MANIFEST = process.env.NABLA_TASKS_E2E_MANIFEST
 const M = MANIFEST ? JSON.parse(readFileSync(MANIFEST, 'utf8')) : null
 const SHOTS = process.env.NABLA_TASKS_SHOTS === '1'
 const SHOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../test-results/pictures/tasks-tab')
 
+test.describe('seeded isolated tasks', () => {
 test.skip(!M, 'Tasks E2E needs the seeded isolated instance (NABLA_TASKS_E2E_MANIFEST)')
 test.describe.configure({ mode: 'serial' })
 
@@ -48,13 +50,14 @@ async function openTasks(page) {
   await deferApproval(page)
   await openTasksView(page)
   await expect(page.getByTestId('task-row').first()).toBeVisible({ timeout: 30_000 })
+  for (const button of await page.getByRole('button', { name: /^([0-9]+ more|Show earlier)$/ }).all()) await button.click()
 }
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
 })
 
-test('Inbox and Tasks are off the rail and open from the palette, and Tasks keeps its project list in a left column', async ({ page }) => {
+test('Inbox and Tasks open off the rail and Tasks has one list', async ({ page }) => {
   await page.goto('/')
   await deferApproval(page)
   const order = await page.locator('aside [data-rail-tab]').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
@@ -62,65 +65,37 @@ test('Inbox and Tasks are off the rail and open from the palette, and Tasks keep
   await openTasksView(page)
   await expect(page.locator('aside [data-rail-tab][aria-current="page"]')).toHaveCount(0)        // 전체 화면의 Tasks 는 레일 항목이 아니다
   await expect(page.getByTestId('task-row').first()).toBeVisible({ timeout: 30_000 })
-  const [index, board] = [await page.getByTestId('tasks-project-index').boundingBox(), await page.getByTestId('tasks-board').boundingBox()]
-  expect(index.x + index.width).toBeLessThanOrEqual(board.x + 1)              // 프로젝트 목록은 본문 왼쪽 칸이다(옛 자리는 기록 판의 아래)
+  await expect(page.getByTestId('tasks-project-index')).toHaveCount(0)
   await shots(page, 'rail-tabs')
 })
 
-test('the body lists every task as one row in In progress or Done, and each row names its agent or team', async ({ page }) => {
+test('waiting work and results have distinct places on one board', async ({ page }) => {
   await openTasks(page)
-  await expect(page.getByTestId('tasks-scope').getByRole('radio', { name: 'Personal', exact: true })).toHaveAttribute('aria-checked', 'true')
-  const groups = page.getByTestId('tasks-group')
-  await expect(groups).toHaveCount(2)
-  expect(await groups.evaluateAll((els) => els.map((el) => el.getAttribute('data-phase')))).toEqual(['in_progress', 'done'])
-  const inProgress = page.locator('[data-testid="tasks-group"][data-phase="in_progress"]')
-  const done = page.locator('[data-testid="tasks-group"][data-phase="done"]')
-  // 줄 - 제목 · 맡은 쪽 · 상태 · 프로젝트 · 결과 단추. 에이전트의 일과 팀의 일이 한 목록이다
-  const code = done.locator(`[data-testid="task-row"][data-ref="${M.runs.code}"]`)
-  await expect(code.getByTestId('task-row-title')).toHaveText('Fix the login race')
-  await expect(code.getByTestId('task-row-assignee')).toContainText('Review crew')
-  await expect(code.getByTestId('task-row-status')).toHaveText('Failed')
-  await expect(code.getByTestId('task-row-where')).toHaveText('nabla-demo')
-  await expect(code.getByTestId('task-row-result')).toBeVisible()
-  const finished = done.locator(`[data-testid="task-row"][data-ref="${M.tasks.done}"]`)
-  await expect(finished.getByTestId('task-row-status')).toHaveText('Done')
-  await expect(finished.getByTestId('task-row-assignee')).toContainText('From desktop-claude')
-  const pending = inProgress.locator(`[data-testid="task-row"][data-ref="${M.tasks.pending}"]`)
-  await expect(pending.getByTestId('task-row-status')).toHaveText('Waiting for you · Approval')
-  await expect(pending.getByTestId('task-row-result')).toHaveCount(0)            // 결과가 없으면 단추가 없다
-  await expect(card(page, M.chat).getByTestId('task-row-assignee')).toContainText('Codex')
-  await expect(page.locator('[data-testid="task-row"][data-assignee="team"]').first()).toBeVisible()
-  await expect(page.locator('[data-testid="task-row"][data-assignee="agent"]').first()).toBeVisible()
+  await expect(page.getByTestId('tasks-scope')).toHaveCount(0)
+  await expect(card(page, M.tasks.pending).getByTestId('task-row-status')).toHaveText('Waiting for you')
+  await expect(card(page, M.tasks.pending).getByTestId('task-row-result')).toHaveCount(0)
+  await expect(card(page, M.runs.code).getByTestId('task-row-title')).toHaveText('Fix the login race')
+  await expect(card(page, M.runs.code).getByTestId('task-row-status')).toHaveText('Failed')
+  await expect(card(page, M.runs.code).getByTestId('task-row-where')).toHaveText('nabla-demo')
+  await expect(card(page, M.runs.code).getByTestId('task-row-result')).toBeVisible()
+  await expect(card(page, M.tasks.done)).toHaveAttribute('data-outcome', 'succeeded')
   await shots(page, 'board')
 })
 
-test('without organizations every task is Personal and Organization says why it is empty', async ({ page }) => {
+test('without organizations personal work is still here', async ({ page }) => {
   await openTasks(page)
-  await expect(card(page, M.runs.land)).toBeVisible()                              // landing-site 의 일도 개인이다(조직이 없다)
-  await page.getByTestId('tasks-scope').getByRole('radio', { name: 'Organization', exact: true }).click()
-  const empty = page.getByTestId('tasks-empty')
-  await expect(empty).toBeVisible({ timeout: 30_000 })
-  await expect(empty).toContainText('Organizations with more than one member need Nabla Pro')
-  await expect(empty.getByRole('button', { name: 'Upgrade your plan' })).toBeVisible()
-  await expect(page.getByTestId('task-row')).toHaveCount(0)
-  await page.getByTestId('tasks-scope').getByRole('radio', { name: 'Personal', exact: true }).click()
   await expect(card(page, M.runs.land)).toBeVisible()
+  await expect(page.getByTestId('tasks-org-filter')).toHaveCount(0)
 })
 
-test('the project column lists the projects of this scope and picking one shows only its rows', async ({ page }) => {
+test('the project picker narrows the list and can show everything again', async ({ page }) => {
   await openTasks(page)
-  const index = page.getByTestId('tasks-project-index')
-  await expect(index.getByTestId('tasks-project-row').first()).toHaveText(/All tasks/)
-  const demoRow = index.locator(`[data-testid="tasks-project-row"][data-project="${M.projects.demo}"]`)
-  await expect(demoRow).toContainText('nabla-demo')
-  await demoRow.click()
-  await expect(demoRow).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('tasks-scope-line')).toContainText('Showing nabla-demo')
-  const wheres = await page.getByTestId('task-row-where').allInnerTexts()
-  expect(wheres.length).toBeGreaterThan(0)
-  expect(new Set(wheres)).toEqual(new Set(['nabla-demo']))
+  const picker = page.getByRole('combobox', { name: 'Project' })
+  await picker.selectOption(M.projects.demo)
+  await expect(card(page, M.runs.code).getByTestId('task-row-assignee')).toHaveText('Review crew')
+  await expect(card(page, M.runs.land)).toHaveCount(0)
   await shots(page, 'project-scope')
-  await page.getByTestId('tasks-scope-line').getByRole('button', { name: 'Show all' }).click()
+  await picker.selectOption('')
   await expect(card(page, M.runs.land)).toBeVisible()
 })
 
@@ -185,7 +160,7 @@ test('Retry resumes the failed team run and the new run lands in the same task h
 test('a run waiting for review shows what needs the person and goes to the team to decide', async ({ page }) => {
   await openTasks(page)
   const gated = card(page, M.runs.gated)
-  await expect(gated.getByTestId('task-row-status')).toHaveText('Waiting for you · Review', { timeout: 30_000 })
+  await expect(gated.getByTestId('task-row-status')).toHaveText('Waiting for you', { timeout: 30_000 })
   await gated.getByTestId('task-row-title').click()
   const needs = page.getByTestId('task-needs-you')
   await expect(needs.getByTestId('task-needs-you-summary')).toHaveText('A person needs to review or answer before the run goes on')
@@ -222,7 +197,7 @@ test('Team detail has a Tasks group whose cards open the same detail', async ({ 
   expect(await settledDetail(page)).toBe(fromBoard)                                   // 같은 상세 · 같은 상태
 })
 
-test('Inbox keeps only what needs the person, marks handled tasks, and its cards jump to the same detail', async ({ page }) => {
+test('Inbox keeps only what needs the person, and its card jumps to the same detail', async ({ page }) => {
   await page.goto('/')
   await deferApproval(page)
   await expect.poll(() => inboxCount(page), { timeout: 30_000 }).toBe(1)            // 기다리는 것만 - 시작 승인 하나(D660 - 엔진 사이드바의 Inbox 줄에 서는 수)
@@ -230,12 +205,11 @@ test('Inbox keeps only what needs the person, marks handled tasks, and its cards
   const inbox = page.getByTestId('inbox-tab')
   const approval = inbox.locator(`[data-testid="start-approval-card"][data-task-id="${M.tasks.pending}"]`)
   await expect(approval).toBeVisible({ timeout: 30_000 })
-  const handled = inbox.locator(`[data-testid="inbox-handled-row"][data-task-id="${M.tasks.done}"]`)
-  await expect(handled.getByTestId('inbox-handled-word')).toContainText('Approved')
-  await expect(inbox.getByTestId('inbox-task')).toHaveCount(0)                      // 처리한 일의 진행 · 결과는 Inbox 에 더 그리지 않는다
+  await expect(needRows(page)).toHaveCount(1)                                       // 처리한 일은 Inbox 에 남지 않는다 - Tasks 가 그 진행과 결과를 보인다
   await expect(approval.getByRole('button', { name: 'Approve', exact: true })).toBeEnabled()   // 씨앗의 요청은 진짜 요청처럼 승인할 수 있다(지문 · 조건 봉인이 맞다)
-  await shots(page, 'inbox-handled')
-  await handled.getByRole('button', { name: 'Open in Tasks' }).click()
+  await shots(page, 'inbox-approval')
+  await openTasks(page)
+  await card(page, M.tasks.done).getByTestId('task-row-title').click()
   await expect(page.getByTestId('task-detail')).toHaveAttribute('data-ref', M.tasks.done)
   await expect(page.getByTestId('task-detail-status')).toHaveText('Done')
   await expect(page.getByTestId('task-result-body')).toContainText('The cache layer keeps rendered pages for 5 minutes.')
@@ -265,4 +239,28 @@ test('a delegated failed task shows the retry the server offers for it, on the s
     await expect(page.getByTestId('task-retry-reason')).toHaveText(doc.retry.reason)
     await expect(page.getByTestId('task-retry-button')).toHaveCount(0)
   }
+})
+})
+
+test('a build without the team extension lists personal work without reading organization boards', async ({ page }) => {
+  await stubOwnerName(page)
+  await fixture(page)
+  await page.route('**/src/features/team/extension.js*', route => route.fulfill({ contentType: 'application/javascript', body: 'export {}' }))
+  const scopes = []
+  const boards = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/organizations/task-boards') boards.push(request.method())
+  })
+  await page.route(/\/api\/task-board(\?.*)?$/, route => {
+    scopes.push(new URL(route.request().url()).searchParams.get('scope'))
+    const item = { ref: 'r-one', source: 'run', title: 'One personal run', status: 'running', started_at: '2026-11-20T12:00:00Z' }
+    return route.fulfill({ json: { items: [item, { ...item, ref: 'idle', source: 'chat', status: 'done' }] } })
+  })
+  await page.goto('/')
+  await openTasksView(page)
+  await expect(page.getByTestId('task-row-title')).toHaveText(['One personal run'])
+  await expect(page.getByTestId('tasks-project-filter')).toHaveCount(0)
+  expect(scopes.length).toBeGreaterThan(0)
+  expect(new Set(scopes)).toEqual(new Set(['personal']))
+  expect(boards).toEqual([])
 })

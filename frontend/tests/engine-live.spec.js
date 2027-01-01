@@ -198,9 +198,8 @@ test.describe('live engine - Chat wiring (no model turns)', () => {
     await expect.poll(() => runtimePath(page)).toBe('/nabla/inbox')
     await expect(sidebarRow(page, 'Inbox')).toHaveAttribute('aria-current', 'page')
     await shot(page, 'b-palette-inbox')
-    // Needs you 는 기다리는 것이 있을 때만 레일에 선다 - 있으면 그 입구도 잰다
-    const needsYou = page.locator('aside').getByRole('button', { name: /Needs you/ })
-    record('needsYou', { shown: await needsYou.count() })
+    // 사이드바가 보이는 동안 기다리는 수는 그 Inbox 줄에 서고 레일의 Chat 항목에는 없다(D900)
+    await expect(page.getByTestId('rail-chat').getByTestId('tab-badge')).toHaveCount(0)
   })
 
   test('(c) the model picker lists specialized agents on its Agents tab and an agent pick is no lock', async ({ page }) => {

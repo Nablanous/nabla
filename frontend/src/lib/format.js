@@ -124,16 +124,16 @@ export function fmtDay(at, now = Date.now()) {
 }
 
 // 상대 시간: "just now" · "5m ago" · "3h ago" · "2d ago" · 그 이상은 날짜(fmtDay)
-export function relTime(iso) {
+export function relTime(iso, now = Date.now()) {
   if (!iso) return ''
   const t = new Date(iso).getTime()
   if (Number.isNaN(t)) return ''
-  const s = Math.max(0, (Date.now() - t) / 1000)
+  const s = Math.max(0, (now - t) / 1000)
   if (s < 60) return 'just now'
   if (s < 3600) return `${Math.floor(s / 60)}m ago`
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`
   if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`
-  return fmtDay(t)
+  return fmtDay(t, now)
 }
 
 // ── 시간 표기(D118 R10) — 화면마다 따로 적던 셋을 여기 한 곳에 ──
@@ -292,6 +292,12 @@ export const fmtWhen = (iso, now = Date.now()) => {
   if (ago === 1) return `Yesterday ${clock}`
   const day = `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`
   return d.getFullYear() === n.getFullYear() ? day : `${day}, ${d.getFullYear()}`
+}
+
+// 목록 줄 끝의 시각(D900) — 오늘이면 "14:02", 아니면 날짜 "Dec 29" 다. 온전한 시각은 툴팁(`fullWhen`)과 연 보고가 말한다
+export const fmtRowTime = (iso, now = Date.now()) => {
+  const when = fmtWhen(iso, now)
+  return when.startsWith('Today') ? when.slice(6) : when && fmtDay(iso, now)
 }
 
 // 통화는 센트까지, 1센트 미만은 소액이 0으로 사라지지 않게 네 자리까지 보인다.

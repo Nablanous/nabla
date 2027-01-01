@@ -119,6 +119,8 @@ def _render(args: argparse.Namespace, out: dict) -> str:
             return "\n".join(lines)
         if out.get("state") == "refused":
             return f"refused ({out.get('code')}): {out.get('note')}"
+        if out.get("state") == "posted":                             # 채널에서 불린 말의 답(D911)
+            return f"posted {out.get('id')} to {out.get('to')} — {out.get('note')}"
         return f"queued {out.get('id')} to {out.get('to')} — {out.get('note')}"
     if cmd == "inbox":
         rows = out.get("messages") or []

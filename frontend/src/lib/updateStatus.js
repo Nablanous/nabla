@@ -38,6 +38,20 @@ function failedLast(s) {
   return null
 }
 
+// 도는 대화가 걸음을 마치기를 기다리는 수(D903 결정 4) — 옛 셸(resting 없음)이나 0 은 0 이다
+export function restingCount(s) {
+  if (!s || s.status !== 'downloaded' || !s.resting || typeof s.resting !== 'object') return 0
+  const n = Number(s.resting.waiting)
+  return Number.isInteger(n) && n >= 1 ? n : 0
+}
+
+// 기다리는 동안 카드와 창이 함께 쓰는 글 — 남은 초를 세어 보이지 않는다
+export function restingText(waiting) {
+  const n = Number.isInteger(waiting) && waiting >= 1 ? waiting : 0
+  if (!n) return ''
+  return `${n === 1 ? '1 chat is' : `${n} chats are`} finishing a step. Nabla restarts after that, in 90 seconds at most.`
+}
+
 // Settings 의 상태 한 줄
 export function updateLine(s) {
   if (!s) return 'Update status unknown'
@@ -47,7 +61,8 @@ export function updateLine(s) {
     case 'available': return failedLast(s) ? `Nabla ${s.offered} is available · ${failedLast(s)}` : `Nabla ${s.offered} is available`
     case 'not-available': return failedLast(s) || (s.checkedAt ? `Up to date · checked ${fmtClock(s.checkedAt)}` : 'Up to date')
     case 'downloading': return `Downloading Nabla ${s.offered} · ${s.progress || 0}%${s.restart ? ' · restarts when it finishes' : ''}`
-    case 'downloaded': return s.restart ? `Restarting Nabla to install ${s.offered}` : `Nabla ${s.offered} is ready to install`
+    case 'downloaded': return restingCount(s) > 0 ? 'Finishing up'
+      : s.restart ? `Restarting Nabla to install ${s.offered}` : `Nabla ${s.offered} is ready to install`
     case 'error': return failedLast(s) || 'The update failed'
     default: return failedLast(s) || 'Not checked yet'
   }
@@ -55,14 +70,16 @@ export function updateLine(s) {
 
 // 셸이 보류한 설치가 무엇 때문인지 한 문장 - 센 개수만 안다(목록은 업데이트 창이 읽는다)
 function heldSentence(held) {
-  const runs = Number(held && held.runs) || 0
-  const terminals = Number(held && held.terminals) || 0
-  const r = `${runs} ${runs === 1 ? 'run' : 'runs'}`
-  const t = `${terminals} ${terminals === 1 ? 'terminal' : 'terminals'}`
-  if (runs && terminals) return `${r} in progress and ${t} open.`
-  if (runs) return `${r} ${runs === 1 ? 'is' : 'are'} in progress.`
-  if (terminals) return `${t} ${terminals === 1 ? 'is' : 'are'} open.`
-  return 'Something is still running.'
+  const parts = [['runs', 'run', 'runs', 'in progress'], ['terminals', 'terminal', 'terminals', 'open'], ['engine', 'chat reply', 'chat replies', 'in progress']]
+    .map(([key, one, many, state]) => ({ n: Number(held && held[key]) || 0, one, many, state }))
+    .filter((part) => part.n > 0)
+  if (!parts.length) return 'Something is still running.'
+  if (parts.length === 1) {
+    const [{ n, one, many, state }] = parts
+    return `${n} ${n === 1 ? one : many} ${n === 1 ? 'is' : 'are'} ${state}.`
+  }
+  const words = parts.map(({ n, one, many, state }) => `${n} ${n === 1 ? one : many} ${state}`)
+  return `${words.slice(0, -1).join(', ')} and ${words.at(-1)}.`
 }
 
 // 사이드바 카드(D489)가 그리는 것 - 상태 하나를 {tone, title, detail, progress, restarting, action} 로 옮긴다. 보일 때가 아니면 null.
@@ -84,7 +101,20 @@ export function updateBanner(s) {
         restarting: false,
         action: s.restart ? null : update,
       }
-    case 'downloaded':
+    case 'downloaded': {
+      const waiting = restingCount(s)
+      if (waiting > 0) {
+        return {
+          tone: 'info',
+          title: 'Finishing up',
+          detail: restingText(waiting),
+          progress: null,
+          restarting: true,
+          resting: { waiting },
+          action: { label: 'Restart now', kind: 'restart-now' },
+          secondaryAction: { label: 'Cancel', kind: 'cancel-restart' },
+        }
+      }
       if (s.restart) return { tone: 'info', title: 'Restarting Nabla', detail: `Closing to install ${version}…`, progress: null, restarting: true, action: null }
       if (s.held) {
         return { tone: 'warn', title: 'Update ready', detail: `${heldSentence(s.held)} Review what will stop before restarting.`,
@@ -92,6 +122,7 @@ export function updateBanner(s) {
       }
       if (s.error) return { tone: 'warn', title: 'Update ready', detail: s.error, progress: null, restarting: false, action: review }
       return { tone: 'info', title: 'Update ready', detail: `${version} is downloaded.`, progress: null, restarting: false, action: update }
+    }
     case 'error':
       return { tone: 'err', title: 'Update failed', detail: s.error || 'The update failed.', progress: null, restarting: false,
         action: { label: 'Try again', kind: 'update' } }

@@ -15,11 +15,14 @@ function Tile({ label, value, sub, tip, testId }) {
 }
 
 export function UsageTilesSkeleton() {
+  // 실제 Tile 의 줄 높이와 여백(`text-xs` · `mt-1.5 text-2xl leading-7` · `mt-1.5 text-xs`)을 그대로 써서 자료가 올 때 아래 묶음이 뛰지 않게 한다
   return (
     <div className="grid gap-3 grid-cols-2 xl:grid-cols-4" data-testid="usage-tiles-loading" aria-hidden="true">
       {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="card p-4 min-w-0 space-y-2">
-          <Skeleton className="h-3 w-16" /><Skeleton className="h-7 w-24" /><Skeleton className="h-3 w-32" />
+        <div key={i} className="card p-4 min-w-0">
+          <div className="text-xs font-medium flex items-center"><span className="invisible select-none">&#8203;</span><Skeleton className="h-3 w-16" /></div>
+          <div className="mt-1.5 text-2xl leading-7 flex items-center"><span className="invisible select-none">&#8203;</span><Skeleton className="h-7 w-24" /></div>
+          <div className="mt-1.5 text-xs flex items-center"><span className="invisible select-none">&#8203;</span><Skeleton className="h-3 w-32" /></div>
         </div>
       ))}
     </div>

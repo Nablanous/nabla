@@ -146,13 +146,15 @@ function setup(id, routineId, threadId) {
   let choosing
   let settled
   let busy = false
+  let reviewed      // 마지막으로 화면에 서 있던 검토. 읽기가 실패해 카드가 내려가도 그사이 바뀐 것을 알아본다
   const source = hostSource(async () => {
     if (settled) return settled
     const shown = source.current().data
+    if (shown?.display.state === 'pending') reviewed = shown
     const attempt = choosing
     let next
     try {
-      next = attempt ? await read(attempt.set) : await reread(shown?.set)
+      next = attempt ? await read(attempt.set) : await reread(reviewed?.set)
       if (attempt && !next) throw new Error('Cannot review these settings')
     } catch (error) {
       // 고르다 거절되면 마지막으로 본 값과 지문을 한 벌로 남긴다.
@@ -160,12 +162,12 @@ function setup(id, routineId, threadId) {
         attempt.error = new Error(errorText(error).line)
         return shown
       }
-      next = { set: shown?.set, display: { state: error.status === 403 ? 'local' : 'failed' } }
+      next = { display: { state: error.status === 403 ? 'local' : 'failed' } }
     }
-    // 내가 고른 값이 아니라 원래 요청이 바뀌었을 때만 다시 검토한다.
+    // 내가 고른 값이 아니라 요청이나, 고른 값에 딸린 주의 글이 바뀌었을 때만 다시 검토한다.
     if (next?.display.state === 'pending') {
-      next.display.revision = shown?.display.state === 'pending'
-        ? shown.display.revision + Number(shown.asked !== next.asked || (!attempt && shown.set !== next.set))
+      next.display.revision = reviewed
+        ? reviewed.display.revision + Number(reviewed.asked !== next.asked || (!attempt && (reviewed.set !== next.set || reviewed.mark !== next.mark)))
         : 0
     }
     return JSON.stringify(shown) === JSON.stringify(next) ? shown : next

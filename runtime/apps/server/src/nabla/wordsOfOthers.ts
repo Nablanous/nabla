@@ -1,7 +1,9 @@
 import {
   isCompactionCommandMessage,
+  type NodeId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   parseGoalCommand,
   type RunId,
@@ -34,6 +36,22 @@ export const writtenByPerson = ({
   scheduledTaskId === undefined &&
   context?.guest === undefined &&
   context?.editedByAgent !== true;
+
+/** The delegated tasks a notice speaks of. */
+export const tasksIn = ({
+  notification,
+}: OrchestrationV2ConversationMessage): ReadonlyArray<NodeId> =>
+  notification?.source.kind === "delegated_task" ? notification.source.taskIds : [];
+
+/** The run that handed out the work a notice speaks of. */
+export const handedOutIn = (
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+  notice: OrchestrationV2ConversationMessage,
+): RunId | null => {
+  if (notice.delegatedCompletion !== undefined) return notice.delegatedCompletion.parentRunId;
+  const taskIds = tasksIn(notice);
+  return subagents.find((task) => taskIds.includes(task.id))?.runId ?? null;
+};
 
 /**
  * Whether someone else's words are in it. A run that goes on by itself after a limit or a restart

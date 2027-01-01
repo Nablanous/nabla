@@ -12,6 +12,7 @@ import { hostKey, useHostApi } from './hostApi.js'
 const WAIT_MS = 25_000
 const QUIET_MS = 1_000             // 기다리지 않고 돌아온 그대로인 답이 쉬지 않고 돌지 않게
 const FLOOR_MS = 250               // 바뀐 답은 곧바로 그리고 다음 읽기만 이만큼 쉰다 - 늘 곧바로 답하는 서버를 쉬지 않고 두드리지 않게
+const SETTLE_MS = 500              // 첫 읽기에 아직 답이 빠진 줄이 있으면 백엔드가 답을 채워 보내는 다음 폴을 이만큼까지 기다려 줄이 위로 뛰지 않게 한다
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000]
 const KEPT_MAX = 20
 const memories = new Set()
@@ -38,17 +39,18 @@ export const forgetRooms = () => { for (const kept of memories) kept.clear() }
  *  `read({after, waitMs, signal})` 은 그 방의 답(`cursor` 가 있다)이고 `merge(앞의 모습, 답)` 은 새 모습이다 - 바뀐 것이 없으면 앞의 것을 그대로 돌려준다.
  *  `refresh()` 는 기다리던 요청을 끊고 곧바로 다시 읽는다. `patch(fn)` 은 다음 답이 오기 전에 화면의 모습을 고친다(방금 보낸 것이 곧바로 서게).
  *  `ends(e)` 가 참인 실패는 사람이 손을 써야 풀린다 - 다시 읽지 않고 기억을 지운다 */
-export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT_MS, ends = isScopedAccessLost, onLost = notifyAccessLost }) {
+export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT_MS, ends = isScopedAccessLost, onLost = notifyAccessLost, settleFirst = null }) {
   const fresh = () => ({ key, doc: memory.get(key), error: '', code: '', lost: false })
   const [state, setState] = useState(fresh)
   const calls = useRef(null)
-  calls.current = { read, merge, ends, onLost }
+  calls.current = { read, merge, ends, onLost, settleFirst }
   const again = useRef(() => {})
   useEffect(() => {
     if (!active || !key) return undefined
     let live = true
     let control = null
     let timer = null
+    let graceTimer = null
     let failures = 0
     const later = (ms, wait = true) => { clearTimeout(timer); timer = setTimeout(() => load(wait), ms) }
     const load = async (wait) => {
@@ -68,10 +70,20 @@ export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT
         const doc = calls.current.merge(before, answer)
         const same = doc === before
         if (!same) memory.put(key, doc)
+        if (!before && !same && calls.current.settleFirst?.(doc)) {
+          clearTimeout(graceTimer)
+          graceTimer = setTimeout(() => { graceTimer = null; if (live) setState(fresh()) }, SETTLE_MS)
+          later(0, true)
+          return
+        }
+        clearTimeout(graceTimer)
+        graceTimer = null
         setState((s) => (same && s.key === key && s.doc && !s.error ? s : fresh()))
         later(Math.max(0, (same && waits ? QUIET_MS : FLOOR_MS) - (Date.now() - began)))
       } catch (e) {
         if (!live || control !== mine) return
+        clearTimeout(graceTimer)
+        graceTimer = null
         const error = (e && e.message) || String(e)
         const code = typeof e?.code === 'string' ? e.code : ''
         if (calls.current.ends(e)) {
@@ -89,10 +101,10 @@ export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT
     const onHide = () => { if (pageHidden()) { clearTimeout(timer); control?.abort(); control = null } }
     document.addEventListener('visibilitychange', onHide)
     const off = onPageShown(() => load(false))
-    again.current = () => load(false)
+    again.current = () => { clearTimeout(graceTimer); graceTimer = null; load(false) }
     setState((s) => (s.key === key ? s : fresh()))
     load(false)
-    return () => { live = false; clearTimeout(timer); control?.abort(); off(); document.removeEventListener('visibilitychange', onHide); again.current = () => {} }
+    return () => { live = false; clearTimeout(timer); clearTimeout(graceTimer); control?.abort(); off(); document.removeEventListener('visibilitychange', onHide); again.current = () => {} }
   }, [key, active])  // eslint-disable-line react-hooks/exhaustive-deps
   const refresh = useCallback(() => again.current(), [])
   const patch = useCallback((change) => {
@@ -107,10 +119,13 @@ export function useWaitingRead(key, active, memory, { read, merge, waitMs = WAIT
 
 const mine = roomMemory()
 const latest = (before, doc) => (doc.unchanged ? before : doc)
+const needsReplies = (doc) => doc?.engine?.state === 'ok' && Array.isArray(doc.sessions) && doc.sessions.length > 0 && doc.sessions.every((s) => !s?.reply) && doc.sessions.some((s) => s?.status === 'completed')
 
 /** `{status: 'loading' | 'ok' | 'error' | 'access_lost', doc, error, code, refresh}` - `doc` 은 서버의 답 그대로고 `code` 는 실패의 낱말이다 */
 export function useRoom(projectId, active = true, scope) {
   const host = useHostApi()
-  const { doc, error, code, lost, refresh } = useWaitingRead(hostKey(host, scope?.key || projectId), active, mine, { read: (options) => host.projectRoom(projectId, options, scope), merge: latest })
+  const { doc, error, code, lost, refresh } = useWaitingRead(hostKey(host, scope?.key || projectId), active, mine, {
+    read: (options) => host.projectRoom(projectId, options, scope), merge: latest, settleFirst: needsReplies,
+  })
   return { status: lost ? 'access_lost' : doc ? 'ok' : error ? 'error' : 'loading', doc, error, code, refresh }
 }

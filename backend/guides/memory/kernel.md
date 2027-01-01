@@ -12,11 +12,12 @@ Use Nabla memory so context, decisions, and work carry cleanly across Nabla Chat
 
 ## When to write memory
 
-- Proactively call `memory_write` (`nabla_memory_write`) when important durable context emerges:
+- Proactively call `memory_write` (`nabla_memory_write`) for what will still be true in a month:
   - Architectural or product decisions and their rationale
   - Stable user preferences (language, coding conventions, workflow habits, communication style)
-  - Active project progress, branch/PR handoffs, open blockers, and next steps worth continuing from another tool
-- Write **one atomic fact or summary per call** in plain, self-contained words so any other agent can understand it without this transcript.
+  - Root causes, conventions, and how something is done
+- Progress, status, checks, and handoffs are not facts: a day later they are wrong, and they hide the notes that still hold. Inside Nabla they belong in the to-do, the pull request, or your answer. From another tool, save where a piece of work stands with `kind: "episodic"`, and replace your earlier note on that work instead of adding one.
+- Write **one atomic note per call** in plain, self-contained words so any other agent can understand it without this transcript.
 - Leave `scope` out and Nabla keeps the memory with the project you work in, or as personal outside one. In a project, pass `scope` `personal` only for what is true of the user everywhere.
 - Attach concise, reusable `tags` (project name, topic, source platform such as `chatgpt`, `claude`, `grok`, `nabla`) so cross-platform recall hits reliably.
 - Never store passwords, API keys, tokens, cookies, or private credentials in memory.

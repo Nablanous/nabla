@@ -50,6 +50,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { isSourceControlProviderOffered } from "@nabla-engine/client-runtime/operations/projects";
 import { sourceControlClients } from "@nabla-engine/client-runtime/source-control-clients";
 import { sourceControlIcon } from "~/sourceControlPresentation";
+import { AfterToolScan } from "../../nabla/AfterToolScan";
 
 const EMPTY_DISCOVERY_RESULT: SourceControlDiscoveryResult = {
   versionControlSystems: [],
@@ -610,7 +611,9 @@ export function SourceControlSettingsPanel() {
         />
       )}
 
-      <SourceControlWritingSettingsSection />
+      <AfterToolScan>
+        <SourceControlWritingSettingsSection />
+      </AfterToolScan>
     </SettingsPageContainer>
   );
 }

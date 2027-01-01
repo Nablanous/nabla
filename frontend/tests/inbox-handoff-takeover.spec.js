@@ -7,7 +7,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
-import { openInbox } from './frame.js'
+import { needRows, openInbox, openNeed } from './frame.js'
 import { json, ownerStatus, stubApi } from './people.js'
 
 const SHOT_DIR = process.env.NABLA_HANDOFF_TAKEOVER_SCREENSHOTS || ''
@@ -209,7 +209,7 @@ async function assertDesignRules(section) {
       }
     }),
   )
-  expect(btnStats.length).toBeGreaterThanOrEqual(4)
+  expect(btnStats.length).toBeGreaterThanOrEqual(2)
   for (const b of btnStats) {
     if (b.cls.includes('btn-secondary') || b.cls.includes('btn-ghost')) {
       expect(b.borderTopWidth === '0px' || b.borderTopColor === 'rgba(0, 0, 0, 0)').toBe(true)
@@ -237,7 +237,7 @@ test('Inbox handoff takeover cards obey UI rules and handle Take over, Dismiss, 
 
   const section = page.getByTestId('inbox-handoff-takeovers')
   await expect(section).toBeVisible()
-  await expect(section.getByRole('heading', { name: /Handoff takeover/ })).toContainText('2')
+  await expect(needRows(page)).toHaveText(['Migrate billing pipeline to WALDotsTake over', 'Release verification manager transferDotsAccept'])
 
   // 침묵 카드 - 머리는 조용해진 에이전트의 얼굴 · 이름과 조용한 시간, 본문은 Task 제목 한 줄이다
   const silenceCard = section.getByTestId('silence-takeover-card')
@@ -252,21 +252,6 @@ test('Inbox handoff takeover cards obey UI rules and handle Take over, Dismiss, 
   await expect(silenceCard.getByTestId('silence-takeover-title')).toHaveText('Migrate billing pipeline to WAL')
   await expect(silenceCard.getByTestId('silence-takeover-progress')).toHaveCount(0)
 
-  // 제안 카드 - 넘기는 쪽 → 받는 쪽의 얼굴 · 이름, 본문은 제목 한 줄. 연결 id · 인계 종류 꼬리표 · 목표 중복 줄은 없다
-  const propCard = section.getByTestId('structured-handoff-card')
-  await expect(propCard).toHaveCount(1)
-  await expect(propCard).toHaveAttribute('aria-label', 'Transfer manager from Dots to Hermes')
-  const from = propCard.getByTestId('structured-handoff-from')
-  const to = propCard.getByTestId('structured-handoff-to')
-  await expect(from).toHaveText('Dots')
-  await expect(to).toHaveText('Hermes')
-  await expect(from.locator('img[data-logo="dot-avatar"]')).toHaveCount(1)
-  await expect(to.locator('.agent-face [data-logo="hermes"]').first()).toBeVisible()
-  await expect(propCard.getByTestId('structured-handoff-route').locator('.agent-face')).toHaveCount(2)
-  await expect(propCard.getByTestId('structured-handoff-title')).toHaveText('Release verification manager transfer')
-  await expect(propCard.getByTestId('structured-handoff-meta')).toHaveCount(0)
-  await expect(propCard.getByTestId('structured-handoff-goal')).toHaveCount(0)
-
   await expectFacesLoaded(section)
   await expectNoMachineStrings(section)
   await assertDesignRules(section)
@@ -278,11 +263,6 @@ test('Inbox handoff takeover cards obey UI rules and handle Take over, Dismiss, 
   await expect(silenceRows).toContainText('Paused before final cutover verification')
   await expect(silenceRows).toContainText('Run billing cutover check; Publish handoff summary')
   await expect(silenceRows).toContainText('Session disconnected after rate limit')
-  await propCard.getByTestId('structured-handoff-details').locator('summary').click()
-  const proposalRows = propCard.getByTestId('structured-handoff-details').locator('dl')
-  await expect(proposalRows).toContainText('Goal')
-  await expect(proposalRows).toContainText('Transfer Task management from Dots to Hermes')
-  await expect(proposalRows).toContainText('Complete release sign-off')
   await expectNoMachineStrings(section)
 
   // Take over fetches the one-click resume pack, copies the full resume data (decisions, artifacts, no raw task ID)
@@ -310,6 +290,31 @@ test('Inbox handoff takeover cards obey UI rules and handle Take over, Dismiss, 
   await silenceCard.getByTestId('silence-takeover-dismiss').click()
   await expect(silenceCard.getByTestId('silence-takeover-done')).toHaveText('Dismissed until new activity.')
   expect(calls.dismiss).toEqual([TASK_SILENT])
+
+  // 제안 카드 - 넘기는 쪽 → 받는 쪽의 얼굴 · 이름, 본문은 제목 한 줄. 연결 id · 인계 종류 꼬리표 · 목표 중복 줄은 없다
+  await openNeed(page, `proposal:${HANDOFF_ID}`)
+  await expect(silenceCard).toHaveCount(0)
+  const propCard = section.getByTestId('structured-handoff-card')
+  await expect(propCard).toHaveCount(1)
+  await expect(propCard).toHaveAttribute('aria-label', 'Transfer manager from Dots to Hermes')
+  const from = propCard.getByTestId('structured-handoff-from')
+  const to = propCard.getByTestId('structured-handoff-to')
+  await expect(from).toHaveText('Dots')
+  await expect(to).toHaveText('Hermes')
+  await expect(from.locator('img[data-logo="dot-avatar"]')).toHaveCount(1)
+  await expect(to.locator('.agent-face [data-logo="hermes"]').first()).toBeVisible()
+  await expect(propCard.getByTestId('structured-handoff-route').locator('.agent-face')).toHaveCount(2)
+  await expect(propCard.getByTestId('structured-handoff-title')).toHaveText('Release verification manager transfer')
+  await expect(propCard.getByTestId('structured-handoff-meta')).toHaveCount(0)
+  await expect(propCard.getByTestId('structured-handoff-goal')).toHaveCount(0)
+  await propCard.getByTestId('structured-handoff-details').locator('summary').click()
+  const proposalRows = propCard.getByTestId('structured-handoff-details').locator('dl')
+  await expect(proposalRows).toContainText('Goal')
+  await expect(proposalRows).toContainText('Transfer Task management from Dots to Hermes')
+  await expect(proposalRows).toContainText('Complete release sign-off')
+  await expectFacesLoaded(section)
+  await expectNoMachineStrings(section)
+  await assertDesignRules(section)
 
   // Accept sends decision + base_manager_revision CAS token
   await propCard.getByTestId('structured-handoff-accept').click()
@@ -377,16 +382,19 @@ for (const theme of ['light', 'dark']) {
     await openInbox(page)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     const section = page.getByTestId('inbox-handoff-takeovers')
-    const cards = section.getByTestId('structured-handoff-card')
-    await expect(cards).toHaveCount(5)
-    for (const [i, wording] of ['read-only access', 'read and write access', 'replace Dots as manager', 'requires separate approval'].entries()) {
-      const effect = cards.nth(i).getByTestId('structured-handoff-effect')
-      await expect(effect).toBeVisible()
+    const card = section.getByTestId('structured-handoff-card')
+    await expect(needRows(page, 'proposal')).toHaveCount(5)
+    const effects = [['read', 'read-only access'], ['write', 'read and write access'], [HANDOFF_ID, 'replace Dots as manager'], ['execute', 'requires separate approval']]
+    for (const [id, wording] of effects) {
+      await openNeed(page, `proposal:${id}`)
+      const effect = card.getByTestId('structured-handoff-effect')
       await expect(effect).toContainText(wording)
-      await expect(cards.nth(i).getByRole('button', { name: 'Accept' })).toHaveAccessibleDescription(await effect.innerText())
+      await expect(card.getByRole('button', { name: 'Accept' })).toHaveAccessibleDescription(await effect.innerText())
+      await expectFacesLoaded(section)
     }
-    await expect(cards.last().getByTestId('structured-handoff-effect')).toHaveCount(0)
-    await expectFacesLoaded(section)
+    await openNeed(page, 'proposal:info')
+    await expect(card.getByTestId('structured-handoff-title')).toHaveText('Share a project update')
+    await expect(card.getByTestId('structured-handoff-effect')).toHaveCount(0)
     if (process.env.NABLA_BENCHMARK_SHOTS) {
       await page.evaluate(() => document.fonts.ready)
       await section.screenshot({ path: join(process.env.NABLA_BENCHMARK_SHOTS, `a1-${theme}-handoff-effects.png`), animations: 'disabled' })
@@ -402,6 +410,9 @@ for (const theme of ['light', 'dark']) {
     const section = page.getByTestId('inbox-handoff-takeovers')
     await expect(section).toBeVisible()
     await expect(section.getByTestId('silence-takeover-agent')).toHaveText('Dots')
+    await expectFacesLoaded(section)
+    await assertDesignRules(section)
+    await openNeed(page, `proposal:${HANDOFF_ID}`)
     await expect(section.getByTestId('structured-handoff-to')).toHaveText('Hermes')
     await expectFacesLoaded(section)
     await expectNoMachineStrings(section)

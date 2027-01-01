@@ -74,6 +74,7 @@ def make_world(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(usage_ledger, "_cache", {})
     monkeypatch.setattr(storage, "read_model_rows", lambda: [dict(r) for r in MODELS])
     monkeypatch.setattr(roster, "list_agents", lambda: [dict(a) for a in AGENTS])
+    monkeypatch.setattr(roster, "get_agent", lambda agent: next((dict(a) for a in AGENTS if a["id"] == agent), None))
     return tmp_path
 
 

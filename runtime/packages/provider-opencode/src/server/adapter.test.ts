@@ -4515,6 +4515,11 @@ describe("OpenCodeAdapterV2", () => {
         })
         .pipe(Effect.exit, Effect.forkScoped);
       yield* Effect.promise(() => stopPromptStarted.promise);
+      const received = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
       const interrupt = yield* runtime
         .interruptTurn({ providerThread, providerTurnId: activeTurn.id })
         .pipe(Effect.forkScoped);
@@ -4546,6 +4551,16 @@ describe("OpenCodeAdapterV2", () => {
       );
       const interrupted = yield* runtime.readThreadSnapshot({ providerThread });
       assert.equal(interrupted.providerTurns.at(-1)?.status, "interrupted");
+      // Neither an accepted user message nor an aborted request confirms a model response.
+      assert.deepEqual(
+        [...(yield* Fiber.join(received))].flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.delivery]] : [],
+        ),
+        [
+          [MessageId.make("message-opencode-steer-race"), "unknown"],
+          [MessageId.make("message-opencode-stop-pending"), "unknown"],
+        ],
+      );
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 

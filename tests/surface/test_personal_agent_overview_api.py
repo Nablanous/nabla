@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from backend import atomic_io, audit, connection_keys, reports, tasks
+from backend import atomic_io, audit, connection_contact, connection_keys, reports, tasks
 from backend.main import RunManager, create_app
 from _paths import REPO_ROOT
 from _optional import needs_seed_roster
@@ -103,14 +103,14 @@ def test_only_personal_connections_are_listed_and_the_row_is_exactly_the_allowli
     [row] = response.json()["personal_agents"]
     assert tuple(row) == reports.OVERVIEW_FIELDS                       # 칸의 이름과 순서가 계약이다 - 늘리려면 이 시험과 화면을 같이 고친다
     assert row == {"id": "grok-bot-ops", "name": "Grok Bot", "service": "grok-bot", "connection": A, "status": "active",
-                   "max_permission": "plan", "last_report_at": None, "registered": True, "runtime_agent": None}
+                   "max_permission": "plan", "last_report_at": None, "last_contact_at": None, "registered": True, "runtime_agent": None}
 
 
 def test_a_connection_without_a_personal_agent_still_lists_with_its_id_as_the_name(hub, client):
     connection("lonely", service="chatgpt")                           # `connections add` 만 하고 `personal add` 는 아직이다
     assert rows_by_connection(client)["lonely"] == {"id": "lonely", "name": "lonely", "service": "chatgpt", "connection": "lonely",
                                                     "status": "active", "max_permission": "plan", "last_report_at": None,
-                                                    "registered": False, "runtime_agent": None}
+                                                    "last_contact_at": None, "registered": False, "runtime_agent": None}
 
 
 def test_the_agent_service_wins_over_the_connection_service_and_the_cap_is_the_connections(hub, client):
@@ -322,7 +322,7 @@ def test_hand_edited_files_fall_back_instead_of_failing(hub, client):
     atomic_io.write_json(reports.agent_path("grok-bot-ops"), person)
     assert rows_by_connection(client)[A] == {"id": "grok-bot-ops", "name": A, "service": "other", "connection": A,
                                              "status": "reporting_off", "max_permission": None, "last_report_at": None,
-                                             "registered": True, "runtime_agent": None}
+                                             "last_contact_at": None, "registered": True, "runtime_agent": None}
 
 
 def test_the_plain_listing_that_the_bridge_reads_is_unchanged(hub, client):
@@ -356,3 +356,117 @@ def test_the_overview_needs_a_credential(hub):
     connection(A), agent("grok-bot-ops", A)
     with TestClient(create_app()) as client:
         assert client.get("/api/personal-agents", params={"view": "overview"}).status_code == 401
+
+
+# ── 마지막 연락(`last_contact_at` · `GET /api/connections` `contacts`) ─────
+def test_last_contact_tracks_any_tool_call_and_throttles_writes_to_once_per_minute(hub, client):
+    connection(A), agent("grok-bot-ops", A)
+    assert rows_by_connection(client)[A]["last_contact_at"] is None
+    assert client.get("/api/connections").json()["contacts"] == {}
+
+    assert connection_contact.touch(A, now=T0) is True
+    store = connection_contact.store_path(hub.root)
+    assert json.loads(store.read_text(encoding="utf-8")) == {"schema": 1, "contacts": {A: "2026-10-20T09:00:00Z"}}
+    # 1분 안의 반복 호출은 디스크를 다시 쓰지 않는다
+    assert connection_contact.touch(A, now=T0 + timedelta(seconds=30)) is False
+    assert json.loads(store.read_text(encoding="utf-8"))["contacts"][A] == "2026-10-20T09:00:00Z"
+    # 1분이 지나면 새 시각을 덮어쓴다. 더 오래된 시각은 되돌리지 않는다
+    assert connection_contact.touch(A, now=T0 + timedelta(seconds=60)) is True
+    assert connection_contact.touch(A, now=T0) is False
+    assert json.loads(store.read_text(encoding="utf-8"))["contacts"][A] == "2026-10-20T09:01:00Z"
+
+    row = rows_by_connection(client)[A]
+    assert row["last_report_at"] is None
+    assert row["last_contact_at"] == "2026-10-20T09:01:00Z"
+
+    listed = client.get("/api/connections").json()
+    assert listed["contacts"] == {A: "2026-10-20T09:01:00Z"}
+    assert "last_contact_at" not in listed["connections"][0]          # 연결 문서 자체는 바꾸지 않아 PUT 왕복이 깨지지 않는다
+
+
+def test_last_contact_combines_pc_home_pa_wake_audit_and_reports(hub, client):
+    connection(A), agent("grok-bot-ops", A)
+    connection(B), agent("jason", B, name="Jason")
+    connection("wake-only"), agent("wake-bot", "wake-only", name="Wake Bot")
+    connection("audit-bot"), agent("audit-agent", "audit-bot", name="Audit Bot")
+    connection("pc-home"), agent("home-bot", "pc-home", name="PC Home")
+
+    # 1) PC Home callers.json — 호출자 id 와 pc-home 연결 모두에 반영된다
+    callers_path = hub.root / "config" / "pc-home" / "callers.json"
+    callers_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_io.write_json(callers_path, {
+        A: {"id": A, "gateway_name": "Grok Bot", "last_seen_at": "2026-10-20T10:00:00Z"},
+    })
+
+    # 2) pa-wake state.json — woke_at 만 있으면 연락이 아니고 answered_at 만 센다
+    wake_path = hub.root / "config" / "pa-wake" / "state.json"
+    wake_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_io.write_json(wake_path, {
+        "schema": 1,
+        "webhooks": {},
+        "subscriptions": {},
+        "hosts": {},
+        "verified": {},
+        "activity": {
+            "wake-only": {"woke_at": "2026-10-20T11:00:00Z"},
+            B: {"woke_at": "2026-10-20T11:00:00Z", "answered_at": "2026-10-20T11:05:00Z"},
+        },
+    })
+
+    # 3) audit mcp.call — ok=true 만 연락으로 세고 거절(ok=false)은 세지 않는다
+    audit_day = hub.root / "audit" / "2026-10-20.jsonl"
+    audit_day.parent.mkdir(parents=True, exist_ok=True)
+    audit_day.write_text(
+        "\n".join([
+            json.dumps({"ts": "2026-10-20T12:00:00.250Z", "kind": "mcp.call", "connection": "wake-only",
+                        "detail": json.dumps({"tool": "workspace_overview", "ok": False})}),
+            json.dumps({"ts": "2026-10-20T12:10:00.500Z", "kind": "mcp.call", "connection": "audit-bot",
+                        "detail": json.dumps({"tool": "workspace_overview", "ok": True})}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # 4) 보고가 더 늦으면 agent_overview 가 보고 시각을 취한다
+    report(A, "k1", datetime(2026, 10, 20, 13, 0, 0, tzinfo=timezone.utc))
+
+    # 손상된 connection-contact.json 이 있어도 나머지가 그대로 읽힌다
+    store = connection_contact.store_path(hub.root)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{corrupt", encoding="utf-8")
+
+    rows = rows_by_connection(client)
+    assert rows[A]["last_contact_at"] == "2026-10-20T13:00:00Z"
+    assert rows[B]["last_contact_at"] == "2026-10-20T11:05:00Z"
+    assert rows["wake-only"]["last_contact_at"] is None
+    assert rows["audit-bot"]["last_contact_at"] == "2026-10-20T12:10:00Z"
+    assert rows["pc-home"]["last_contact_at"] == "2026-10-20T10:00:00Z"
+
+
+def test_the_audit_history_is_scanned_once_per_process(hub, client, monkeypatch):
+    """한 번도 부른 적 없는 비서가 있어도 화면이 읽을 때마다 감사 파일을 다시 훑지 않는다. 훑은 뒤의 부름은 `touch` 가 적은 것으로 보인다."""
+    connection(A), agent("grok-bot-ops", A)
+    connection("never"), agent("never-bot", "never", name="Never")
+    audit_dir = hub.root / "audit"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+
+    def call(ts, ok):
+        return json.dumps({"ts": ts, "kind": "mcp.call", "connection": A, "detail": json.dumps({"tool": "check_inbox", "ok": ok})})
+
+    (audit_dir / "2026-10-18.jsonl").write_text(call("2026-10-18T08:00:00.000Z", True) + "\n", encoding="utf-8")
+    (audit_dir / "2026-10-19.jsonl").write_text(
+        "\n".join([call("2026-10-19T08:00:00.000Z", True), call("2026-10-19T09:00:00.000Z", True), call("2026-10-19T10:00:00.000Z", False)]) + "\n",
+        encoding="utf-8")
+    scans = []
+    scan = connection_contact._scan_audit
+    monkeypatch.setattr(connection_contact, "_scan_audit", lambda root: scans.append(root) or scan(root))
+    connection_contact.clear_cache()
+
+    for _ in range(3):
+        rows = rows_by_connection(client)
+        assert rows[A]["last_contact_at"] == "2026-10-19T09:00:00Z"        # 거절된 마지막 부름이 아니라 성공한 마지막 부름
+        assert rows["never"]["last_contact_at"] is None
+    assert len(scans) == 1
+
+    assert connection_contact.touch(A, now=T0) is True
+    assert rows_by_connection(client)[A]["last_contact_at"] == "2026-10-20T09:00:00Z"
+    assert len(scans) == 1

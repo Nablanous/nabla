@@ -50,15 +50,22 @@ export function targetOf(row, ctx = {}) {
   return { kind: 'agent', id, name: words(obj(agent).name) || words(owner.name) || id, inferred }
 }
 
-/** 마지막으로 끈 에이전트는 지금 일하는 담당과 다를 수 있다. 기본 계정은 엔진의 이름을 로스터 id 로 푼다. */
+/** 서버가 적은 부른 에이전트(`by`)의 로스터 id. 기본 계정은 `basic:<엔진의 이름>`, 둘째 계정은 `basic:hub-<로스터 id>` 로 온다. 누구인지 적지 못한 것은 빈 글이다. */
+export function callerId(by) {
+  const said = words(by)
+  if (!said.startsWith('basic:')) return said
+  const instance = said.slice('basic:'.length)
+  if (instance === 'unknown') return ''
+  return instance === 'claudeAgent' ? 'claude' : instance.replace(/^hub-/, '')
+}
+
+/** 마지막으로 끈 에이전트는 지금 일하는 담당과 다를 수 있다. 이름은 서버가 함께 보내고, 이름을 보내지 않는 앞 판의 컴퓨터와 지워진 에이전트만 id 로 푼다. */
 export function turnedOffBy(row, ctx) {
   const off = obj(obj(row).definition?.turned_off)
-  const by = words(off.by)
-  if (obj(row).enabled || !by) return null
-  const id = by === 'basic:claudeAgent' ? 'claude' : by.replace(/^basic:/, '')
-  if (!id) return null
-  const owner = { kind: 'agent', id, name: humanize(id) }
-  return { by: targetOf({ owner }, ctx).name, reason: str(off.reason), ...(off.changed === true && { changed: true }) }
+  if (obj(row).enabled || !words(off.by)) return null
+  const id = callerId(off.by)
+  const by = words(off.name) || (id ? targetOf({ owner: { kind: 'agent', id, name: humanize(id) } }, ctx).name : 'an agent')
+  return { by, reason: str(off.reason), ...(off.changed === true && { changed: true }) }
 }
 
 /** 줄의 이름. 서버가 가린 Hermes 잡 이름(`job-<id>`, 프롬프트 조각일 수 있어 내지 않는다)은 id 대신 `Unnamed job` 이고,
@@ -211,6 +218,19 @@ export function whenLabel(iso, opts) {
 export function nextRunOf(row, opts) {
   const r = obj(row)
   return r.kind === 'service' || r.enabled === false ? '—' : whenLabel(r.next_run, opts) || '—'
+}
+
+/** 지금 쉬고 있는 줄인가(D907) → `{ until, reason }` 또는 null. 꺼진 줄과 때가 지난 `rest` 는 쉬는 것이 아니다. */
+export function restingOf(row, opts) {
+  const r = obj(row)
+  if (r.enabled !== true) return null
+  const rest = obj(r.rest)
+  const until = words(rest.until)
+  const at = until ? Date.parse(until) : NaN
+  if (!Number.isFinite(at)) return null
+  const now = Number.isFinite(obj(opts).now) ? opts.now : Date.now()
+  if (at <= now) return null
+  return { until, reason: words(rest.reason) }
 }
 
 /* ── Run now 의 답 ────────────────────────────────────────────── */

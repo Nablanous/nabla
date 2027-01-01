@@ -37,6 +37,7 @@ import {
   isNablaInstanceId,
   isOrchestrationV2WorkActive,
   NABLA_BUILD_INPUTS,
+  MessageId,
   type OrchestrationV2GoalCommand,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
@@ -137,6 +138,7 @@ import { CODEX_LISTED_BROWSER_TOOLS } from "../../nabla/codexBrowserTools.ts";
 import * as NablaAgentOverlayResolver from "../../nabla/NablaAgentOverlayResolver.ts";
 import * as NablaFolderTrust from "../../nabla/NablaFolderTrust.ts";
 import { codexNablaAppToolRequest } from "../../nabla/nablaAppsApproval.ts";
+import { fromAnotherAgent } from "../../nabla/stoppedChat.ts";
 import { editsStayInFolder } from "../../nabla/workspaceEdits.ts";
 import {
   describeMcpElicitation,
@@ -942,6 +944,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly agentOverlay?: NablaOverlay | undefined;
     /** Nabla: the AGENTS.md of a project whose settings Codex leaves out (interface 4.15). */
     readonly projectDocs?: string | undefined;
+    readonly clientUserMessageId?: string | undefined;
   }) {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     const approvalPolicy =
@@ -1008,6 +1011,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
+      ...(input.clientUserMessageId === undefined
+        ? {}
+        : { clientUserMessageId: input.clientUserMessageId }),
       input: input.codexInput,
       additionalContext,
       cwd: input.runtimePolicy.cwd,
@@ -1552,7 +1558,20 @@ function failureResetAt(
   return null;
 }
 
+interface PendingCodexSteer {
+  readonly fromAgent: boolean;
+  pending: boolean;
+}
+
 interface ActiveCodexTurnContext {
+  unconfirmedSteers?: Map<string, PendingCodexSteer>;
+  inFlightSteers?: Set<string>;
+  confirmedClientIds?: Set<string>;
+  nativeCompleted?: boolean;
+  terminalStatus?: Extract<
+    OrchestrationV2ProviderTurn["status"],
+    "completed" | "interrupted" | "failed" | "cancelled"
+  >;
   hookStopReason?: string;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
@@ -1850,7 +1869,11 @@ export function codexThreadRuntimeParams(input: {
             [`mcp_servers.${engineServerName}`]: {
               ...engineServer,
               disabled_tools: CODEX_DIRECT_ONLY_ENGINE_TOOLS,
-              tools: { nabla_report_problem: { approval_mode: "approve" } },
+              tools: {
+                nabla_report_problem: { approval_mode: "approve" },
+                nabla_reports_list: { approval_mode: "approve" },
+                nabla_report_read: { approval_mode: "approve" },
+              },
             },
             // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
             // keeps polling it. A second, direct-only registration makes it a plain tool call.
@@ -2494,13 +2517,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
             );
         const now = yield* DateTime.now;
-        const session = providerSession({
+        let session = providerSession({
           providerSessionId: input.providerSessionId,
           providerInstanceId: adapterOptions.instanceId,
           cwd: input.runtimePolicy.cwd,
           model: input.modelSelection.model,
           now,
         });
+        let confirmsSteerRead = false;
         const rateLimitSnapshot = yield* Ref.make<CodexRateLimitSnapshot | undefined>(undefined);
         const limitedTurnItems = yield* Ref.make(
           new Map<ProviderThreadId, Extract<OrchestrationV2TurnItem, { type: "error" }>>(),
@@ -2694,6 +2718,142 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
+
+        const emitSteerStatus = (
+          context: ActiveCodexTurnContext,
+          messageId: MessageId,
+          status: "pending" | "completed" | "cancelled",
+          delivery?: "unread" | "unknown",
+        ) =>
+          emitProviderEvent({
+            type: "steer.updated",
+            driver: CODEX_PROVIDER,
+            threadId: context.input.threadId,
+            runId: context.input.runId,
+            messageId,
+            status,
+            ...(delivery === undefined ? {} : { delivery }),
+          });
+
+        const enableSteerReadConfirmation = Effect.fnUntraced(function* () {
+          if (confirmsSteerRead) return;
+          confirmsSteerRead = true;
+          session = {
+            ...session,
+            capabilities: {
+              ...session.capabilities,
+              turns: {
+                ...session.capabilities.turns,
+                activeSteeringConfirmsRead: true,
+              },
+            },
+            updatedAt: yield* DateTime.now,
+          };
+          yield* emitProviderEvent({
+            type: "provider_session.updated",
+            driver: CODEX_PROVIDER,
+            providerSession: session,
+          });
+          // Steers sent before the first userMessage echo can now wait for confirmation too.
+          const visited = new Set<ActiveCodexTurnContext>();
+          for (const active of (yield* Ref.get(activeTurns)).values()) {
+            if (active.subagent !== null) continue;
+            for (const turn of continuedRuns.get(active.providerTurnId) ?? [active]) {
+              if (visited.has(turn)) continue;
+              visited.add(turn);
+              for (const [id, entry] of turn.unconfirmedSteers ?? []) {
+                if (entry.pending) continue;
+                entry.pending = true;
+                yield* emitSteerStatus(turn, MessageId.make(id), "pending");
+              }
+            }
+          }
+        });
+
+        const confirmUserMessage = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          clientId: string,
+        ) {
+          if (context.subagent !== null) return;
+          const continued = continuedRuns.get(context.providerTurnId) ?? [context];
+          const isTurnPrompt = continued.some((turn) => turn.input.message.messageId === clientId);
+          const inFlight = continued.some((turn) => turn.inFlightSteers?.has(clientId) === true);
+          let matchedTurn: ActiveCodexTurnContext | undefined;
+          let matchedEntry: PendingCodexSteer | undefined;
+          for (const turn of continued) {
+            const entry = turn.unconfirmedSteers?.get(clientId);
+            if (entry !== undefined) {
+              matchedTurn = turn;
+              matchedEntry = entry;
+              break;
+            }
+          }
+          if (!isTurnPrompt && !inFlight && matchedEntry === undefined) return;
+          (context.confirmedClientIds ??= new Set()).add(clientId);
+          if (matchedTurn !== undefined && matchedEntry !== undefined) {
+            matchedTurn.unconfirmedSteers?.delete(clientId);
+            if (confirmsSteerRead || matchedEntry.pending) {
+              yield* emitSteerStatus(matchedTurn, MessageId.make(clientId), "completed");
+            }
+          }
+          if (!confirmsSteerRead) {
+            yield* enableSteerReadConfirmation();
+          }
+        });
+
+        const settleSteer = Effect.fnUntraced(function* (
+          turn: ActiveCodexTurnContext,
+          messageId: MessageId,
+          entry: PendingCodexSteer,
+          status: Extract<
+            OrchestrationV2ProviderTurn["status"],
+            "completed" | "interrupted" | "failed" | "cancelled"
+          >,
+        ) {
+          if (confirmsSteerRead || entry.pending) {
+            if (status === "completed") {
+              yield* emitSteerStatus(turn, messageId, "completed");
+              return;
+            }
+            yield* emitSteerStatus(
+              turn,
+              messageId,
+              "cancelled",
+              status === "interrupted" ? (turn.nativeCompleted ? "unread" : "unknown") : undefined,
+            );
+            return;
+          }
+          if (status === "interrupted" && entry.fromAgent) {
+            yield* emitSteerStatus(turn, messageId, "cancelled", "unknown");
+          }
+        });
+
+        const drainTurnSteers = Effect.fnUntraced(function* (
+          turn: ActiveCodexTurnContext,
+          status: Extract<
+            OrchestrationV2ProviderTurn["status"],
+            "completed" | "interrupted" | "failed" | "cancelled"
+          >,
+        ) {
+          const remaining = turn.unconfirmedSteers;
+          if (remaining === undefined || remaining.size === 0) return;
+          const entries = [...remaining];
+          remaining.clear();
+          for (const [id, entry] of entries) {
+            yield* settleSteer(turn, MessageId.make(id), entry, status);
+          }
+        });
+
+        const settleTurnSteers = Effect.fnUntraced(function* (
+          turn: ActiveCodexTurnContext,
+          status: Extract<
+            OrchestrationV2ProviderTurn["status"],
+            "completed" | "interrupted" | "failed" | "cancelled"
+          >,
+        ) {
+          turn.terminalStatus = status;
+          yield* drainTurnSteers(turn, status);
+        });
 
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
@@ -6049,6 +6209,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (payload.item.clientId != null) {
+                yield* confirmUserMessage(context, payload.item.clientId);
+              }
               if (yield* emitSubagentUserMessage(context, payload.item)) {
                 return;
               }
@@ -7149,8 +7312,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !classifyCodexManagedError(event.failure.code)?.usageLimit &&
               codexUsageLimitResetAt(yield* Ref.get(rateLimitSnapshot)) === null;
           }
-          if (!awaitsReset) yield* publishRootTerminal(context, event);
           const continued = continuedRuns.get(context.providerTurnId) ?? [context];
+          for (const turn of continued) {
+            yield* settleTurnSteers(turn, event.status);
+          }
+          if (!awaitsReset) yield* publishRootTerminal(context, event);
           if (event.status !== "completed") {
             yield* Ref.update(
               terminalizedNonCompletedNativeTurns,
@@ -7677,6 +7843,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 input.completedAt,
                 input.status === "interrupted" || input.status === "failed",
               );
+              if (input.context.subagent === null && input.status === "completed") {
+                yield* settleTurnSteers(input.context, "completed");
+              }
               if (input.context.subagent === null && !input.continueRun) {
                 yield* emitOrDeferRootTerminal({
                   ...input,
@@ -8022,6 +8191,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (context === undefined) {
               return;
             }
+            yield* turnTerminalizationPermit.withPermits(1)(
+              Effect.gen(function* () {
+                context.nativeCompleted = true;
+                for (const item of payload.turn.items) {
+                  if (item.type === "userMessage" && item.clientId != null) {
+                    yield* confirmUserMessage(context, item.clientId);
+                  }
+                }
+              }),
+            );
             const nativeStatus = mapCodexTurnStatus(payload.turn.status);
             const status =
               nativeStatus === "completed" &&
@@ -8372,6 +8551,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
               agentOverlay,
               projectDocs,
+              ...(codexInput.length > 0
+                ? { clientUserMessageId: turnInput.message.messageId }
+                : {}),
             });
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
@@ -8702,7 +8884,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           instanceId: adapterOptions.instanceId,
           driver: CODEX_PROVIDER,
           providerSessionId: input.providerSessionId,
-          providerSession: session,
+          get providerSession() {
+            return session;
+          },
           events: Stream.fromEffectRepeat(Queue.take(events)),
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
@@ -8987,11 +9171,56 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
 
               const codexInput = yield* toCodexInput(turnInput);
-              yield* client.request("turn/steer", {
-                expectedTurnId: activeTurn.nativeTurnId,
-                input: codexInput,
-                threadId,
-              });
+              const { messageId } = turnInput.message;
+              const fromAgent = fromAnotherAgent(turnInput.message);
+              const targetTurn = activeTurn;
+              const inFlight = (targetTurn.inFlightSteers ??= new Set<string>());
+              inFlight.add(messageId);
+              yield* client
+                .request("turn/steer", {
+                  expectedTurnId: targetTurn.nativeTurnId,
+                  clientUserMessageId: messageId,
+                  input: codexInput,
+                  threadId,
+                })
+                .pipe(
+                  Effect.andThen(
+                    turnTerminalizationPermit.withPermits(1)(
+                      Effect.gen(function* () {
+                        inFlight.delete(messageId);
+                        const continued = continuedRuns.get(targetTurn.providerTurnId) ?? [
+                          targetTurn,
+                        ];
+                        if (
+                          continued.some((turn) => turn.confirmedClientIds?.has(messageId) === true)
+                        ) {
+                          if (confirmsSteerRead) {
+                            yield* emitSteerStatus(targetTurn, messageId, "completed");
+                          }
+                          return;
+                        }
+                        const entry: PendingCodexSteer = {
+                          fromAgent,
+                          pending: confirmsSteerRead,
+                        };
+                        if (targetTurn.terminalStatus !== undefined) {
+                          yield* settleSteer(
+                            targetTurn,
+                            messageId,
+                            entry,
+                            targetTurn.terminalStatus,
+                          );
+                          return;
+                        }
+                        (targetTurn.unconfirmedSteers ??= new Map()).set(messageId, entry);
+                        if (confirmsSteerRead) {
+                          yield* emitSteerStatus(targetTurn, messageId, "pending");
+                        }
+                      }),
+                    ),
+                  ),
+                  Effect.onError(() => Effect.sync(() => inFlight.delete(messageId))),
+                );
             },
             (effect, turnInput) =>
               effect.pipe(
@@ -9393,6 +9622,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     providerTurnId: context.providerTurnId,
                     nativeTurnId: context.nativeTurnId,
                   });
+                  // Report unconfirmed steers before Force stop disconnects subscribers, without
+                  // marking the still-open turn terminal.
+                  for (const turn of continuedRuns.get(context.providerTurnId) ?? [context]) {
+                    yield* drainTurnSteers(turn, "interrupted");
+                  }
                 }
                 yield* Effect.forEach(roots, (target) => Deferred.await(target.completion), {
                   concurrency: "unbounded",

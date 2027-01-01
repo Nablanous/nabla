@@ -696,6 +696,42 @@ describe("why a turn failed, as clients see it", () => {
       // The session's own copy of the reason, when no failed turn stands next to it.
       expect(sanitizeWireThreadErrorSummary(null, failure.message).lastError).toBe(words);
     }
+    const claudeAccountRefusals = [
+      [
+        {
+          code: "api_error_403",
+          message:
+            "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at claude.ai/settings/billing",
+        },
+        "Your Claude plan may have ended, or a payment is past due. Check Billing on claude.ai, then try again.",
+      ],
+      [
+        {
+          code: "api_error_403",
+          message: "Claude Code isn't included in your plan · Upgrade to Pro to keep going",
+        },
+        "Claude Code is not part of this account's plan. Upgrade the plan on claude.ai, or choose another account.",
+      ],
+      [
+        { code: "api_error_400", message: "Credit balance is too low" },
+        "This account's credit balance is too low. Add credit, then try again.",
+      ],
+    ] as const;
+    expect(claudeAccountRefusals.map(([failure]) => seen(failure))).toEqual(
+      claudeAccountRefusals.map(([, words]) => words),
+    );
+    expect(
+      claudeAccountRefusals.map(
+        ([failure]) => sanitizeWireThreadErrorSummary(null, failure.message).lastError,
+      ),
+    ).toEqual(claudeAccountRefusals.map(([, words]) => words));
+    for (const failure of [
+      { code: "api_error_401", message: "Not logged in · Please run /login" },
+      { code: "api_error_403", message: "Request rejected." },
+      { code: "api_error_401", message: "Request rejected." },
+    ] as const) {
+      expect(seen(failure)).toBe("Sign in and try again.");
+    }
   });
 });
 
@@ -807,5 +843,29 @@ describe("live body deduper", () => {
   it("ships a reply whole when its message arrives after it", () => {
     const first = reply(1, "a");
     expect([first, message(2, "a")].map(makeLiveBodyDeduper())[0]).toBe(first);
+  });
+
+  it("preserves nabla_org_notices output so the chat renders received notice rows", () => {
+    const notices = [
+      {
+        id: "om_1",
+        kind: "tell",
+        from: { address: "thread:quality", agent: "Nabla Quality" },
+        sentAt: "2026-12-31T04:00:00Z",
+        text: "Rebased dev.",
+      },
+    ];
+    const projected = projectTurnItemForWire({
+      ...base,
+      type: "dynamic_tool",
+      toolName: "nabla_org_notices",
+      input: { count: 1 },
+      output: { notices, text: "## Notices from other sessions\n..." },
+    });
+    expect(projected).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "nabla_org_notices",
+      output: { notices, text: "## Notices from other sessions\n..." },
+    });
   });
 });

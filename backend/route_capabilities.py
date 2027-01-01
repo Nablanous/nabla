@@ -64,6 +64,7 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/structures/{structure_id}/fork"): EDIT,
     ("GET", "/api/structures/{structure_id}/export"): HOST,
     ("POST", "/api/structures/import"): EDIT,
+    ("GET", "/api/structures/{structure_id}/review"): HOST,
     ("GET", "/api/registry/models"): HOST,
     ("GET", "/api/registry/model-catalog"): HOST,
     ("POST", "/api/registry/model-catalog/endpoints"): HOST,
@@ -252,6 +253,8 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("GET", "/api/inbox/reports"): HOST,
     ("POST", "/api/inbox/reports"): HOST,
     ("GET", "/api/inbox/reports/{report_id}"): HOST,
+    ("POST", "/api/inbox/reports/{report_id}/answer"): LOCAL_RUN,
+    ("POST", "/api/inbox/reports/{report_id}/dismiss"): HOST,
     ("POST", "/api/inbox/reports/{report_id}/state"): HOST,
     ("POST", "/api/inbox/reports/{report_id}/notes"): HOST,
     ("POST", "/api/inbox/reports/{report_id}/delegate"): LOCAL_RUN,
@@ -513,6 +516,7 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/connections/{conn_id}/engine/org/todos"): HOST,
     ("PATCH", "/api/connections/{conn_id}/engine/org/todos/{todo_id}"): HOST,
     # 멀티플레이 M4(D679) - 조직 프로젝트 과제 보드와 조직 Now 보기. 읽기는 조직 멤버(보드는 프로젝트 도달까지, 처리기가 다시 잰다)
+    ("GET", "/api/organizations/task-boards"): READ,
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/board"): READ,
     ("GET", "/api/organizations/{org_id}/now"): READ,
     # 멀티플레이 워크스페이스 정리 - 권한 버전 · 멤버 안전 프로젝트 요약/세션/활동/사람 목록 · 워크스페이스 범위 접속 표시(30초 TTL + 명시 이탈)
@@ -814,7 +818,14 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("POST", "/api/engine/threads/{thread_id}/stop"): LOCAL_RUN,
     ("GET", "/api/engine/requests"): HOST,
     ("POST", "/api/engine/threads/{thread_id}/requests/{request_id}"): HOST,
+    # 답을 받지 못한 계획 · 질문 카드(D912) - 이 PC 의 사람 세션만 닿는다
+    ("GET", "/api/engine/open-cards"): HOST,
+    ("POST", "/api/engine/open-cards/dismiss"): HOST,
     ("GET", "/api/engine/targets"): HOST,
+    # 업데이트 앞에 도는 대화를 쉬게 한다(D903) - 이 PC 의 셸이 부른다
+    ("GET", "/api/engine/rest"): HOST,
+    ("POST", "/api/engine/rest"): HOST,
+    ("DELETE", "/api/engine/rest"): HOST,
     # 대화에서 시작하는 스웜(D808) - 그 대화의 카드가 부른다. 시작은 처리기의 브라우저 세션 문이 다시 잰다
     ("GET", "/api/engine/swarms"): HOST,
     ("POST", "/api/engine/swarms"): HOST,
@@ -829,6 +840,8 @@ ROUTE_CAPABILITIES = MappingProxyType(_with_legacy_team_routes({
     ("GET", "/api/connections/{conn_id}/engine/org/threads"): HOST,
     ("GET", "/api/connections/{conn_id}/engine/org/sessions"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/org/messages"): HOST,
+    ("GET", "/api/connections/{conn_id}/engine/org/notices"): HOST,
+    ("POST", "/api/connections/{conn_id}/engine/org/notices"): HOST,
     # 채팅 엔진 플랫폼 읽기 전용 확장(Core Memory · Evals · Routines · Tasks · Spend · Runs · Apps) - 위와 같은 연결 열쇠 · 루프백 길이다
     ("GET", "/api/connections/{conn_id}/engine/memory-core"): HOST,
     ("POST", "/api/connections/{conn_id}/engine/evals/search"): HOST,
@@ -1061,6 +1074,7 @@ DEVICE_ROUTES = frozenset({
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/room/messages"),
     ("DELETE", "/api/organizations/{org_id}/projects/{project_id}/room/messages/{message_id}"),
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/presence/leave"),
+    ("GET", "/api/organizations/task-boards"),
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/board"),
     ("GET", "/api/organizations/{org_id}/projects/{project_id}/claims"),
     ("POST", "/api/organizations/{org_id}/projects/{project_id}/claims"),

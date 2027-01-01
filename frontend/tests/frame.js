@@ -54,6 +54,15 @@ export async function openInbox(page) {
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 15_000 })   // 처음이면 화면 모듈을 읽는다
 }
 
+/** Inbox 의 `Needs you` 줄(D900) - `kind` 는 요청의 종류(lib/needsYou.js 의 `NEEDS` 와 확장이 더한 것)다. 없으면 모두다 */
+export const needRows = (page, kind = '') => page.locator(`[data-testid="need-row"]${kind && `[data-kind="${kind}"]`}`)
+
+/** 그 요청의 줄(`종류:id`)과, 그 줄을 골라 카드를 세우는 일 - 오른쪽에는 고른 요청의 카드 하나만 선다 */
+export const needRow = (page, key) => page.locator(`[data-testid="need-row"][data-key="${key}"]`)
+export const openNeed = (page, key) => needRow(page, key).click({ timeout: 20_000 })
+/** 목록 맨 아래의 줄(`budgets` · `changes`) - 답할 것이 아니라 볼 것이다 */
+export const quietRow = (page, key) => page.locator(`[data-testid="inbox-quiet-row"][data-key="${key}"]`)
+
 /** Studio 의 Skills 보기를 연다(D698 - 옛 Repository 탭은 주인의 레일에 없다). 팔레트의 Go to › Skills 로 고르고 그 보기(`repository-tab`)가 설 때까지 기다려 돌려준다.
  *  멤버의 앱은 레일의 Skills 항목이 같은 보기를 연다 - 그 판은 `railItem(page, 'Skills')` 를 누른다 */
 export async function openSkills(page) {
@@ -77,6 +86,17 @@ export async function openTasks(page) {
  * 그 값을 자르는 길 자체는 engine-chat.spec.js 와 test_engine_chat_logic.py(`viewsBadges`)가 잰다.
  */
 export const inboxCount = (page) => page.evaluate(async () => (await import('/src/features/engine-chat/chatViews.js')).viewCountsNow().inbox)
+
+/** 읽지 않은 소식이 있는가 - `inboxCount` 와 같은 자리의 값이다. 수에는 들지 않고 런타임 사이드바의 Inbox 줄을 굵게 한다(D900) */
+export const inboxUnread = (page) => page.evaluate(async () => (await import('/src/features/engine-chat/chatViews.js')).viewCountsNow().unread)
+
+/** 레일의 Chat 항목에 서는 수의 표지(D900) - 사람의 답을 기다리는 것의 수다. Chat 의 사이드바가 보이면 그 Inbox 줄이 대신 세므로 없다 */
+export const waitingMark = (page) => railItem(page, 'Chat').getByTestId('tab-badge')
+
+/** 그 수가 `count` 가 될 때까지 기다린다 - 0 이면 표지가 없다. 활동 읽기(3초) 하나를 넘겨 기다린다 */
+export const expectWaiting = (page, count) => (count
+  ? expect(waitingMark(page)).toHaveAttribute('data-count', String(count), { timeout: 9000 })
+  : expect(waitingMark(page)).toHaveCount(0, { timeout: 9000 }))
 
 /** 레일 왼쪽 아래의 계정 항목(얼굴 하나, 접근 이름 `Account`). 옛 Menu · Settings 톱니의 길이 다 이리 모였다(D576). */
 export const accountItem = (page) => railItem(page, 'Account')
@@ -236,7 +256,7 @@ export const leaveRuntimeFocus = (page) => page.evaluate(() => {
 })
 
 /**
- * 같은 격리 인스턴스의 다른 스펙(봇 대화 스펙)이 남긴 봇 대화를 이 페이지에서 감춘다 - Inbox 의 Bot chats 구역과 레일 Inbox 의 수(D654 - 시작 승인을
+ * 같은 격리 인스턴스의 다른 스펙(봇 대화 스펙)이 남긴 봇 대화를 이 페이지에서 감춘다 - Inbox 의 `Needs you` 와 레일의 수(D654 - 시작 승인을
  * 기다리는 봇 대화도 센다)가 그 스펙의 상태에 흔들리지 않게. 세션 상태(WP22)는 빈 꼴, 대화 목록은 빈 목록으로 답한다. 봇 대화를 재는 스펙은 부르지 않는다.
  */
 export async function quietBotChats(page) {
@@ -248,7 +268,7 @@ export async function quietBotChats(page) {
 
 /**
  * 같은 격리 인스턴스의 다른 스펙이 남긴 Inbox 의 결정 카드(하드 스톱 · 검증 기준선 · 비용 승인 · 에이전트 깨우기 · 이어받기)를 이 페이지에서 감춘다 - 앱이 30초마다
- * 이 다섯을 세어 Inbox 의 수와 레일의 Needs you 에 넣으므로(`liveData.useWaitingDecisions`) 정확한 수를 재는 스펙이 부른다. 카드를 재는 스펙은 부르지 않거나 뒤에 제 줄을 건다.
+ * 이 다섯을 세어 Inbox 의 수에 넣으므로(`liveData.useWaitingDecisions`) 정확한 수를 재는 스펙이 부른다. 카드를 재는 스펙은 부르지 않거나 뒤에 제 줄을 건다.
  */
 export async function quietDecisions(page) {
   const none = {
@@ -258,9 +278,31 @@ export async function quietDecisions(page) {
     '/api/pa-wake': { connections: [], alerts: [], events: [], warning: null },
     '/api/handoffs/silence': { alerts: [], threshold_seconds: 900, enabled: true },
     '/api/handoffs': { handoffs: [] },
+    '/api/setup-requests': { requests: [] },
+    '/api/engine/open-cards': { cards: [] },
   }
   await page.route((url) => Object.hasOwn(none, url.pathname), (route) => (route.request().method() === 'GET'
     ? route.fulfill({ json: none[new URL(route.request().url()).pathname] }) : route.fallback()))
+}
+
+/** Inbox 에서 사람을 기다리는 것을 모두 비운다 - 같은 인스턴스를 쓰는 다른 스펙이 남긴 것이 수에 끼지 않게 한다. 시험이 세려는 것은 이 뒤에 건다(나중 것이 먼저 답한다) */
+export async function quietInbox(page) {
+  await quietBotChats(page)
+  await quietDecisions(page)
+  const none = {
+    '/api/runs/active': { runs: [] },
+    '/api/approvals': [],
+    '/api/apps/requests': { requests: [] },
+    '/api/agent-handoffs': { handoffs: [] },
+    '/api/engine/design/plans': { plans: [] },
+    '/api/engine/design/changes': { changes: [] },
+  }
+  await page.route((url) => Object.hasOwn(none, url.pathname), (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ json: none[new URL(route.request().url()).pathname] }) : route.fallback()))
+  await page.route((url) => url.pathname === '/api/inbox/reports' && url.searchParams.get('state') === 'unread',
+    (route) => route.fulfill({ json: { reports: [], total: 0 } }))
+  await page.route((url) => url.pathname === '/api/tasks' && url.searchParams.get('status') === 'requested',
+    (route) => route.fulfill({ json: { tasks: [], total: 0, run_requests: 0 } }))
 }
 
 /** Settings 칸(D670 - 레일 옆 본문 자리를 덮는 칸, `data-testid="settings"`). 이름 `Settings` 의 비모달 대화상자다 */

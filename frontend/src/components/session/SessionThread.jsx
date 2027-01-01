@@ -146,7 +146,7 @@ function Head({ face, title, agent = '', model = '', onBack = null, back = '', p
       <span className="shrink-0">{face}</span>
       {pick ? <button type="button" className="session-name session-pick" title={title} {...pick}><span className="truncate">{title}</span><IconChevronDown size={14} /></button> : null}
       <h2 className={pick ? 'session-name session-named' : 'session-name'} title={title}>{title}</h2>
-      <span className="session-who">{agent && agent !== title && <span className="truncate">{agent}</span>}{model && model !== agent && <span className="truncate">{model}</span>}</span>
+      <span className="session-who">{agent && agent !== title && <span className="min-w-0 truncate" title={agent}>{agent}</span>}{model && model !== agent && <span className="shrink-0 max-w-[45%] truncate" title={model}>{model}</span>}</span>
       <span className="ml-auto flex shrink-0 items-center gap-1">{children}</span>
     </header>
   )

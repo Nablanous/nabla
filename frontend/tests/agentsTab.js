@@ -38,9 +38,9 @@ export const agentInstructions = (id, extra = {}) => ({ agent_id: id, name: 'Cla
 // `keys` 는 id → `{issued_at, rotated_at}`, `remote` 는 목록 응답의 `remote_mcp`(dot 의 OAuth 설정을 읽는다 - 없으면 설정 안 됨), `limits` 는 범위를 좁혀 둔 연결의 수다(D813).
 // failList 가 참이면 목록 읽기가 500 이다.
 // 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
-export async function stubConnections(page, { connections = [], keys = {}, limits = {}, failList = false, remote = null } = {}) {
+export async function stubConnections(page, { connections = [], keys = {}, contacts = {}, limits = {}, failList = false, remote = null } = {}) {
   const state = {
-    connections: Object.fromEntries(connections.map((c) => [c.id, c])), keys: { ...keys },
+    connections: Object.fromEntries(connections.map((c) => [c.id, c])), keys: { ...keys }, contacts: { ...contacts },
     limits: { ...limits }, urls: [], puts: [], issued: [], rotated: [], keyRevoked: [], revoked: [], failList,
     remote: remote || { configured: false, url: null, source: null, oauth_connections: [] },
   }
@@ -55,7 +55,7 @@ export async function stubConnections(page, { connections = [], keys = {}, limit
     const method = request.method()
     if (!id) {
       if (state.failList) return route.fulfill({ status: 500, json: { detail: 'down' } })
-      return route.fulfill({ json: { connections: Object.values(state.connections), limits: state.limits, remote_mcp: state.remote } })
+      return route.fulfill({ json: { connections: Object.values(state.connections), contacts: state.contacts, limits: state.limits, remote_mcp: state.remote } })
     }
     if (!tail) {
       if (method === 'PUT') {

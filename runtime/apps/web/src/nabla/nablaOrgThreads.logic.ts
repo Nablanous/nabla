@@ -1,4 +1,5 @@
 import type {
+  AwayOrganization,
   NablaOrganization,
   NablaOrgs,
   NablaOrgThread,
@@ -73,6 +74,25 @@ export interface NablaOrgSplit<T extends ThreadLike> {
   readonly entryFor: (thread: ThreadLike) => NablaOrgThread | undefined;
 }
 
+/** Which organization a thread is in, by its computer and its id: two computers may share an id. */
+export function nablaOrgEntries(orgs: NablaOrgs, primaryEnvironmentId?: string | null) {
+  const local = new Map(orgs.threads.map((thread) => [thread.threadId, thread]));
+  const remote = new Map<string, Map<string, NablaOrgThread>>();
+  for (const home of orgs.away ?? []) {
+    const entries = remote.get(home.environmentId) ?? new Map<string, NablaOrgThread>();
+    for (const thread of home.threads) {
+      entries.set(thread.threadId, { ...thread, orgId: home.orgId });
+    }
+    remote.set(home.environmentId, entries);
+  }
+  const entryFor = ({ id, environmentId }: ThreadLike): NablaOrgThread | undefined => {
+    if (environmentId && remote.has(environmentId)) return remote.get(environmentId)?.get(id);
+    if (primaryEnvironmentId && primaryEnvironmentId !== environmentId) return undefined;
+    return local.get(id);
+  };
+  return { remote, entryFor };
+}
+
 /**
  * My organization threads leave every section of the personal list for the region (interface 6);
  * those of an organization out of scope show only in the search. Without a view, the partition
@@ -84,20 +104,7 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
 ): P & { readonly nablaOrg?: NablaOrgSplit<P["settledThreads"][number]> } {
   type T = P["settledThreads"][number];
   if (view === null) return partition;
-  const local = new Map(view.orgs.threads.map((thread) => [thread.threadId, thread]));
-  const remote = new Map<string, Map<string, NablaOrgThread>>();
-  for (const home of view.orgs.away ?? []) {
-    const entries = remote.get(home.environmentId) ?? new Map<string, NablaOrgThread>();
-    for (const thread of home.threads) {
-      entries.set(thread.threadId, { ...thread, orgId: home.orgId });
-    }
-    remote.set(home.environmentId, entries);
-  }
-  const entryFor = ({ id, environmentId }: ThreadLike) => {
-    if (environmentId && remote.has(environmentId)) return remote.get(environmentId)?.get(id);
-    if (view.primaryEnvironmentId && view.primaryEnvironmentId !== environmentId) return undefined;
-    return local.get(id);
-  };
+  const { remote, entryFor } = nablaOrgEntries(view.orgs, view.primaryEnvironmentId);
   const shelved = new Set<NablaOrgThread>();
   const hiddenThreads: T[] = [];
   const openThreads: T[] = [];
@@ -153,6 +160,57 @@ export function splitNablaOrgThreads<P extends SidebarPartitionLike<ThreadLike>>
       entryFor,
     },
   };
+}
+
+/** An organization on another computer, as the region shows it. */
+export interface NablaAwayHome<T extends ThreadLike> {
+  readonly home: AwayOrganization;
+  /** What the host named, with the thread this client has loaded from there, if it has. */
+  readonly rows: ReadonlyArray<{
+    readonly named: AwayOrganization["threads"][number];
+    readonly thread: T | undefined;
+  }>;
+  /** Why the computer does not answer, told once for each computer; null when there is no need. */
+  readonly problem: string | null;
+}
+
+/**
+ * The organizations in scope on other computers. Their loaded threads keep the sidebar's section
+ * order, as on the computer itself. A computer Nabla could not ask needs no word while Chat still
+ * talks to it and its threads are on the list.
+ */
+export function nablaAwayHomes<T extends ThreadLike>(
+  { view, openThreads, hiddenThreads }: NablaOrgSplit<T>,
+  connected: ReadonlyArray<string>,
+): ReadonlyArray<NablaAwayHome<T>> {
+  const homes = (view.orgs.away ?? []).filter((home) => inNablaOrgScope(home.orgId, view.scope));
+  const computerOf = (home: AwayOrganization) => home.orgId.split("/")[0]!;
+  const told = new Set(
+    homes
+      .filter(
+        ({ problem, threads, environmentId }) =>
+          (problem === "offline" || problem === "unreachable") &&
+          connected.includes(environmentId) &&
+          (threads.length > 0 ||
+            hiddenThreads.some((thread) => thread.environmentId === environmentId)),
+      )
+      .map(computerOf),
+  );
+  const keyOf = (environmentId: string | undefined, id: string) =>
+    JSON.stringify([environmentId, id]);
+  const loaded = new Map(
+    openThreads.map((thread, index) => [keyOf(thread.environmentId, thread.id), { thread, index }]),
+  );
+  return homes.flatMap((home) => {
+    const computer = computerOf(home);
+    const problem = home.problem && !told.has(computer) ? home.problem : null;
+    if (problem) told.add(computer);
+    const rows = home.threads
+      .map((named) => ({ named, at: loaded.get(keyOf(home.environmentId, named.threadId)) }))
+      .toSorted((left, right) => (left.at?.index ?? loaded.size) - (right.at?.index ?? loaded.size))
+      .map(({ named, at }) => ({ named, thread: at?.thread }));
+    return problem || rows.length > 0 ? [{ home, rows, problem }] : [];
+  });
 }
 
 /** Whether the organizations in scope list a thread the client does not hold: an older one. */

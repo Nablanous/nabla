@@ -283,8 +283,9 @@ test('a proposal that no routine builds starts in Chat', async ({ page }) => {
   }])
 })
 
+const sentBy = ({ team_id, agent_id, sender: name }) => (team_id ? { id: `agent:team:${team_id}`, name, team_id } : { id: `agent:${agent_id}`, name, agent_id })
 const news = (id, title, body, source) => ({
-  id, title, body, body_preview: body, received_at: '2026-12-24T23:30:00Z', state: 'read', personal_agent: `routine:${source.routine_id}`,
+  id, sender: sentBy(source), title, body, body_preview: body, received_at: '2026-12-24T23:30:00Z', state: 'read', personal_agent: `routine:${source.routine_id}`,
   duty: null, links: [], notes: [], suggested_tasks: [], source: { kind: 'routine', ...source },
 })
 
@@ -303,24 +304,25 @@ test('the news of a routine opens its chat, its run or its details from the Inbo
   await quietDecisions(page)
   await page.route('**/api/inbox/reports?*', (route) => {
     const asked = new URL(route.request().url()).searchParams
-    if (asked.get('routine')) return route.fulfill({ json: { reports: [reports[0], past].filter((row) => row.source.routine_id === asked.get('routine')), total: 2 } })
+    if (asked.get('sender')) return route.fulfill({ json: { reports: [...reports, past].filter((row) => row.sender.id === asked.get('sender')), total: 2 } })
     return route.fulfill({ json: { reports, total: asked.get('state') ? 0 : reports.length } })
   })
   await page.route('**/api/inbox/reports/rpt_*', (route) => route.fulfill({ json: [...reports, past].find((row) => route.request().url().endsWith(row.id)) }))
   await page.goto('/')
   await openInbox(page)
 
-  // A row is its face, its title and one fact: the first words of the answer, or why there is none
-  const row = (title) => page.getByTestId('report-row').filter({ hasText: title })
-  await expect(row('One safe fix').locator('.team-seat:not([data-empty])')).toHaveCount(2)
-  await expect(row('Shop tests').getByTestId('report-preview')).toHaveText('All 12 tests pass.')
-  await expect(row('Buyer clarity').getByTestId('report-preview')).toHaveText('Its project is missing')
-  await expect(row('One safe fix').getByTestId('report-sender')).toHaveCount(0)
+  // A row is the sender: its face, its name once and what it said last, or why it said nothing
+  const row = (sender) => page.getByTestId('news-row').filter({ hasText: sender })
+  await expect(page.getByTestId('news-row')).toHaveCount(3)
+  await expect(row('Nightly Team').locator('.team-seat:not([data-empty])')).toHaveCount(2)
+  await expect(row('Nightly Team')).toContainText('One safe fix')
+  await expect(row('Claude Code')).toContainText('All 12 tests pass.')                      // its title is only the name of the routine
+  await expect(row('Codex')).toContainText('Its project is missing')
 
   // A team's round: the report, its proposal (of this round only) and the run
-  await row('One safe fix').click()
+  await row('Nightly Team').click()
   const detail = page.getByTestId('report-detail')
-  await expect(detail).toContainText('Nightly Team · Nightly maintenance')
+  await expect(detail.getByTestId('report-sender')).toHaveText('Nightly Team')
   await expect(detail.getByRole('heading', { name: 'Notes' })).toHaveCount(0)
   const card = detail.getByTestId('routine-proposal-card')
   await expect(card).toHaveCount(1)
@@ -345,27 +347,73 @@ test('the news of a routine opens its chat, its run or its details from the Inbo
     expected_target_project_id: 'bbbbbbbbbbbbbbbb',
   })
 
-  // The list has one line for a routine. What it said before stands under its last report
-  await expect(row('Nothing to fix')).toHaveCount(1)
-  await detail.getByTestId('routine-report-earlier').getByTestId('report-row').click()
+  // The list has one line for a sender. What it said before stands under its last report
+  await expect(detail.getByTestId('earlier-report')).toHaveCount(1)
+  await detail.getByTestId('earlier-report').click()
   await expect(detail.getByRole('heading', { name: 'Nothing to fix' })).toBeVisible()
-  await expect(detail.getByTestId('routine-report-earlier')).toHaveCount(0)
-  await row('One safe fix').click()
+  await expect(detail.getByTestId('earlier-report')).toHaveCount(0)
+  await expect(row('Nightly Team')).toHaveAttribute('aria-current', 'true')
+  await row('Nightly Team').click()
 
   // A round that worked in a chat goes on there. A report without a chat is quoted into a new one
   await page.evaluate(() => { window.openedChat = 0; window.addEventListener('nabla:open-in-chat', () => { window.openedChat += 1 }) })
-  await expect(detail.getByTestId('routine-report-ask')).toBeVisible()
-  await expect(detail.getByTestId('routine-report-chat')).toHaveCount(0)
-  await row('Shop tests').click()
-  await expect(detail.getByTestId('routine-report-ask')).toHaveCount(0)
-  await detail.getByTestId('routine-report-chat').click()
+  await expect(detail.getByTestId('report-ask')).toBeVisible()
+  await expect(detail.getByTestId('report-open-chat')).toHaveCount(0)
+  await row('Claude Code').click()
+  await expect(detail.getByTestId('report-ask')).toHaveCount(0)
+  await detail.getByTestId('report-open-chat').click()
   await expect.poll(() => page.evaluate(() => window.openedChat)).toBe(1)
 
   // A round that could not start says why, and leads to the routine
   await openInbox(page)
-  await row('Buyer clarity').click()
+  await row('Codex').click()
   await expect(detail.getByTestId('report-trouble')).toHaveText('Its project is missing')
-  await expect(detail.getByTestId('routine-report-run')).toHaveCount(0)
-  await detail.getByTestId('routine-report-routine').click()
+  await expect(detail.getByTestId('report-open-run')).toHaveCount(0)
+  await detail.getByTestId('report-open-routine').click()
   await expect(page.getByTestId('routine-details')).toContainText('Nightly Team')
+})
+
+test('shows a resting routine in the list and details and lets Run now end the rest', async ({ page }) => {
+  const wake = '2099-01-03T06:00:00Z'
+  const restingRoutine = {
+    id: 'quiet-lead',
+    name: 'Lead check-in',
+    kind: 'routine',
+    runner: 'team',
+    project_id: PROJECT.project_id,
+    enabled: true,
+    owner: { team_id: 'nightly-team' },
+    chat: { permission: 'edits', conversation: 'same', worktree: false },
+    task: { template: 'Check open work and coordinate the team.' },
+    trigger: { kind: 'schedule', every_minutes: 30, timezone: 'UTC' },
+    pending_proposals: 0,
+    status: {
+      next_run: wake,
+      rest: { until: wake, reason: 'Waiting for quota reset at 06:00', by: 'basic:claudeAgent', at: '2099-01-03T02:00:00Z' },
+      completion: { result: 'completed', at: '2099-01-03T02:00:00Z', thread_id: 't-lead-1' },
+    },
+    notify: { when: 'changed' },
+  }
+  const state = await stubTeamEnv(page, [restingRoutine])
+  let ran = 0
+  await page.route('**/api/automations/routines/quiet-lead/run', (route) => {
+    ran += 1
+    delete state.routines[0].status.rest
+    state.routines[0].status.next_run = '2099-01-03T02:30:00Z'
+    return route.fulfill({ json: { status: 'running', round: 'r1', thread_id: 't-lead-1' } })
+  })
+
+  await page.goto('/')
+  await routinesTab(page).click()
+  const row = page.getByTestId('automation-row').filter({ hasText: 'Lead check-in' })
+  await expect(row.getByTestId('routine-resting')).toHaveText('Resting')
+  await row.getByTestId('routine-open').click()
+  await expect(page.getByTestId('routine-facts-next-run')).toContainText('Resting until')
+  await expect(page.getByTestId('routine-facts-rest-reason')).toHaveText('Waiting for quota reset at 06:00')
+
+  await page.getByTestId('routine-run').click()
+  await expect.poll(() => ran).toBe(1)
+  await expect(row.getByTestId('routine-resting')).toHaveCount(0)
+  await expect(page.getByTestId('routine-facts-next-run')).toContainText('Next run')
+  await expect(page.getByTestId('routine-facts-rest-reason')).toHaveCount(0)
 })

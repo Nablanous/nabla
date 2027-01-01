@@ -101,6 +101,13 @@ def _mcp_call(name: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return (f"mcp__{SERVER_NAME}__{name[len(ours):]}" if name.startswith(ours) else name), params
 
 
+# 파일을 **바꾸는** 도구 — 화면에서 읽기와 구분해 표시한다. 옛 이름 셋은 옛 `agy` 와 저장된 기록을 위해 남긴다.
+_WRITE_TOOLS = frozenset({
+    "write_file", "edit_file", "sed_file", "notebook_edit",
+    "write_to_file", "replace_file_content", "multi_replace_file_content",
+})
+
+
 class _ProgressStream:
     """진행 표시와 이번 호출의 단계 계량을 모은다. 대화 누적 usage와 합치지 않는다.
 
@@ -164,7 +171,7 @@ class _ProgressStream:
                     "AbsolutePath", "TargetFile", "FilePath", "Path", "Url", "URL", "Query",
                     "SearchQuery", "CommandLine", "path", "url", "query", "command",
                 ) if params.get(k)), "")
-                kind = "write" if name in {"write_to_file", "replace_file_content", "multi_replace_file_content"} else "tool"
+                kind = "write" if name in _WRITE_TOOLS else "tool"
                 from backend.approval_actions import arguments_action
 
                 action = {"source": "agy", "tool": name, **arguments_action(params)}

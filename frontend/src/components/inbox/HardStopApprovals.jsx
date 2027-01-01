@@ -1,15 +1,14 @@
-// 하드 스톱 승인(WP17) - Inbox 의 `Hard-stop approvals` 한 구역. 판정기가 보호 영역(인증 · 비밀 · 결제 · DB · 되돌릴 수 없는 일 · 안전)을 건드린다고 본 PR 머리나
+// 하드 스톱 승인(WP17)의 Inbox 카드. 판정기가 보호 영역(인증 · 비밀 · 결제 · DB · 되돌릴 수 없는 일 · 안전)을 건드린다고 본 PR 머리나
 // Task 명세는 사람이 여기서 승인해야 병합 · 위임이 받아들인다. 결정은 이 PC 주인의 브라우저 세션만 한다(토큰 · 연결 열쇠 · tailnet 은 서버가 거절한다).
 // 화면은 판정을 다시 짓지 않는다 - 읽은 기록의 `binding` 을 그대로 보내고 서버가 지금의 판 · 이유 · 기한으로 다시 잰다. 거절(판이 바뀌었다 · 기한이 지났다 ·
-// 이미 닫혔다)은 서버의 문장을 그대로 보인다. 결정 잠금과 남은 시간은 `Cost approvals` 의 것을 같이 쓴다.
+// 이미 닫혔다)은 서버의 문장을 그대로 보인다. 결정 잠금과 남은 시간은 비용 승인의 것을 같이 쓴다.
 import { api } from '../../api.js'
 import { errorText } from '../../lib/errorText.js'
-import { hardStopRows } from '../../lib/waitingDecisions.js'
+import { hardStopRows, hardStopTitle } from '../../lib/waitingDecisions.js'
 import { useDecision, useNow } from './CostApprovals.jsx'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import { expiresIn } from './RunRequestCard.jsx'
 import ApprovalActions from '../ui/ApprovalActions.jsx'
-import CountTitle from '../CountTitle.jsx'
 
 const MAX_SPANS = 6       // 이유 한 줄에 보이는 줄 범위 - 나머지는 수로 접는다
 const AREA_LABEL = { auth: 'Auth', secrets: 'Secrets', payment: 'Payment', db: 'Database', irreversible: 'Irreversible', safety: 'Safety', custom: 'Custom', project: 'Project', unknown: 'Unknown' }
@@ -24,12 +23,6 @@ const isoOf = (seconds) => {
 const codeLabel = (code) => {
   const text = String(code || 'unknown').replace(/_/g, ' ')
   return text.charAt(0).toUpperCase() + text.slice(1)
-}
-
-// 무엇을 승인하나 - id · 머리 SHA · 명세 해시는 접힌 Technical details 에만 있다(D736)
-function subjectView(subject) {
-  if (subject.kind === 'pr') return { title: `Pull request #${subject.number}`, line: subject.repository }
-  return { title: subject.kind === 'task' ? 'Protected task' : 'Protected change', line: '' }
 }
 
 // 줄 범위 `{old: [시작, 줄 수], new: [시작, 줄 수]}` - 새 판에 남은 줄을 보이고, 지워지기만 한 곳은 옛 판의 줄에 (removed) 를 붙인다
@@ -85,21 +78,21 @@ function HardStopTechnical({ doc }) {
 
 function HardStopCard({ doc, now }) {
   const d = useDecision()
-  const view = subjectView(doc.subject)
+  const title = hardStopTitle(doc.subject)
   const expiry = expiresIn(isoOf(doc.expires_at), now)
   const expired = expiry === 'Expired'
   const locked = expired || d.decided
   return <article className="card card-raised p-4 space-y-4" data-testid="hard-stop-card" data-approval-id={doc.id} data-kind={doc.subject.kind}
-    aria-label={`Hard-stop approval: ${view.title}`}>
+    aria-label={`Hard-stop approval: ${title}`}>
     <header className="space-y-1">
-      <h3 className="text-base font-medium text-ink break-words" data-testid="hard-stop-title">{view.title}</h3>
-      {view.line && <p className="text-sm text-ink break-all" data-testid="hard-stop-subject">{view.line}</p>}
+      <h3 className="text-base font-medium text-ink break-words" data-testid="hard-stop-title">{title}</h3>
+      {doc.subject.kind === 'pr' && <p className="text-sm text-ink break-all" data-testid="hard-stop-subject">{doc.subject.repository}</p>}
       {expiry && <p className="text-sm text-mut"><span data-testid="hard-stop-expiry">{expiry}</span></p>}
     </header>
 
     <Reasons reasons={doc.reasons} />
 
-    <ErrorNote error={d.error} textTestId="hard-stop-error" />
+    <DecisionError error={d.error} textTestId="hard-stop-error" />
     {d.sent && <p role="status" className="text-sm text-mut" data-testid="hard-stop-sent">Decision sent. Updating the Inbox…</p>}
     <ApprovalActions
       approve={{ testId: 'hard-stop-approve', disabled: locked, busy: d.busy === 'approve', onClick: () => d.run('approve', () => api.hardStops.approve(doc.id, doc.binding)) }}
@@ -114,7 +107,6 @@ export default function HardStopApprovals({ rows, error = null, active = true })
   const pending = hardStopRows(rows)
   if (!pending.length && !error) return null
   return <section aria-label="Hard-stop approvals" data-testid="inbox-hard-stops" className="space-y-3">
-    <CountTitle count={pending.length}>Hard-stop approvals</CountTitle>
     <ErrorNote error={error ? errorText(error, { doing: 'read hard-stop approvals' }) : null} textTestId="hard-stops-error" />
     {pending.map((doc) => <HardStopCard key={doc.id} doc={doc} now={now} />)}
   </section>

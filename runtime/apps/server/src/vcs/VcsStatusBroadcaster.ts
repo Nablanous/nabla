@@ -31,6 +31,7 @@ import { resolveProjectSettings } from "@nabla-engine/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { withGitConfigSnapshot } from "../nabla/gitConfigSnapshot.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
@@ -349,7 +350,7 @@ export const make = Effect.gen(function* () {
       };
     }
     return { local, includesBranchChanges: includeBranchChanges };
-  });
+  }, withGitConfigSnapshot);
 
   const updateCachedLocalStatus = Effect.fn("VcsStatusBroadcaster.updateCachedLocalStatus")(
     function* (
@@ -562,7 +563,7 @@ export const make = Effect.gen(function* () {
     return branch === currentBranch
       ? { branch, value, fingerprint: fingerprintStatusPart(value) }
       : null;
-  });
+  }, withGitConfigSnapshot);
 
   const maybeAutoPull = Effect.fn("VcsStatusBroadcaster.maybeAutoPull")(function* (
     cwd: string,

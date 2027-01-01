@@ -244,6 +244,21 @@ describe("resolveWorkEntryToolPresentation", () => {
     ).toBe(label);
   });
 
+  it.each([
+    ["nabla_network_team", "Listing", "Listed", "list", "agents to message"],
+    ["nabla_network_send", "Sending", "Sent", "send", "a message to another agent"],
+    ["nabla_network_inbox", "Checking", "Checked", "check", "messages from other agents"],
+    ["nabla_network_status", "Checking", "Checked", "check", "a sent message"],
+    ["tool_search", "Searching", "Searched", "search", "for tools"],
+  ])("shows the progress and outcome of %s", (name, running, done, action, detail) => {
+    const label = `mcp__nabla-engine__${name}`;
+    const row = (toolLifecycleStatus: "inProgress" | "completed" | "failed") =>
+      resolveWorkEntryToolPresentation({ label, toolLifecycleStatus })?.displayName;
+    expect(row("inProgress")).toBe(`${running} ${detail}`);
+    expect(row("completed")).toBe(`${done} ${detail}`);
+    expect(row("failed")).toBe(`Failed to ${action} ${detail}`);
+  });
+
   it("names the app that computer use worked in", () => {
     const row = (input: unknown) =>
       resolveWorkEntryToolPresentation({

@@ -137,8 +137,13 @@ describe("Antigravity approvals", () => {
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_core"))).toBe(true);
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_report_problem"))).toBe(true);
     expect(antigravityRunsUnasked(connected("other", "nabla_report_problem"))).toBe(false);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_reports_list"))).toBe(true);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_report_read"))).toBe(true);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_report_update"))).toBe(false);
     // The engine asks about each app itself.
     expect(antigravityRunsUnasked(connected("nabla-engine", "computer_use"))).toBe(true);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_network_send"))).toBe(false);
+    expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_network_inbox"))).toBe(false);
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_write"))).toBe(false);
     expect(antigravityRunsUnasked(connected("probe", "nabla_memory_core"))).toBe(false);
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_core "))).toBe(true);

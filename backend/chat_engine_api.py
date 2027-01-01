@@ -162,6 +162,9 @@ def _note_turn(body: Any, decision: Any) -> None:
     try:
         if isinstance(body, dict) and body.get("phase") == "turn.start" and isinstance(decision, dict) and decision.get("decision") == "allow":
             engine_threads.note_admitted_turn(body.get("threadId"))
+            from backend import engine_usage
+
+            engine_usage.note_effort(body.get("runId"), body.get("attemptId"), body.get("effort"))
     except Exception:  # noqa: BLE001 - 기억이 비용 문의 답을 깨지 않는다
         pass
 

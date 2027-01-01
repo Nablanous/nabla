@@ -14,14 +14,6 @@ const own = (table, key) => (typeof key === 'string' && Object.prototype.hasOwnP
 
 /* ── 상태 낱말 ────────────────────────────────────────────────── */
 
-const REPORT_WORD = { unread: 'Unread', read: 'Read', archived: 'Archived' }
-
-/** 보고 상태 셋 - 거름 칸(보고 목록)과 보고 상세의 상태 칸이 이 순서로 늘어놓는다. */
-export const REPORT_STATES = Object.keys(REPORT_WORD)
-
-/** 보고 상태(`unread` · `read` · `archived`) → 낱말. 모르는 값은 낱말로 푼다. */
-export const reportStateWord = (state) => own(REPORT_WORD, str(state)) || humanizeId(state)
-
 const TASK_WORD = { rejected: 'Rejected', running: 'Running', waiting: 'Waiting', completed: 'Done', failed: 'Failed', stopped: 'Stopped' }
 
 /**
@@ -40,7 +32,7 @@ export function taskStatusWord(task) {
   return own(TASK_WORD, status) || humanizeId(status)
 }
 
-/** 사람이 아닌 까닭으로 닫힌 요청의 한 줄(`approval.reason`) - Inbox 의 TaskFacts · Handled 줄과 Tasks 의 상세가 같은 문장을 쓴다(D590) */
+/** 사람이 아닌 까닭으로 닫힌 요청의 한 줄(`approval.reason`) - Inbox 의 TaskFacts 와 Tasks 의 상세가 같은 문장을 쓴다(D590) */
 export const CLOSED_REASON = {
   expired: 'This request expired before anyone approved it.',
   team_changed: 'The team changed after this was requested, so the request was closed.',

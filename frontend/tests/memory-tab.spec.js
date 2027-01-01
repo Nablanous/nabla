@@ -52,6 +52,7 @@ async function setupStubs(page, options = {}) {
   }
   const savedPayloads = []
   const written = []
+  const searches = []
 
   await page.route('**/api/**', async (route) => {
     const req = route.request()
@@ -87,11 +88,16 @@ async function setupStubs(page, options = {}) {
       const tags = url.searchParams.get('tags') || ''
       const place = url.searchParams.get('place') || ''
       const key = url.searchParams.get('task_id') || ''
+      const category = url.searchParams.get('category') || ''
+      const kind = url.searchParams.get('kind') || ''
+      searches.push({ q, scope, place, tags, task_id: key, category, kind })
       let rows = memories
       if (scope) rows = rows.filter((m) => m.scope === scope)
       if (place) rows = rows.filter((m) => m.scope === 'task' && (place === 'project') === String(m.task_id).startsWith('project:'))
       if (key) rows = rows.filter((m) => m.task_id === key)
       if (tags) rows = rows.filter((m) => (m.tags || []).includes(tags))
+      if (category) rows = rows.filter((m) => m.category === category)
+      if (kind) rows = rows.filter((m) => m.kind === kind)
       if (q) rows = rows.filter((m) => m.body.toLowerCase().includes(q))
       return route.fulfill({
         json: {
@@ -178,7 +184,7 @@ async function setupStubs(page, options = {}) {
     return route.fulfill({ json: [] })
   })
 
-  return { savedPayloads, written }
+  return { savedPayloads, written, searches }
 }
 
 test('Settings › Memory keeps the memory list and knowledge graph behind click buttons until opened', async ({ page }) => {
@@ -223,8 +229,10 @@ test('Settings › Memory lists, filters by personal/task scope, keyword-searche
   const [personal, task] = [tab.getByTestId('memory-card').nth(0), tab.getByTestId('memory-card').nth(1)]
   await expect(personal.getByTestId('memory-saved-by')).toHaveText('Saved by you')
   await expect(task.getByTestId('memory-saved-by')).toHaveText('Saved by an agent')             // 로스터에 없는 에이전트는 이름 없이 중립 문장
-  // 종류 · 상태는 쓴 쪽의 툴팁이고, 범위는 All 거름에서만 메타 글 앞에 선다(칩이 아니다). 확인 전 기억만 상태를 흐린 낱말로도 말한다
-  await expect(personal.getByTestId('memory-saved-by')).toHaveAttribute('title', 'Fact · Confirmed')
+  // 성격 없는 옛 semantic 기억은 Fact 라고 말하지 않고 비워 둔다. episodic 기억은 Event 가 꼬리 첫 말로 선다
+  await expect(personal.getByTestId('memory-nature')).toHaveCount(0)
+  await expect(task.getByTestId('memory-nature')).toHaveText('Event')
+  await expect(personal.getByTestId('memory-saved-by')).toHaveAttribute('title', 'Confirmed')
   await expect(task.getByTestId('memory-saved-by')).toHaveAttribute('title', 'Event · Unconfirmed')
   await expect(personal).not.toContainText('Confirmed')
   await expect(personal.getByTestId('memory-status')).toHaveCount(0)
@@ -315,6 +323,103 @@ test('each memory names its project, team or agent, and the filters gather them'
   await expect(browser.getByTestId('memory-only')).toHaveText('Site ×')
   await browser.getByTestId('memory-only').click()
   await expect(browser.getByTestId('memory-card')).toHaveCount(2)
+})
+
+test('memory cards show their nature first, hide category tags, and filter by kind without overflowing at 390px', async ({ page }) => {
+  const rows = [
+    placed('mem_dec', 'Keep SQLite WAL mode for local memory.', {
+      scope: 'task', task_id: SITE, place_name: 'nabla-dev', category: 'decision', tags: ['category:decision', 'sqlite'], agent_name: 'Claude',
+    }),
+    placed('mem_fact', 'Owner prefers concise Korean PR descriptions.', {
+      scope: 'personal', category: 'fact', tags: ['category:fact', 'prefs'], provenance: { origin: 'human' },
+    }),
+    placed('mem_proc', 'Run hard_stop_check before opening a PR.', {
+      scope: 'task', task_id: SITE, place_name: 'nabla-dev', category: 'procedure', tags: ['category:procedure', 'pr'], agent_name: 'Codex',
+    }),
+    placed('mem_evt', 'Finished memory category migration.', {
+      scope: 'task', task_id: SITE, place_name: 'nabla-dev', kind: 'episodic', status: 'inferred', tags: ['auto-capture'],
+      provenance: { origin: 'run_promotion', agent: 'nabla:chat-capture' },
+    }),
+    placed('mem_old', 'Legacy untyped semantic entry stays untyped.', {
+      scope: 'personal', kind: 'semantic', tags: ['legacy'], provenance: { origin: 'human' },
+    }),
+  ]
+  const { searches } = await setupStubs(page, { memories: rows })
+  const browser = await openMemory(page)
+
+  await expect(cardOf(browser, 'mem_dec').getByTestId('memory-nature')).toHaveText('Decision')
+  await expect(cardOf(browser, 'mem_fact').getByTestId('memory-nature')).toHaveText('Fact')
+  await expect(cardOf(browser, 'mem_proc').getByTestId('memory-nature')).toHaveText('How-to')
+  await expect(cardOf(browser, 'mem_evt').getByTestId('memory-nature')).toHaveText('Event')
+  await expect(cardOf(browser, 'mem_old').getByTestId('memory-nature')).toHaveCount(0)
+
+  // 성격이 꼬리 첫 말로 서고(`How-to · nabla-dev · Saved by Codex`), `category:` 태그는 보이지 않는다
+  const procCard = cardOf(browser, 'mem_proc')
+  await expect(procCard).toContainText('How-to')
+  await expect(procCard).toContainText('#pr')
+  await expect(procCard).not.toContainText('#category:')
+  await expect(browser).not.toContainText('#category:')
+
+  const filter = browser.getByTestId('memory-nature-filter')
+  await expect(filter).toHaveValue('')
+  await expect(filter.locator('option')).toHaveText(['Any kind', 'Decisions', 'Facts', 'How-tos', 'Events'])
+  // 거름이 하나 늘어도 1280 폭의 줄은 하나다 - 찾기 칸이 줄어든다
+  const middle = async (id) => { const box = await browser.getByTestId(id).boundingBox(); return box.y + box.height / 2 }
+  expect(Math.abs(await middle('memory-nature-filter') - await middle('memory-add-toggle'))).toBeLessThanOrEqual(2)
+
+  await filter.selectOption('decision')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(1)
+  await expect(cardOf(browser, 'mem_dec')).toBeVisible()
+  expect(searches.at(-1)).toMatchObject({ category: 'decision', kind: '' })
+
+  await filter.selectOption('fact')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(1)
+  await expect(cardOf(browser, 'mem_fact')).toBeVisible()
+  expect(searches.at(-1)).toMatchObject({ category: 'fact', kind: '' })
+
+  await filter.selectOption('procedure')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(1)
+  await expect(cardOf(browser, 'mem_proc')).toBeVisible()
+  expect(searches.at(-1)).toMatchObject({ category: 'procedure', kind: '' })
+
+  await filter.selectOption('episodic')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(1)
+  await expect(cardOf(browser, 'mem_evt')).toBeVisible()
+  expect(searches.at(-1)).toMatchObject({ category: '', kind: 'episodic' })
+
+  // `Clear filters` 가 성격 거름도 함께 지운다
+  await pick(browser, 'Personal')
+  await expect(browser.getByTestId('memory-empty')).toContainText('No matching memories')
+  await browser.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(filter).toHaveValue('')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(5)
+
+  // `Reset filters` 도 성격 거름을 함께 지운다
+  await filter.selectOption('decision')
+  await cardOf(browser, 'mem_dec').getByRole('button', { name: '#sqlite' }).click()
+  await browser.getByRole('button', { name: 'Reset filters' }).click()
+  await expect(filter).toHaveValue('')
+  await expect(browser.getByTestId('memory-card')).toHaveCount(5)
+
+  // 그래프 보기에는 성격 거름이 서지 않는다
+  await browser.getByTestId('memory-view-mode').getByRole('radio', { name: 'Graph', exact: true }).click()
+  await expect(browser.getByTestId('memory-nature-filter')).toHaveCount(0)
+  await browser.getByTestId('memory-view-mode').getByRole('radio', { name: 'Split', exact: true }).click()
+  await expect(browser.getByTestId('memory-nature-filter')).toBeVisible()
+  await browser.getByTestId('memory-view-mode').getByRole('radio', { name: 'List', exact: true }).click()
+
+  // 390 폭에서 줄이 가로로 넘치지 않는다
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(browser.getByTestId('memory-nature-filter')).toBeVisible()
+  const overflow = await page.evaluate(() => {
+    const modal = document.querySelector('[data-testid="memory-browser-modal"]')
+    return {
+      doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      modal: modal ? modal.scrollWidth - modal.clientWidth : 0,
+    }
+  })
+  expect(overflow.doc).toBeLessThanOrEqual(1)
+  expect(overflow.modal).toBeLessThanOrEqual(1)
 })
 
 test('a person confirms an unconfirmed memory and edits one in its row', async ({ page }) => {

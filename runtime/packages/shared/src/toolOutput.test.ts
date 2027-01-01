@@ -106,6 +106,12 @@ describe("compactDynamicToolOutput", () => {
     const answers = [
       { id: "om_1", to: "thread:app", state: "delivered", note: "Delivered." },
       { id: "om_2", to: "shared:s1", state: "held", note: "Held until its owner allows it." },
+      {
+        id: "om_3",
+        to: "thread:app",
+        state: "waiting",
+        note: "That session reads it at the start of its next turn. It wakes nobody.",
+      },
       { state: "refused", code: "loop_limit", note: "Wait for a person to step in." },
     ];
     for (const answer of answers) {
@@ -116,9 +122,73 @@ describe("compactDynamicToolOutput", () => {
       expect(compact).toEqual({ orgMessage: { state: answer.state, note: answer.note } });
       expect(compactDynamicToolOutput(compact)).toEqual(compact);
     }
+    const ask = {
+      id: "om_4",
+      to: "thread:app",
+      state: "delivered",
+      deadlineAt: "2026-12-31T05:20:00+00:00",
+      note: "You are woken once, when all your answers are in or at 05:20 UTC.",
+    };
+    const compactAsk = compactDynamicToolOutput({
+      content: JSON.stringify(ask),
+      structuredContent: ask,
+    });
+    expect(compactAsk).toEqual({
+      orgMessage: {
+        state: "delivered",
+        note: ask.note,
+        deadlineAt: "2026-12-31T05:20:00+00:00",
+      },
+    });
+    expect(compactDynamicToolOutput(compactAsk)).toEqual(compactAsk);
     // The same words in the answer of another tool.
     expect(compactDynamicToolOutput({ state: "delivered", note: "Private" })).toBeUndefined();
     expect(compactDynamicToolOutput({ id: "run_1", state: "held" })).toBeUndefined();
+  });
+
+  it("keeps what became of a network message for each recipient, and not what to do next", () => {
+    const duet = {
+      id: "nm_01MB5DW9R4XR8W6DNR25JC19XQ",
+      to: "pa:claude-duet",
+      to_name: "Claude Duet",
+      state: "queued",
+      tier: "pull",
+      thread_id: "nm_01MB5DW9R4XR8W6DNR25JC19XQ",
+      sent_at: "2026-12-31T08:02:42Z",
+      note: "Queued. The recipient reads it the next time it calls check_inbox.",
+    };
+    // A chat that took the message from its inbox at once.
+    const chat = { ...duet, to: "thread:thread:app", to_name: undefined, state: "handed" };
+    const unknown = {
+      to: "Zeus",
+      state: "refused",
+      code: "unknown_recipient",
+      note: "No one you can message goes by that name.",
+    };
+    const kept = {
+      duet: { to: "pa:claude-duet", name: "Claude Duet", state: "sent" },
+      chat: { to: "thread:thread:app", state: "sent" },
+      unknown: { to: "Zeus", state: "refused", note: unknown.note },
+    };
+    const several = { state: "partial", to: ["…"], messages: [duet, unknown, chat], sent: 2 };
+    for (const [answer, networkMessages] of [
+      [duet, [kept.duet]],
+      [unknown, [kept.unknown]],
+      [several, [kept.duet, kept.unknown, kept.chat]],
+    ] as const) {
+      const compact = compactDynamicToolOutput([{ type: "text", text: JSON.stringify(answer) }]);
+      expect(compact).toEqual({ networkMessages });
+      expect(compactDynamicToolOutput(compact)).toEqual(compact);
+    }
+    // Another tool's mail, and more recipients than a message can have.
+    for (const other of [
+      { id: "msg_1", to: "someone@example.com", state: "queued" },
+      { messages: [{ id: "msg_1", to: "pa:claude-duet", state: "sent" }] },
+      { messages: Array.from({ length: 9 }, () => duet) },
+      { messages: [] },
+    ]) {
+      expect(compactDynamicToolOutput(other)).toBeUndefined();
+    }
   });
 
   it("keeps the name of the Studio tool that ran, which the row of the call shows", () => {

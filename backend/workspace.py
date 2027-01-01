@@ -75,8 +75,14 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess:
     from backend.executor.adapters.cli_common import clean_env
 
     # -C 뒤에는 로컬 절대 경로 한 칸만 둔다. 상대 이름이 - 로 시작해도 옵션으로 읽힐 수 없다.
-    if safepath.network_path(str(path)):
+    raw_path = os.fspath(path)
+    if "\0" in raw_path or safepath.network_path(raw_path):
         raise WorkspaceError("Choose a workspace on this computer")
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(path):
+            raise WorkspaceError("Choose a workspace on this computer")
     argv = ["git", "-C", str(path.absolute()), *own_git(*args), *args]
 
     def run() -> subprocess.CompletedProcess:
@@ -103,7 +109,18 @@ def validate_and_rev_parse(raw: str, *extra_flags: str) -> tuple[Path, list[str]
     """존재하는 디렉토리 + git repo + 광범위 경로(홈 루트·파일시스템 루트)·Nabla 내부 저장소 거부, 추가 `rev-parse` 플래그 결과를 함께 돌려준다."""
     from backend import storage
 
-    p = Path(raw).expanduser().resolve()
+    text = os.fspath(raw)
+    if "\0" in text or safepath.network_path(text):
+        raise WorkspaceError("Network (UNC) and WSL paths are not supported; choose a local folder")
+    candidate = Path(text).expanduser()
+    if safepath.network_path(str(candidate)):
+        raise WorkspaceError("Network (UNC) and WSL paths are not supported; choose a local folder")
+    if os.name == "nt":
+        from backend.accounts import store as accounts
+
+        if accounts.leads_to_network(candidate):
+            raise WorkspaceError("Network (UNC) and WSL paths are not supported; choose a local folder")
+    p = candidate.resolve()
     if not p.is_dir():
         raise WorkspaceError(f"Workspace path is not a directory: {p}")
     if p == Path.home() or p == Path(p.anchor):

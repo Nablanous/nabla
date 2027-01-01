@@ -3072,6 +3072,33 @@ it("saves a plan the person opened again and answers for it", async () => {
   await expect.element(openAgain).not.toBeInTheDocument();
 });
 
+it.each([
+  { name: "plan", input: { agents: [PLAIN_AGENT] }, cancel: "Cancel CAD Designer" },
+  {
+    name: "change",
+    tool: "nabla_change_agents" as const,
+    input: { changes: [], teams: [newTeams[0]] },
+    cancel: "Cancel",
+  },
+])("saves nothing of a $name the person opened again and cancelled", async (card) => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const router = await openCard(stack, `cancelled-${card.name}`, builder, card);
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const cancel = page.getByRole("button", { name: card.cancel, exact: true });
+  await expect.element(cancel).toBeVisible();
+  await say(`cancelled-${card.name}`, 11);
+  await expect.element(cancel).not.toBeInTheDocument();
+  await openAgain.click();
+  await cancel.click();
+  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+  await expect.element(cancel).not.toBeInTheDocument();
+  await expect.element(openAgain).not.toBeInTheDocument();
+  await expect.element(page.getByText("Cancelled").first()).toBeVisible();
+  expect(builder.saveAgent).not.toHaveBeenCalled();
+  expect(builder.saveTeam).not.toHaveBeenCalled();
+});
+
 it("keeps a plan open while the person writes from where they can't press it", async () => {
   using stack = new DisposableStack();
   const router = await openCard(stack, "away", makeTestBuilder(), {
@@ -5157,4 +5184,251 @@ it.each([
   await userEvent.keyboard("{Enter}");
   await expect.element(decision).toBeEnabled();
   expect(document.activeElement).not.toBe(decision.element());
+});
+
+it("shows a check row on its matched item, marks left-out skills, and saves the same instructions Details shows", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const expectedInstructions =
+    "Quote every claim verbatim.\n\n## Before you hand it over\nRun check_quotes on the draft and fix every miss.";
+  const router = await openCard(stack, "agent-check-item", builder, {
+    input: {
+      agents: [
+        {
+          id: "brief_writer",
+          name: "Brief Writer",
+          description: "Writes cited research briefs.",
+          instructions: "Quote every claim verbatim.",
+          access: "read",
+          items: [
+            {
+              id: "cite_sources",
+              kind: "skill",
+              mode: "attach",
+              title: "Cite sources",
+              description: "Keeps exact quotes.",
+              icon: "book",
+              step: "Write the brief",
+              reason: "Keeps quotes exact",
+            },
+            {
+              id: "studio_tool_check_quotes",
+              kind: "tool",
+              mode: "attach",
+              title: "Quotes check",
+              description: "Checks every quote against the source.",
+              icon: "wrench",
+              reason: "Checks the result",
+            },
+          ],
+          check: {
+            by: "tool",
+            id: "check_quotes",
+            title: "Quotes check",
+            how: "Run check_quotes on the draft and fix every miss.",
+          },
+          leftOut: ["pdf-notes"],
+        },
+      ],
+    },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(create).toBeEnabled();
+  const toolRow = document.querySelector<HTMLElement>(
+    '[data-item="tool:studio_tool_check_quotes"]',
+  );
+  expect(toolRow).not.toBeNull();
+  expect(toolRow?.textContent).toContain("Check the result");
+  expect(document.querySelector("[data-agent-check]")).toBeNull();
+
+  const leftOutRow = document.querySelector<HTMLElement>('[data-agent-left-out="pdf-notes"]');
+  expect(leftOutRow).not.toBeNull();
+  expect(leftOutRow?.textContent).toContain("pdf-notes");
+  expect(leftOutRow?.textContent).toContain("Not included");
+  expect(leftOutRow?.querySelector("button")).toBeNull();
+
+  await details.click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByText("Checks", { exact: true })).toBeVisible();
+  expect(dialog.element().textContent).toContain("Quotes check");
+  expect(dialog.element().textContent).toContain(
+    "Run check_quotes on the draft and fix every miss.",
+  );
+  expect(dialog.element().textContent).toContain(
+    "Starts without your personal skills, plugins, connectors, MCP servers, hooks or user instruction files.",
+  );
+  expect(dialog.element().textContent).toContain("pdf-notes");
+  expect(dialog.element().textContent).toContain(expectedInstructions);
+  await userEvent.keyboard("{Escape}");
+
+  await create.click();
+  await vi.waitFor(() => expect(builder.saveAgent).toHaveBeenCalledTimes(1));
+  expect(builder.saveAgent.mock.calls[0]![0].instructions).toBe(expectedInstructions);
+});
+
+it("shows standalone and person checks without buttons, and skips appending person check text", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const router = await openCard(stack, "agent-check-rows", builder, {
+    input: {
+      agents: [
+        {
+          id: "code_editor",
+          name: "Code Editor",
+          description: "Edits code in small steps.",
+          instructions: "Keep patches small.",
+          access: "edits",
+          items: [
+            {
+              id: "small_diff",
+              kind: "skill",
+              mode: "attach",
+              title: "Small diffs",
+              description: "Keeps diffs tight.",
+              icon: "book",
+              step: "Edit code",
+              reason: "Avoids stray edits",
+            },
+          ],
+          check: {
+            by: "project",
+            title: "Related project tests",
+            how: "Run git diff --name-only and run tests for changed files.",
+          },
+          leftOut: ["review-pr"],
+        },
+        {
+          id: "tone_writer",
+          name: "Tone Writer",
+          description: "Writes announcement copy.",
+          instructions: "Match the brand voice.",
+          access: "read",
+          check: {
+            by: "person",
+            title: "Only a person can judge tone",
+            how: "Read the draft aloud before sending.",
+          },
+        },
+      ],
+    },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(create).toBeEnabled();
+  const projectRow = document.querySelector<HTMLElement>('[data-agent-check="project"]');
+  expect(projectRow).not.toBeNull();
+  expect(projectRow?.textContent).toContain("Check the result");
+  expect(projectRow?.textContent).toContain("Related project tests");
+  expect(projectRow?.querySelector("button")).toBeNull();
+
+  const personRow = document.querySelector<HTMLElement>('[data-agent-check="person"]');
+  expect(personRow).not.toBeNull();
+  expect(personRow?.textContent).toContain("Check the result");
+  expect(personRow?.textContent).toContain("You");
+  expect(personRow?.textContent).toContain("Only a person can judge tone");
+  expect(personRow?.querySelector("button")).toBeNull();
+
+  const leftOutRow = document.querySelector<HTMLElement>('[data-agent-left-out="review-pr"]');
+  expect(leftOutRow).not.toBeNull();
+  expect(leftOutRow?.textContent).toContain("review-pr");
+  expect(leftOutRow?.textContent).toContain("Not included");
+  expect(leftOutRow?.querySelector("button")).toBeNull();
+
+  await page.getByRole("button", { name: "2 agents · Details" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByText("Checks · code_editor", { exact: true })).toBeVisible();
+  expect(dialog.element().textContent).toContain("Checks · tone_writer");
+  expect(dialog.element().textContent).toContain("Not included · code_editor");
+  expect(dialog.element().textContent).toContain("Not included · tone_writer");
+  const expectedCode =
+    "Keep patches small.\n\n## Before you hand it over\nRun git diff --name-only and run tests for changed files.";
+  expect(dialog.element().textContent).toContain(expectedCode);
+  expect(
+    dialog.getByText("Instructions · tone_writer", { exact: true }).element().parentElement
+      ?.textContent,
+  ).not.toContain("Before you hand it over");
+  await userEvent.keyboard("{Escape}");
+
+  await create.click();
+  await vi.waitFor(() => expect(builder.saveAgent).toHaveBeenCalledTimes(2));
+  expect(builder.saveAgent.mock.calls[0]![0].instructions).toBe(expectedCode);
+  expect(builder.saveAgent.mock.calls[1]![0].instructions).toBe("Match the brand voice.");
+});
+
+it("checks the same appended instructions when restoring an interrupted agent save", async () => {
+  using stack = new DisposableStack();
+  const builder = makeTestBuilder();
+  const expectedInstructions =
+    "Write every size in mm.\n\n## Before you hand it over\nRun pytest on changed modules.";
+  builder.saveAgent.mockRejectedValueOnce(new Error("Couldn't create CAD Designer"));
+  builder.matchesAgent.mockResolvedValueOnce(true);
+  const router = await openCard(stack, "agent-check-restore", builder, {
+    input: {
+      agents: [
+        {
+          ...PLAIN_AGENT,
+          check: {
+            by: "project",
+            title: "Related tests",
+            how: "Run pytest on changed modules.",
+          },
+        },
+      ],
+    },
+  });
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await create.click();
+  await vi.waitFor(() => expect(builder.matchesAgent).toHaveBeenCalledTimes(1));
+  expect(builder.saveAgent.mock.calls[0]![0].instructions).toBe(expectedInstructions);
+  expect(builder.matchesAgent.mock.calls[0]![0].instructions).toBe(expectedInstructions);
+});
+
+it("keeps buttons below an agent plan card stationary while Nabla's lists load and shows truncated card names in a tooltip", async () => {
+  using stack = new DisposableStack();
+  const base = makeTestBuilder();
+  const { data } = base.bases.current();
+  const bases = hostValue<ReturnType<NablaBuilder["bases"]["current"]>>({
+    phase: "loading",
+    data: null,
+  });
+  const longName = "Harbor Release Visual Layout Inspector";
+  const input = {
+    agents: [
+      {
+        ...PLAIN_AGENT,
+        name: longName,
+        provider: "claude",
+        model: "claude-opus-4-6",
+        effort: "high",
+      },
+    ],
+  };
+  stack.defer(() => void page.viewport(1280, 720));
+  await page.viewport(960, 600);
+  const router = await openCard(
+    stack,
+    "steady-plan-card",
+    { ...base, bases: { ...bases, retry: () => {} } },
+    { input },
+  );
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(create).toBeDisabled();
+  const belowButton = page.getByRole("button", { name: "Copy message" }).first();
+  await expect.element(belowButton).toBeVisible();
+  const topWhileLoading = belowButton.element().getBoundingClientRect().top;
+
+  bases.set({ phase: "ready", data });
+  await expect.element(create).toBeEnabled();
+  const topAfterLoad = belowButton.element().getBoundingClientRect().top;
+  expect(Math.abs(topAfterLoad - topWhileLoading)).toBeLessThanOrEqual(1);
+
+  await page.viewport(360, 600);
+  const triggerSpan = document.querySelector<HTMLElement>(
+    '[data-nabla-build="nabla_build_agent"] [data-slot="dialog-trigger"] span[data-slot="tooltip-trigger"]',
+  )!;
+  expect(triggerSpan).not.toBeNull();
+  await vi.waitFor(() => expect(triggerSpan.scrollWidth).toBeGreaterThan(triggerSpan.clientWidth));
+  await userEvent.hover(triggerSpan);
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longName);
+  });
 });

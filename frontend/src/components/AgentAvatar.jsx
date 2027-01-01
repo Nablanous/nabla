@@ -72,8 +72,10 @@ function LogoFace({ agent = null, agentRef = null, size, className = '', label =
 /** 이름 옆의 하네스 로고 - 얼굴이 작아 로고를 들지 못하는 자리에서 특화 에이전트의 이름 뒤에 선다. 기본 에이전트에는 없다(얼굴이 그 로고다) */
 export function HarnessMark({ agent = null, agentRef = null, size = 12, className = '' }) {
   const id = agent?.id || agentRef || null
-  const picture = useAgentPicture(id) || drafted(agent)
-  const doc = withHarness(agent, id)
+  const pictures = useContext(OtherPictures)
+  const local = useAgentPicture(pictures ? null : id)
+  const picture = pictures ? pictures.get(id) : local || drafted(agent)
+  const doc = pictures ? agent : withHarness(agent, id)
   if (!picture || !doc) return null
   return <span className={`harness-mark ${className}`} aria-hidden="true"><HarnessLogo agent={doc} size={size} /></span>
 }

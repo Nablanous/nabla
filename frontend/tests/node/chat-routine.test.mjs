@@ -50,6 +50,17 @@ describe('what the card says', () => {
     assert.equal(fold({ ...MONDAY, turned_off: {} }).turnedOff, null)
   })
 
+  test('whoever turned it off has the name it has elsewhere, never an id', () => {
+    const roster = [...ROSTER, { id: 'claude-2', name: 'Claude Code (Account 2)' }]
+    const by = (turned_off) => chatRoutine(agentRoutineRows([{ ...MONDAY, turned_off }])[0], { ...names, roster }).turnedOff.by
+    // 팀 리드와 바깥 앱은 로스터에 없다 - 서버가 이름을 함께 보낸다
+    assert.equal(by({ by: 'squad--care', name: 'Care team' }), 'Care team')
+    assert.equal(by({ by: 'basic:mcp-claude-code', name: 'Claude Code' }), 'Claude Code')
+    // 이름을 보내지 않는 앞 판의 컴퓨터
+    assert.equal(by({ by: 'basic:hub-claude-2' }), 'Claude Code (Account 2)')
+    assert.deepEqual([by({ by: 'deleted_agent' }), by({ by: 'basic:unknown' })], ['Deleted agent', 'an agent'])
+  })
+
   test('one that only reports says that it only reads', () => {
     const report = { ...MONDAY, chat: undefined }
     assert.deepEqual([fold(report).permission, fold({ ...report, network: true }).permission], ['Read-only', 'Read-only with web access'])
@@ -343,6 +354,54 @@ describe('how the card reads and what it presses', () => {
     globalThis.__routines.approveSetup = async (...args) => { sent.push(args); return { state: 'applied', after: preview().after } }
     await source.decide(current, 'approve')
     assert.deepEqual(sent[0], [requestId, 'capped-7200', { runtime_seconds: 7200 }])
+  })
+
+  test('a change behind a failed read still asks for another review, and a mere failure does not', async () => {
+    let asked = 'original'
+    let down = false
+    const source = await followSetup(async (id, set) => {
+      if (down) throw Object.assign(new Error('Nabla is restarting'), { status: 503 })
+      return preview(set, asked)
+    })
+    const fail = async () => {
+      down = true
+      source.retry()
+      await settle()
+      assert.deepEqual(source.current(), { state: 'failed' })
+      down = false
+    }
+    await source.choose({ permission: 'edits' })
+    const reviewed = source.current()
+    await fail()
+    source.retry()
+    await settle()
+    assert.deepEqual(source.current(), reviewed)
+    await fail()
+    asked = 'changed'
+    source.retry()
+    await settle()
+    assert.equal(source.current().revision, reviewed.revision + 1)
+    assert.equal(source.current().choices.permission.value, 'edits')
+  })
+
+  test('a note that changes only for the picked value asks for another review', async () => {
+    let note = 'Runs may stop'
+    const source = await followSetup(async (id, set) => {
+      const read = preview(set)
+      return set ? { ...read, warnings: [note], mark: `${read.mark}-${note}` } : read
+    })
+    const first = source.current()
+    await source.choose({ permission: 'edits' })
+    const reviewed = source.current()
+    assert.equal(reviewed.revision, first.revision)
+    source.retry()
+    await settle()
+    assert.equal(source.current(), reviewed)
+    note = 'Runs only read files'
+    source.retry()
+    await settle()
+    assert.deepEqual(source.current().warnings, [note])
+    assert.equal(source.current().revision, reviewed.revision + 1)
   })
 
   test('an approval whose pick became unavailable asks for another review', async () => {

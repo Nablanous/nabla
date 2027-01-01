@@ -403,8 +403,10 @@ it.effect.each(deliveries)(
         yield* worker.drain();
         const explicitSteer =
           delivery === "user steering" || delivery === "promoted queued message";
+        // A result waits in Claude's own queue until its next step, so it aborts nothing.
+        const joinsTurn = explicitSteer || delivery === "child completion";
         assert.equal(batchAbort.signal.aborted, explicitSteer);
-        assert.equal(offers.length, explicitSteer ? 2 : 1);
+        assert.equal(offers.length, joinsTurn ? 2 : 1);
         const finished = yield* watch(
           (event) =>
             event.type === "run.updated" &&
@@ -415,12 +417,32 @@ it.effect.each(deliveries)(
         for (const id of statusIds)
           yield* Queue.offer(sdkMessages, toolResult(id, batchAbort.signal.aborted));
         if (explicitSteer) yield* Queue.offer(sdkMessages, result("aborted", true));
+        if (delivery === "child completion") {
+          const unread = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(unread.subagents[0]?.completionDelivery?.state, "claimed");
+          const delivered = yield* watch(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.payload.completionDelivery?.state === "delivered",
+          );
+          yield* Queue.offer(
+            sdkMessages,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: offers[1]!.uuid,
+              state: "started",
+              uuid: "notice-read",
+              session_id: sessionId,
+            }),
+          );
+          yield* Fiber.join(delivered);
+        }
         yield* Queue.offer(sdkMessages, result("completed", false));
         yield* Fiber.join(finished);
         yield* worker.drain();
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
-        if (!explicitSteer) {
+        if (!joinsTurn) {
           const queued = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
           const noticeFinished = yield* watch(
             (event) =>
@@ -428,18 +450,9 @@ it.effect.each(deliveries)(
               event.payload.id === queued.id &&
               event.payload.status === "waiting",
           );
-          const delivered =
-            delivery === "child completion"
-              ? yield* watch(
-                  (event) =>
-                    event.type === "subagent.updated" &&
-                    event.payload.completionDelivery?.state === "delivered",
-                )
-              : null;
           yield* Queue.offer(sdkMessages, result("notice-completed", false));
           yield* Fiber.join(noticeFinished);
           yield* worker.drain();
-          if (delivered !== null) yield* Fiber.join(delivered);
         }
         const after = yield* orchestrator.getThreadProjection(threadId);
         const reads = after.turnItems.filter((item) =>
@@ -456,17 +469,15 @@ it.effect.each(deliveries)(
           offers.filter((offer) => offer.priority === "now").length,
           explicitSteer ? 1 : 0,
         );
-        if (!explicitSteer) {
+        if (delivery === "child completion") {
+          assert.equal(after.runs.length, 1);
+          assert.equal(after.messages.filter((message) => message.id === messageId).length, 1);
+        } else if (!joinsTurn) {
           assert.equal(after.runs.length, 2);
-          if (delivery === "child completion") {
-            assert.equal(after.messages.filter((message) => message.id === messageId).length, 1);
-            assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
-          } else {
-            assert.equal(
-              after.messages.filter((message) => message.scheduledTaskId !== undefined).length,
-              1,
-            );
-          }
+          assert.equal(
+            after.messages.filter((message) => message.scheduledTaskId !== undefined).length,
+            1,
+          );
         }
         yield* orchestrator.recoverDelegatedTasks;
         yield* orchestrator.resumeQueuedRuns;

@@ -307,6 +307,26 @@ describe("NablaMemoryCapturer", () => {
       workspacePath: "/repo/nabla",
     });
 
+    // Every chat reads the memory, so a chat that has read a problem report adds nothing to it.
+    const projection = makeProjection();
+    const reportRead = {
+      ...projection.turnItems[0],
+      runId: RunId.make("run-earlier"),
+      type: "dynamic_tool",
+      toolName: "mcp__nabla-engine__nabla_report_read",
+      input: { id: "rep_1" },
+      output: { report: { id: "rep_1" } },
+    } as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
+    expect(
+      NablaMemoryCapturer.captureRequestOf(signal, {
+        projection: { ...projection, turnItems: [reportRead, ...projection.turnItems] },
+        projectRoot: "/repo/nabla",
+        agentId: null,
+        isOrgThread: false,
+        isTaskThread: false,
+      }),
+    ).toBeUndefined();
+
     // Org threads, task threads, and subagent child threads are never auto-captured.
     expect(
       NablaMemoryCapturer.captureRequestOf(signal, {

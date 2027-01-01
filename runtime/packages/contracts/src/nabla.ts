@@ -189,6 +189,17 @@ export const NablaTeamMode = Schema.Literals(["dynamic", "workflow", "team", "fi
 );
 export type NablaTeamMode = typeof NablaTeamMode.Type;
 
+/**
+ * One face in a team's picture. The person's other computers cannot look up this one's agents, so the
+ * team's row carries what to draw: its face, or its coding agent's logo where it has none.
+ */
+export const NablaTeamFace = Schema.Struct({
+  ...NablaProfileFields,
+  agentId: TrimmedNonEmptyString,
+  harness: Schema.optionalKey(ForwardCompatibleNullable(NablaHarnessId)),
+});
+export type NablaTeamFace = typeof NablaTeamFace.Type;
+
 export const NablaEngineAgent = teamRow(
   Schema.Struct({
     ...NablaProfileFields,
@@ -244,6 +255,8 @@ export const NablaEngineAgent = teamRow(
     memberCount: Schema.optionalKey(ForwardCompatibleNullable(NonNegativeInt)),
     /** Optional, on a team: the name of the agent that leads it. */
     leadName: Schema.optionalKey(ForwardCompatibleNullable(TrimmedNonEmptyString)),
+    /** Optional, on a team: the faces its picture shows, its lead's first. */
+    faces: Schema.optionalKey(ForwardCompatibleNullable(Schema.Array(NablaTeamFace))),
   }),
 );
 export type NablaEngineAgent = typeof NablaEngineAgent.Type;
@@ -571,12 +584,17 @@ export const NablaMemoryKind = Schema.Literals([
 ]);
 export type NablaMemoryKind = typeof NablaMemoryKind.Type;
 
+export const NablaMemoryCategory = Schema.Literals(["decision", "fact", "procedure"]);
+export type NablaMemoryCategory = typeof NablaMemoryCategory.Type;
+
 export const NablaMemoryEntry = Schema.Struct({
   id: TrimmedNonEmptyString,
   title: Schema.String,
   body: Schema.String,
   /** Nabla may return additional memory kinds. */
   kind: TrimmedNonEmptyString,
+  /** Optional knowledge nature; open string so newer server values still decode. */
+  category: Schema.optionalKey(TrimmedNonEmptyString),
   tags: Schema.Array(Schema.String),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -589,6 +607,7 @@ export const NablaMemorySearchRequest = Schema.Struct({
   threadId: TrimmedNonEmptyString,
   agentId: TrimmedNonEmptyString,
   query: Schema.String,
+  category: Schema.optionalKey(NablaMemoryCategory),
   limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: NABLA_MEMORY_SEARCH_MAX_LIMIT })),
 });
 export type NablaMemorySearchRequest = typeof NablaMemorySearchRequest.Type;
@@ -621,6 +640,8 @@ export const NablaMemoryEntryResponse = Schema.Struct({
   entry: NablaMemoryEntry,
   /** What the agent may do with a locked memory it was allowed to read. */
   note: Schema.optionalKey(Schema.String),
+  /** Set on a write that superseded an older memory. */
+  replaces: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type NablaMemoryEntryResponse = typeof NablaMemoryEntryResponse.Type;
 
@@ -647,6 +668,9 @@ export const NablaMemoryWriteRequest = Schema.Struct({
   tags: Schema.Array(TrimmedNonEmptyString),
   /** Absent: where the thread works (its team's workspace, else its project), or personal memory. */
   kind: Schema.optionalKey(NablaMemoryKind),
+  /** Optional on the wire so older engines and servers interoperate. */
+  category: Schema.optionalKey(NablaMemoryCategory),
+  replaces: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type NablaMemoryWriteRequest = typeof NablaMemoryWriteRequest.Type;
 
@@ -683,6 +707,7 @@ export type NablaMemoryCaptureResponse = typeof NablaMemoryCaptureResponse.Type;
  * it. It names that chat by its id alone, since a guest or another agent may read this one.
  */
 export const NABLA_LAST_CHAT_ROW = "nabla_last_chat";
+export const NABLA_ORG_NOTICES_ROW = "nabla_org_notices";
 
 /** 4.13: asks what a conversation starts with. The engine sends it, never an agent. */
 export const NablaMemoryStartRequest = Schema.Struct({
@@ -710,12 +735,16 @@ export const NablaNextPlanRequest = Schema.Struct({
   instanceId: ProviderInstanceId,
   /** The specialized agent the chat runs; null for a basic one. */
   agentId: Schema.NullOr(TrimmedNonEmptyString),
+  /** The account listed when this session opened, even if the agent has since moved. */
+  accountVersion: Schema.optionalKey(TrimmedNonEmptyString),
   model: Schema.NullOr(TrimmedNonEmptyString),
   effort: Schema.NullOr(TrimmedNonEmptyString),
   /** When the turn started: where another chat has moved the agent since holds for this one too. */
   startedAt: Schema.NullOr(IsoDateTime),
   /** When the provider says the limit lifts; null when it does not say. */
   resetAt: Schema.NullOr(IsoDateTime),
+  /** The provider turned the account away, as after a subscription ended, so no window tells. */
+  refused: Schema.optionalKey(Schema.Boolean),
   /** What the person last asked for, which decides between two companies' models. */
   text: Schema.String,
   runtimeMode: RuntimeMode,
@@ -1072,7 +1101,13 @@ export const NablaToolCallResponse = Schema.Struct({
 });
 export type NablaToolCallResponse = typeof NablaToolCallResponse.Type;
 
+export const NablaInboxQuestionFields = {
+  question: Schema.optionalKey(Schema.String),
+  choices: Schema.optionalKey(Schema.Array(Schema.String)),
+};
+
 export const NablaInboxSubmitRequest = Schema.Struct({
+  ...NablaInboxQuestionFields,
   threadId: TrimmedNonEmptyString,
   agentId: TrimmedNonEmptyString,
   title: TrimmedNonEmptyString,
@@ -1083,6 +1118,8 @@ export const NablaInboxSubmitRequest = Schema.Struct({
 export type NablaInboxSubmitRequest = typeof NablaInboxSubmitRequest.Type;
 
 export const NablaInboxSubmitResponse = Schema.Struct({
+  question: Schema.optionalKey(Schema.String),
+  note: Schema.optionalKey(Schema.String),
   id: TrimmedNonEmptyString,
   created: Schema.Boolean,
 });
@@ -1322,9 +1359,14 @@ export const NablaOrgSession = Schema.Struct({
 });
 export type NablaOrgSession = typeof NablaOrgSession.Type;
 
+export const NablaOrgMessageKind = Schema.Literals(["tell", "ask", "answer"]);
+export type NablaOrgMessageKind = typeof NablaOrgMessageKind.Type;
+
 export const NablaOrgMessageState = Schema.Literals([
+  "waiting",
   "held",
   "delivered",
+  "replaced",
   "declined",
   "expired",
   "failed",
@@ -1353,6 +1395,10 @@ export const NablaOrgMessageSendRequest = Schema.Struct({
   text: TrimmedNonEmptyString,
   replyTo: Schema.NullOr(TrimmedNonEmptyString),
   requestId: NablaOrgRequestId,
+  kind: Schema.optionalKey(NablaOrgMessageKind),
+  about: Schema.optionalKey(Schema.String),
+  waitMinutes: Schema.optionalKey(Schema.Number),
+  otherwise: Schema.optionalKey(Schema.String),
 });
 export type NablaOrgMessageSendRequest = typeof NablaOrgMessageSendRequest.Type;
 
@@ -1360,8 +1406,9 @@ export const NablaOrgMessageSendResponse = Schema.Union([
   Schema.Struct({
     id: TrimmedNonEmptyString,
     to: TrimmedNonEmptyString,
-    state: Schema.Literals(["held", "delivered"]),
+    state: Schema.Literals(["held", "delivered", "waiting"]),
     note: Schema.String,
+    deadlineAt: Schema.optionalKey(IsoDateTime),
   }),
   Schema.Struct({
     state: Schema.Literal("refused"),
@@ -1370,6 +1417,38 @@ export const NablaOrgMessageSendResponse = Schema.Union([
   }),
 ]);
 export type NablaOrgMessageSendResponse = typeof NablaOrgMessageSendResponse.Type;
+
+export const NablaOrgNoticeItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: Schema.Literals(["tell", "answer"]),
+  from: Schema.Struct({
+    address: Schema.String,
+    agent: Schema.String,
+  }),
+  sentAt: IsoDateTime,
+  text: Schema.String,
+});
+export type NablaOrgNoticeItem = typeof NablaOrgNoticeItem.Type;
+
+export const NablaOrgNoticesResponse = Schema.Struct({
+  text: Schema.String,
+  ids: Schema.Array(TrimmedNonEmptyString),
+  notices: Schema.Array(NablaOrgNoticeItem),
+});
+export type NablaOrgNoticesResponse = typeof NablaOrgNoticesResponse.Type;
+
+export const NablaOrgNoticesAckRequest = Schema.Struct({
+  threadId: TrimmedNonEmptyString,
+  agentId: TrimmedNonEmptyString,
+  runId: Schema.NullOr(TrimmedNonEmptyString),
+  ids: Schema.Array(TrimmedNonEmptyString),
+});
+export type NablaOrgNoticesAckRequest = typeof NablaOrgNoticesAckRequest.Type;
+
+export const NablaOrgNoticesAckResponse = Schema.Struct({
+  told: NonNegativeInt,
+});
+export type NablaOrgNoticesAckResponse = typeof NablaOrgNoticesAckResponse.Type;
 
 export const NablaOrgClaimHolder = Schema.Struct({
   address: Schema.NullOr(TrimmedNonEmptyString),
@@ -1850,6 +1929,13 @@ export const NablaRoutineLimitsInput = Schema.Struct({
 });
 export type NablaRoutineLimitsInput = typeof NablaRoutineLimitsInput.Type;
 
+/** When a recurring Chat routine skips its rounds until a set time (Nabla D907). */
+export const NablaRoutineRest = Schema.Struct({
+  until: Schema.String,
+  reason: Schema.String,
+});
+export type NablaRoutineRest = typeof NablaRoutineRest.Type;
+
 export const NablaRoutineDetail = teamRow(
   Schema.Struct({
     id: TrimmedNonEmptyString,
@@ -1879,6 +1965,7 @@ export const NablaRoutineDetail = teamRow(
     lastStatus: Schema.NullOr(Schema.String),
     lastRunAt: Schema.NullOr(Schema.String),
     nextRunAt: Schema.NullOr(Schema.String),
+    rest: Schema.optionalKey(Schema.NullOr(NablaRoutineRest)),
     pendingProposals: NonNegativeInt,
   }),
 );
@@ -1943,6 +2030,7 @@ export const NablaRoutineUpdateRequest = Schema.Struct({
   runsIn: Schema.optionalKey(NablaRoutineRunsIn),
   turnOn: Schema.optionalKey(Schema.Boolean),
   turnOff: Schema.optionalKey(Schema.String),
+  rest: Schema.optionalKey(NablaRoutineRest),
   permission: Schema.optionalKey(NablaRoutinePermission),
   conversation: Schema.optionalKey(NablaRoutineConversation),
   worktree: Schema.optionalKey(Schema.Boolean),
@@ -2235,6 +2323,33 @@ const KitProgram = Schema.Struct({
   get: Schema.optionalKey(Schema.String),
 });
 
+/** One way of going on: how to start it here, what it costs and what ends it. */
+const KitWay = Schema.Struct({
+  way: Schema.String,
+  name: Schema.String,
+  /** The harness that has it, or Nabla itself. */
+  on: Schema.String,
+  does: Schema.String,
+  how: Schema.String,
+  avoid: Schema.String,
+  cost: Schema.String,
+  stop: Schema.optionalKey(Schema.String),
+  needs: Schema.optionalKey(Schema.String),
+  note: Schema.optionalKey(Schema.String),
+  /** It costs clearly more, so the person says yes first. */
+  ask_first: Schema.optionalKey(Schema.Boolean),
+  /** The fields of an agent's card that keep it on. Absent for a way that each task starts. */
+  card: Schema.optionalKey(
+    Schema.Struct({
+      provider: Schema.String,
+      model: Schema.String,
+      effort: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  seen: Schema.optionalKey(Schema.String),
+  link: Schema.optionalKey(Schema.String),
+});
+
 export const NablaAgentKitResponse = Schema.Struct({
   steps: Schema.Array(
     Schema.Struct({
@@ -2314,6 +2429,44 @@ export const NablaAgentKitResponse = Schema.Struct({
         strongest_models: Schema.optionalKey(KitNames),
       }),
     ),
+  ),
+  /** Ways of going on for the shape of each step: `/goal`, Persistent, a swarm, a routine, a review command. */
+  ways: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        shape: Schema.String,
+        about: Schema.String,
+        steps: KitSteps,
+        tip: Schema.String,
+        use: Schema.Array(KitWay),
+      }),
+    ),
+  ),
+  /** How the agent checks its result before handing it over (Nabla D913). Absent in editions without it. */
+  check: Schema.optionalKey(
+    Schema.Struct({
+      by: Schema.String,
+      title: Schema.String,
+      how: Schema.String,
+      steps: KitSteps,
+      id: Schema.optionalKey(Schema.String),
+      why: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** What a specialized agent starts without, and up to five installed skills of the person's that fit. */
+  left_out: Schema.optionalKey(
+    Schema.Struct({
+      note: Schema.String,
+      skills: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            on: Schema.String,
+            steps: KitSteps,
+          }),
+        ),
+      ),
+    }),
   ),
   /** The model and effort to run it on, best first, and why. Absent until Nabla has rankings. */
   setup: Schema.optionalKey(

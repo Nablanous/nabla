@@ -13,7 +13,10 @@
 | `POST /api/engine/threads/{thread_id}/stop` | run · local_runner | 주인 · 이 PC - `runId` 면 그 차례만(Esc), 없으면 Stop |
 | `GET /api/engine/requests` | host | 주인 - 감시자의 기다리는 요청 표 |
 | `POST /api/engine/threads/{thread_id}/requests/{request_id}` | host | 넓히는 답(accept · 글 답)은 `require_human`, 연결의 Task 나 Routine 의 스레드면 브라우저 세션만(D551 · D472 · D823 - 토큰을 읽는 에이전트가 자기 일을 스스로 승인하지 못하게). 일을 줄이는 답(decline · cancel)은 주인의 자격이면 된다 |
+| `GET /api/engine/open-cards` | host | 이 PC 의 브라우저 세션 - 답을 받지 못해 Inbox 에 서는 계획 · 질문 카드(D912) |
+| `POST /api/engine/open-cards/dismiss` | host | 이 PC 의 브라우저 세션 · `require_human` - 카드를 Inbox 에서만 내린다(D912) |
 | `GET /api/engine/targets` | host | 주인 - TUI 의 상대 목록(엔진에서 돌 수 없는 줄은 까닭과 함께) |
+| `POST` · `GET` · `DELETE /api/engine/rest` | host | 주인 · 이 PC - 업데이트 앞에 도는 대화를 걸음 사이에서 쉬게 하기 · 지금 상태 · 그만 쉬기(셸이 부른다, D903) |
 
 LAN 요청 · 계정 세션 · 연결 열쇠는 이 문에 닿지 못한다 - 미들웨어(`ApiAuth` · `route_capabilities`)가 먼저 닫고 처리기가 자격의 종류를 다시 잰다.
 """
@@ -115,7 +118,8 @@ def engine_threads_list(request: Request):
     """Nabla 가 만든 엔진 스레드 - 마지막 걸음이 새로운 것부터 `?limit=`(기본 100, 500 까지)개. `?caller=tui|task|routine` 으로 거른다.
 
     `?active=1` 은 데스크톱 셸의 끝내기 · 업데이트 앞의 물음(D148 · D659)이다 - 감시자의 표가 아니라 엔진에 지금 물어 차례가 도는 스레드만 `{threads, engine,
-    unchecked}` 로 돌려준다(`engine_threads.active_threads`). `unchecked` 는 묻지 못한 차례의 수다(엔진 화면에서 직접 연 대화 · 상한 밖). 엔진이 없으면
+    unchecked}` 로 돌려준다(`engine_threads.active_threads`). 줄의 `engine.resumes` 는 다시 띄운 뒤 스스로 이어지는 대화다(D903) - 말하지 않는 옛 엔진의 줄은
+    거짓이다. `unchecked` 는 묻지 못한 차례의 수다(엔진 화면에서 직접 연 대화 · 상한 밖). 엔진이 없으면
     `engine: off` 와 빈 목록, 묻지 못하면 503 · 504 · 502 다 - 빈 목록에 `unchecked: 0` 은 "물었고 아무것도 돌지 않는다" 일 때만이다. 예외는 관리 밖의 엔진이
     답하지 않을 때다 - 데스크톱이 끝내지 않는 엔진이라 `engine: unowned` 와 빈 목록이다(R6-C 5)."""
     try:
@@ -133,7 +137,8 @@ def engine_threads_list(request: Request):
             found = engine_threads.active_threads(watch.in_flight() if watch is not None else ())
             keys = ("status", "latestRunId", "activeRunId", "pendingRequestCount")
             return {"engine": found["engine"], "unchecked": found["unchecked"],
-                    "threads": [{**engine_threads.summary(record), "engine": {key: row.get(key) for key in keys}}
+                    "threads": [{**engine_threads.summary(record),
+                                 "engine": {**{key: row.get(key) for key in keys}, "resumes": row.get("resumes") is True}}
                                 for record, row in found["threads"]]}
         limit = _int_param(request.query_params, "limit", least=1, maximum=LIST_MAX) or LIST_DEFAULT
         watch = _watch(request)
@@ -324,6 +329,31 @@ def engine_request_answer(thread_id: str, request_id: str, request: Request, bod
     return answer
 
 
+# ── 답을 받지 못한 계획 · 질문 카드(D912) ──────────────────────────────────────
+@router.get("/engine/open-cards")
+def engine_open_cards(request: Request):
+    """`{cards: [{itemId, threadId, threadTitle, instanceId, tool, names, count, question, shownAt, wroteAfter, sender}]}`(D912). 카드에 답하는 자리는 이 PC 의
+    화면이라 원격 주인과 tailnet 의 브라우저에는 열지 않는다(D886). 엔진에 닿지 못하면 빈 목록이 아니라 오류다 - 못 읽은 것을 없는 것으로 보이지 않는다."""
+    require_session(request)
+    try:
+        _here(request)
+        return {"cards": engine_threads.open_cards()}
+    except EngineError as exc:
+        return _fail(exc)
+
+
+@router.post("/engine/open-cards/dismiss")
+def engine_open_card_dismiss(request: Request, body: Any = Body(None)):
+    """`{itemId}` 카드 하나를 Inbox 에서 내린다(D912) - 대화의 카드는 그대로고 에이전트를 깨우지 않는다."""
+    require_session(request)
+    require_human(request)
+    try:
+        _here(request)
+        return engine_threads.dismiss_open_card(_object(body, {"itemId"}, "Dismissing a card").get("itemId"))
+    except EngineError as exc:
+        return _fail(exc)
+
+
 # ── 상대 목록(TUI) ────────────────────────────────────────────────────────────
 @router.get("/engine/targets")
 def engine_targets(request: Request):
@@ -348,3 +378,40 @@ def engine_targets(request: Request):
         row.setdefault("instanceId", None)
         out.append({**row, "available": row["refusal"] is None})
     return {"targets": out}
+
+
+# ── 업데이트 앞의 쉼(D903) ─────────────────────────────────────────────────────
+@router.post("/engine/rest")
+def engine_rest_start(request: Request, body: Any = Body(None)):
+    """도는 대화를 걸음 사이에서 쉬게 한다 - `seconds`(5~300, 없으면 엔진의 90초)까지 하던 걸음이 끝나기를 기다린다. 이미 쉬는 중이면 그 상태다."""
+    try:
+        _owner(request)
+        _here(request)
+        seconds = _object(body, {"seconds"}, "A rest").get("seconds")
+        least, most = engine_threads.REST_SECONDS
+        if seconds is not None and (not isinstance(seconds, int) or isinstance(seconds, bool) or not least <= seconds <= most):
+            raise EngineError(400, "invalid_request", f"seconds must be a whole number from {least} to {most}")
+        return engine_threads.rest("POST", seconds)
+    except EngineError as exc:
+        return _fail(exc)
+
+
+@router.get("/engine/rest")
+def engine_rest_read(request: Request):
+    try:
+        _owner(request)
+        _here(request)
+        return engine_threads.rest("GET")
+    except EngineError as exc:
+        return _fail(exc)
+
+
+@router.delete("/engine/rest")
+def engine_rest_end(request: Request):
+    """업데이트를 미뤘다 - 쉬던 대화가 이어진다."""
+    try:
+        _owner(request)
+        _here(request)
+        return engine_threads.rest("DELETE")
+    except EngineError as exc:
+        return _fail(exc)

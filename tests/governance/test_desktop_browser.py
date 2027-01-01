@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 
+from _babel_scan import js_function as _function
 from _paths import REPO_ROOT
 
 SRC = REPO_ROOT / "desktop" / "src"
@@ -49,22 +50,6 @@ def _sources() -> dict[str, str]:
 
 def _browser_sources() -> dict[str, str]:
     return {p.name: p.read_text(encoding="utf-8") for p in sorted(BROWSER.glob("*.js"))}
-
-
-def _function(text: str, name: str) -> str:
-    """`function <name>(` 의 몸 — 중괄호 짝으로 자른다(이 파일들의 문자열 · 템플릿에는 짝이 맞는 중괄호만 있다)."""
-    start = re.search(rf"\bfunction {name}\(", text)
-    assert start, f"function {name} 이 없다"
-    open_at = text.index("{", text.index(")", start.end()))
-    depth = 0
-    for i in range(open_at, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_at:i + 1]
-    raise AssertionError(f"function {name} 의 끝을 못 찾았다")
 
 
 def test_the_shell_never_reads_or_injects_into_web_content():

@@ -196,6 +196,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     runId: RunId,
     messageId: MessageId,
     status: Schema.Literals(["pending", "completed", "cancelled"]),
+    /** Only positive evidence of non-delivery at Stop permits a retry. */
+    delivery: Schema.optional(Schema.Literals(["unread", "unknown"])),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -640,6 +642,8 @@ export function resumeTurnInput(
 }
 
 export interface ProviderAdapterV2SteerInput {
+  /** The orchestrator can requeue this steer and owns the notice if it cannot. */
+  readonly unreadNoticeOwner?: "orchestrator";
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -650,6 +654,8 @@ export interface ProviderAdapterV2SteerInput {
 }
 
 export interface ProviderAdapterV2InterruptInput {
+  /** Only withdraw pending agent messages when the orchestrator will requeue them. */
+  readonly redeliversAgentSteers?: true;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;

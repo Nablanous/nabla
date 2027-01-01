@@ -41,8 +41,12 @@ const projectSources = store(null)
 const projects = store(null)
 const orgs = store(null)
 const orgMessages = store(null)
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const orgOffers = store([], sameJson)
+let connectOrgs = null
 const botChats = store([])
-const computers = store([], (a, b) => JSON.stringify(a) === JSON.stringify(b))
+const channels = store(null, sameJson)
+const computers = store([], sameJson)
 const titlebar = store(NO_TITLEBAR, sameTitlebar)
 
 const paintedTheme = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
@@ -71,7 +75,7 @@ const badges = {
 }
 
 // 런타임의 `/nabla/*` 페이지와 옆 칸에 놓을 Nabla 의 보기 - RuntimeChat 이 처음 읽힐 때 채운다(`provideRuntimeViews`). 런타임은 그릴 때마다 읽는다
-const views = { inbox: null, tasks: null, team: null, botChat: null, agentIcon: null, agentMark: null, teamIcon: null, teamRun: null, threadRequests: null }
+const views = { inbox: null, tasks: null, team: null, botChat: null, channel: null, channelHead: null, agentIcon: null, agentMark: null, assistantIcon: null, teamIcon: null, teamRun: null, threadRequests: null }
 // 채팅 안의 빌더 카드가 읽고 저장하는 길 - RuntimeChat 이 놓는다(`provideRuntimeBuilder`). `builderThere(deviceId)` 는 본인의 다른 컴퓨터에서 도는 대화의 것이다(D886)
 let builder = null
 let builderThere = null
@@ -102,7 +106,10 @@ const host = Object.freeze({
   projects,
   orgs,
   orgMessages,
+  orgOffers,
+  connectOrgs: (id) => { void connectOrgs?.(id) },
   botChats,
+  channels,
   computers,
   titlebar,
   views,
@@ -172,6 +179,11 @@ export const setRuntimeProjectSources = (state) => projectSources.set(state)
 export const setRuntimeProjects = (rows) => projects.set(rows ?? null)
 export const setRuntimeOrgs = (payload) => orgs.set(payload ?? null)
 export const setRuntimeOrgMessages = (payload) => orgMessages.set(payload ?? null)
+/** 한 번 더 이어야 조직을 보여 주는 본인의 다른 컴퓨터 `[{ id, computer, busy, said }]` 와, 목록의 그 줄에서 누르는 Connect */
+export function setRuntimeOrgOffers(rows, connect) {
+  connectOrgs = connect
+  orgOffers.set(rows)
+}
 /** 본인의 다른 컴퓨터 `[{ environmentId, deviceId, name, connected }]` - Chat 이 그 컴퓨터의 로그인을 청하고(D883) 거기서 도는 대화의 카드를 누를 수 있다(D886). 런타임에는 이름과 엔진의 id 만 준다 */
 export function setRuntimeComputers(rows) {
   // 데이터 폴더를 옮긴 컴퓨터 둘은 같은 엔진 id 를 말한다 - 지금 이어진 것이 하나뿐이면 그것이고, 아니면 어느 쪽인지 알 수 없어 둘 다 뺀다
@@ -179,6 +191,8 @@ export function setRuntimeComputers(rows) {
   devices = new Map(known.map(({ environmentId, deviceId }) => [environmentId, deviceId]))
   computers.set(known.map(({ environmentId, name }) => ({ environmentId, name })))
 }
+/** 조직 프로젝트의 채널(D910) `[{ id, name, organization, unread }]` - 목록에 서는 차례다. 아직 모르면 null 이고, 그 동안 런타임이 이 브라우저가 기억하는 줄을 보인다(D783) */
+export const setRuntimeChannels = (rows) => channels.set(rows)
 export const setRuntimeBotChats = (payload) => botChats.set(Array.isArray(payload) ? payload : [])
 export const setRuntimeTitlebar = (next) => titlebar.set(next?.active ? { active: true, insetRight: next.insetRight, height: next.height } : NO_TITLEBAR)
 

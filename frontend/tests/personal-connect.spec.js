@@ -2,13 +2,19 @@
 // 연결 열쇠 발급 · 회전 · 수동 등록 · 범위 · CLI 명령 절차가 없으며, MCP URL 과 앱별 원클릭 핸드오프(Grok Bot/Muse 메시지 복사, dot/ChatGPT URL 복사)만
 // 제공한다. 예전 정적 열쇠가 남아 있는 경우에만 `Disconnect legacy key` 로 회수할 수 있다.
 // 연결 API 는 메모리에 상태를 두는 가짜다(agentsTab.js 의 stubConnections) - 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
+import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
 import { CONNECTIONS, ROSTER, STATUSES, stubTeams } from './agentHubFixtures.js'
 
+const SHOTS = process.env.NABLA_PERSONAL_CONTACT_SHOTS || ''
 const ago = (ms) => new Date(Date.now() - ms - 30_000).toISOString()
+const MINUTE = 60_000
 const HOUR = 3_600_000
 const DEFAULT_URL = 'https://mcp.nablanous.com/mcp'
+const VERIFY_MSG = 'Call workspace_overview in Nabla now to confirm the connection.'
+const grokMsg = (url) => `Add the MCP server ${url} and connect it. Then call workspace_overview in Nabla once to confirm the connection, and send your name and profile picture to Nabla.`
+const museMsg = (url) => `Create a custom connector for the MCP server ${url}, then call workspace_overview in Nabla once to confirm the connection.`
 
 async function openHub(page, { personal = [], connections = {}, personalWrite = null } = {}) {
   await page.setViewportSize({ width: 1400, height: 1000 })
@@ -45,8 +51,9 @@ test('Grok Bot opens a keyless OAuth window with 1-click message copy, app link,
   await expect(dialog.getByTestId('connect-steps')).toContainText('Sign in with Google')
   await expect(dialog.getByTestId('connect-invite-note')).toHaveText('For now, only an invited Google account can sign in here')
 
-  const expectedMsg = `Add the MCP server ${DEFAULT_URL} and connect it. Then send your name and profile picture to Nabla.`
+  const expectedMsg = grokMsg(DEFAULT_URL)
   await expect(dialog.getByTestId('connect-message')).toHaveText(expectedMsg)
+  await expect(dialog.getByTestId('connect-verify-message')).toHaveCount(0)
   const primary = dialog.getByTestId('connect-primary-action')
   await expect(primary).toHaveText('Copy message and open Grok Bot')
   const appLink = await primary.getAttribute('data-app-link')
@@ -82,6 +89,7 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   await expect(dialog.getByTestId('connect-primary-action')).toHaveText('Copy URL and open ChatGPT / Dots')
   await expect(dialog.getByTestId('connect-url')).toHaveText(DEFAULT_URL)
   await expect(dialog.getByTestId('connect-message')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-verify-message')).toHaveText(VERIFY_MSG)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-warn')).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -89,7 +97,8 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   // Muse
   dialog = await openWindow(page, 'muse')
   await expect(dialog.getByTestId('connect-primary-action')).toHaveText('Copy message and open Muse')
-  await expect(dialog.getByTestId('connect-message')).toHaveText(`Create a custom connector for the MCP server ${DEFAULT_URL}.`)
+  await expect(dialog.getByTestId('connect-message')).toHaveText(museMsg(DEFAULT_URL))
+  await expect(dialog.getByTestId('connect-verify-message')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-warn')).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -100,6 +109,7 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   await expect(dialog.getByTestId('connect-primary-action')).toHaveText('Open in Claude Duet')
   await expect(dialog.getByTestId('connect-url')).toHaveText(DEFAULT_URL)
   await expect(dialog.getByTestId('connect-message')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-verify-message')).toHaveText(VERIFY_MSG)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-warn')).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -110,6 +120,7 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   await expect(dialog.getByTestId('connect-primary-action')).toHaveText('Copy URL and open Gemini')
   await expect(dialog.getByTestId('connect-url')).toHaveText(DEFAULT_URL)
   await expect(dialog.getByTestId('connect-message')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-verify-message')).toHaveText(VERIFY_MSG)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
 })
 
@@ -125,10 +136,10 @@ test('when the gateway host configures a custom MCP URL, the window uses it with
   await expect(dialog.getByTestId('connect-url-field')).toContainText('Active')
   await expect(dialog.getByTestId('connect-oauth-note')).toContainText('OAuth is not set up for this bot on this host')
   await expect(dialog.getByTestId('connect-invite-note')).toHaveCount(0)                  // 이 PC 의 게이트웨이는 초대와 상관없다
-  await expect(dialog.getByTestId('connect-message')).toHaveText(`Add the MCP server ${customUrl} and connect it. Then send your name and profile picture to Nabla.`)
+  await expect(dialog.getByTestId('connect-message')).toHaveText(grokMsg(customUrl))
 })
 
-test('Check connection reads only GET routes and shows Configured once OAuth and registration are active with no key', async ({ page }) => {
+test('Check connection waits for the first call and flips to Connected only after the assistant calls Nabla', async ({ page }) => {
   const rows = { now: [] }
   const state = await openHub(page, {
     personal: () => rows.now,
@@ -141,23 +152,83 @@ test('Check connection reads only GET routes and shows Configured once OAuth and
   const dialog = await openWindow(page, 'grok-bot')
   await expect(dialog.getByTestId('connect-oauth-note')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'false')
-  rows.now = [registered('grok-bot', { name: 'Grok Bot', service: 'grok-bot' })]
+
+  // OAuth 와 등록이 끝났더라도 실제로 부르기 전에는 `Connected` 가 아니라 기다림 상태다
+  rows.now = [registered('grok-bot', { name: 'Grok Bot', service: 'grok-bot', last_contact_at: null })]
   const before = state.urls.length
   await dialog.getByTestId('connect-check').click()
-  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Configured')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('No contact yet')
   await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-state', 'connected')
-  await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'true')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'false')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveText('Waiting for Grok Bot to call Nabla')
+  await expect(dialog.getByTestId('connect-verified')).toHaveCount(0)
   await expect.poll(() => state.urls.length).toBeGreaterThan(before)
   expect(state.urls.slice(before).every((u) => u.startsWith('GET '))).toBe(true)
   expect(state.puts).toEqual([])
   expect(state.issued).toEqual([])
+
+  if (SHOTS) {
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-waiting-desktop.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-waiting-mobile.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 1400, height: 1000 })
+  }
+
+  // 비서가 도구를 한 번 부르면 `Connected` 로 바뀐다
+  const calledAt = ago(MINUTE)
+  rows.now = [registered('grok-bot', { name: 'Grok Bot', service: 'grok-bot', last_contact_at: calledAt })]
+  state.contacts['grok-bot'] = calledAt
+  await dialog.getByTestId('connect-check').click()
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Connected')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'true')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-verified')).toContainText('Connected')
+  await expect(dialog.getByTestId('connect-verified')).toContainText('Last contact 1m ago')
+
+  if (SHOTS) {
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-connected-desktop.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-connected-mobile.png'), animations: 'disabled' })
+  }
+})
+
+test('hosted OAuth connect waits for the first PC Home call and flips to Connected once the assistant calls Nabla', async ({ page }) => {
+  let callers = []
+  await openHub(page)
+  await page.route('**/api/connect/pc-home/callers', (route) => route.fulfill({ json: { callers, local_connection: callers.length ? { id: 'pc-home' } : null } }))
+  await page.evaluate(() => { window.open = () => null })
+  const dialog = await openWindow(page, 'claude-duet')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Not connected')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveCount(0)
+
+  await dialog.getByTestId('connect-primary-action').click()
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('No contact yet')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'false')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveText('Waiting for Duet to call Nabla')
+  if (SHOTS) {
+    await page.evaluate(() => document.fonts.ready)
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-duet-waiting-desktop.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: join(SHOTS, 'personal-connect-duet-waiting-mobile.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 1400, height: 1000 })
+  }
+
+  callers = [{ id: 'duet-seat', name: 'Claude Duet 1', service: 'claude-duet', last_seen_at: ago(MINUTE), bots: [] }]
+  await dialog.getByTestId('connect-check').click()
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Connected')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-on', 'true')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-verified')).toContainText('Last contact 1m ago')
 })
 
 test('a legacy static key can be rotated or disconnected safely without falsely promising OAuth is already ready', async ({ page }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   const state = await openHub(page, { personal: [registered('grok-bot')], connections: CONNECTIONS })
   const dialog = await openWindow(page, 'grok-bot')
-  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Configured')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('No contact yet')
+  await expect(dialog.getByTestId('connect-waiting')).toHaveText('Waiting for Grok Bot to call Nabla')
   // 기존 레거시 키는 접힌 영역에서 회전 가능하고 원문은 화면에 그리지 않는다
   const legacy = dialog.getByTestId('connect-legacy-key')
   await legacy.locator('summary').click()
@@ -211,6 +282,7 @@ test('revoked and no_tenant connections flag the local issue in one line while k
   const state = await openHub(page, {
     connections: {
       connections: [conn('grok-bot', { revoked_at: ago(HOUR) }), conn('muse', { tenant: undefined })],
+      contacts: { 'grok-bot': ago(HOUR), muse: ago(HOUR) },          // 예전에 부른 기록이 있어도 지금 부를 수 없으면 이어진 것이 아니다
     },
   })
   let dialog = await openWindow(page, 'grok-bot')
@@ -225,6 +297,8 @@ test('revoked and no_tenant connections flag the local issue in one line while k
   dialog = await openWindow(page, 'muse')
   await expect(dialog.getByTestId('connect-status-line')).toHaveText('This connection has no tenant, so the public gateway refuses it.')
   await expect(dialog.getByTestId('connect-lamp')).toHaveAttribute('data-state', 'no_tenant')
+  await expect(dialog.getByTestId('connect-lamp')).toHaveText('Not connected')
+  await expect(dialog.getByTestId('connect-verified')).toHaveCount(0)
   expect(state.puts).toEqual([])
   expect(state.issued).toEqual([])
 })

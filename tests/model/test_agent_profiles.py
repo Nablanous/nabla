@@ -621,7 +621,7 @@ def test_the_profile_default_effort_is_the_models_own_default_not_its_highest_le
         for name, m in _models_section(rid).items():
             assert m["default_effort"] is None or m["default_effort"] in m["efforts"], (rid, name)
             assert m["default_effort"] == agent_profiles.model_default_effort(_catalog_row(rid), name, m["efforts"]), (rid, name)
-    assert codex["gpt-5.6-sol"]["efforts"][-1] == "ultra" and codex["gpt-5.6-sol"]["default_effort"] is None   # 기본을 모르는 옛 모델
+    assert grok["composer-2.5"]["efforts"][-1] == "high" and grok["composer-2.5"]["default_effort"] is None   # 기본을 모르는 모델
 
 
 def test_an_explicit_agent_effort_wins_and_falls_back_per_model() -> None:

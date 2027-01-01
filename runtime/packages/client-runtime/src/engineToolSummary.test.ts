@@ -11,6 +11,15 @@ describe("summarizeEngineToolCalls", () => {
     expect(summarizeEngineToolCalls("nabla-report-problem", [completed({})]).label).toBe(
       "Reported 1 Nabla problem",
     );
+    expect(summarizeEngineToolCalls("nabla-reports-list", [completed({})]).label).toBe(
+      "Listed problem reports 1 time",
+    );
+    expect(summarizeEngineToolCalls("nabla-report-read", [completed({})]).label).toBe(
+      "Read 1 problem report",
+    );
+    expect(summarizeEngineToolCalls("nabla-report-update", [completed({})]).label).toBe(
+      "Updated 1 problem report",
+    );
   });
 
   it("counts distinct saved skills separately from lookups", () => {
@@ -18,6 +27,22 @@ describe("summarizeEngineToolCalls", () => {
     expect(summarizeEngineToolCalls("nabla-skills-save", [save, save]).label).toBe(
       "Saved 1 Nabla skill",
     );
+  });
+
+  it.each([
+    ["nabla-network-team", "Listed available agents 2 times"],
+    ["nabla-network-send", "Sent 2 messages to other agents"],
+    ["nabla-network-inbox", "Checked messages from other agents 2 times"],
+    ["nabla-network-status", "Checked sent messages 2 times"],
+    ["tool-search", "Searched for tools 2 times"],
+  ] as const)("counts completed calls separately from failures for %s", (action, label) => {
+    expect(
+      summarizeEngineToolCalls(action, [
+        completed({}),
+        completed({}),
+        { input: {}, output: undefined, outcome: "failed" },
+      ]),
+    ).toEqual({ label, failedCount: 1 });
   });
 
   it("distinguishes a project restore from a deletion and a replay from a save", () => {
@@ -170,5 +195,16 @@ describe("summarizeEngineToolCalls", () => {
       label: "Waited on 1 thread",
       failedCount: 0,
     });
+  });
+
+  it("summarizes organization notices by total notice count outside Nabla", () => {
+    expect(
+      summarizeEngineToolCalls("nabla-org-notices", [
+        completed({ count: 2 }, { notices: [{ id: "om_1" }, { id: "om_2" }] }),
+      ]).label,
+    ).toBe("Read 2 notices");
+    expect(
+      summarizeEngineToolCalls("nabla-org-notices", [completed({ count: 1 }, {})]).label,
+    ).toBe("Read 1 notice");
   });
 });

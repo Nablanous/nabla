@@ -82,6 +82,19 @@ describe("Nabla Apps relay approvals", () => {
     );
   });
 
+  it.each([
+    ["nabla_network_team", {}, "List agents to message"],
+    ["nabla_network_send", { to: "thread:x" }, "Send a message to another agent\nto: thread:x"],
+    ["nabla_network_inbox", { ack: ["m1"] }, "Check messages from other agents\nack: m1"],
+    ["nabla_network_status", { ids: ["m1"] }, "Check a sent message\nids: m1"],
+    ["tool_search", { query: "preview" }, "Search for tools\nquery: preview"],
+  ] as const)("names the action and keeps arguments below it for %s", (tool, input, prompt) => {
+    expect(connectedTools.describe("nabla-engine", tool, input)).toEqual({
+      appName: "Nabla",
+      prompt,
+    });
+  });
+
   it("shows every argument a relay tool call carries, so the ask never hides its target", () => {
     const ask = (tool: string, input: unknown) =>
       claudeNablaAppToolRequest(`mcp__nabla-apps__${tool}`, "nabla-apps", input)?.prompt;
@@ -247,6 +260,8 @@ describe("connected tools of an agent that asks Chat before each one (D880)", ()
       { sandboxPolicy: { type: "readOnly" } },
     ] as const) {
       expect(connectedTools.runsUnasked(own("nabla_memory_search"), policy(overrides))).toBe(true);
+      expect(connectedTools.runsUnasked(own("nabla_network_send"), policy(overrides))).toBe(false);
+      expect(connectedTools.runsUnasked(own("nabla_network_inbox"), policy(overrides))).toBe(false);
       expect(connectedTools.runsUnasked(own("nabla_memory_write"), policy(overrides))).toBe(false);
     }
   });

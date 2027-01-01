@@ -141,11 +141,6 @@ COMBOS = [
     # 표지: 수 알약은 warn 면 위의 panel 글자(밝은 판 흰 글자 · 어두운 판 어두운 글자), 가장자리의 레일 면 색 테두리는 장식이다
     ("panel", ["warn"], "components/app/RailItem.jsx", "bg-warn text-[10px] font-semibold leading-none tabular-nums text-panel", "rail badge count pill"),
     # 펼친 계정 줄의 쟁반에는 글자가 없다(D703 - 고리 밑 메일 · 이름표 줄, D576 9 의 예외를 걷었다). 그래서 쟁반 위 글자의 행도 없다
-    # Needs you 의 아이콘은 늘 warn 이다(단추의 호버 글자색을 아이콘이 이긴다) - 쉼은 레일 면의 두 끝, 호버와 팝오버가 열린 칸은 panel2. 팝오버 머리의 수는 panel2 위의 12px 글자다
-    ("warn", ["sidebar"], "components/app/SidebarNeedsYou.jsx", '<IconAlertCircle size={20} className="text-warn" />', "Needs you icon at rest (lower end of the rail face)"),
-    ("warn", ["sidebar-top"], "components/app/SidebarNeedsYou.jsx", '<IconAlertCircle size={20} className="text-warn" />', "Needs you icon at rest (upper end of the rail face)"),
-    ("warn", ["panel2"], "components/app/SidebarNeedsYou.jsx", '<IconAlertCircle size={20} className="text-warn" />', "Needs you icon hovered or while its panel is open"),
-    ("warn", ["panel2"], "components/app/SidebarNeedsYou.jsx", "ml-auto text-xs tabular-nums text-warn", "Needs you count in its panel"),
     # 툴팁은 panel 면 위의 ink 글자다(D653 - 엔진의 툴팁처럼 뒤집지 않는다). 둘째 줄은 아래 `test_the_rail_tooltip_second_line_is_aa` 가 잰다
     ("ink", ["panel"], "components/app/RailTooltip.jsx", "border border-line bg-panel px-2 py-1 text-xs font-medium text-ink", "rail tooltip card"),
 
@@ -188,17 +183,13 @@ COMBOS = [
     # 캔버스 위의 목록 줄은 bg 면이고 고른 줄은 hover 면이다
     ("head", ["hover"], "index.css", ':is(.canvas, .sessions-list, [data-under-head]) .list-row[aria-current="true"] { --row-bg: var(--color-hover); }', "selected list row title on the canvas"),
     ("dim", ["hover"], "index.css", ':is(.canvas, .sessions-list, [data-under-head]) .list-row[aria-current="true"] { --row-bg: var(--color-hover); }', "selected list row meta on the canvas"),
-    # D701 - 남은 탭이 공용 줄로 옮겨 왔다. Tasks 의 프로젝트 칸 · Runs 의 목록은 사이드바(`.split-nav`)의 줄이고(위의 행이 잰다), Inbox 의 보고 · 봇 대화 줄과
+    # D701 - 남은 탭이 공용 줄로 옮겨 왔다. Tasks 의 프로젝트 칸 · Runs 의 목록은 사이드바(`.split-nav`)의 줄이고(위의 행이 잰다), Inbox 의 목록(D900)과
     # Tasks 의 일 줄은 캔버스의 줄이다(위의 캔버스 행). 여기는 그 줄 위에 따로 서는 글자다: Runs 의 사람이 볼 표지 낱말(warn)은 사이드바의 세 면 위에 서고,
-    # 고른 run 의 머리의 `Interrupted` 는 상태 낱말(위의 `.status-text`)이다. 봇 대화 줄 끝의 상태 낱말은 `.status-text`(mut)이고 캔버스의 세 면 위에 선다
+    # 고른 run 의 머리의 `Interrupted` 는 상태 낱말(위의 `.status-text`)이다
     ("warn", ["sidebar"], "tabs/Runs.jsx", '<span className="text-warn" data-testid="unresolved-chip"', "unresolved word on a run row at rest"),
     ("warn", ["sidebar-sel"], "tabs/Runs.jsx", '<span className="text-warn" data-testid="unresolved-chip"', "unresolved word on the selected run row"),
     ("warn", ["sidebar"], "tabs/Runs.jsx", '<span className="text-warn whitespace-nowrap" data-testid="recovered-chip"', "Interrupted word on a run row at rest"),
     ("warn", ["sidebar-sel"], "tabs/Runs.jsx", '<span className="text-warn whitespace-nowrap" data-testid="recovered-chip"', "Interrupted word on the selected run row"),
-    ("dim", ["bg"], "features/bot-chats/BotChats.jsx", '<span className="list-row-meta" data-testid="inbox-bot-chat-line">', "bot chat line at rest"),
-    ("dim", ["panel2"], "features/bot-chats/BotChats.jsx", '<span className="list-row-meta" data-testid="inbox-bot-chat-line">', "bot chat line hovered"),
-    ("dim", ["bg"], "components/inbox/ReportRow.jsx", '<span className="list-row-trail self-start pt-0.5">', "report time at rest"),
-    ("dim", ["hover"], "components/inbox/ReportRow.jsx", '<span className="list-row-trail self-start pt-0.5">', "report time on the chosen row"),
 
     # ── D710 icon tiles · glass · Chat look ── 이 표지 아래에만 행을 더한다. 채팅 엔진의 결로 옮긴 공용 부품의 면(index.css)이다: 고스트 단추 · 아이콘 단추 · 메뉴 줄은 호버(메뉴 줄은
     # 키보드 포커스 · 목록의 커서도)가 hover 면이고 누름이 line2 면이다 - 누름의 글자는 ink 로 돌아온다(색 글자는 line2 위에서 AA 아래라 그 면에 세우지 않는다). 세그먼트의 틀은 line2 를
@@ -556,7 +547,7 @@ def _glass_alpha(css: str, selector: str, token: str) -> float:
 
 # 레일(D197 의 사이드바 면 — app-frame AF2 부터 48px 레일) — 위(sidebar-top)에서 아래(sidebar)로 번지는 면(`.sidebar-material`)과 그 위의 고른 항목 알약(sidebar-sel)
 SIDEBAR_SURFACES = ["sidebar", "sidebar-top"]
-SIDEBAR_SEMANTIC = ["warn", "err"]       # 레일 안의 의미색 — Needs you 아이콘 · 사용률 고리의 숫자와 호
+SIDEBAR_SEMANTIC = ["warn", "err"]       # 레일 안의 의미색 — 사용률 고리의 숫자와 호
 
 
 @pytest.mark.parametrize("theme", THEMES)

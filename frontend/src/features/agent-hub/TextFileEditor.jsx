@@ -24,12 +24,12 @@ function parseDoc(doc) {
 }
 
 export default function TextFileEditor({ load, save, testId, label, ariaLabel, placeholder = '', showCount = false,
-                                         above = null, confirm = null, onSaved = null, onDirty = null }) {
+                                         above = null, confirm = null, onSaved = null, onDirty = null, onReady = null }) {
   const [state, dispatch] = useReducer(draftReducer, initialDraft)
   const [reads, setReads] = useState(0)                   // Reload · Retry 가 올린다
   const [confirming, setConfirming] = useState(false)
-  const latest = useRef({ load, onDirty })
-  latest.current = { load, onDirty }
+  const latest = useRef({ load, onDirty, onReady })
+  latest.current = { load, onDirty, onReady }
   useEffect(() => {
     let stale = false
     latest.current.load()
@@ -41,6 +41,7 @@ export default function TextFileEditor({ load, save, testId, label, ariaLabel, p
   const dirty = isDirty(state)
   useEffect(() => { latest.current.onDirty?.(dirty) }, [dirty])
   useEffect(() => () => latest.current.onDirty?.(false), [])
+  useEffect(() => { if (state.phase !== 'loading') latest.current.onReady?.() }, [state.phase])
 
   const doc = state.doc
   const limit = doc?.limit || null

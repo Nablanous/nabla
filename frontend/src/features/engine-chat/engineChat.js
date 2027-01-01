@@ -69,10 +69,10 @@ export function viewCount(value) {
   return Math.min(Math.floor(n), MAX_VIEW_COUNT)
 }
 
-/** 호스트의 `badges` - `inbox` 는 옛 레일 Inbox 의 수, `live` 는 도는 Task 가 있는가(참일 때만 참)
- * @param {{ inbox?: number, live?: boolean }} [badges]
+/** 호스트의 `badges` - `inbox` 는 Inbox 에서 사람의 답을 기다리는 것의 수, `unread` 는 읽지 않은 소식이 있는가, `live` 는 도는 Task 가 있는가(참일 때만 참)
+ * @param {{ inbox?: number, unread?: boolean, live?: boolean }} [badges]
  */
-export const viewsBadges = ({ inbox, live } = {}) => ({ inbox: { count: viewCount(inbox) }, tasks: { live: live === true } })
+export const viewsBadges = ({ inbox, unread, live } = {}) => ({ inbox: { count: viewCount(inbox), unread: unread === true }, tasks: { live: live === true } })
 
 const BUILD_PROVIDER_ID = /^[a-z][a-z0-9_-]{0,31}$/
 const PROMPT_DRAFT_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u   // eslint-disable-line no-control-regex

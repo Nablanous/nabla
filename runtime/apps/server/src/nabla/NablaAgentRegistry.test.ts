@@ -8,13 +8,23 @@ import {
   ProviderInstanceId,
   WS_METHODS,
   WsRpcGroup,
+  MessageId,
+  type NablaAdmissionRequest,
   type NablaAgentsResponse,
   type NablaEngineAgent,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   type ProviderInstanceMutation,
+  RunAttemptId,
+  RunId,
+  ServerSettingsError,
+  ThreadId,
 } from "@nabla-engine/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -31,10 +41,13 @@ import { RPC_REQUIRED_SCOPES, requiredScopeForRpcMethod } from "../auth/RpcAutho
 import * as ServerConfig from "../config.ts";
 import * as CodexInstallation from "../provider/CodexInstallation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as NablaAdmission from "./NablaAdmission.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
+import * as NablaAgentOverlayResolver from "./NablaAgentOverlayResolver.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaConfig from "./NablaConfig.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
+import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 
 // A fixture, not a real key: no engine write may carry it anywhere.
 const ENV_SECRET = "sk-ant-fixture-9c2e";
@@ -102,12 +115,23 @@ type InstanceOverrides = NonNullable<
 
 /** A fake Nabla whose `/agents` answer a test changes between polls; `polls` takes one per call. */
 const makeHarness = Effect.fn(function* (providerInstances: InstanceOverrides = userInstances) {
-  const state: { answer: NablaAgentsResponse | NablaControlPlane.NablaControlPlaneError } = {
+  const state: {
+    answer: NablaAgentsResponse | NablaControlPlane.NablaControlPlaneError;
+    /** Runs before each write to the settings. */
+    beforeWrite: Effect.Effect<void, ServerSettingsError>;
+  } = {
     answer: { revision: "r1", agents: [], installed: [] },
+    beforeWrite: Effect.void,
   };
   const polls = yield* Queue.unbounded<void>();
   const writes: Array<ProviderInstanceMutation> = [];
+  const asked: Array<NablaAdmissionRequest> = [];
   const controlPlane = Layer.mock(NablaControlPlane.NablaControlPlane)({
+    admit: (request) =>
+      Effect.sync(() => {
+        asked.push(request);
+        return { decision: "allow", ticket: "t", billingClass: "subscription", reason: null };
+      }),
     listAgents: () =>
       Queue.offer(polls, undefined).pipe(
         Effect.andThen(
@@ -126,6 +150,7 @@ const makeHarness = Effect.fn(function* (providerInstances: InstanceOverrides = 
         ...inner,
         updateProviderInstance: (mutation, patch) =>
           Effect.sync(() => writes.push(mutation)).pipe(
+            Effect.andThen(Effect.suspend(() => state.beforeWrite)),
             Effect.andThen(inner.updateProviderInstance(mutation, patch)),
           ),
       });
@@ -137,7 +162,7 @@ const makeHarness = Effect.fn(function* (providerInstances: InstanceOverrides = 
     NablaAgentDirectory.layer,
     ServerConfig.layerTest(process.cwd(), { prefix: "nabla-engine-nabla-registry-" }),
   ).pipe(Layer.provideMerge(NodeServices.layer));
-  return { state, polls, writes, services };
+  return { state, polls, writes, asked, services };
 });
 
 const reviewerInstance = {
@@ -483,6 +508,144 @@ describe("NablaAgentRegistry", () => {
         }).pipe(Effect.provide(services));
       }),
   );
+
+  describe("the first list after a start", () => {
+    const listed = { revision: "r1", agents: [agent()], installed: [] };
+    const isListed = NablaAgentDirectory.NablaAgentDirectory.use((directory) =>
+      Effect.map(directory.snapshot, NablaAgentDirectory.hasListed),
+    );
+    const savedReviewer = ServerSettings.ServerSettingsService.use((settings) =>
+      Effect.map(settings.getSettings, ({ providerInstances }) => providerInstances[reviewerId]),
+    );
+    const threadId = ThreadId.make("thread-first-list");
+    const start: NablaAdmission.NablaAdmissionEntrance = {
+      phase: "turn.start",
+      transport: "cli",
+      instanceId: reviewerId,
+      model: "claude-sonnet-5-5",
+      runtimeMode: "auto-accept-edits",
+      thread: {
+        id: threadId,
+        createdBy: "user",
+        creationSource: "web",
+        runtimeMode: "auto-accept-edits",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      } as unknown as OrchestrationV2AppThread,
+      runId: RunId.make("run-first-list"),
+      attemptId: RunAttemptId.make("attempt-first-list"),
+      message: {
+        id: MessageId.make("message-first-list"),
+        createdBy: "user",
+        creationSource: "web",
+      } as unknown as OrchestrationV2ConversationMessage,
+    };
+
+    it.effect.each([
+      { was: "account", driver: "claudeAgent", config: { homePath: "C:/Users/me/.claude-old" } },
+      { was: "provider", driver: "codex", config: { homePath: "C:/Users/me/.codex-old" } },
+    ])("a turn that waits for it starts on the agent's new $was", ({ driver, config }) =>
+      Effect.gen(function* () {
+        const { state, asked, services } = yield* makeHarness({
+          ...userInstances,
+          [reviewerId]: { driver: ProviderDriverKind.make(driver), enabled: true, config },
+        });
+        const layer = NablaAdmission.layer.pipe(
+          Layer.provideMerge(NablaAgentOverlayResolver.layer),
+          Layer.provideMerge(
+            Layer.mock(NablaThreadLaunches.NablaThreadLaunches)({
+              lookup: () => Effect.succeed({ _tag: "none" as const }),
+            }),
+          ),
+          Layer.provideMerge(services),
+        );
+        yield* Effect.gen(function* () {
+          // The registry made this instance the last time the engine ran.
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          yield* fileSystem.writeFileString(
+            path.join(stateDir, "nabla-agent-instances.json"),
+            JSON.stringify({ version: 1, instanceIds: [reviewerId] }),
+          );
+          const registry = yield* NablaAgentRegistry.make;
+          const admission = yield* NablaAdmission.NablaAdmission;
+          state.answer = listed;
+          const pending = yield* admission.admit(start).pipe(Effect.forkChild);
+          yield* TestClock.adjust("1 second");
+          expect(asked).toEqual([]);
+          yield* registry.sync;
+          yield* Fiber.join(pending);
+          expect(asked).toMatchObject([
+            {
+              agentId: "code_reviewer",
+              driver: "claudeAgent",
+              homePath: "C:/Users/me/.claude-work",
+            },
+          ]);
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+
+    it.effect("comes after 3 seconds while the agents are still being registered", () =>
+      Effect.gen(function* () {
+        const { state, services } = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const registry = yield* NablaAgentRegistry.make;
+          const writing = yield* Deferred.make<void>();
+          const written = yield* Deferred.make<void>();
+          state.answer = listed;
+          state.beforeWrite = Deferred.succeed(writing, undefined).pipe(
+            Effect.andThen(Deferred.await(written)),
+          );
+          const syncing = yield* registry.sync.pipe(Effect.forkChild);
+          yield* Deferred.await(writing);
+          yield* TestClock.adjust("2999 millis");
+          expect(yield* isListed).toBe(false);
+          yield* TestClock.adjust("1 millis");
+          expect(yield* isListed).toBe(true);
+          expect(yield* savedReviewer).toBeUndefined();
+          yield* Deferred.succeed(written, undefined);
+          yield* Fiber.join(syncing);
+          expect(yield* savedReviewer).toEqual(reviewerInstance);
+        }).pipe(Effect.provide(services));
+      }),
+    );
+
+    it.effect("comes even if the agents cannot be registered", () =>
+      Effect.gen(function* () {
+        const { state, services } = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const registry = yield* NablaAgentRegistry.make;
+          state.answer = listed;
+          state.beforeWrite = Effect.fail(
+            new ServerSettingsError({ settingsPath: "settings.json", operation: "write-file" }),
+          );
+          yield* registry.sync;
+          expect(yield* isListed).toBe(true);
+          expect(yield* savedReviewer).toBeUndefined();
+        }).pipe(Effect.provide(services));
+      }),
+    );
+
+    it.effect("is the only one that waits for the registration", () =>
+      Effect.gen(function* () {
+        const { state, services } = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const registry = yield* NablaAgentRegistry.make;
+          const directory = yield* NablaAgentDirectory.NablaAgentDirectory;
+          const during: Array<string> = [];
+          state.beforeWrite = Effect.map(directory.snapshot, ({ revision }) => {
+            during.push(revision);
+          });
+          state.answer = listed;
+          yield* registry.sync;
+          state.answer = { revision: "r2", agents: [agent({ name: "Reviewer" })], installed: [] };
+          yield* registry.sync;
+          expect(during).toEqual(["", "r2"]);
+        }).pipe(Effect.provide(services));
+      }),
+    );
+  });
 
   describe("on a Codex base", () => {
     const codexAgent = (overrides: Partial<NablaEngineAgent> = {}) =>

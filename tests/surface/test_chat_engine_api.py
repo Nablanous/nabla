@@ -357,6 +357,64 @@ def test_memory_round_trip_keeps_engine_provenance_and_the_agent(client, memory_
     assert gone.status_code == 404
 
 
+def test_engine_memory_category_and_replaces_round_trip(client, memory_on):
+    """엔진 기억 라우트가 성격(`category`)과 대신함(`replaces`)을 저장소까지 전달하고, `category:*` 태그는 `tags` 에서 걷어 `category` 칸으로만 돌려준다."""
+    key = engine_connection()
+    custom("reviewer")
+    enable("reviewer")
+    caller = {"threadId": "t-cat", "agentId": "reviewer"}
+
+    dec = client.post(engine_url("memory"), headers=with_key(key),
+                      json={**caller, "title": "Deploy day", "body": "Ship the release on Tuesdays.", "category": "decision", "tags": ["release"], "kind": "personal"})
+    assert dec.status_code == 200, dec.text
+    dec_entry = dec.json()["entry"]
+    assert dec_entry["category"] == "decision" and dec_entry["tags"] == ["release"] and "replaces" not in dec.json()
+
+    proc = client.post(engine_url("memory"), headers=with_key(key),
+                       json={**caller, "title": "Deploy steps", "body": "Tag release before building.", "category": "procedure", "tags": ["release"], "kind": "personal"})
+    assert proc.status_code == 200 and proc.json()["entry"]["category"] == "procedure" and proc.json()["entry"]["tags"] == ["release"]
+
+    # 성격이 없는 부름(옛 엔진)은 전과 같이 저장되고 `category` 칸이 없다
+    legacy = client.post(engine_url("memory"), headers=with_key(key),
+                         json={**caller, "title": "Legacy note", "body": "Release notes live in changelog.d.", "tags": ["release"], "kind": "personal"})
+    assert legacy.status_code == 200 and "category" not in legacy.json()["entry"] and legacy.json()["entry"]["tags"] == ["release"]
+
+    # 성격으로 거른 찾기(단일 · 목록)와 읽기 모두 `category:*` 를 태그에 겹쳐 보내지 않는다. 성격이 없는 옛 기억은 맞는 것 뒤에 온다(D916)
+    legacy_id = legacy.json()["entry"]["id"]
+    only_dec = client.post(engine_url("memory/search"), headers=with_key(key), json={**caller, "query": "release", "category": "decision", "limit": 10})
+    assert only_dec.status_code == 200 and [e["id"] for e in only_dec.json()["entries"]] == [dec_entry["id"], legacy_id]
+    assert only_dec.json()["entries"][0]["category"] == "decision" and only_dec.json()["entries"][0]["tags"] == ["release"]
+    both = client.post(engine_url("memory/search"), headers=with_key(key), json={**caller, "query": "release", "category": ["decision", "procedure"], "limit": 10})
+    found = [e["id"] for e in both.json()["entries"]]
+    assert both.status_code == 200 and set(found[:2]) == {dec_entry["id"], proc.json()["entry"]["id"]} and found[2:] == [legacy_id]
+    read = client.get(engine_url(f"memory/{dec_entry['id']}"), headers=with_key(key), params=caller)
+    assert read.status_code == 200 and read.json()["entry"]["category"] == "decision" and read.json()["entry"]["tags"] == ["release"]
+
+    # `replaces` 는 옛 기억을 대신하고 기본 찾기에서 뺀다
+    updated = client.post(engine_url("memory"), headers=with_key(key),
+                          json={**caller, "title": "Deploy day", "body": "Ship the release on Thursdays.", "category": "decision",
+                                "replaces": dec_entry["id"], "tags": ["release"], "kind": "personal"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["replaces"] == dec_entry["id"] and updated.json()["entry"]["category"] == "decision"
+    after = client.post(engine_url("memory/search"), headers=with_key(key), json={**caller, "query": "Ship", "category": "decision", "limit": 10})
+    assert after.status_code == 200 and [e["id"] for e in after.json()["entries"]] == [updated.json()["entry"]["id"]]
+
+    # 다른 에이전트가 쓴 기억은 `replaces` 로 대신하지 못한다
+    other_denied = client.post(engine_url("memory"), headers=with_key(key),
+                               json={"threadId": "t-cat-2", "agentId": "basic:codex", "title": "Deploy day",
+                                     "body": "Ship the release on Fridays.", "category": "decision",
+                                     "replaces": updated.json()["entry"]["id"], "kind": "personal"})
+    assert other_denied.status_code == 403
+
+    # 틀린 성격 · 잘못된 형식 · 잘못된 replaces 는 400 이다
+    for bad in ({"category": "opinion"}, {"category": 7}):
+        assert client.post(engine_url("memory"), headers=with_key(key),
+                           json={**caller, "title": "Bad", "body": "Nope.", "kind": "personal", **bad}).status_code == 400
+        assert client.post(engine_url("memory/search"), headers=with_key(key), json={**caller, "query": "Ship", "limit": 5, **bad}).status_code == 400
+    assert client.post(engine_url("memory"), headers=with_key(key),
+                       json={**caller, "title": "Bad", "body": "Nope.", "category": "fact", "replaces": "not-an-id", "kind": "personal"}).status_code == 400
+
+
 def test_a_new_chat_is_told_what_its_agent_could_look_up(client, root, memory_on):
     """새 대화가 처음에 듣는 말(4.13, D794) - 기억의 글은 없고, 다른 에이전트만 읽는 기억은 세지도 않는다. 감사 줄에는 첫 말이 남지 않는다. 찾으면 긴 기억은 한 줄로 온다."""
     key = engine_connection()
@@ -3081,6 +3139,23 @@ def test_agent_guide_lists_the_kinds_of_work_only_where_expert_tools_are_chosen(
     monkeypatch.setattr(optional_modules, "present", lambda name: name != "backend.expertise" and present(name))
     without = chat_engine.skills_read("build_agent")["body"]
     assert "{kinds}" not in without and "[video_edit]" not in without and "답은 이렇게 쓴다" in without
+
+
+@needs("backend.expertise")
+def test_the_ways_of_working_are_told_with_what_is_connected_here(client, monkeypatch):
+    """일하는 방식의 안내(D905)는 표가 있는 판에만 있고, 이 PC 에 이어진 하네스의 것만 담는다."""
+    from backend import optional_modules
+
+    present = optional_modules.present
+    monkeypatch.setattr(chat_engine, "harnesses_here", lambda *, check=True: ["claude"])
+    guide, builder = chat_engine.skills_read("ways_to_work")["body"], chat_engine.skills_read("build_agent")["body"]
+    assert "{ways}" not in guide and "### `long_goal`" in guide and "(Claude Code)" in guide and "(Codex" not in guide
+    assert "{shapes}" not in builder and "`many_pieces`(" in builder and "`ways_to_work`" in builder and "`ways_to_work`" in chat_engine.skills_read("build_team")["body"]
+    monkeypatch.setattr(optional_modules, "present", lambda name: name != "backend.expertise" and present(name))
+    assert not any(word in chat_engine.skills_read(name)["body"] for name in ("build_agent", "build_team") for word in ("ways_to_work", "{shapes}", "many_pieces"))
+    with pytest.raises(chat_engine.EngineError) as gone:
+        chat_engine.skills_read("ways_to_work")
+    assert gone.value.status == 404
 
 
 def test_a_version_without_the_engine_that_runs_tests_does_not_offer_them(client, monkeypatch):

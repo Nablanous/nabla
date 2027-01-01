@@ -19,6 +19,8 @@ import { makeTestNablaHost } from "../../test/nablaHost";
 import { render } from "../../test/render";
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
 import { deriveProviderInstanceEntries } from "../providerInstances";
+import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
+import { setNablaEmbedded } from "./nablaEmbedded";
 import { setNablaHost } from "./native/host";
 import { useNablaAgentPick } from "./useNablaAgentPick";
 
@@ -181,15 +183,22 @@ function Composer(props: {
   /** Instances the composer refuses, as a started thread does another provider. */
   readonly refuse?: ReadonlyArray<ProviderInstanceId>;
   readonly agents?: ReadonlyArray<NablaEngineAgent>;
+  /** Every instance the picker knows, where a test brings its own. */
+  readonly providers?: ReadonlyArray<ServerProvider>;
 }) {
+  const [listed] = useState(() => {
+    if (props.providers === undefined) return { entries, options };
+    const own = deriveProviderInstanceEntries(props.providers);
+    return { entries: own, options: new Map(own.map((entry) => [entry.instanceId, entry.models])) };
+  });
   const [selection, setSelection] = useState(props.selection);
   const [runtimeMode, setRuntimeMode] = useState(props.runtimeMode);
   const pick = useNablaAgentPick({
     composerKey: props.composerKey,
     agents: props.agents ?? AGENTS,
     selectedInstanceId: selection.instanceId,
-    instanceEntries: entries,
-    modelOptionsByInstance: options,
+    instanceEntries: listed.entries,
+    modelOptionsByInstance: listed.options,
     runtimeMode,
     runtimeModes: MODES,
     defaultRuntimeMode: "auto-accept-edits",
@@ -214,8 +223,8 @@ function Composer(props: {
       activeInstanceId={selection.instanceId}
       model={selection.model}
       lockedProvider={null}
-      instanceEntries={entries}
-      modelOptionsByInstance={options}
+      instanceEntries={listed.entries}
+      modelOptionsByInstance={listed.options}
       keybindings={compileResolvedKeybindingsConfig([
         {
           key: "mod+shift+arrowup", // gitleaks:allow keyboard shortcut binding
@@ -349,13 +358,24 @@ it("shows teams under their own heading, apart from the agents, also in a search
       agents={[crew, reviewer, writer]}
     />,
   );
+  await page.viewport(1280, 800);
   await page.getByRole("button", { name: "Claude Opus 5.5" }).click();
   await page.getByRole("button", { name: "Agents" }).click();
-  // A team tells its size, not the one model its lead runs on.
+  // A team shows its size, not the one model its lead runs on. Who answers stands in its tooltip,
+  // and in the row for a screen reader.
   const team = page.getByRole("option", { name: /^Team: Launch crew/ });
-  await expect.element(team.getByText("Writer answers")).toBeVisible();
-  await expect.element(team).toMatchTextContent("3 agents");
+  await expect
+    .element(team)
+    .toHaveAccessibleName(/^Team: Launch crew ?, 3 agents ?, Writer answers$/);
+  await expect.element(team.getByText("3 agents")).toBeVisible();
   await expect.element(team).not.toMatchTextContent("Sonnet 5.5");
+  await userEvent.hover(team);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+      "Writer answers",
+    ),
+  );
+  await userEvent.unhover(team);
   // What the list reads as, top to bottom.
   const list = () =>
     Array.from(
@@ -408,8 +428,293 @@ it("draws a team with the icon Agent Hub gives it", async () => {
   );
   await page.getByRole("button", { name: "Claude Opus 5.5" }).click();
   await page.getByRole("button", { name: "Agents" }).click();
-  await expect.element(page.getByTestId("hub-team-icon")).toHaveTextContent("launch 24");
+  await expect.element(page.getByTestId("hub-team-icon")).toHaveTextContent("launch 28");
   expect(document.querySelectorAll('[data-testid="hub-team-icon"]')).toHaveLength(1);
+  // Three small faces take a little more room than one, and move neither the line nor the names.
+  const [agent, team] = [...document.querySelectorAll('[role="option"]')].map((row) => [
+    row.getBoundingClientRect().height,
+    row.querySelector("[data-nabla-agent-name]")!.getBoundingClientRect().left,
+  ]);
+  expect(team).toEqual(agent);
+});
+
+it("shows every name whole, and gives up the fact beside it first", async () => {
+  using stack = new DisposableStack();
+  stack.defer(() => setNablaEmbedded(false));
+  setNablaEmbedded(true);
+  const named = (id: string, name: string, extra: Partial<NablaEngineAgent> = {}) => ({
+    ...reviewer,
+    agentId: id,
+    instanceId: NablaInstanceId.make(`nabla-${id}`),
+    name,
+    ...extra,
+  });
+  const lead = named("lead", "Nabla Connections Lead");
+  const team = named("team--connect", "Nabla Connections", {
+    kind: "team",
+    teamId: "connect",
+    memberCount: 6,
+    leadName: lead.name,
+    mode: "dynamic",
+  });
+  const developer = named("developer", "Nabla Experiment Developer", {
+    modelLabel: "A model with a very long name",
+  });
+  const agents = [developer, lead, team];
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Composer
+        composerKey="composer-names"
+        selection={opus}
+        runtimeMode="full-access"
+        calls={[]}
+        agents={agents}
+        providers={[
+          provider(claudeAgent, "claudeAgent", "Claude Code (Account 2)", claudeModels),
+          ...agents.map((agent) =>
+            provider(agent.instanceId, "claudeAgent", agent.name, claudeModels),
+          ),
+        ]}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.viewport(1280, 800);
+  await page.getByRole("button", { name: "Claude Opus 5.5" }).click();
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: /^Team: Nabla Conn/ })).toBeVisible();
+  const cut = (selector: string) =>
+    [...document.querySelectorAll<HTMLElement>(`[data-model-picker-content] ${selector}`)]
+      .filter((text) => text.scrollWidth > text.clientWidth)
+      .map((text) => text.textContent);
+  const names = "[data-nabla-agent-name]";
+  const fact = page.getByText("A model with a very long name");
+  expect(document.querySelectorAll(names)).toHaveLength(agents.length);
+  // The list and the column of providers beside it: only the model's name is cut.
+  expect([...cut(names), ...cut("[data-model-picker-sidebar] .truncate")]).toEqual([]);
+  await expect.element(fact).toBeVisible();
+  const room = fact.element().parentElement!;
+  expect(room.scrollWidth).toBeGreaterThan(room.clientWidth);
+
+  // The quick window: no room for a fact, so it is only read out.
+  await page.viewport(390, 800);
+  await vi.waitFor(() => expect(fact.element().getBoundingClientRect().width).toBe(1));
+  const picker = document.querySelector("[data-model-picker-content]")!.getBoundingClientRect();
+  expect(picker.right).toBeLessThanOrEqual(window.innerWidth);
+  expect(cut(names)).not.toContain(expect.stringContaining(team.name));
+});
+
+it("wraps long agent names without clipping or overlap across viewports, keyboard navigation, and search", async () => {
+  using stack = new DisposableStack();
+  stack.defer(() => setNablaEmbedded(false));
+  setNablaEmbedded(true);
+  const named = (id: string, name: string, extra: Partial<NablaEngineAgent> = {}) => ({
+    ...reviewer,
+    agentId: id,
+    instanceId: NablaInstanceId.make(`nabla-${id}`),
+    name,
+    ...extra,
+  });
+  const spacedLong = named(
+    "spaced-long",
+    "Release Engineering Security Audit and Launch Readiness Reviewer",
+    { modelLabel: "Claude Sonnet 5.5 Extended Context Model Name" },
+  );
+  const unbrokenLong = named(
+    "unbroken-long",
+    "SuperLongAgentNameWithoutAnySpacesAtAllInOneSingleWord12345",
+  );
+  const shortOne = named("short-one", "Writer", { modelLabel: "Sonnet 5.5" });
+  const fillers = Array.from({ length: 10 }, (_, index) =>
+    named(`helper-${index + 1}`, `Helper ${index + 1}`, { modelLabel: "Opus 5.5" }),
+  );
+  const bottomLong = named(
+    "bottom-long",
+    "Platform Infrastructure Reliability Verification Coordinator",
+    { modelLabel: "Sonnet 5.5" },
+  );
+  const agents = [spacedLong, shortOne, unbrokenLong, ...fillers, bottomLong];
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Composer
+        composerKey="composer-wrap-names"
+        selection={opus}
+        runtimeMode="full-access"
+        calls={[]}
+        agents={agents}
+        providers={[
+          provider(claudeAgent, "claudeAgent", "Claude", claudeModels),
+          ...agents.map((agent) =>
+            provider(agent.instanceId, "claudeAgent", agent.name, claudeModels),
+          ),
+        ]}
+      />
+    </AppAtomRegistryProvider>,
+  );
+
+  await page.viewport(1280, 800);
+  await page.getByRole("button", { name: "Claude Opus 5.5" }).click();
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await expect
+    .element(page.getByRole("option", { name: new RegExp(`^${spacedLong.name}`) }))
+    .toBeVisible();
+
+  const assertVisibleRowsWholeAndNonOverlapping = async () => {
+    await vi.waitFor(() => {
+      const rows = [
+        ...document.querySelectorAll<HTMLElement>('[data-model-picker-content] [role="option"]'),
+      ];
+      expect(rows.length).toBeGreaterThanOrEqual(3);
+      for (const row of rows) {
+        const nameEl = row.querySelector<HTMLElement>("[data-nabla-agent-name]")!;
+        expect(nameEl.scrollWidth, nameEl.textContent ?? "").toBeLessThanOrEqual(
+          nameEl.clientWidth + 1,
+        );
+      }
+      const ordered = rows
+        .map((row) => ({ name: row.textContent ?? "", box: row.getBoundingClientRect() }))
+        .toSorted((left, right) => left.box.top - right.box.top);
+      for (let i = 0; i < ordered.length - 1; i += 1) {
+        expect(
+          ordered[i]!.box.bottom,
+          `${ordered[i]!.name} vs ${ordered[i + 1]!.name}`,
+        ).toBeLessThanOrEqual(ordered[i + 1]!.box.top + 0.5);
+      }
+    });
+  };
+
+  // Wide viewport: wrapped long names stay whole and non-overlapping, short row stays 32px.
+  await assertVisibleRowsWholeAndNonOverlapping();
+  const shortRow = page.getByRole("option", { name: /^Writer\b/ }).element();
+  const helperRow = page.getByRole("option", { name: /^Helper 1\b/ }).element();
+  const spacedRow = page.getByRole("option", { name: new RegExp(`^${spacedLong.name}`) }).element();
+  const unbrokenRow = page
+    .getByRole("option", { name: new RegExp(`^${unbrokenLong.name}`) })
+    .element();
+  expect(Math.round(shortRow.getBoundingClientRect().height)).toBe(32);
+  expect(Math.round(helperRow.getBoundingClientRect().height)).toBe(32);
+  expect(
+    Math.round(shortRow.querySelector("[data-nabla-agent-name]")!.getBoundingClientRect().left),
+  ).toBe(
+    Math.round(spacedRow.querySelector("[data-nabla-agent-name]")!.getBoundingClientRect().left),
+  );
+  expect(spacedRow.getBoundingClientRect().height).toBeGreaterThan(32);
+  expect(unbrokenRow.getBoundingClientRect().height).toBeGreaterThan(32);
+
+  // Model label truncates while the long name wraps whole beside it.
+  const longModelText = page.getByText("Claude Sonnet 5.5 Extended Context Model Name").element();
+  const longModelBox = longModelText.parentElement!;
+  expect(longModelBox.scrollWidth).toBeGreaterThan(longModelBox.clientWidth);
+
+  // ArrowDown through the virtualized list keeps the highlighted bottom multi-line row in view.
+  const search = page.getByPlaceholder("Search agents...");
+  await search.click();
+  for (let step = 0; step < agents.length - 1; step += 1) {
+    await userEvent.keyboard("{ArrowDown}");
+  }
+  const bottomOption = page.getByRole("option", { name: new RegExp(`^${bottomLong.name}`) });
+  await expect.element(bottomOption).toHaveAttribute("data-highlighted");
+  const scrollContainer = document.querySelector<HTMLElement>(
+    "[data-model-picker-content] [data-slot='combobox-list'] > div",
+  )!;
+  await vi.waitFor(() => {
+    const listRect = scrollContainer.getBoundingClientRect();
+    const rowRect = bottomOption.element().getBoundingClientRect();
+    expect(rowRect.top).toBeGreaterThanOrEqual(listRect.top - 1);
+    expect(rowRect.bottom).toBeLessThanOrEqual(listRect.bottom + 1);
+  });
+  await assertVisibleRowsWholeAndNonOverlapping();
+
+  // Narrow viewport (414px): long spaced and unbroken names wrap whole without overlap.
+  await page.viewport(414, 800);
+  await search.fill("");
+  await expect
+    .element(page.getByRole("option", { name: new RegExp(`^${spacedLong.name}`) }))
+    .toBeVisible();
+  await assertVisibleRowsWholeAndNonOverlapping();
+
+  // Search reveals the unbroken long name whole and within the viewport.
+  await search.fill("WithoutAnySpaces");
+  const found = page.getByRole("option", { name: new RegExp(`^${unbrokenLong.name}`) });
+  await expect.element(found).toBeVisible();
+  const foundName = found.element().querySelector<HTMLElement>("[data-nabla-agent-name]")!;
+  expect(foundName.scrollWidth).toBeLessThanOrEqual(foundName.clientWidth + 1);
+  const pickerBox = document.querySelector("[data-model-picker-content]")!.getBoundingClientRect();
+  expect(pickerBox.right).toBeLessThanOrEqual(window.innerWidth);
+});
+
+it("opens each tab and a search at the top, whatever the tab before was scrolled to", async () => {
+  using stack = new DisposableStack();
+  stack.defer(() => setNablaEmbedded(false));
+  setNablaEmbedded(true);
+  const manyModels = [
+    ...claudeModels,
+    ...Array.from({ length: 16 }, (_, index) => ({
+      slug: `claude-lab-${index + 1}`,
+      name: `Claude Lab ${index + 1}`,
+      isCustom: false,
+      capabilities: effort,
+    })),
+  ];
+  const agents = [
+    { ...reviewer, name: "Harbor keeper of the Security Audit and Launch Readiness" },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      ...reviewer,
+      agentId: `helper-${index + 1}`,
+      instanceId: NablaInstanceId.make(`nabla-helper-${index + 1}`),
+      name: `Helper ${index + 1}`,
+    })),
+  ];
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Composer
+        composerKey="composer-tab-top"
+        selection={opus}
+        runtimeMode="full-access"
+        calls={[]}
+        agents={agents}
+        providers={[
+          provider(claudeAgent, "claudeAgent", "Claude", manyModels),
+          ...agents.map((agent) =>
+            provider(agent.instanceId, "claudeAgent", agent.name, claudeModels),
+          ),
+        ]}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  const list = () =>
+    document.querySelector<HTMLElement>(
+      "[data-model-picker-content] [data-slot='combobox-list'] > div",
+    )!;
+  const scrollDown = () =>
+    vi.waitFor(() => {
+      list().scrollTop = 90;
+      expect(list().scrollTop).toBe(90);
+    });
+  const first = (name: RegExp) =>
+    vi.waitFor(() => {
+      expect(list().scrollTop).toBe(0);
+      const row = page.getByRole("option", { name }).element().getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(list().getBoundingClientRect().top);
+    });
+
+  await page.viewport(414, 800);
+  await page.getByRole("button", { name: "Claude Opus 5.5" }).click();
+  await scrollDown();
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await first(/^Harbor keeper/);
+
+  await scrollDown();
+  const search = page.getByPlaceholder("Search agents...");
+  await search.fill("e");
+  await first(/^Harbor keeper/);
+
+  await scrollDown();
+  await search.fill("");
+  await first(/^Harbor keeper/);
+
+  await scrollDown();
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  await first(/^Claude Opus 5\.5/);
 });
 
 it("a basic model leaves the agent for the mode from before it, and an agent pick clamps again", async () => {

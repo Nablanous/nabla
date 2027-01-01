@@ -6,6 +6,7 @@
 // 그 연결이 낸 앱 연결 요청은 있을 때만 목록이 선다(RequestsFrom).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
+import ActivityIndicator from '../../components/ActivityIndicator.jsx'
 import { useAsk } from '../../components/AskBox.jsx'
 import CollapsibleGroup from '../../components/CollapsibleGroup.jsx'
 import { IconCheck, IconCopy, IconX } from '../../components/icons.jsx'
@@ -18,12 +19,13 @@ import { errorText } from '../../lib/errorText.js'
 import { fmtClock, relTime } from '../../lib/format.js'
 import { refreshPersonalAgents } from '../../lib/liveData.js'
 import { FALLBACK_NAME, personalCard } from '../../lib/personalAgent.js'
+import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 import RequestsFrom from '../marketplace/RequestsFrom.jsx'
 import { useAppsAgents, useAppsById } from '../marketplace/useApps.js'
 import PersonalLogo from './PersonalLogo.jsx'
 import { BOTS } from './connect/connectModel.js'
 import ThisComputer from './connect/ThisComputer.jsx'
-import { connectionState, lampOf, oauthReady, stateLine } from './personalServices.js'
+import { connectPhase, connectionState, contactWord, hostedContactOf, lastContactOf, oauthReady, stateLine } from './personalServices.js'
 
 // 호스팅 OAuth 연결을 막는 실제 로컬 오류 상태만 상단에 짧게 보인다
 const BLOCKING_STATES = new Set(['revoked', 'no_tenant', 'reporting_off'])
@@ -39,7 +41,9 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
   const key = connection ? live.keys?.[service.connection] : null
   const revoked = Boolean(connection?.revoked_at) || row?.status === 'revoked'
   const state = connectionState(service, { row, connection, key, known, remote: live.remote, rowsKnown: rowKnown })
-  const lamp = lampOf(state, true, live.remote?.access?.[service.connection])
+  const access = live.remote?.access?.[service.connection] || null
+  const lastContactAt = lastContactOf({ row, service, live, matchService: true })
+  const hosted = Boolean(hostedContactOf({ row, service, live, matchService: true }))
   const botOauthReady = oauthReady(live.remote, service.connection)
   const named = row ? personalCard(row).name : FALLBACK_NAME
   const name = named !== FALLBACK_NAME ? named : service.name
@@ -47,6 +51,7 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
   const quickApp = useMemo(() => quickAppForBot(service.id), [service.id])
   const mcpUrl = useMemo(() => resolveMcpUrl(live.remote), [live.remote])
   const configured = useMemo(() => isConfiguredMcpUrl(live.remote), [live.remote])
+  const [started, setStarted] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState(null)
   const [freshKey, setFreshKey] = useState(false)
@@ -56,12 +61,14 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
   const keyWork = useRef(false)
   const alive = useRef(true)
   const copyTimer = useRef(null)
+  const pollingRef = useRef(false)
   useEffect(() => {
     alive.current = true
     return () => { alive.current = false; keyRef.current = null; clearTimeout(copyTimer.current) }
   }, [])
   const close = () => { if (!keyWork.current) onClose() }
 
+  const phase = connectPhase({ state, lastContactAt, hosted, started, revoked, reconnect: Boolean(access?.reconnect) })
   const { askConfirm, askEl } = useAsk()
   const byApp = useAppsById()
   const agents = useAppsAgents(true)
@@ -72,6 +79,17 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
     try { await work() } catch (e) { setError(errorText(e, { doing })) } finally { setBusy('') }
   }
   const reread = () => Promise.all([live.refresh(), refreshPersonalAgents()])
+  const rereadRef = useRef(reread)
+  rereadRef.current = reread
+  // 설정이 끝났거나 연결을 시작하면 비서가 실제로 Nabla 를 부를 때까지 3초마다 확인한다(창이 다시 보이면 즉시 확인)
+  useEffect(() => {
+    if (phase !== 'waiting') return undefined
+    return intervalWhileVisible(() => {
+      if (pollingRef.current) return
+      pollingRef.current = true
+      Promise.resolve(rereadRef.current()).catch(() => {}).finally(() => { pollingRef.current = false })
+    }, 3000)
+  }, [phase])
 
   const rotateLegacyKey = async () => {
     const ok = await askConfirm('Rotate this legacy key?', {
@@ -124,16 +142,25 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
       await reread()
     })
   }
-  const check = () => run('check', 'check the connection', reread)
+  const check = () => {
+    if (!revoked) setStarted(true)
+    return run('check', 'check the connection', reread)
+  }
   const keyAt = key?.rotated_at || key?.issued_at
+  const headerTone = phase === 'connected' ? 'ok' : phase === 'revoked' ? 'err' : phase === 'reconnect' ? 'warn' : 'idle'
+  const headerLabel = phase === 'connected' ? 'Connected'
+    : phase === 'revoked' ? 'Revoked'
+      : phase === 'reconnect' ? 'Reconnect required'
+        : phase === 'waiting' && !lastContactAt ? 'No contact yet'
+          : 'Not connected'
 
   return (<>
     <Modal onClose={close} label={name} boxTestId="personal-connect" size="md" padded className="max-h-[88vh] overflow-y-auto">
       <div className="flex items-center gap-3 mb-4 min-w-0">
         <PersonalLogo id={service.id} size={32} />
         <h2 className="text-base font-medium text-ink truncate min-w-0">{name}</h2>
-        <StateWord tone={!lamp.on && revoked ? 'err' : 'idle'} className="shrink-0" data-testid="connect-lamp" data-state={state} data-on={lamp.on ? 'true' : 'false'}>
-          {state === 'connected' ? lamp.label : (revoked ? 'Revoked' : 'Not connected')}
+        <StateWord tone={headerTone} className="shrink-0" data-testid="connect-lamp" data-state={state} data-on={phase === 'connected' ? 'true' : 'false'}>
+          {headerLabel}
         </StateWord>
         <div className="flex-1" />
         <IconButton label="Close" icon={IconX} size="md" onClick={close} disabled={Boolean(busy)} className="shrink-0" />
@@ -143,6 +170,19 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
         {line && (
           <div className="text-xs text-warn" data-testid="connect-status" role="status">
             <p data-testid="connect-status-line" data-state={state}>{line}</p>
+          </div>
+        )}
+
+        {phase === 'waiting' && (
+          <div className="rounded-md border border-line bg-panel2 px-3 py-2" data-testid="connect-waiting">
+            <ActivityIndicator live label={`Waiting for ${name} to call Nabla`} className="text-xs text-dim" />
+          </div>
+        )}
+
+        {phase === 'connected' && (
+          <div className="rounded-md border border-line bg-panel2 px-3 py-2 flex items-center justify-between gap-2" data-testid="connect-verified" role="status">
+            <StateWord tone="ok" className="text-xs">Connected</StateWord>
+            <span className="text-xs text-mut" title={fmtClock(lastContactAt)}>{contactWord(lastContactAt)}</span>
           </div>
         )}
 
@@ -169,12 +209,14 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
             steps={guide?.steps || null}
             warn={guide?.warn || null}
             unverified={null}
+            onStart={() => setStarted(true)}
             urlFieldTestId="connect-url-field"
             urlTestId="connect-url"
             stepsTestId="connect-steps"
             warnTestId="connect-warn"
             actionTestId="connect-primary-action"
             messageTestId="connect-message"
+            verifyTestId="connect-verify-message"
           />
         )}
 

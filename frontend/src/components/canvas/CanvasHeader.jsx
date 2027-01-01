@@ -14,9 +14,9 @@ export default function CanvasHeader({ structure, roster = [], status = null }) 
   return (
     <div className="canvas-header" data-testid="canvas-header">
       {faces.length > 0 && <TeamIcon members={faces} size={28} label />}
-      <span className="canvas-header-name truncate" data-testid="canvas-header-name">{name}</span>
+      <span className="canvas-header-name truncate" title={name} data-testid="canvas-header-name">{name}</span>
       {status && (
-        <StateWord tone={status.tone} className="text-sm" data-testid="run-status" data-status={status.key} role="status">{status.label}</StateWord>
+        <StateWord tone={status.tone} className="text-sm shrink-0" data-testid="run-status" data-status={status.key} role="status">{status.label}</StateWord>
       )}
     </div>
   )

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{Value, json};
-use support::{Mock, Scenario, TEST_TOKEN, closed_url, nabla, run, temp_root, text};
+use support::{Mock, Scenario, TEST_TOKEN, closed_url, finish, nabla, run, temp_root, text, wait_child};
 
 fn start_re() -> Regex {
     Regex::new(r"^▸\s+(\S+)\s+(?:시작|start)\b").unwrap()
@@ -137,6 +137,26 @@ fn an_unreachable_server_exits_2() {
 }
 
 #[test]
+fn the_closed_address_stays_closed_while_other_servers_start() {
+    let url = closed_url();
+    let addr: std::net::SocketAddr = url.trim_start_matches("http://").parse().unwrap();
+    assert_eq!(closed_url(), url, "every test shares the one held address");
+    assert!(std::net::TcpListener::bind(addr).is_err(), "nobody else can listen there");
+    let others: Vec<_> = (0..200).map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+    assert!(others.iter().all(|other| other.local_addr().unwrap() != addr));
+    assert_eq!(std::net::TcpStream::connect(addr).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+#[test]
+fn a_program_that_never_ends_is_given_up() {
+    let mock = Mock::start(Scenario { hold_forever: true, ..scenario(true, completed()) });
+    let child = spawn_interruptible(nabla(&temp_root("forever"), &mock.url()).args(["run", "alpha", "task"]));
+    assert!(wait_for(Duration::from_secs(10), || mock.find("GET", "/api/runs/r1/stream").is_some()), "the run is being followed");
+    let late = finish(child, Duration::from_millis(500)).unwrap_err();
+    assert!(late.starts_with("nabla did not exit within 500ms"), "{late}");
+}
+
+#[test]
 fn mock_runs_are_refused_before_any_request() {
     let mock = Mock::start(Scenario::default());
     let out = run(nabla(&temp_root("mock"), &mock.url()).args(["run", "alpha", "task", "--mock"]));
@@ -235,14 +255,6 @@ fn skip(mut child: std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
     eprintln!("skipped: this test process has no console to send Ctrl-Break through");
-}
-
-fn wait_child(mut child: std::process::Child, deadline: Duration) -> std::process::Output {
-    if !wait_for(deadline, || child.try_wait().ok().flatten().is_some()) {
-        let _ = child.kill();
-        panic!("nabla did not exit within {deadline:?}");
-    }
-    child.wait_with_output().expect("wait")
 }
 
 /// 끼어들기를 받을 수 있게 띄운다 — Windows 는 새 프로세스 묶음이어야 Ctrl-Break 를 그 자식에게만 보낸다.

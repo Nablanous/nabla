@@ -72,6 +72,9 @@ async function boot({ layer = null, packaged = false, testSwitch = false, scratc
   const backend = {
     port: 47219, origin: ORIGIN, accessToken: () => 'token', waitPage: async () => null, waitReady: async () => ({ version: '0.3.0' }), onExit() {},
     isAlive: () => true, killTree: async () => null,
+    restStart: async (seconds) => ({ status: 200, json: { state: 'rested', seconds } }),
+    restStatus: async () => ({ status: 200, json: { state: 'rested' } }),
+    restCancel: async () => ({ status: 200, json: { state: 'off' } }),
   }
   fakes = {
     electron: {
@@ -268,4 +271,12 @@ test('web tabs ask the shell for the engine origin it read from engine.json', as
   s.window.webContents.emit('did-navigate')                                   // 앱 문서를 다시 실으면 새로 읽는다
   assert.equal(s.tabs.getEngineOrigin(), ENGINE)
   assert.equal(s.tabs.getAppOrigin(), ORIGIN)
+})
+
+test('installDeps wires backend rest endpoints for waiting on active chat steps', async () => {
+  const s = await boot()
+  const deps = s.installDeps()
+  assert.deepEqual((await deps.restStart(90)).json, { state: 'rested', seconds: 90 })
+  assert.deepEqual((await deps.restStatus()).json, { state: 'rested' })
+  assert.deepEqual((await deps.restCancel()).json, { state: 'off' })
 })

@@ -29,11 +29,11 @@ test('the Build home with no teams shows its title and the action, no paragraph'
   await expect(page.getByTestId('agent-teams-section').getByTestId('teams-group-add')).toHaveText('New team')
 })
 
-test('the Runs tab with nothing selected shows only its title on the right', async ({ page }) => {
+test('the Runs tab with no runs says so once in the list and asks for no choice on the right', async ({ page }) => {
   await fakeApi(page)
   await page.goto('/')
   await pickTab(page, 'Runs', 'runs')                               // 팔레트의 Go to - 계정 메뉴는 누가 로그인했을 때만 있다(D710)
-  const title = page.getByText('Select a run', { exact: true })
-  await expect(title).toBeVisible()
-  await expect(title.locator('xpath=..')).toHaveText('Select a run')
+  await expect(page.getByText('No runs yet', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('No runs yet', { exact: true })).toBeVisible()
+  await expect(page.getByText('Select a run', { exact: true })).toHaveCount(0)
 })

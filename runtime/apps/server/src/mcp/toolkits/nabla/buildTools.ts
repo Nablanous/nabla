@@ -1,4 +1,7 @@
 import {
+  AGENT_INSTRUCTIONS_MAX,
+  agentInstructions,
+  checkMatchesItem,
   isNablaTeam,
   NABLA_HARNESS_DRIVER,
   McpCapabilityUnavailableError,
@@ -527,6 +530,10 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
   const planned = new Set<string>();
   const plannedTools = new Set<string>();
   const expanded: Array<NablaBuildAgentInput["agents"][number]> = [];
+  const issues: Array<string> = [];
+  const note = (message: string | undefined) => {
+    if (message !== undefined && !issues.includes(message)) issues.push(message);
+  };
   for (const input of agents) {
     for (const tool of input.newTools ?? []) {
       if (
@@ -534,11 +541,32 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
         input.items?.some((item) => item.kind === "tool" && item.id === tool.id) ||
         input.tools?.includes(tool.id)
       ) {
-        return `Tool ${tool.id} is defined more than once.`;
+        note(`Tool ${tool.id} is defined more than once.`);
+        break;
       }
       plannedTools.add(tool.id);
     }
     const items = buildItemsFor(input);
+    if (input.check === undefined) {
+      note(
+        `${input.name}: Add \`check\` ({ by, title, how, id? }) for how it checks its result before handing it over; if only a person can check, use \`by: "person"\` and state why in \`title\`.`,
+      );
+    } else {
+      if (
+        (input.check.by === "tool" || input.check.by === "skill") &&
+        !items.some((item) => checkMatchesItem(input.check!, item))
+      ) {
+        note(
+          `${input.name}: \`check\` with \`by: "${input.check.by}"\` must name an \`id\` that is in \`items\`${input.check.id ? ` (\`${input.check.id}\` is not)` : ""}.`,
+        );
+      }
+      const totalLength = agentInstructions(input).length;
+      if (totalLength > AGENT_INSTRUCTIONS_MAX) {
+        note(
+          `${input.name}: \`instructions\` plus \`check.how\` is ${totalLength} characters; keep them within ${AGENT_INSTRUCTIONS_MAX} characters.`,
+        );
+      }
+    }
     const duplicate =
       repeatedProblem(
         "apps share the id",
@@ -553,7 +581,7 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
         "integrations share the id",
         items.map((item) => `${proposalBinding(item)}:${item.id}`),
       );
-    if (duplicate) return duplicate;
+    note(duplicate);
     const custom = items.filter(
       (item) => proposalBinding(item) === "custom" || proposalBinding(item) === "library",
     );
@@ -563,26 +591,40 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
       custom.length + servers.length > 16 ||
       custom.some((tool) => servers.some((server) => server.id === "studio_" + tool.id))
     ) {
-      return "Choose up to six new tools and sixteen distinct tools and MCP servers in total.";
+      note("Choose up to six new tools and sixteen distinct tools and MCP servers in total.");
     }
     for (const item of items) {
-      if (item.target_agent_id !== undefined && item.target_agent_id !== input.id)
-        return "Choose the same target agent for every item.";
-      if (!proposalBinding(item) || (item.via && item.via !== proposalBinding(item)))
-        return "Choose an app or MCP server for each integration.";
-      if (item.mode === "create" && item.kind !== "tool" && item.kind !== "skill")
-        return "Attach integrations from the catalog.";
+      if (item.target_agent_id !== undefined && item.target_agent_id !== input.id) {
+        note("Choose the same target agent for every item.");
+        break;
+      }
+      if (!proposalBinding(item) || (item.via && item.via !== proposalBinding(item))) {
+        note("Choose an app or MCP server for each integration.");
+        break;
+      }
+      if (item.mode === "create" && item.kind !== "tool" && item.kind !== "skill") {
+        note("Attach integrations from the catalog.");
+        break;
+      }
       if (
         item.kind === "skill" &&
         (item.mode === "create") !==
           Boolean(input.newSkills?.some((skill) => skill.name === item.id))
-      )
-        return "Match each new skill with its full definition in newSkills.";
+      ) {
+        note("Match each new skill with its full definition in newSkills.");
+        break;
+      }
       if (proposalBinding(item) === "custom") {
         if (input.newTools?.some((tool) => tool.id === item.id)) continue;
         const issue = templateProblem(item);
-        if (issue) return issue;
-      } else if (item.template !== undefined) return "Only a new tool takes a template.";
+        if (issue) {
+          note(issue);
+          break;
+        }
+      } else if (item.template !== undefined) {
+        note("Only a new tool takes a template.");
+        break;
+      }
     }
     const agent = selectedAgent(
       input,
@@ -597,11 +639,13 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
           tool.expression ||
           !agent.tools?.includes(tool.serverId)
         ) {
-          return `Include a registered server from ${agent.name}'s tools and the MCP tool name.`;
+          note(`Include a registered server from ${agent.name}'s tools and the MCP tool name.`);
+          break;
         }
       } else if (tool.operation === "model") {
         if (!tool.model || tool.serverId || tool.toolName) {
-          return `Name the local model for ${tool.name}, such as \`ollama:qwen3:4b\`.`;
+          note(`Name the local model for ${tool.name}, such as \`ollama:qwen3:4b\`.`);
+          break;
         }
       } else if (
         !tool.expression?.trim() ||
@@ -610,34 +654,44 @@ const agentsProblem = Effect.fn("NablaToolkit.agentsProblem")(function* ({
         tool.model ||
         (tool.operation === "json_pointer" && !tool.expression.startsWith("/"))
       ) {
-        return `Check the expression for ${tool.name}.`;
+        note(`Check the expression for ${tool.name}.`);
+        break;
       }
     }
     if ((agent.skills?.length ?? 0) + (agent.newSkills?.length ?? 0) > MAX_AGENT_SKILLS) {
-      return `${agent.name} has more than ${MAX_AGENT_SKILLS} skills.`;
+      note(`${agent.name} has more than ${MAX_AGENT_SKILLS} skills.`);
     }
     if (taken?.has(agent.id)) {
-      return `An agent with the id \`${agent.id}\` exists. Use nabla_change_agents to edit it, or pick another id.`;
+      note(
+        `An agent with the id \`${agent.id}\` exists. Use nabla_change_agents to edit it, or pick another id.`,
+      );
     }
     for (const { name } of agent.newSkills ?? []) {
       if (yield* controlPlane.skillsRead({ name }).pipe(Effect.isSuccess)) {
-        return `A skill \`${name}\` exists. Attach it with \`skills\`, or pick another name.`;
+        note(`A skill \`${name}\` exists. Attach it with \`skills\`, or pick another name.`);
+        break;
       }
       planned.add(name);
     }
     for (const name of agent.skills ?? []) {
       if (!planned.has(name) && !(yield* isInLibrary(name))) {
-        return `Nabla has no skill \`${name}\` to attach. Use one from \`nabla_skills_search\`, or write it in \`newSkills\`.`;
+        note(
+          `Nabla has no skill \`${name}\` to attach. Use one from \`nabla_skills_search\`, or write it in \`newSkills\`.`,
+        );
+        break;
       }
     }
   }
   const ids = agents.map((agent) => agent.id);
-  return (
-    repeatedProblem("agents share the id", ids) ??
-    (yield* appsProblem(expanded)) ??
-    (yield* attachProblem(expanded)) ??
-    (yield* wordsProblem(expanded))
-  );
+  note(repeatedProblem("agents share the id", ids));
+  note(yield* appsProblem(expanded));
+  note(yield* attachProblem(expanded));
+  const words = yield* wordsProblem(expanded);
+  if (issues.length === 0) return words;
+  if (words !== undefined) {
+    for (const line of words.split("\n").slice(1)) note(line);
+  }
+  return issues.join("\n");
 });
 
 /** A saved tool, `null` if there is none. A read that fails for another reason stops no plan. */

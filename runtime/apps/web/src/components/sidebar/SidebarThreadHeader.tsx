@@ -1,10 +1,4 @@
-import {
-  FolderPlusIcon,
-  MonitorSmartphoneIcon,
-  SearchIcon,
-  SquarePenIcon,
-  XIcon,
-} from "lucide-react";
+import { FolderPlusIcon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   useRef,
   useState,
@@ -17,9 +11,10 @@ import {
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
-import { openInNabla } from "~/nabla/nablaOpen";
+import { NablaChatFilters, NablaCreateProjectButton } from "~/nabla/NablaChatFilters";
 import { useNablaEmbedded } from "~/nabla/nablaEmbedded";
 import "~/nabla/nablaSidebar.css";
+import { NablaSidebarViews } from "~/nabla/NablaSidebarViews";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -28,8 +23,11 @@ export interface SidebarThreadHeaderProps {
   /** Starts the row: the sidebar toggle and, in Electron, history navigation. */
   leadingControls?: ReactNode;
   hasProjects: boolean;
-  hasActiveProjectScope?: boolean;
+  /** Nabla: the empty list below already offers the first project. */
+  offersFirstProject?: boolean;
   projectScope: ReactNode;
+  /** Inside Nabla: whose computer's chats the list shows. */
+  nablaComputerScope?: ReactNode;
   onNewProject: () => void;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
@@ -49,8 +47,9 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   leadingControls,
   hasProjects,
-  hasActiveProjectScope = false,
+  offersFirstProject = false,
   projectScope,
+  nablaComputerScope,
   onNewProject,
   onNewThread,
   newThreadDisabled,
@@ -84,166 +83,150 @@ export function SidebarThreadHeader({
 
   if (insideNabla) {
     return (
-      // Nabla (DE2): quiet header — bold "Chats" title, compact search toggle + new thread action,
-      // and project filter/create controls tucked quietly until hovered, focused, or active.
-      <div
-        data-nabla-sidebar-header=""
-        className={cn(
-          "flex h-[calc(var(--workspace-topbar-height)-2*var(--sidebar-content-inset))] items-center gap-1",
-          isElectron && "drag-region",
-        )}
-      >
-        {leadingControls}
-        {/* Keep the combobox mounted in one stable slot so focus and keyboard shortcuts never lose it. */}
+      // Nabla: the title with search and a new thread, then Inbox and Tasks, then what the list below
+      // is narrowed to. Nothing waits for a pointer to show itself.
+      <>
         <div
-          data-testid={searchExpanded ? "nabla-sidebar-search" : undefined}
-          data-nabla-sidebar-search={searchExpanded ? "" : undefined}
-          className={
-            searchExpanded
-              ? "flex min-w-0 flex-1 items-center gap-1.5 px-2 text-xs text-sidebar-muted-foreground focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70"
-              : "sr-only"
-          }
+          data-nabla-sidebar-header=""
+          className={cn(
+            "flex h-[calc(var(--workspace-topbar-height)-2*var(--sidebar-content-inset))] items-center gap-1",
+            isElectron && "drag-region",
+          )}
         >
-          <SearchIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-          <SidebarInput
-            ref={searchInputRef}
-            nativeInput
-            type="search"
-            value={searchQuery}
-            tabIndex={searchExpanded ? undefined : -1}
-            onFocus={() => {
-              if (!searchOpen) setSearchOpen(true);
-            }}
-            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                if (isSearching) {
-                  onSearchKeyDown(event);
-                  return;
-                }
-                event.preventDefault();
-                focusSearchTriggerRef.current = true;
-                setSearchOpen(false);
-                return;
-              }
-              onSearchKeyDown(event);
-            }}
-            placeholder="Search chats…"
-            aria-label="Search threads"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={resultsVisible}
-            aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
-            aria-activedescendant={
-              activeResultExists
-                ? `sidebar-thread-search-result-${activeSearchResultIndex}`
-                : undefined
+          {leadingControls}
+          {/* Keep the combobox mounted in one stable slot so focus and keyboard shortcuts never lose it. */}
+          <div
+            data-testid={searchExpanded ? "nabla-sidebar-search" : undefined}
+            data-nabla-sidebar-search={searchExpanded ? "" : undefined}
+            className={
+              searchExpanded
+                ? "flex min-w-0 flex-1 items-center gap-1.5 px-2 text-xs text-sidebar-muted-foreground focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70"
+                : "sr-only"
             }
-            className="min-w-0 flex-1"
-          />
-          {searchExpanded ? (
-            isSearching ? (
-              <Button
-                type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                className="shrink-0"
-                aria-label="Clear thread search"
-                onClick={() => {
-                  onClearSearch();
-                  searchInputRef.current?.focus();
-                }}
-              >
-                <XIcon className="size-3" />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                className="shrink-0"
-                aria-label="Close search"
-                onClick={() => {
+          >
+            <SearchIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            <SidebarInput
+              ref={searchInputRef}
+              nativeInput
+              type="search"
+              value={searchQuery}
+              tabIndex={searchExpanded ? undefined : -1}
+              onFocus={() => {
+                if (!searchOpen) setSearchOpen(true);
+              }}
+              onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  if (isSearching) {
+                    onSearchKeyDown(event);
+                    return;
+                  }
+                  event.preventDefault();
                   focusSearchTriggerRef.current = true;
                   setSearchOpen(false);
-                }}
-              >
-                <XIcon className="size-3" />
-              </Button>
-            )
-          ) : null}
-        </div>
-        {searchExpanded ? null : (
-          <>
-            <span
-              data-testid="nabla-sidebar-title"
-              data-nabla-sidebar-title=""
-              className="min-w-0 flex-1 truncate px-1 select-none"
-            >
-              Chats
-            </span>
-            <div data-nabla-header-actions="" className="flex shrink-0 items-center gap-0.5">
-              <div
-                data-testid="nabla-header-secondary"
-                data-nabla-header-secondary=""
-                data-filter-active={hasActiveProjectScope ? "true" : undefined}
-                className="flex shrink-0 items-center"
-              >
-                {hasProjects ? (
-                  <>
-                    {projectScope}
-                    {/* Nabla: inside its Chat tab, Nabla's own dialog creates the project. */}
-                    <SidebarHeaderIconButton
-                      label="Create project"
-                      onClick={() => openInNabla({ place: "workspace", action: "create-project" })}
-                    >
-                      <FolderPlusIcon className="size-3.5" />
-                    </SidebarHeaderIconButton>
-                  </>
-                ) : null}
-                <SidebarHeaderIconButton
-                  label="Connect devices"
-                  onClick={() => openInNabla({ place: "settings", section: "connect" })}
+                  return;
+                }
+                onSearchKeyDown(event);
+              }}
+              placeholder="Search chats…"
+              aria-label="Search threads"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={resultsVisible}
+              aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+              aria-activedescendant={
+                activeResultExists
+                  ? `sidebar-thread-search-result-${activeSearchResultIndex}`
+                  : undefined
+              }
+              className="min-w-0 flex-1"
+            />
+            {searchExpanded ? (
+              isSearching ? (
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label="Clear thread search"
+                  onClick={() => {
+                    onClearSearch();
+                    searchInputRef.current?.focus();
+                  }}
                 >
-                  <MonitorSmartphoneIcon className="size-3.5" />
+                  <XIcon className="size-3" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label="Close search"
+                  onClick={() => {
+                    focusSearchTriggerRef.current = true;
+                    setSearchOpen(false);
+                  }}
+                >
+                  <XIcon className="size-3" />
+                </Button>
+              )
+            ) : null}
+          </div>
+          {searchExpanded ? null : (
+            <>
+              <span
+                data-testid="nabla-sidebar-title"
+                data-nabla-sidebar-title=""
+                className="min-w-0 flex-1 truncate px-1 select-none"
+              >
+                Chats
+              </span>
+              <div data-nabla-header-actions="" className="flex shrink-0 items-center gap-0.5">
+                <SidebarHeaderIconButton
+                  ref={attachSearchTrigger}
+                  label="Search chats"
+                  onClick={() => {
+                    setSearchOpen(true);
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  <SearchIcon className="size-3.5" />
+                </SidebarHeaderIconButton>
+                <SidebarHeaderIconButton
+                  label="New thread"
+                  tooltip={
+                    showNewThreadInProjectHint ? (
+                      <span className="flex flex-col gap-0.5">
+                        <span>{newThreadLabel}</span>
+                        <span className="text-muted-foreground">
+                          New thread in current project: Shift+click
+                          {newThreadInProjectShortcutLabel
+                            ? ` (${newThreadInProjectShortcutLabel})`
+                            : ""}
+                        </span>
+                      </span>
+                    ) : (
+                      newThreadLabel
+                    )
+                  }
+                  disabled={newThreadDisabled}
+                  onClick={onNewThread}
+                >
+                  <SquarePenIcon className="size-3.5" />
                 </SidebarHeaderIconButton>
               </div>
-              <SidebarHeaderIconButton
-                ref={attachSearchTrigger}
-                label="Search chats"
-                onClick={() => {
-                  setSearchOpen(true);
-                  searchInputRef.current?.focus();
-                }}
-              >
-                <SearchIcon className="size-3.5" />
-              </SidebarHeaderIconButton>
-              <SidebarHeaderIconButton
-                label="New thread"
-                tooltip={
-                  showNewThreadInProjectHint ? (
-                    <span className="flex flex-col gap-0.5">
-                      <span>{newThreadLabel}</span>
-                      <span className="text-muted-foreground">
-                        New thread in current project: Shift+click
-                        {newThreadInProjectShortcutLabel
-                          ? ` (${newThreadInProjectShortcutLabel})`
-                          : ""}
-                      </span>
-                    </span>
-                  ) : (
-                    newThreadLabel
-                  )
-                }
-                disabled={newThreadDisabled}
-                onClick={onNewThread}
-              >
-                <SquarePenIcon className="size-3.5" />
-              </SidebarHeaderIconButton>
-            </div>
-          </>
-        )}
-      </div>
+            </>
+          )}
+        </div>
+        <NablaSidebarViews />
+        <NablaChatFilters
+          computerScope={nablaComputerScope}
+          projectScope={
+            hasProjects ? projectScope : offersFirstProject ? null : <NablaCreateProjectButton />
+          }
+        />
+      </>
     );
   }
 
@@ -298,19 +281,9 @@ export function SidebarThreadHeader({
         {hasProjects ? (
           <>
             {projectScope}
-            {/* Nabla: inside its Chat tab, Nabla's own dialog creates the project. */}
-            {insideNabla ? (
-              <SidebarHeaderIconButton
-                label="Create project"
-                onClick={() => openInNabla({ place: "workspace", action: "create-project" })}
-              >
-                <FolderPlusIcon />
-              </SidebarHeaderIconButton>
-            ) : (
-              <SidebarHeaderIconButton label="Add project" onClick={onNewProject}>
-                <FolderPlusIcon />
-              </SidebarHeaderIconButton>
-            )}
+            <SidebarHeaderIconButton label="Add project" onClick={onNewProject}>
+              <FolderPlusIcon />
+            </SidebarHeaderIconButton>
           </>
         ) : null}
         <SidebarHeaderIconButton

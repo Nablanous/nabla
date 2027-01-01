@@ -39,8 +39,17 @@ test('engine turns are counted next to runs and terminals, keyed by thread and r
   ] })
   const work = countWork([RUNS, TERMINALS, turns])
   assert.deepEqual(work, { serverRuns: ['r1'], cliRuns: 1, terminals: 1, terminalIds: ['t1'], engineTurns: ['thread-a#run-1', 'thread-b#run-7'],
-    engineUnchecked: 1, unknown: [] })                    // 켜진 엔진이 확인하지 못한 수를 말하지 않으면 하나로 본다
+    enginePauses: [], engineUnchecked: 1, unknown: [] })  // 켜진 엔진이 확인하지 못한 수를 말하지 않으면 하나로 본다
   assert.equal(engineTurnKey({ threadId: 'x', engine: {} }), 'x#')
+})
+
+// D903 - 다시 뜬 뒤 스스로 이어진다고 엔진이 말한 대화는 끊길 차례가 아니다. 말하지 않거나 다른 값이면 끊길 차례로 센다
+test('a chat the engine says goes on after a restart is counted apart from the turns that would be cut', () => {
+  const row = (id, resumes) => ({ threadId: id, engine: { status: 'running', activeRunId: `run-${id}`, ...(resumes === undefined ? {} : { resumes }) } })
+  const work = countWork([RUNS, TERMINALS, ok({ engine: 'on', unchecked: 0,
+    threads: [row('a', true), row('b', false), row('c'), row('d', 'yes'), row('e', true)] })])
+  assert.deepEqual(work.enginePauses, ['a#run-a', 'e#run-e'])
+  assert.deepEqual(work.engineTurns, ['b#run-b', 'c#run-c', 'd#run-d'])
 })
 
 test('an engine that is off has no turns and is known', () => {

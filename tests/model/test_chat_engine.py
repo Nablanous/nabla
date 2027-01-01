@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import (agent_specs, app_connections, app_delivery, atomic_io, audit, chat_engine, chat_engine_apps, chat_engine_leads, model_discovery, roster,
+from backend import (agent_specs, app_connections, app_delivery, atomic_io, audit, availability, chat_engine, chat_engine_apps, chat_engine_leads, model_discovery, roster,
                      spend_chat_engine, storage, tasks)
 from backend.chat_engine import EngineError
 
@@ -1907,7 +1907,7 @@ def test_registered_secret_free_local_stdio_mcp_is_delivered_in_overlay_and_chec
 
 
 # ── 팀(chat_engine_leads) ─────────────────────────────────────────────────
-TEAM_KEYS = CONTRACT_KEYS | {"kind", "teamId", "memberCount", "leadName"}
+TEAM_KEYS = CONTRACT_KEYS | {"kind", "teamId", "memberCount", "leadName", "faces"}
 
 
 def team(sid: str, nodes, edges=(), *, policy=None, description="Reviews a change") -> str:
@@ -1956,6 +1956,27 @@ def test_a_saved_team_is_listed_after_the_agents_and_runs_on_its_lead(root):
     assert row["memberCount"] == 2 and row["leadName"] == roster.get_agent("codex")["name"]
     assert row["baseDriver"] == "codex" and row["delegatable"] is False and row["enabled"] is True and row["refusal"] is None
     assert row["name"] == "Review Team" and row["description"] == "Reviews a change"
+
+
+def test_a_team_row_carries_the_faces_of_its_picture_with_the_lead_first(root, monkeypatch):
+    """본인의 다른 컴퓨터에는 이 팀도 그 멤버도 없다(D886) - 줄이 실어 보낸 얼굴이 그림의 전부다."""
+    custom("reviewer", profileIcon="review", profileColor="teal", profileHead="twin")
+    crew = [member("critic", "reviewer"), {"id": "gate", "kind": "human"}, member("lost", "nobody"), member("writer", "codex")]
+    aid = team("review-team", crew, [{"from": "writer", "to": "critic"}, {"from": "critic", "to": "gate"}, {"from": "gate", "to": "lost"}])
+    with monkeypatch.context() as watch:                    # 엔진이 10초마다 읽는 목록이다 - CLI 의 설치와 로그인을 재지 않는다(D864)
+        watch.setattr(availability, "check_availability", lambda entry: pytest.fail("the list measured an agent"))
+        row = team_rows()[aid]
+    assert row["leadName"] == roster.get_agent("codex")["name"]
+    assert row["faces"] == [{"agentId": "codex", "harness": "codex"},
+                            {"agentId": "reviewer", "harness": "claude", "profile_icon": "review", "profile_color": "teal", "profile_head": "twin"}]
+
+    # 얼굴은 목록에만 보이는 것이라, 바꿔도 도는 대화를 다시 열지 않는다
+    roster.save_agent({**roster.get_agent("reviewer"), "profileColor": "rose"})
+    after = team_rows()[aid]
+    assert after["faces"][1]["profile_color"] == "rose" and after["revision"] == row["revision"]
+
+    big = team("big-team", [member(f"m{n}", "codex") for n in range(6)])
+    assert len(team_rows()[big]["faces"]) == 4 and team_rows()[big]["memberCount"] == 6
 
 
 def test_team_leads_report_memory_read_only_from_effective_ceiling(root):
@@ -2073,6 +2094,38 @@ def test_a_team_overlay_carries_the_lead_soul_role_and_a_target_for_every_member
     assert "`audit`" in text and "Allow delegation" in text and "nabla-closed" not in text
     assert "차례: `lead` → `fix` → `check` → `audit`" in text and "`delegate_task`" in text
     assert "pendingApproval" in text and "승인 카드" in text
+
+
+def _targets(aid: str) -> list[dict]:
+    """팀장이 읽는 명단의 `target` 들 - 적힌 그대로 읽는다."""
+    text = chat_engine.overlay({"agentId": aid, "threadId": "t-targets", "runtimeMode": "auto-accept-edits"})["instructions"]
+    return [json.JSONDecoder().raw_decode(text[found.start():])[0] for found in re.finditer(r'\{"providerInstanceId"', text)]
+
+
+def test_a_member_is_handed_work_without_its_model_and_an_installed_one_with_it(root):
+    """특화 멤버의 모델은 엔진이 그때의 것으로 채운다. 적어 두면 계정이 차서 다른 회사로 옮겨진 멤버가 일을 받지 못한다(D906)."""
+    custom("lead")
+    custom("helper", engine={"submodel": "claude-sonnet-5-5"})
+    enable("helper", delegatable=True)
+    account("claude-team", root)
+    saved = storage.root() / "config" / "agent-accounts" / "claude-team.json"
+    doc = json.loads(saved.read_text(encoding="utf-8"))
+    atomic_io.write_json(saved, {**doc, "engine": {**doc["engine"], "submodel": "claude-opus-5-5"}})
+    helper, installed = _targets(team("crew", [member("lead", "lead"), member("fix", "helper"), member("check", "claude-team")]))
+    assert helper == {"providerInstanceId": "nabla-helper"}
+    assert set(installed) == {"providerInstanceId", "model"} and installed["model"] == "claude-opus-5-5"      # 사람의 계정은 모델이 여럿이다
+
+
+def test_a_members_new_model_does_not_reopen_the_leads_session(root):
+    """팀장의 판이 바뀌면 도는 세션이 다시 열린다. 멤버가 다른 모델로 바뀌어도 맡기는 법은 같다."""
+    custom("lead")
+    custom("helper", engine={"submodel": "claude-sonnet-5-5"})
+    enable("helper", delegatable=True)
+    aid = team("crew", [member("lead", "lead"), member("fix", "helper")])
+    before = rows()[aid]["revision"], _targets(aid)
+    custom("helper", engine={"submodel": "claude-opus-5-5"})
+    assert rows()["helper"]["model"] == "claude-opus-5-5"
+    assert (rows()[aid]["revision"], _targets(aid)) == before
 
 
 def test_a_large_team_keeps_its_flow_and_rules_within_the_limit(root):

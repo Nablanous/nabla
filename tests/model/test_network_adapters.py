@@ -185,7 +185,7 @@ def test_claude_network_allow_keeps_the_memory_tools_allowed_too(monkeypatch, ws
 
 # ── ② codex ──────────────────────────────────────────────────────────
 PROFILE = ["default_permissions=nabla_net", "permissions.nabla_net.extends=:read-only",
-           "permissions.nabla_net.network.enabled=true", "approval_policy=never"]
+           "permissions.nabla_net.network.enabled=true"]
 
 
 def _codex(monkeypatch, ws, node, permission, **kw):
@@ -196,14 +196,14 @@ def test_codex_read_only_network_allow_keeps_the_sandbox_and_adds_the_profile(mo
     args = _codex(monkeypatch, ws, {NETWORK_KEY: True}, "plan")
     assert _sub(args, ["--sandbox", "read-only"]) and "--dangerously-bypass-approvals-and-sandbox" not in args
     sent = _values(args, "-c")
-    assert "web_search=live" in sent and all(p in sent for p in PROFILE)
+    assert "web_search=live" in sent and all(p in sent for p in PROFILE) and sent.count("approval_policy=never") == 1
     assert "danger-full-access" not in args and "workspace-write" not in args       # 넓히지 않는다
 
 
 def test_codex_read_only_network_deny_turns_the_hosted_search_off(monkeypatch, ws):
     args = _codex(monkeypatch, ws, {NETWORK_KEY: False}, "plan")
     sent = _values(args, "-c")
-    assert _sub(args, ["--sandbox", "read-only"]) and "web_search=disabled" in sent
+    assert _sub(args, ["--sandbox", "read-only"]) and "web_search=disabled" in sent and sent.count("approval_policy=never") == 1
     assert not any(p in sent for p in PROFILE) and "web_search=live" not in sent
 
 
@@ -226,7 +226,7 @@ def test_codex_resume_path_gets_the_same_overrides_and_no_sandbox_flag(monkeypat
                  permission="plan", resume_token="thread-1")["args"]
     assert args[1:3] == ["exec", "resume"] and "--sandbox" not in args
     sent = _values(args, "-c")
-    assert "sandbox_mode=read-only" in sent and "web_search=live" in sent and all(p in sent for p in PROFILE)
+    assert "sandbox_mode=read-only" in sent and "web_search=live" in sent and all(p in sent for p in PROFILE) and sent.count("approval_policy=never") == 1
 
 
 @pytest.mark.parametrize("platform, permission, network, want, absent", [

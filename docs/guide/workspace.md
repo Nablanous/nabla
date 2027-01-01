@@ -51,7 +51,7 @@ In the project list, a number means that so many sessions wait for you, a turnin
 
 **Tasks**, at the top of the room, shows the tasks and runs of this project. See [Inbox and Tasks](inbox.md#follow-tasks-and-runs).
 
-In an organization project, each column shows its first four cards. Select the button below them, such as **2 more**, to see the rest. Select **Add a to-do** and press Enter for each item. Drag a card within **To do** or use Alt + Up or Down to reorder it, then open it to set **Done when**, choose a team, or **Start now**.
+In an organization project, each column shows its first four cards. Select the button below them, such as **2 more**, to see the rest. Select **+** at the top of **To do**, then press Enter for each item. Drag a card within **To do** or use Alt + Up or Down to reorder it, then open it to set **Done when**, choose a team, or **Start now**.
 
 When the agent finishes, the card is back in **To do** with **Open in Chat**. Check the result there, then select **Mark as done**.
 
@@ -84,4 +84,5 @@ Select its name at the top of the room to see its goal, how often it checks and 
 ## Good to know
 
 - A project belongs to the computer its folder is on.
+- If you use Nabla on more than one computer with the same account, choose a computer at the top of the project list to open its organization right in Workspace. A computer that has not been connected yet asks you to select **Connect** first.
 - To work in a room with other people, see [People](people.md).

@@ -392,12 +392,12 @@ export function teamSize(agent: NablaEngineAgent): string | null {
   return `${count} ${count === 1 ? "agent" : "agents"}`;
 }
 
-/** How a team works and with how many, when Nabla says how. */
-export function teamShape(agent: NablaEngineAgent): string | null {
-  if (!isNablaTeam(agent) || agent.mode == null) return null;
-  const mode = agent.mode === "dynamic" ? "Dynamic" : "Workflow";
-  const size = teamSize(agent);
-  return size === null ? mode : `${mode} · ${size}`;
+/** What a team's row tells on hover beside its size: who answers, and how the team works. */
+export function teamHint(listed: Pick<ModelPickerAgent, "agent" | "leadName">): string | null {
+  const { agent, leadName } = listed;
+  if (!isNablaTeam(agent)) return null;
+  const mode = agent.mode == null ? null : agent.mode === "dynamic" ? "Dynamic" : "Workflow";
+  return [leadName ? `${leadName} answers` : null, mode].filter(Boolean).join(" · ") || null;
 }
 
 /**

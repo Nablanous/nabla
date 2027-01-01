@@ -31,7 +31,7 @@ import logging
 import re
 from typing import Any, NamedTuple, Optional
 
-from backend import chat_engine, chat_harness_agents, chat_next_plan, graph_util, orchestration, permissions, roster, storage
+from backend import agent_pictures, chat_engine, chat_harness_agents, chat_next_plan, graph_util, orchestration, permissions, roster, storage
 from backend.accounts import names
 from backend.chat_engine import EngineAgent, EngineError, _refusal, _text
 from backend.textcut import cut_at_token
@@ -95,6 +95,11 @@ def team_names() -> dict[str, str]:
         aid = team_agent_id(struct["meta"]["id"])
         out[aid] = out[engine_agent_id(aid)] = _text(struct["meta"].get("name"), 120) or struct["meta"]["id"]
     return out
+
+
+def team_ids() -> dict[str, str]:
+    """팀 줄의 id → 저장된 팀의 id. 줄의 id 는 긴 팀 id 를 줄인 것일 수 있어 거꾸로 짓지 못한다."""
+    return {team_agent_id(struct["meta"]["id"]): struct["meta"]["id"] for struct in _saved_teams()}
 
 
 def _saved_teams() -> list[dict[str, Any]]:
@@ -430,7 +435,8 @@ class _Members:
                 return None, name, "only a person can start it for now", None, None
             if not item.summary["delegatable"]:
                 return None, name, "its delegation is off. Turn on Allow delegation for it in Agent Hub", None, None
-            declared, own, own_mode, instance, model = item.ceiling, item.ceiling, item.summary["runtimeModeCeiling"], item.summary["instanceId"], item.summary["model"]
+            # 모델은 적지 않는다. 엔진이 그때의 것으로 채우고, 계정이 차면 다른 회사로 옮겨 있을 수 있다(D906)
+            declared, own, own_mode, instance, model = item.ceiling, item.ceiling, item.summary["runtimeModeCeiling"], item.summary["instanceId"], None
         elif cls == roster.BASE:
             row = self.installed().get(doc["id"])
             if row is None or row.get("instanceId") is None or row.get("refusal"):
@@ -593,6 +599,28 @@ def who_else_edits(item: EngineAgent) -> Optional[list[str]]:
     return list(dict.fromkeys(names))
 
 
+#: 팀의 그림에 앉는 얼굴의 수 - 화면이 가장 많이 앉히는 수다(D739, `frontend/src/lib/teamIcon.js`)
+_FACES = 4
+
+
+def _harness(doc: dict[str, Any]) -> Optional[str]:
+    """`roster.harness_of` 의 하네스 id 를 선언만 읽어 낸다 - 엔진이 10초마다 읽는 이 목록이 CLI 마다 로그인을 묻고 기다리게 하지 않는다(D864)."""
+    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+    command = engine.get("command")
+    return (roster.harness_row(doc, roster.declared_entry(doc), command.strip() if isinstance(command, str) else None) or {}).get("id")
+
+
+def _faces(members: list[dict[str, Any]], lead: Optional[dict[str, Any]]) -> list[dict[str, str]]:
+    """팀의 그림에 앉을 얼굴 - 리드가 앞이고 나머지는 그래프 차례다. 본인의 다른 컴퓨터는 이 팀도 멤버도 제 것에서 찾을 수 없어(D886) 줄이 그릴 것을 들고 간다. 사진 원문은 싣지 않는다."""
+    out = []
+    for node in sorted(members, key=lambda n: n is not lead):
+        ref = node.get("agent_ref")
+        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        if isinstance(doc, dict):
+            out.append({"agentId": ref, "harness": _harness(doc), **agent_pictures.profile(doc)})
+    return out[:_FACES]
+
+
 def team_items(settings: dict[str, dict[str, Any]], rows: dict[str, dict[str, Any]], problem: Optional[str],
                 specialized: list[EngineAgent], standing: dict[str, dict[str, Any]]) -> list[EngineAgent]:
     """저장된 팀마다 목록의 줄 하나 - 이름 차례. 설정 파일을 읽을 수 없으면(`problem`) 모두 꺼짐이고 거절은 `settings_unreadable` 이다(설계 어시스턴트와 같다).
@@ -635,6 +663,7 @@ def team_items(settings: dict[str, dict[str, Any]], rows: dict[str, dict[str, An
             "memoryReadOnly": chat_engine._memory_read_only(lead["ceiling"]),
             "delegatable": False, "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
             "kind": KIND, "teamId": sid, "memberCount": len(agent_nodes), "leadName": lead["name"] or None,
+            "faces": _faces(agent_nodes, node),
         }
         team: Optional[dict[str, Any]] = None
         if node is not None and structural is None:

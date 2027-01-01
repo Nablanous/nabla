@@ -16,6 +16,7 @@ import {
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { getTriggerDisplayModelName } from "../components/chat/providerIconUtils";
 import { EngineWordmark } from "../components/EngineWordmark";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useQuietThreadShell } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { AgentFace, HarnessMark } from "./AgentFace";
@@ -23,6 +24,7 @@ import { nablaChatAgent, nablaFormerProvider, type NablaAgentIdentity } from "./
 import { useNablaAgents } from "./nablaAgents";
 import "./nablaTimeline.css";
 import { formatNablaProviderName, isNablaDelAgent, turnModelLabel } from "./nablaTimeline.logic";
+import { onlyWhenCut } from "./onlyWhenCut";
 
 export interface NablaTurnAuthor {
   readonly name: string;
@@ -120,7 +122,7 @@ export function useNablaTurnAuthor(
   );
   const currentIdentity =
     isNablaAgent && instanceId !== null
-      ? nablaChatAgent(instanceId, registeredEntry, agents)
+      ? nablaChatAgent(instanceId, registeredEntry, agents, environmentId ?? undefined)
       : null;
   const agentIdentity =
     currentIdentity !== null && former !== undefined
@@ -224,6 +226,21 @@ export function NablaTurnAuthorAvatar(props: {
   );
 }
 
+/** One line of the header, whose whole text a tooltip shows where the line is cut. */
+function TruncatedLabel(props: {
+  readonly as?: "h3" | "span";
+  readonly className: string;
+  readonly text: string;
+}) {
+  const Tag = props.as ?? "span";
+  return (
+    <Tooltip onOpenChange={onlyWhenCut}>
+      <TooltipTrigger render={<Tag className={props.className} />}>{props.text}</TooltipTrigger>
+      <TooltipPopup side="top">{props.text}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 /**
  * Visible Nabla assistant turn header: the agent's 24px face or the provider's bare 20px logo, the
  * bold 13px name, an agent's harness logo, and a subtle muted model label when distinct from the
@@ -245,23 +262,20 @@ export function NablaTurnAuthorHeader(props: {
   return (
     <div data-nabla-turn-header="" className="mb-1.5 flex min-w-0 items-center gap-2 select-none">
       <NablaTurnAuthorAvatar author={author} />
-      {heading ? (
-        <h3 className="min-w-0 truncate text-sm font-semibold leading-5 text-foreground">
-          {author.name}
-        </h3>
-      ) : (
-        <span className="min-w-0 truncate text-sm font-semibold leading-5 text-foreground">
-          {author.name}
-        </span>
-      )}
+      <TruncatedLabel
+        as={heading ? "h3" : "span"}
+        className="min-w-0 truncate text-sm font-semibold leading-5 text-foreground"
+        text={author.name}
+      />
       <HarnessMark agent={author.agent} />
       {team && !author.name.toLowerCase().includes(team.toLowerCase()) ? (
-        <span className="min-w-0 truncate text-xs text-muted-foreground">{team}</span>
+        <TruncatedLabel className="min-w-0 truncate text-xs text-muted-foreground" text={team} />
       ) : null}
-      {showModelLabel ? (
-        <span className="min-w-0 truncate text-2xs font-normal text-muted-foreground">
-          {author.modelLabel}
-        </span>
+      {showModelLabel && author.modelLabel !== null ? (
+        <TruncatedLabel
+          className="max-w-48 shrink-0 truncate text-2xs font-normal text-muted-foreground"
+          text={author.modelLabel}
+        />
       ) : null}
     </div>
   );

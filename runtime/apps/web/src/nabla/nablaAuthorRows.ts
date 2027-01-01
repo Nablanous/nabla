@@ -1,8 +1,9 @@
-import { nablaOrgMessageFrame, type RunId } from "@nabla-engine/contracts";
+import type { RunId } from "@nabla-engine/contracts";
 
 import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic";
 import type { ChatMessage } from "../types";
 import { buildToolOf } from "./builder/buildItem";
+import { receivedOrgMessageOf } from "./orgMessage.logic";
 
 const STEER = ":steer:";
 
@@ -12,10 +13,10 @@ export function nablaFoldRunId(runId: RunId): RunId {
   return cut === -1 ? runId : (runId.slice(0, cut) as RunId);
 }
 
-/** Whether another agent wrote it into a turn that went on (Nabla D899). */
+/** Whether another agent wrote it into a turn that went on (Nabla D899, D909). */
 const joinsTurn = (message: ChatMessage) =>
   (message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer") &&
-  nablaOrgMessageFrame(message) !== null;
+  receivedOrgMessageOf(message) !== null;
 
 /**
  * Names an agent once per stretch of its work (Nabla D790): the running line, the fold or the

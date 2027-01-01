@@ -154,7 +154,7 @@ export async function apiFetch(url, options) {
   return response
 }
 
-// 종량 비용 문(Nebula N1b-1) - 서버는 돈이 나가는 시작을 사람이 Inbox 의 Cost approvals 에서 승인하기 전에는 열지 않는다. 승인 대기는 HTTP 202
+// 종량 비용 문(Nebula N1b-1) - 서버는 돈이 나가는 시작을 사람이 Inbox 에서 승인하기 전에는 열지 않는다. 승인 대기는 HTTP 202
 // `{status: "needs_cost_approval", approval_id, estimate, pairs, daily}` 로 오고 아무것도 시작하지 않았다. 202 는 `r.ok` 라서 그대로 두면 시작 호출자가 "시작했다" 로
 // 읽는다(run_id 가 없는데 붙는다 · 끝나지 않는 대기) - 그래서 오류로 올린다(`status` 202 · `code` needs_cost_approval · `card` 응답 본문).
 // 예외는 Task 의 접수증이다: 만들기 · 후속 · 보고 위임 · 담당 인계(D609 - 새 담당이 종량이면 자식 Task 가 비용 승인을 기다린다)가 비용 대기로 돌려주는 202 는
@@ -280,7 +280,8 @@ const teamCalls = (base) => {
     teamRoom: (id, projectId, { after = '', waitMs = 0, signal } = {}) =>
       apiFetch(`${project(id, projectId)}/room${query({ here: 1, split: 1, after, wait_ms: waitMs || null })}`, { signal }).then(EJ),
     leaveTeamRoom: (id, projectId) => apiFetch(`${project(id, projectId)}/presence/leave`, { method: 'POST', keepalive: true }).then(EJ),
-    sayInRoom: (id, projectId, text, requestId) => send(`${project(id, projectId)}/room/messages`, { text, request_id: requestId }).then(EJ),
+    // `calls` 는 이 말에서 `@` 로 부른 비서들의 id 다(D911 - 방의 `people.assistants`)
+    sayInRoom: (id, projectId, text, requestId, calls = []) => send(`${project(id, projectId)}/room/messages`, { text, request_id: requestId, ...(calls.length ? { calls } : {}) }).then(EJ),
     unsayInRoom: (id, projectId, messageId) => send(`${project(id, projectId)}/room/messages/${seg(messageId)}`, undefined, 'DELETE').then(none),
     // 조직 메시지(D677 - 멀티플레이 M2). 목록 · 사람 보내기 · 보류 결정
     organizationMessages: (id, filter = {}) => apiFetch(`${org(id)}/messages${query(filter || {})}`).then(EJ),
@@ -295,6 +296,7 @@ const teamCalls = (base) => {
     releaseOrganizationProjectClaim: (id, projectId, claimId, baseRevision = null) =>
       send(`${project(id, projectId)}/claims/${seg(claimId)}${query({ base_revision: baseRevision })}`, undefined, 'DELETE').then(none),
     // 조직 프로젝트 과제 보드(D679 - 멀티플레이 M4)
+    taskBoards: () => apiFetch(`${base}/organizations/task-boards`).then(EJ),
     organizationProjectBoard: (id, projectId, { includeOlder = false } = {}) => apiFetch(`${project(id, projectId)}/board${query({ split: 1, include_older: includeOlder ? 1 : null })}`).then(EJ),
     // 조직 프로젝트의 할 일(D893). 적기 · 고치기 · 차례 · 끝내기는 Editor 와 주인, 시작은 주인, 지우기는 적은 사람과 주인이다.
     // 그새 바뀌었으면 409 `code: 'stale_revision'` 이고 `err.body.current` 에 지금의 할 일이 온다
@@ -463,6 +465,7 @@ export const api = {
   editReport: (id, patch) => SEND('PATCH', `/api/share/reports/${seg(id)}`, patch),
   sendReport: (id, digest) => POST(`/api/share/reports/${seg(id)}/send`, { digest }),
   dismissReport: (id) => POST(`/api/share/reports/${seg(id)}/dismiss`),
+  setupRequests: (state = 'pending') => apiFetch(`/api/setup-requests?${new URLSearchParams({ state })}`).then(J),
   setupRequest: (id, set) => apiFetch(`/api/setup-requests/${seg(id)}${set ? '?' + new URLSearchParams(set) : ''}`).then(J),
   approveSetup: (id, seen, set) => POST(`/api/setup-requests/${seg(id)}/approve`, { seen, set }),
   declineSetup: (id) => POST(`/api/setup-requests/${seg(id)}/decline`),
@@ -600,10 +603,13 @@ export const api = {
   signInToTeam: (id) => POST(`/api/joined/${seg(id)}/sign-in`, {}),
   leaveTeam: (id) => apiFetch(`/api/joined/${seg(id)}`, { method: 'DELETE' }).then(JE),
   // Inbox — 위임과 승인은 서버의 공통 require_human 정책을 지난다.
-  inboxReports: (state = '') => apiFetch('/api/inbox/reports?' + new URLSearchParams({ limit: '200', ...(state ? { state } : {}) })).then(J),
+  inboxReports: () => apiFetch('/api/inbox/reports?limit=200').then(J),
   unreadReports: () => apiFetch('/api/inbox/reports?state=unread&limit=1').then(J),
-  // 한 Routine 의 소식 모두 - 위의 목록에는 Routine 마다 마지막 하나만 선다(D868)
-  routineReports: (routine) => apiFetch('/api/inbox/reports?' + new URLSearchParams({ routine })).then(J),
+  decideQuestion: ({ id, revision }, answer) => apiFetch(`/api/inbox/reports/${seg(id)}/${answer ? 'answer' : 'dismiss'}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': `"${revision}"` }, body: JSON.stringify(answer),
+  }).then(J),
+  // 한 이의 보고 모두 - 위의 목록에는 보낸 이마다 마지막 하나만 선다(D900). `sender` 는 줄의 `sender.id` 다
+  senderReports: (sender) => apiFetch('/api/inbox/reports?' + new URLSearchParams({ sender })).then(J),
   inboxReport: (id) => apiFetch(`/api/inbox/reports/${seg(id)}`).then(J),
   reportState: (id, state, options = null) => POST(
     `/api/inbox/reports/${seg(id)}/state`,
@@ -636,7 +642,7 @@ export const api = {
   inboxTasks: () => apiFetch('/api/tasks?limit=200').then(J),
   // 승인을 기다리는 팀 실행 요청만(D472) - 같은 `requested` 상태의 다른 Task 가 200건 상한을 채워도 요청이 밀려나지 않는다
   requestedRunRequests: () => apiFetch('/api/tasks?status=requested&source=run_request&limit=200').then(J),
-  // 시작 전 Task(최근 50건) - 개수(`total` · `run_requests`)와 시작 승인을 기다리는 Task 의 차례를 같은 응답에서 읽는다(앱 어디서나 뜨는 승인 창).
+  // 시작 전 Task(최근 50건) - 개수(`total`)와 시작 승인을 기다리는 Task 의 차례를 같은 응답에서 읽는다(앱 어디서나 뜨는 승인 창).
   // 3초마다 온전한 Task 문서(지시 · 맥락이 건마다 32K 자까지)를 받으므로 작게 둔다 - 기다릴 수 있는 수가 연결마다 시작 승인 5 · 실행 요청 3 으로 묶여 있다(D551 · D472)
   requestedTasks: () => apiFetch('/api/tasks?status=requested&limit=50').then(J),
   // `options.signal` 로 끊을 수 있다 - 승인 카드가 끝나지 않는 읽기를 시간으로 끊는다
@@ -727,6 +733,7 @@ export const api = {
   // ── 팀(Structure JSON) ──
   structures: () => apiFetch('/api/structures').then(J),
   structure: (id) => apiFetch('/api/structures/' + seg(id)).then(J),
+  teamReview: (id, period = '7d') => apiFetch('/api/structures/' + seg(id) + '/review?period=' + encodeURIComponent(period)).then(J),
   saveStructure: (s) => POST('/api/structures', s),
   patchTeamAttachment: (id, body) => POST(`/api/structures/${seg(id)}/repository-attachments`, body),
   patchAgentAttachment: (id, body) => POST(`/api/registry/roster/${seg(id)}/repository-attachments`, body),
@@ -1114,7 +1121,7 @@ export const api = {
   // run 원장과 엔진의 턴 보고만 읽는다(프로바이더에 나가지 않는다). `signal` 로 낡은 요청을 끊는다.
   usageSummary: (period = '7d', signal) => apiFetch('/api/usage/summary?' + new URLSearchParams({ period }), { signal }).then(J),
 
-  // ── 채팅 세션 (runs/chat/sessions - 읽기, 불변식 5) ── Nabla 의 Chat 화면은 걷었다(D654). 지금 읽는 쪽은 Inbox 의 Bot chats · Workspace 의 세션 줄 · 봇 대화 창이다.
+  // ── 채팅 세션 (runs/chat/sessions - 읽기, 불변식 5) ── Nabla 의 Chat 화면은 걷었다(D654). 지금 읽는 쪽은 Inbox · Workspace 의 세션 줄 · 봇 대화 창이다.
   // 대화를 만들고 · 통째 저장하고 · 지우고 · 상대를 바꿀 때 인계하던 손잡이와 주인의 대화를 Nabla network 에 열고 닫던 손잡이는 그 화면과 함께 걷었다.
   // `q` 가 다듬은 뒤 비면 지금과 같은 목록(`GET /api/chat/sessions`), 아니면 대화 검색(`?q=` — 제목 먼저, 줄마다 `match` 칸). 인자 없는 호출은 그대로다.
   chatSessions: ({ q } = {}) => api.chatSearch(q).then((d) => d.sessions),
@@ -1144,7 +1151,7 @@ export const api = {
   // ── 기억 (D175 — 개인·과제 기억 목록·검색·삭제) ──
   memoryStatus: () => apiFetch('/api/memory/status').then(J),
   // `place` 는 과제 기억을 가른다 - project(프로젝트의 것) | task(그 밖). `agent` 는 쉼표로 여럿을 받는다(D770)
-  memorySearch: ({ q = '', scope = '', place = '', task_id = '', agent = '', tags = '', kind = '', status = '', mode = '', limit = 50 } = {}) => {
+  memorySearch: ({ q = '', scope = '', place = '', task_id = '', agent = '', tags = '', kind = '', category = '', status = '', mode = '', limit = 50 } = {}) => {
     const p = new URLSearchParams()
     if (q) p.set('q', q)
     if (scope) p.set('scope', scope)
@@ -1153,6 +1160,7 @@ export const api = {
     if (agent) p.set('agent', agent)
     if (tags) p.set('tags', tags)
     if (kind) p.set('kind', kind)
+    if (category) p.set('category', category)
     if (status) p.set('status', status)
     if (mode) p.set('mode', mode)
     if (limit) p.set('limit', String(limit))
@@ -1305,11 +1313,15 @@ export const api = {
     undoDesignChange: (threadId, { revision }) => apiFetch(`/api/engine/design/changes/${seg(threadId)}/undo`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision }) }).then(EJ),
     // Nabla 가 만든 엔진 스레드(위임 Task · 터미널 대화)에서 사람의 답을 기다리는 요청(D651 3단계 - 설계 §4.8) - `{requests: [{threadId, requestId, kind, title, detail,
-    // answer, caller, agent, …}], watching}`(Inbox 의 Agents waiting for you 의 엔진 줄). 답은 `{decision: accept | decline}` - 넓히는 답(accept)은 사람 확인 문이고 연결이
+    // answer, caller, agent, …}], watching}`(Inbox 의 엔진 줄). 답은 `{decision: accept | decline}` - 넓히는 답(accept)은 사람 확인 문이고 연결이
     // 맡긴 Task 의 스레드면 브라우저 세션만이다(D551). 엔진 화면에서 먼저 답했으면 409 `request_not_pending` 이다. 요청 id 는 `:` · `%` 를 품을 수 있어 조각으로 부호화한다
     requests: () => apiFetch('/api/engine/requests').then(EJ),
     answerRequest: (threadId, requestId, body) => apiFetch(`/api/engine/threads/${seg(threadId)}/requests/${seg(requestId)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(EJ),
+    // 답을 받지 못한 계획 · 질문 카드(D912) - 목록과 Inbox 에서 내리기(이 PC 의 사람 세션만)
+    openCards: () => apiFetch('/api/engine/open-cards').then(EJ),
+    dismissOpenCard: (itemId) => apiFetch('/api/engine/open-cards/dismiss', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemId }) }).then(EJ),
     // 엔진에 허락할 팀과 상한(D656) - `{connection, teams: [{id, name, allowed, saved}], max_permission, workspace_roots: [{name, path}]}`. 쓰기 둘은
     // `require_human` 이고 같은 꼴로 답한다. 엔진이 준비되지 않은 판(연결이 없다)은 409 `engine_not_configured` 다
     teams: () => apiFetch('/api/engine/teams').then(EJ),

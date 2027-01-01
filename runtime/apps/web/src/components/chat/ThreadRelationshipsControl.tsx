@@ -806,6 +806,7 @@ export function ThreadRelationshipsPanel(props: {
             agent.providerInstanceId,
             providerEntries.find((entry) => entry.instanceId === agent.providerInstanceId),
             nablaAgents,
+            props.environmentId,
           );
     const canStopWorkflow =
       canOperateWorkflow &&

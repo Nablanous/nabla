@@ -20,6 +20,7 @@ import {
 import { makeTestNablaHost } from "../../test/nablaHost";
 import { render } from "../../test/render";
 import { NABLA_ORG_REGION_OPEN_KEY } from "./NablaOrgRegion";
+import { setNablaChannels } from "./nablaChannels";
 import { setNablaEmbedded } from "./nablaEmbedded";
 import { readNablaOrgsPayload, setNablaOrgs } from "./nablaOrgs";
 import { setNablaViews } from "./nablaViews";
@@ -76,6 +77,7 @@ function setup(stack: DisposableStack) {
   stack.defer(() => {
     setNablaViews(null);
     setNablaOrgs(null);
+    setNablaChannels([]);
     setNablaHost(null);
     setNablaEmbedded(false);
   });
@@ -158,5 +160,44 @@ describe("organization threads on the app's routes", () => {
     await expect.element(page.getByText(THREAD_ANSWER)).toBeVisible();
     await expect.element(page.getByTestId("nabla-thread-org")).not.toBeInTheDocument();
     await expect.element(page.getByTestId("nabla-org-bar")).not.toBeInTheDocument();
+  });
+
+  it("opens a project's channel as a conversation of its own", async () => {
+    using stack = new DisposableStack();
+    setup(stack);
+    await page.viewport(1600, 1000);
+    const router = await appRouter("/nabla/channel/web");
+    const views = { inbox: () => null, tasks: () => null, team: null };
+    setNablaHost(
+      makeTestNablaHost({
+        views: {
+          ...views,
+          channel: ({ channelId }) => <p>{`Nabla's channel ${channelId}`}</p>,
+          channelHead: ({ channelId }) => <button type="button">{`People in ${channelId}`}</button>,
+        },
+      }),
+    );
+    setNablaEmbedded(true);
+    setNablaChannels([
+      { id: "web", name: "web-app", organization: null, unread: true },
+      { id: "docs", name: "docs", organization: null, unread: false },
+    ]);
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText("Nabla's channel web")).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "web-app", level: 1 })).toBeVisible();
+    const people = page.getByRole("button", { name: "People in web" });
+    await expect.element(people).toBeVisible();
+    expect(people.element().closest("header")?.querySelector("h1")?.textContent).toBe("web-app");
+    const row = page.getByRole("button", { name: /^web-app/ });
+    await expect.element(row).toHaveAttribute("aria-current", "page");
+
+    await page.getByRole("button", { name: /^docs/ }).click();
+    await expect.element(page.getByText("Nabla's channel docs")).toBeVisible();
+    await expect.element(row).not.toHaveAttribute("aria-current");
+
+    // Without Nabla's team layer the address says so instead of an empty page.
+    setNablaHost(makeTestNablaHost({ views }));
+    await router.navigate({ to: "/nabla/channel/$channelId", params: { channelId: "web" } });
+    await expect.element(page.getByText("This channel isn't available here")).toBeVisible();
   });
 });

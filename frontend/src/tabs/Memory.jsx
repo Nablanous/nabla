@@ -20,7 +20,7 @@ import { errorText } from '../lib/errorText.js'
 import { fmtWhen } from '../lib/format.js'
 import { fullWhen } from '../lib/fullWhen.js'
 import { useLiveProjects, useLiveRegistry } from '../lib/liveData.js'
-import { memoryFilter, memoryKeyKind, memoryKindLabel, memoryPlace, memoryScopeLabel, memoryStatusLabel, savedBy } from '../lib/memoryCopy.js'
+import { memoryFilter, memoryKeyKind, memoryNature, memoryNatureFilter, memoryPlace, memoryScopeLabel, memoryStatusLabel, savedBy } from '../lib/memoryCopy.js'
 import { SOURCE_TITLE, memorySource, readMemory, resolveMemorySource } from '../lib/memorySource.js'
 import MemoryGraphPanel from '../features/memory/MemoryGraphPanel.jsx'
 import ObsidianMemoryGraphPanel from '../features/memory/ObsidianMemoryGraphPanel.jsx'
@@ -48,6 +48,14 @@ const KEY_WORD = { project: 'Same project', team: 'Same team', task: 'Same task'
 const TEAM_SCOPE_OPTIONS = [
   { value: 'workspace', label: 'Workspace', title: 'Memories shared with an organization workspace' },
   { value: 'org', label: 'Organization', title: 'Memories shared with an organization' },
+]
+// 지식의 성격 거름 - 앞의 셋은 서버의 `category`, 마지막은 `kind=episodic` 으로 간다
+const NATURE_OPTIONS = [
+  { value: '', label: 'Any kind' },
+  { value: 'decision', label: 'Decisions' },
+  { value: 'fact', label: 'Facts' },
+  { value: 'procedure', label: 'How-tos' },
+  { value: 'episodic', label: 'Events' },
 ]
 
 // 빈 목록의 까닭(D470) — 저장 자리(`/api/memory/status` 의 `storage`)와 기억이 쓰이는 길. 빈 화면에는 제목과 주 동작만 두므로(`EmptyState` 는 본문을
@@ -123,6 +131,7 @@ function MemoryBrowser({
   const [showWhy, setShowWhy] = useState(false)
   const [results, setResults] = useState([])
   const [scope, setScope] = useState('')
+  const [nature, setNature] = useState('')
   const [q, setQ] = useState('')
   const [tagFilter, setTagFilter] = useState('')
   const [only, setOnly] = useState(null)              // 한 프로젝트 · 팀 · 일의 기억만 보기 { key, name }
@@ -190,6 +199,9 @@ function MemoryBrowser({
   const roster = useLiveRegistry().roster
   const agentName = (id) => (Array.isArray(roster) ? roster.find((a) => a?.id === id)?.name : '') || ''
 
+  // 그래프 경로는 성격을 받지 않으므로 그래프 단독 보기에서는 성격 거름을 숨기고 뺀다
+  const activeNature = viewMode === 'graph' ? '' : nature
+
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true)
     setErr(null)
@@ -200,6 +212,7 @@ function MemoryBrowser({
         api.memorySearch({
           q: q.trim(),
           ...memoryFilter(scope),
+          ...memoryNatureFilter(activeNature),
           tags: tagFilter,
           task_id: only?.key || '',
           agent,
@@ -220,7 +233,7 @@ function MemoryBrowser({
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [q, scope, tagFilter, only?.key, agent])
+  }, [q, scope, activeNature, tagFilter, only?.key, agent])
 
   useEffect(() => {
     if (!active) return
@@ -322,11 +335,12 @@ function MemoryBrowser({
   const clearFilters = () => {
     setQ('')
     setScope('')
+    setNature('')
     setTagFilter('')
     setOnly(null)
   }
 
-  const hasFilters = Boolean(q.trim() || scope || tagFilter || only)
+  const hasFilters = Boolean(q.trim() || scope || activeNature || tagFilter || only)
   const scopeOptions = agent ? AGENT_SCOPE_OPTIONS : SCOPE_OPTIONS
   // 빈 화면이 "열 수 없다" 를 직접 말하는가(D470) — 그럴 때만 빨간 띠를 또 띄우지 않는다. 필터가 켜져 있어도 그렇고, 결과가 남아 있으면 띠와 Retry 가
   // 말한다 - 장애가 가려지면 안 된다(교차 검토 P2)
@@ -364,9 +378,11 @@ function MemoryBrowser({
       { type: 'sep' },
       { id: 'delete', label: 'Delete memory', icon: IconTrash, danger: true, testId: 'memory-delete', onSelect: () => askDelete(m) },
     ]
-    const meta = [m.kind ? memoryKindLabel(m.kind) : '', m.status ? memoryStatusLabel(m.status) : ''].filter(Boolean).join(' · ')
-    // 꼬리의 말들 - 사이의 점은 따로 서서 양쪽이 같은 틈이고, 맨 앞에는 서지 않는다
+    const natureLabel = memoryNature(m)
+    const meta = [natureLabel, m.status ? memoryStatusLabel(m.status) : ''].filter(Boolean).join(' · ')
+    // 꼬리의 말들 - 성격이 첫 말로 서고, 사이의 점은 따로 서서 양쪽이 같은 틈이며 맨 앞에는 서지 않는다
     const tail = [
+      natureLabel && <span key="nature" className="truncate" data-testid="memory-nature">{natureLabel}</span>,
       showWhere && <span key="place" className="truncate" data-testid="memory-place" title={showBy ? undefined : meta || undefined}>{where}</span>,
       showBy && <span key="by" className="truncate" data-testid="memory-saved-by" title={meta || undefined}>{by}</span>,
       m.status && m.status !== 'confirmed' && <span key="status" data-testid="memory-status">{memoryStatusLabel(m.status)}</span>,
@@ -403,7 +419,7 @@ function MemoryBrowser({
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-dim">
           {tail.map((part, i) => <Fragment key={part.key}>{i > 0 && <span aria-hidden="true">·</span>}{part}</Fragment>)}
-          {!inside && Array.isArray(m.tags) && m.tags.map((tag) => (
+          {!inside && Array.isArray(m.tags) && m.tags.filter((tag) => !String(tag).startsWith('category:')).map((tag) => (
             <button
               key={tag}
               type="button"
@@ -462,7 +478,18 @@ function MemoryBrowser({
             options={status?.scopes?.workspace === 'enabled' ? [...scopeOptions, ...TEAM_SCOPE_OPTIONS] : scopeOptions}
           />
         </div>
-        <SearchField className="w-full sm:ml-auto sm:w-56" label="Search memories" placeholder="Search memories" data-testid="memory-search-input" inputRef={searchInputRef} value={q} onChange={setQ} />
+        {viewMode !== 'graph' && (
+          <select
+            aria-label="Memory kind"
+            data-testid="memory-nature-filter"
+            value={nature}
+            onChange={(e) => setNature(e.target.value)}
+            className="input w-auto max-w-full"
+          >
+            {NATURE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )}
+        <SearchField className="w-full sm:ml-auto sm:w-auto sm:min-w-40 sm:max-w-56 sm:flex-1" label="Search memories" placeholder="Search memories" data-testid="memory-search-input" inputRef={searchInputRef} value={q} onChange={setQ} />
         {!agent && status?.available !== false && (
           <>
             <div role="group" aria-label="Memory view" data-testid="memory-view-mode">
@@ -604,12 +631,16 @@ function launcherSummary(status, loading) {
   return ''
 }
 
-export default function Memory({ active = true, agent = '', onLeave = null, children = null }) {
+export default function Memory({ active = true, agent = '', onLeave = null, onReady = null, children = null }) {
   const [status, setStatus] = useState(null)
-  const [statusLoading, setStatusLoading] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(() => !agent && active)
+  const [statusReady, setStatusReady] = useState(() => Boolean(agent))
+  const [notesReady, setNotesReady] = useState(() => Boolean(agent))
   const [modalInitialView, setModalInitialView] = useState(null) // null | 'list' | 'graph'
   const [modalView, setModalView] = useState('list')
   const [openNode, setOpenNode] = useState(null)                 // 지식 그래프에서 들어간 점
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   useEffect(() => {
     if (agent || !active) return undefined
@@ -620,9 +651,17 @@ export default function Memory({ active = true, agent = '', onLeave = null, chil
         if (live && st && typeof st === 'object' && !Array.isArray(st)) setStatus(st)
       })
       .catch(() => {})
-      .finally(() => { if (live) setStatusLoading(false) })
+      .finally(() => {
+        if (!live) return
+        setStatusLoading(false)
+        setStatusReady(true)
+      })
     return () => { live = false }
   }, [active, agent])
+
+  useEffect(() => {
+    if (statusReady && notesReady) onReadyRef.current?.()
+  }, [statusReady, notesReady])
 
   useEffect(() => {
     if (active) return
@@ -674,7 +713,7 @@ export default function Memory({ active = true, agent = '', onLeave = null, chil
             </button>
           </div>
         </div>
-        <NotesFolder active={active} />
+        <NotesFolder active={active} onReady={() => setNotesReady(true)} />
         {children}
       </div>
 
@@ -684,11 +723,12 @@ export default function Memory({ active = true, agent = '', onLeave = null, chil
           label={modalTitle}
           padded
           portal
+          align="top"
           boxTestId="memory-browser-modal"
-          className="w-[920px] max-w-[calc(100vw-2rem)]"
+          className="w-[920px] max-w-[calc(100vw-2rem)] max-h-[calc(90vh-1rem)] flex flex-col"
         >
           <ModalHeader title={headTitle} onClose={closeModal} onBack={openNode ? () => setOpenNode(null) : null} backLabel="Back to graph" />
-          <div className="max-h-[76vh] overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
             <MemoryBrowser
               active={active}
               initialViewMode={modalInitialView}

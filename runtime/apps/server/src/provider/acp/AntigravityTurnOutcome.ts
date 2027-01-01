@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import type { OrchestrationV2ProviderFailure } from "@nabla-engine/contracts";
 import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure";
+import { providerSafetyStop } from "@nabla-engine/shared/nablaProviderSafety";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -52,6 +53,8 @@ const NETWORK_ISSUE_BANNER =
   /There was a network issue connecting to the server, please try again\./;
 const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
+// Google's filter stopped the reply on each of the CLI's own tries. 1.6.7 says it in these words.
+const SAFETY_FILTER = /\bresponse (?:attempt )?was blocked by content safety filters(?![A-Za-z_])/;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
@@ -149,6 +152,7 @@ function turnFailure(
     });
   }
   if (apiError === null) {
+    if (SAFETY_FILTER.test(text)) return providerSafetyStop("refusal", { agent: "antigravity" });
     const streamIdleTimeout = STREAM_IDLE_TIMEOUT.test(text);
     if (streamIdleTimeout || NETWORK_ISSUE_BANNER.test(text) || TRANSPORT_ERROR_LINE.test(text)) {
       return makeProviderFailure({

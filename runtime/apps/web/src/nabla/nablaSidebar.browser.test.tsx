@@ -1,7 +1,8 @@
 import "~/index.css";
 
 import type { EnvironmentServerConfig } from "@nabla-engine/client-runtime/connection";
-import { scopeThreadRef } from "@nabla-engine/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@nabla-engine/client-runtime/environment";
+import type { EnvironmentConnectionSummary } from "@nabla-engine/client-runtime/state/presentation";
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
@@ -22,7 +23,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import type { CSSProperties } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -30,13 +31,14 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../test/render";
 import Sidebar from "../components/Sidebar";
 import { Sidebar as SidebarShell, SidebarProvider } from "../components/ui/sidebar";
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useAcknowledgeThreadWoke, useThreadActions } from "../hooks/useThreadActions";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { createWorkspaceFocusController } from "../lib/workspaceFocus";
 import { useRightPanelStore } from "../rightPanelStore";
-import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import {
   useAllEnvironmentShellsBootstrapped,
   useProjects,
@@ -69,6 +71,19 @@ vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("../hooks/useThreadActions", { spy: true });
 vi.mock("./nablaAgents", { spy: true });
+const listed = vi.hoisted(() => ({ computers: null as unknown }));
+vi.mock(import("../state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const environmentsAtom = Atom.keepAlive(
+    Atom.make<ReadonlyArray<EnvironmentConnectionSummary>>([]),
+  );
+  listed.computers = environmentsAtom;
+  return {
+    ...actual,
+    environmentSummaries: { ...actual.environmentSummaries, environmentsAtom },
+  };
+});
 vi.mock("../commandPaletteBus", () => ({
   openCommandPalette: vi.fn(),
   isCommandPaletteOpen: () => false,
@@ -124,6 +139,8 @@ const REVIEWER_AGENT: NablaEngineAgent = {
   revision: 1,
   refusal: null,
 };
+
+const CHOSEN_COMPUTER = "nabla:sidebar:computer";
 
 const TEAM_AGENT: NablaEngineAgent = {
   ...REVIEWER_AGENT,
@@ -312,10 +329,16 @@ async function mountSidebar(options: {
     readonly environmentId: EnvironmentId;
     readonly label: string;
     readonly machine?: "server" | "desktop" | "laptop";
+    /** Connected unless said otherwise. */
+    readonly state?: string;
   }>;
+  /** Keeps the computer an earlier visit chose. */
+  keepsComputer?: boolean;
   activeThreadId?: string | null;
   withViews?: boolean;
   agents?: ReadonlyArray<NablaEngineAgent>;
+  /** The lists of the other computers. */
+  agentsElsewhere?: ReadonlyMap<string, ReadonlyArray<NablaEngineAgent>>;
   teamIcon?: NablaHostViews["teamIcon"];
   pullRequestsSupported?: boolean;
   canOperateEnvironment?: (environmentId: EnvironmentId | null) => boolean;
@@ -345,6 +368,7 @@ async function mountSidebar(options: {
   localStorage.removeItem("nabla-engine:sidebar:working-expanded");
   localStorage.removeItem("nabla-engine:sidebar:snoozed-expanded");
   localStorage.removeItem("nabla:sidebar:working-open");
+  if (!options.keepsComputer) localStorage.removeItem(CHOSEN_COMPUTER);
   stack.defer(() => {
     setNablaOrgs(null);
     setNablaViews(null);
@@ -380,8 +404,22 @@ async function mountSidebar(options: {
     new Map(
       environments.map((env) => [
         env.environmentId,
-        { scratchWorkspaceRoot: options.scratchWorkspaceRoot ?? null } as EnvironmentServerConfig,
+        {
+          scratchWorkspaceRoot: options.scratchWorkspaceRoot ?? null,
+          environment: { capabilities: {} },
+        } as EnvironmentServerConfig,
       ]),
+    ),
+  );
+  appAtomRegistry.set(
+    listed.computers as Atom.Writable<ReadonlyArray<EnvironmentConnectionSummary>>,
+    environments.map(
+      (env) =>
+        ({
+          environmentId: env.environmentId,
+          environmentLabel: env.label,
+          connectionState: env.state ?? "connected",
+        }) as EnvironmentConnectionSummary,
     ),
   );
   vi.mocked(useEnvironmentIdentities).mockReturnValue(
@@ -391,7 +429,9 @@ async function mountSidebar(options: {
     new Map(environments.map((env) => [env.environmentId, env.machine ?? ("server" as const)])),
   );
   vi.mocked(useConnectedEnvironmentIds).mockReturnValue(
-    environments.map((env) => env.environmentId),
+    environments
+      .filter((env) => (env.state ?? "connected") === "connected")
+      .map((env) => env.environmentId),
   );
   vi.mocked(usePrimaryEnvironmentId).mockReturnValue(environments[0]?.environmentId ?? ENVIRONMENT);
   vi.mocked(usePullRequestsSupported).mockReturnValue(options.pullRequestsSupported ?? true);
@@ -403,7 +443,10 @@ async function mountSidebar(options: {
     canOperateEnv(environmentId),
   );
   vi.mocked(useNablaAgentsByEnvironment).mockReturnValue(
-    new Map([[ENVIRONMENT, options.agents ?? [DEL_AGENT, REVIEWER_AGENT, TEAM_AGENT]]]),
+    new Map([
+      [ENVIRONMENT, options.agents ?? [DEL_AGENT, REVIEWER_AGENT, TEAM_AGENT]],
+      ...(options.agentsElsewhere ?? []),
+    ]),
   );
   vi.mocked(useHandleNewThread).mockReturnValue({
     activeDraftThread: null,
@@ -539,6 +582,39 @@ async function mountSidebar(options: {
 }
 
 const rect = (element: Element) => element.getBoundingClientRect();
+const isCut = (element: Element) => element.scrollWidth > element.clientWidth;
+
+const LAPTOP = EnvironmentId.make("remote-lab");
+const LAPTOP_PROJECT: Project = {
+  ...PROJECT,
+  id: ProjectId.make("lab-app"),
+  environmentId: LAPTOP,
+  title: "lab-app",
+  workspaceRoot: "/projects/lab-app",
+};
+const LAPTOP_THREAD = makeThreadFixture({
+  environmentId: LAPTOP,
+  projectId: LAPTOP_PROJECT.id,
+  id: ThreadId.make("thread-remote-1"),
+  title: "Laptop thread",
+});
+const DESKTOP_THREAD = makeThreadFixture({
+  environmentId: ENVIRONMENT,
+  projectId: PROJECT.id,
+  id: ThreadId.make("thread-local-1"),
+  title: "Desktop thread",
+});
+const twoComputers = (state?: string) => ({
+  insideNabla: true,
+  withViews: true,
+  activeThreadId: "thread-local-1",
+  projects: [PROJECT, LAPTOP_PROJECT],
+  threads: [DESKTOP_THREAD, LAPTOP_THREAD],
+  environments: [
+    { environmentId: ENVIRONMENT, label: "Workstation", machine: "desktop" as const },
+    { environmentId: LAPTOP, label: "Lab-PC", machine: "laptop" as const, ...(state && { state }) },
+  ],
+});
 
 describe("Nabla sidebar restoration (DE2)", () => {
   it.each([
@@ -583,8 +659,12 @@ describe("Nabla sidebar restoration (DE2)", () => {
       expect(title.element().textContent).toBe("Chats");
       expect(getComputedStyle(title.element()).fontWeight).toBe("600");
 
-      const secondary = screen.getByTestId("nabla-header-secondary").element();
-      expect(getComputedStyle(secondary).opacity).toBe("0");
+      // Nothing in the head waits for a pointer to show itself.
+      for (const button of screen.container.querySelectorAll(
+        "[data-nabla-sidebar-header] button, [data-nabla-chat-filters] button",
+      )) {
+        expect(button.checkVisibility({ opacityProperty: true })).toBe(true);
+      }
 
       const searchToggle = screen.getByRole("button", { name: "Search chats" });
       await expect.element(searchToggle).toBeVisible();
@@ -626,7 +706,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
       });
       await using _ = stack;
 
-      const inbox = screen.getByRole("button", { name: "Inbox 4" });
+      const inbox = screen.getByRole("button", { name: "Inbox 4 waiting for you" });
       const tasks = screen.getByRole("button", { name: /^Tasks ?, running$/ });
       await expect.element(inbox).toBeVisible();
       await expect.element(tasks).toBeVisible();
@@ -764,7 +844,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
     },
   );
 
-  it("shows compact device names below every thread and filters threads by connected device", async () => {
+  it("shows compact device names below every thread", async () => {
     const REMOTE_ENV = EnvironmentId.make("remote-lab");
     const REMOTE_PROJECT: Project = {
       ...PROJECT,
@@ -798,7 +878,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
       },
     });
 
-    const { stack, screen, host } = await mountSidebar({
+    const { stack, screen } = await mountSidebar({
       insideNabla: true,
       withViews: true,
       activeThreadId: "thread-local-1",
@@ -832,22 +912,143 @@ describe("Nabla sidebar restoration (DE2)", () => {
     expect(remoteBadge.textContent).toBe("Lab-PC");
     expect(remoteBadge.dataset.remote).toBe("true");
     expect(getComputedStyle(remoteBadge).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  });
 
-    // Multi-device filter bar shows All + each connected device and filters the list.
-    const bar = screen.getByTestId("nabla-connected-environments");
-    await expect.element(bar).toBeVisible();
-    await userEvent.click(screen.getByTestId("nabla-env-filter-remote-lab"));
-    await expect.element(screen.getByText("Remote workstation thread")).toBeVisible();
-    await expect.element(screen.getByText("Local desktop thread")).not.toBeInTheDocument();
+  it("narrows the chats to one computer in words, and remembers it while that computer is off", async () => {
+    const first = await mountSidebar(twoComputers());
+    {
+      await using _ = first.stack;
+      const { screen, host } = first;
+      const computer = screen.getByTestId("nabla-computer-filter");
+      await expect.element(computer).toHaveTextContent("All computers");
+      await expect.element(computer).toHaveAccessibleName("Show chats on: All computers");
 
-    // Clicking All restores threads across all connected devices.
-    await userEvent.click(screen.getByTestId("nabla-env-filter-all"));
-    await expect.element(screen.getByText("Local desktop thread")).toBeVisible();
-    await expect.element(screen.getByText("Remote workstation thread")).toBeVisible();
+      await userEvent.click(computer);
+      expect(
+        page
+          .getByRole("menu")
+          .getByRole("menuitemradio")
+          .elements()
+          .map((element) => element.textContent),
+      ).toEqual(["All computers", "Workstation", "Lab-PC"]);
+      await userEvent.click(page.getByRole("menuitemradio", { name: "Lab-PC" }));
+      await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+      await expect.element(computer).toHaveTextContent("Lab-PC");
+      await expect.element(computer).toHaveAttribute("data-narrowed");
+      await expect.element(screen.getByText("Laptop thread")).toBeVisible();
+      await expect.element(screen.getByText("Desktop thread")).not.toBeInTheDocument();
 
-    // Clicking the + button opens Nabla Settings › Computers.
-    await userEvent.click(screen.getByTestId("nabla-env-connect-add"));
-    expect(host.openPlace).toHaveBeenCalledWith({ place: "settings", section: "connect" });
+      await userEvent.click(computer);
+      await userEvent.click(page.getByRole("menuitem", { name: "Manage computers…" }));
+      expect(host.openPlace).toHaveBeenLastCalledWith({ place: "settings", section: "connect" });
+    }
+
+    const again = await mountSidebar({
+      ...twoComputers("offline"),
+      keepsComputer: true,
+      activeThreadId: null,
+    });
+    await using _ = again.stack;
+    const computer = again.screen.getByTestId("nabla-computer-filter");
+    await expect.element(computer).toHaveTextContent("Lab-PC");
+    await expect.element(again.screen.getByText("Desktop thread")).not.toBeInTheDocument();
+    await userEvent.click(computer);
+    await expect
+      .element(page.getByRole("menuitemradio", { name: "Lab-PC Offline" }))
+      .toHaveAttribute("aria-checked", "true");
+    await userEvent.click(page.getByRole("menuitemradio", { name: "All computers" }));
+    await expect.element(again.screen.getByText("Desktop thread")).toBeVisible();
+    await expect.element(again.screen.getByText("Laptop thread")).toBeVisible();
+    await expect.element(computer).not.toHaveAttribute("data-narrowed");
+  });
+
+  it("shows every computer again when the open chat runs on another one", async () => {
+    localStorage.setItem(CHOSEN_COMPUTER, JSON.stringify(LAPTOP));
+    const { stack, screen } = await mountSidebar({ ...twoComputers(), keepsComputer: true });
+    await using _ = stack;
+    await expect.element(screen.getByText("Desktop thread")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("nabla-computer-filter"))
+      .toHaveTextContent("All computers");
+    expect(localStorage.getItem(CHOSEN_COMPUTER)).toBeNull();
+  });
+
+  it("forgets a computer that is no longer connected to this one", async () => {
+    localStorage.setItem(CHOSEN_COMPUTER, JSON.stringify("gone"));
+    const { stack, screen } = await mountSidebar({ ...twoComputers(), keepsComputer: true });
+    await using _ = stack;
+    await expect
+      .element(screen.getByTestId("nabla-computer-filter"))
+      .toHaveTextContent("All computers");
+    await expect.element(screen.getByText("Laptop thread")).toBeVisible();
+    await expect.element(screen.getByText("Desktop thread")).toBeVisible();
+  });
+
+  it("names the only computer and offers to connect another one", async () => {
+    const { stack, screen, host } = await mountSidebar({ insideNabla: true, withViews: true });
+    await using _ = stack;
+    const computer = screen.getByRole("button", { name: "Computer: Workstation" });
+    await expect.element(computer).toHaveTextContent("Workstation");
+    await expect.element(computer).not.toHaveAttribute("data-narrowed");
+    await userEvent.click(computer);
+    expect(page.getByRole("menuitemradio").elements()).toEqual([]);
+    await userEvent.click(page.getByRole("menuitem", { name: "Connect another computer…" }));
+    expect(host.openPlace).toHaveBeenLastCalledWith({ place: "settings", section: "connect" });
+  });
+
+  it("names the project the chats are narrowed to and makes a new one from the same list", async () => {
+    const { stack, screen, host } = await mountSidebar(twoComputers());
+    await using _ = stack;
+    const project = screen.getByTestId("nabla-project-filter");
+    await expect.element(project).toHaveTextContent("All projects");
+    await userEvent.click(project);
+    await userEvent.click(page.getByRole("option", { name: /lab-app/u }));
+    await expect.element(project).toHaveAccessibleName("Show chats in: lab-app");
+    await expect.element(project).toHaveAttribute("data-narrowed");
+    expect(project.element().textContent).toContain("lab-app");
+    await expect.element(screen.getByText("Desktop thread")).not.toBeInTheDocument();
+
+    await userEvent.click(project);
+    await userEvent.click(page.getByRole("button", { name: "Create project" }));
+    expect(host.openPlace).toHaveBeenLastCalledWith({
+      place: "workspace",
+      action: "create-project",
+    });
+    await expect.element(page.getByRole("option", { name: /lab-app/u })).not.toBeInTheDocument();
+  });
+
+  it("offers the first project once", async () => {
+    const { stack, screen } = await mountSidebar({
+      insideNabla: true,
+      projects: [],
+      threads: [],
+      activeThreadId: null,
+    });
+    await using _ = stack;
+    await expect.element(screen.getByText("No projects yet")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create project" }).elements()).toHaveLength(1);
+    await expect.element(screen.getByTestId("nabla-project-filter")).not.toBeInTheDocument();
+  });
+
+  it("keeps the title and both choices in whole words at every width", async () => {
+    const { stack, screen } = await mountSidebar(twoComputers());
+    await using _ = stack;
+    const shell = screen.container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')!;
+    const words = [
+      screen.getByTestId("nabla-sidebar-title").element(),
+      ...screen.container.querySelectorAll("[data-nabla-filter] > span"),
+    ];
+    expect(words.map((word) => word.textContent)).toEqual([
+      "Chats",
+      "All computers",
+      "All projects",
+    ]);
+    const head = screen.container.querySelector("[data-nabla-chat-filters]")!;
+    for (const width of [208, 232, 256, 276, 320]) {
+      shell.style.setProperty("--sidebar-width", `${width}px`);
+      await vi.waitFor(() => expect(Math.round(rect(head).width)).toBe(width - 17));
+      expect(words.filter(isCut), `${width}px`).toEqual([]);
+    }
   });
 
   it("keeps multi-device badges non-interactive in standalone mode (outside Nabla)", async () => {
@@ -883,14 +1084,11 @@ describe("Nabla sidebar restoration (DE2)", () => {
     });
     await using _ = stack;
 
-    // Standalone engine renders passive device badges without Nabla's filter buttons or Connect shortcut.
+    // Standalone engine renders passive device badges without Nabla's choice of computer.
     const bar = screen.getByTestId("nabla-connected-environments");
     await expect.element(bar).toBeVisible();
-    expect(screen.container.querySelector('[data-testid="nabla-env-filter-all"]')).toBeNull();
-    expect(
-      screen.container.querySelector('[data-testid="nabla-env-filter-remote-lab"]'),
-    ).toBeNull();
-    expect(screen.container.querySelector('[data-testid="nabla-env-connect-add"]')).toBeNull();
+    expect(bar.element().querySelector("button")).toBeNull();
+    expect(screen.container.querySelector("[data-nabla-filter]")).toBeNull();
     await expect.element(screen.getByText("Standalone local thread")).toBeVisible();
     await expect.element(screen.getByText("Standalone remote thread")).toBeVisible();
   });
@@ -930,9 +1128,71 @@ describe("Nabla sidebar restoration (DE2)", () => {
     });
     await using _ = stack;
 
-    await userEvent.click(screen.getByTestId("nabla-env-filter-remote-settled"));
+    await userEvent.click(screen.getByTestId("nabla-computer-filter"));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "Archive Box" }));
     await expect.element(screen.getByText("No active threads on Archive Box")).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Show all devices" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show all computers" }));
+    await expect.element(screen.getByText("Local active thread")).toBeVisible();
+  });
+
+  it("explains when a chosen computer is offline or connecting instead of saying no threads yet, and updates when it connects", async () => {
+    const baseOptions = {
+      insideNabla: true,
+      withViews: true,
+      activeThreadId: "thread-local-1",
+      projects: [PROJECT, LAPTOP_PROJECT],
+      threads: [DESKTOP_THREAD],
+      environments: [
+        { environmentId: ENVIRONMENT, label: "Workstation", machine: "desktop" as const },
+        { environmentId: LAPTOP, label: "Lab-PC", machine: "laptop" as const, state: "offline" },
+      ],
+    };
+    const { stack, screen } = await mountSidebar(baseOptions);
+    await using _ = stack;
+
+    await userEvent.click(screen.getByTestId("nabla-computer-filter"));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "Lab-PC Offline" }));
+
+    // Offline chosen computer says it is offline and keeps Show all computers.
+    await expect.element(screen.getByText("Lab-PC is offline")).toBeVisible();
+    await expect.element(screen.getByText("No threads on Lab-PC yet")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Show all computers" })).toBeVisible();
+
+    const setLaptopState = (connectionState: string) =>
+      act(() => {
+        appAtomRegistry.set(
+          listed.computers as Atom.Writable<ReadonlyArray<EnvironmentConnectionSummary>>,
+          [
+            {
+              environmentId: ENVIRONMENT,
+              environmentLabel: "Workstation",
+              connectionState: "connected",
+            } as EnvironmentConnectionSummary,
+            {
+              environmentId: LAPTOP,
+              environmentLabel: "Lab-PC",
+              connectionState,
+            } as EnvironmentConnectionSummary,
+          ],
+        );
+      });
+
+    // Connecting (and reconnecting) says Connecting to <computer>.
+    await setLaptopState("connecting");
+    await expect.element(screen.getByText("Connecting to Lab-PC")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show all computers" })).toBeVisible();
+
+    await setLaptopState("reconnecting");
+    await expect.element(screen.getByText("Connecting to Lab-PC")).toBeVisible();
+
+    // Once connected with no threads, it automatically switches to the normal empty copy.
+    await setLaptopState("connected");
+    await expect.element(screen.getByText("No threads on Lab-PC yet")).toBeVisible();
+    await expect.element(screen.getByText("Lab-PC is offline")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Show all computers" })).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show all computers" }));
+    await expect.element(screen.getByText("Desktop thread")).toBeVisible();
   });
 
   it("reveals Settle in the top-right slot on hover while keeping other quick actions omitted", async () => {
@@ -967,7 +1227,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
       "[data-nabla-row-status-content]",
     )!;
     const readSettleSlot = readRow.querySelector<HTMLElement>(
-      '[data-testid="nabla-row-settle-slot"]',
+      '[data-testid="nabla-row-action-slot"]',
     )!;
     expect(getComputedStyle(readStatusContent).opacity).toBe("1");
     expect(getComputedStyle(readSettleSlot).opacity).toBe("0");
@@ -1009,7 +1269,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
       "[data-nabla-row-status-content]",
     )!;
     const secondSettleSlot = secondActiveRow.querySelector<HTMLElement>(
-      '[data-testid="nabla-row-settle-slot"]',
+      '[data-testid="nabla-row-action-slot"]',
     )!;
 
     expect(getComputedStyle(secondStatusContent).opacity).toBe("1");
@@ -1075,7 +1335,7 @@ describe("Nabla sidebar restoration (DE2)", () => {
 
     // Read-only environment hides the Settle button even on hover.
     await userEvent.hover(readOnlyRow);
-    expect(readOnlyRow.querySelector('[data-testid="nabla-row-settle-slot"]')).toBeNull();
+    expect(readOnlyRow.querySelector('[data-testid="nabla-row-action-slot"]')).toBeNull();
     expect(readOnlyRow.querySelector('button[aria-label="Settle thread"]')).toBeNull();
 
     // Sweeping Settle from the writable row across the read-only row only settles the writable row.
@@ -1373,11 +1633,22 @@ describe("Nabla sidebar restoration (DE2)", () => {
     expect(row.querySelector("[data-nabla-row-meta]")?.textContent).toBe(team.name);
     expect(rect(row.querySelector('[data-profile-icon="review"]')!).width).toBe(32);
     expect(rect(row).height).toBe(66);
-    expect(screen.container.querySelector("time")?.dateTime).toBe(thread.createdAt);
+    // A chat named after its team says neither the team again nor the day it began.
+    const expectTwoLines = (routine: Element) => {
+      expect(routine.querySelector("[data-nabla-row-meta], time")).toBeNull();
+      expect(routine.querySelector("[data-nabla-row-title]")?.textContent).toBe(team.name);
+      expect(rect(routine).height).toBe(52);
+    };
+    const routine = screen.getByRole("button", { name: new RegExp(`^${team.name},`) });
+    expectTwoLines(routine.element());
     await act(() =>
       setNablaOrgs({
         organizations: [{ id: "studio", name: "Studio" }],
-        threads: [{ threadId: thread.id, orgId: "studio", projectName: "Launch" }],
+        threads: [thread.id, ThreadId.make("routine")].map((threadId) => ({
+          threadId,
+          orgId: "studio",
+          projectName: "Launch",
+        })),
         sessions: [],
       }),
     );
@@ -1389,6 +1660,136 @@ describe("Nabla sidebar restoration (DE2)", () => {
     expect(org.element().textContent).toContain(lead.name);
     expect(org.element().querySelector('[data-profile-icon="review"]')).not.toBeNull();
     expect(org.element().scrollWidth).toBeLessThanOrEqual(org.element().clientWidth);
+    expect(routine.element().hasAttribute("data-nabla-org-row")).toBe(true);
+    expectTwoLines(routine.element());
+  });
+
+  it("draws a team's thread on another computer as that computer does, and names the computer", async () => {
+    const desk = EnvironmentId.make("desk");
+    const lead = { ...REVIEWER_AGENT, name: "Desk lead", profile_icon: "review" };
+    const team = { ...TEAM_AGENT, name: "Desk crew", leadName: lead.name };
+    const thread = makeThreadFixture({
+      environmentId: desk,
+      projectId: PROJECT.id,
+      id: ThreadId.make("thread-desk"),
+      title: "Make the launch film",
+      settledOverride: "active",
+      providerInstanceId: team.instanceId,
+      modelSelection: { instanceId: team.instanceId, model: "gpt-5.4" },
+    });
+    const { stack, screen } = await mountSidebar({
+      insideNabla: true,
+      environments: [
+        { environmentId: ENVIRONMENT, label: "Laptop", machine: "laptop" },
+        { environmentId: desk, label: "Workstation", machine: "desktop" },
+      ],
+      projects: [PROJECT, { ...PROJECT, environmentId: desk }],
+      agentsElsewhere: new Map([[desk, [lead, team]]]),
+      threads: [
+        thread,
+        { ...thread, id: ThreadId.make("routine"), title: team.name },
+        // The same agent ids here are other agents.
+        { ...thread, environmentId: ENVIRONMENT, id: ThreadId.make("here"), title: "Tidy up" },
+      ],
+    });
+    await using _ = stack;
+    // Its third line: the team, unless the title is its name, then the computer.
+    for (const [title, third] of [
+      ["Make the launch film", team.name],
+      [team.name, ""],
+    ] as const) {
+      const card = screen.getByRole("button", { name: new RegExp(`^${title},`) });
+      await expect.element(card).toBeVisible();
+      const row = card.element();
+      expect(row.getAttribute("aria-label")).toContain("Desk lead, leads Desk crew");
+      expect(row.querySelector("[data-nabla-row-agent]")?.textContent).toBe("Desk lead");
+      expect(rect(row.querySelector('[data-profile-icon="review"]')!).width).toBe(32);
+      const meta = row.querySelector("[data-nabla-row-meta]")!;
+      expect(meta.textContent).toBe(`${third}Workstation`);
+      expect(meta.querySelector('[data-remote="true"]')?.textContent).toBe("Workstation");
+      expect(rect(row).height).toBe(66);
+      expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+    }
+
+    const mine = screen.getByRole("button", { name: /^Tidy up,/ }).element();
+    expect(mine.querySelector("[data-nabla-row-agent]")?.textContent).toBe("Launch crew");
+    expect(mine.querySelector("[data-remote]")).toBeNull();
+  });
+
+  it("draws a chat not started yet as the chats beside it, with Draft for its time", async () => {
+    const lead = { ...REVIEWER_AGENT, name: "App lead", profile_icon: "review" };
+    const team = { ...TEAM_AGENT, leadName: lead.name };
+    const store = useComposerDraftStore.getState();
+    using _store = { [Symbol.dispose]: () => useComposerDraftStore.setState(store, true) };
+    useComposerDraftStore.setState({
+      draftsByThreadKey: {},
+      draftThreadsByThreadKey: {},
+      logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+    });
+    const draftId = DraftId.make("draft-lead");
+    store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT, PROJECT.id), draftId, {
+      threadId: ThreadId.make("draft-thread"),
+    });
+    store.setPrompt(draftId, "Plan the launch with everything done so far in mind");
+    const { stack, screen, router } = await mountSidebar({
+      insideNabla: true,
+      withViews: true,
+      activeThreadId: null,
+      agents: [lead, team],
+      threads: [DESKTOP_THREAD],
+    });
+    await using _ = stack;
+    const draft = screen.getByTestId("sidebar-draft-row");
+    await expect.element(draft).toBeVisible();
+    const words = () =>
+      ["agent", "title", "meta"].map(
+        (id) => draft.element().querySelector(`[data-testid="nabla-row-${id}"]`)!.textContent,
+      );
+    // Before anyone picks a model nobody answers yet.
+    expect(words()[0]).toBe("New thread");
+    await act(() => {
+      store.setModelSelection(
+        draftId,
+        { instanceId: ProviderInstanceId.make(team.instanceId), model: "gpt-5.4" },
+        { explicit: true },
+      );
+    });
+    await vi.waitFor(() =>
+      expect(words()).toEqual([
+        lead.name,
+        "Plan the launch with everything done so far in mind",
+        team.name,
+      ]),
+    );
+    expect(rect(draft.element().querySelector('[data-profile-icon="review"]')!).width).toBe(32);
+    expect(draft.element().querySelector("[data-nabla-state-word]")?.textContent).toBe("Draft");
+
+    // One look: the same place, size and type as the started chat, and no surface of its own.
+    const look = (row: HTMLElement) => {
+      const from = rect(row);
+      const parts = ["avatar", "agent", "title", "meta"].map((id) => {
+        const part = row.querySelector(`[data-testid="nabla-row-${id}"]`)!;
+        const { color, fontSize, fontWeight, lineHeight } = getComputedStyle(part);
+        const { height, left, top } = rect(part);
+        return [left - from.left, top - from.top, height, fontSize, lineHeight, fontWeight, color];
+      });
+      return [from.left, from.width, from.height, getComputedStyle(row).backgroundColor, parts];
+    };
+    const started = screen.getByRole("button", { name: /^Desktop thread/ });
+    expect(look(draft.element() as HTMLElement)).toEqual(look(started.element() as HTMLElement));
+    expect(rect(draft.element()).height).toBe(66);
+    expect(document.querySelector('[data-testid="sidebar-draft-divider"]')).toBeNull();
+
+    // The word gives way to the one thing a draft offers, which does not open it.
+    const path = router.state.location.pathname;
+    const discard = draft.getByRole("button", { name: "Discard draft" });
+    const slot = draft.element().querySelector('[data-testid="nabla-row-action-slot"]')!;
+    expect(getComputedStyle(slot).opacity).toBe("0");
+    await userEvent.hover(draft);
+    expect(getComputedStyle(slot).opacity).toBe("1");
+    await userEvent.click(discard);
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(path);
   });
 
   it("shows a team by its picture, in the middle of the column of faces", async () => {

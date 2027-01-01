@@ -4,6 +4,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import {
+  CommandId,
+  NodeId,
+  ProviderDriverKind,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   EventId,
@@ -48,6 +51,10 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import type * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1069,6 +1076,116 @@ describe("ThreadSettlementServiceV2 worker", () => {
         expect(settled).not.toContain(threads[8]!.id);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect.each(["user", "agent"] as const)(
+    "reopens a settled member on a message from the %s",
+    (sender) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = appThread("lead", null);
+        const child = {
+          ...appThread("member", null),
+          lineage: {
+            parentThreadId: parent.id,
+            rootThreadId: parent.id,
+            relationshipToParent: "subagent" as const,
+          },
+        };
+        for (const thread of [parent, child]) {
+          yield* store.apply({
+            type: "thread.created",
+            id: EventId.make(thread.id),
+            threadId: thread.id,
+            occurredAt: thread.createdAt,
+            payload: thread,
+          });
+        }
+        const id = NodeId.make("task");
+        const ended = at(-DAY_MS);
+        yield* store.apply({
+          type: "subagent.updated",
+          id: EventId.make("finished"),
+          threadId: parent.id,
+          nodeId: id,
+          occurredAt: ended,
+          payload: {
+            id,
+            threadId: parent.id,
+            runId: RunId.make("parent-run"),
+            parentNodeId: NodeId.make("root"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: parent.providerInstanceId,
+            providerThreadId: null,
+            childThreadId: child.id,
+            nativeTaskRef: null,
+            prompt: "Review",
+            title: null,
+            model: null,
+            status: "completed",
+            result: "Done",
+            startedAt: ended,
+            completedAt: ended,
+            updatedAt: ended,
+            completionDelivery: { state: "delivered", observedByRunId: null },
+          },
+        });
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          onDispatch: (command) => orchestrator.dispatch(command).pipe(Effect.asVoid, Effect.orDie),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          expect((yield* store.getThread(child.id)).settledOverride).toBe("settled");
+          expect((yield* store.getThread(parent.id)).settledOverride).toBeNull();
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("follow-up"),
+            threadId: child.id,
+            ...(sender === "user"
+              ? { createdBy: "user" as const, creationSource: "web" as const }
+              : {
+                  createdBy: "agent" as const,
+                  creationSource: "mcp" as const,
+                  senderThreadId: parent.id,
+                }),
+            messageId: MessageId.make("next"),
+            text: "Review again",
+            attachments: [],
+            modelSelection: child.modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          const reopened = yield* store.getThread(child.id);
+          expect(reopened.settledOverride).toBeNull();
+          expect(reopened.settledAt).toBeNull();
+          expect(reopened.unsettledAt).not.toBeNull();
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            projectionStoreSql,
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "settled-member" },
+              ProviderAdapterRegistry.layerFromAdapters([
+                {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  driver: ProviderDriverKind.make("codex"),
+                  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+                  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+                  openSession: () => Effect.die("No provider needed"),
+                } as ProviderAdapter.ProviderAdapterV2["Service"],
+              ]),
+              { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+            ),
+          ),
+        ),
+      ),
   );
 
   it.effect(

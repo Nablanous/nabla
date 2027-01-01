@@ -96,13 +96,15 @@ test('a configured, reachable engine fills the Chat tab with the native runtime,
   expect(await runtimeCalls(page, 'start')).toHaveLength(1)
 })
 
-test('the runtime gets the Inbox count and the Tasks dot through the host, clamped to what it reads', async ({ page }) => {
+test('the runtime gets the Inbox count, its unread news and the Tasks arc through the host, clamped to what it reads', async ({ page }) => {
   await page.route((url) => url.pathname === '/api/inbox/reports' && url.searchParams.get('state') === 'unread',
-    (route) => route.fulfill({ json: { reports: [], total: 12000 } }))
+    (route) => route.fulfill({ json: { reports: [], total: 1 } }))
+  await page.route((url) => url.pathname === '/api/tasks' && url.searchParams.get('status') === 'requested',
+    (route) => route.fulfill({ json: { tasks: [], total: 12000 } }))
   await openChat(page)
   await ready(page)
-  // 셈이 오면 9999 로 자른 수다(런타임은 0 ~ 9999 밖의 값을 통째로 버린다 - 줄은 100 부터 99+ 다). Tasks 의 점은 도는 일이 없으니 거짓이다
-  await expect.poll(() => hostValue(page, 'badges')).toEqual({ inbox: { count: 9999 }, tasks: { live: false } })
+  // 셈이 오면 9999 로 자른 수다(런타임은 0 ~ 9999 밖의 값을 통째로 버린다 - 줄은 100 부터 99+ 다). 읽지 않은 소식은 수에 들지 않는다. Tasks 는 도는 일이 없으니 거짓이다
+  await expect.poll(() => hostValue(page, 'badges')).toEqual({ inbox: { count: 9999, unread: true }, tasks: { live: false } })
 })
 
 test('while the engine is still starting the Chat tab says so, asks again and opens the runtime by itself', async ({ page }) => {
@@ -401,7 +403,7 @@ test('in the desktop app a Chat a person turned off says so and turns back on fr
   const calls = await openChat(page, { statuses: afterSetup(refused) })
   const off = page.getByTestId('runtime-chat-off')
   await expect(off).toBeVisible()
-  await expect(chat(page)).toHaveText('Chat is offTurn Chat on')                // 까닭은 제목의 되풀이이고, CLI 를 치라는 할 일 대신 단추다
+  await expect(chat(page)).toHaveText('Chat is offTurn Chat onOpen Inbox')                // 까닭은 제목의 되풀이이고, CLI 를 치라는 할 일 대신 단추다
   await expect(retry(page)).toHaveCount(0)
   await expectNoCommands(page)
   expect(calls.embed).toBe(0)
@@ -417,7 +419,7 @@ test('in the desktop app an engine that runs without its setup offers to turn Ch
     'The chat engine connection cannot use the chat engine routes. Run nabla engine setup.', 'The embed secret file is missing. Run nabla engine setup.'] })
   const calls = await openChat(page, { statuses: afterSetup(notSetUp) })
   await expect(page.getByTestId('runtime-chat-off')).toBeVisible()
-  await expect(chat(page)).toHaveText('Chat is offTurn Chat on')
+  await expect(chat(page)).toHaveText('Chat is offTurn Chat onOpen Inbox')
   await expectNoCommands(page)
   await page.getByTestId('runtime-chat-turn-on').click()
   await ready(page, { timeout: 15000 })

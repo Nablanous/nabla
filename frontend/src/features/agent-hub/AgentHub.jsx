@@ -113,7 +113,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const orphans = useAccountOrphans(active && !selection && !other)
   const rootRef = useRef(null)
   const homeRef = useRef(null)
-  const teamsRef = useRef(null)
+  const [teamsPlace, setTeamsPlace] = useState(null)         // Agent Teams 묶음 - 에이전트를 읽는 동안에는 아직 서지 않는다
   const importRef = useRef(null)
   const searchRef = useRef(null)
   const partsRef = useRef(null)                              // Agents 가 지은 마지막 조각(가드 · 동작) - 신호의 효과가 읽는다
@@ -241,9 +241,10 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   useEffect(() => {
     if (!scrollTarget || selection) return
     if (scrollTarget === 'agents') homeRef.current?.scrollTo?.({ top: 0 })
-    else teamsRef.current?.scrollIntoView?.({ block: 'start' })
+    else if (!teamsPlace) return
+    else teamsPlace.scrollIntoView?.({ block: 'start' })
     setScrollTarget(null)
-  }, [scrollTarget, selection])
+  }, [scrollTarget, selection, teamsPlace])
   const seenNewTeam = useRef(0)
   const editSeq = useRef(0)
   const [assistedTeam, setAssistedTeam] = useState(false)
@@ -259,7 +260,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   // ── 팀 묶음 ───────────────────────────────────────────────
   const shownTeams = useMemo(() => (teams.rows || []).filter((s) => !isHiddenGroup(s.meta.group)), [teams.rows])
   const faces = useMemo(() => teamFaces(shownTeams, roster || []), [shownTeams, roster])
-  const readyTeams = useReadyTeams(active, teams.rows)
+  const { rows: readyTeams, loaded: readyTeamsLoaded } = useReadyTeams(active, teams.rows)
+  const readyTeamsReady = readyTeamsLoaded || Boolean(teams.error && !teams.rows)
   const [lastRuns, setLastRuns] = useState(null)
   useEffect(() => {
     if (!active) return undefined
@@ -512,7 +514,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                       </div>
                     </section>
 
-                    <section ref={teamsRef} className="flex flex-col gap-1" aria-labelledby="agent-teams-heading-title" data-testid="agent-teams-section">
+                    {!parts.loading && (
+                    <section ref={setTeamsPlace} className="flex flex-col gap-1" aria-labelledby="agent-teams-heading-title" data-testid="agent-teams-section">
                       <div className="flex items-center justify-between gap-3">
                         <SectionTitle id="agent-teams-heading-title" testId="agent-teams-heading" title="Agent Teams" />
                         <button type="button" className="btn-secondary btn-sm shrink-0" onClick={openNewTeam} data-testid="teams-group-add">
@@ -520,7 +523,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                           <span>New team</span>
                         </button>
                       </div>
-                      {!teams.rows && !teams.error ? (
+                      {(!teams.rows && !teams.error) || (!teamCards.length && !teams.error && !readyTeamsReady) ? (
                         <HubCardSkeletons count={4} label="Loading teams" testId="team-list-loading" />
                       ) : teams.error && !teams.rows ? (
                         <ErrorState surface="box" title="Couldn&apos;t load teams" detail={teams.error} onRetry={() => refreshTeams(true).catch(() => {})} />
@@ -546,8 +549,9 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
                         </div>
                       )}
                     </section>
+                    )}
 
-                    {parts.personalOn && parts.personalRows.length > 0 && (
+                    {!parts.loading && readyTeamsReady && parts.personalOn && parts.personalReady && parts.personalRows.length > 0 && (
                       <section className="flex flex-col gap-1" aria-labelledby="personal-agents-heading-title">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <SectionTitle id="personal-agents-heading-title" testId="personal-agents-heading" title="Personal Agents" />

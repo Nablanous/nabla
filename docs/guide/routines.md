@@ -59,9 +59,11 @@ To start a routine at once, even one that is off, select **Run now**. **⋯** ha
 
 ## Hear about the results
 
-Results come to your [Inbox](inbox.md#read-reports). A routine has one line there, with its last result, and earlier ones are listed under it. If a run fails or cannot start, Inbox tells you why, once.
+Results come to your [Inbox](inbox.md#read-reports). The agent or team that runs the routine has one line there, with its last result, and earlier ones are listed under that result. If a run fails or cannot start, Inbox tells you why, once.
 
-**Report**, under **Run options**, decides which results come: only one that changed, every run, or none. It does not hold back failures.
+**Report**, under **Run options**, decides which results come: only one that changed, every run, or none. A run that found nothing new stays out of Inbox, unless you chose every run. You still see it in the routine's details. **Report** does not hold back failures.
+
+The first line of the agent's answer is the title in Inbox. You don't have to ask for that in the task: Nabla tells the agent how to report.
 
 A routine can also write to Slack or Buzz:
 
@@ -118,5 +120,6 @@ Your jobs in Hermes stay as they are until you pause them. **Rollback · resume 
 - Turning a routine off does not stop a run in Chat that has already started. Stop it in Chat.
 - An agent can save permissions up to **Auto-accept edits** and request **Auto** for your approval. Set **Full access** yourself in Routines. If an agent directly changes what a routine can do, you may need to turn it on again.
 - An agent in Chat can turn off a routine it can edit without waiting for your approval, for example when its runs would fail. A run already in progress continues. Only you can turn it on again.
+- A recurring routine in Chat can rest for up to 24 hours when its agent knows nothing it watches can change before then, showing **Resting** in the list and its wake time and reason under **Schedule**. A new turn in its chat, a changed to-do of its team, editing the routine, or selecting **Run now** ends the rest right away.
 - An agent that is paid per use needs your [cost approval](usage-and-cost.md) before its routine runs.
 - Not every agent can run a routine. See [Which agents work where](agents.md#which-agents-work-where).

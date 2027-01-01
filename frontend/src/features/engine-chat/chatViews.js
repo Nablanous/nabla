@@ -1,5 +1,5 @@
 // Chat 의 엔진 보기(D660 - 엔진 사이드바의 Inbox · Tasks 줄과 `/nabla/*` 페이지)를 잇는 모듈 수준 저장소다(Provider 없음, openRequest.js 와 같은 꼴). 두 방향이다:
-//   · 셸 → 런타임 - 옛 레일 Inbox 의 수와 Tasks 의 점(`counts`). App 이 놓고, 네이티브 런타임이 호스트의 `badges` 로 읽는다(features/chat/runtimeHost.js).
+//   · 셸 → 런타임 - Inbox 의 수와 읽지 않은 소식, Tasks 의 도는 호(`counts`). App 이 놓고, 네이티브 런타임이 호스트의 `badges` 로 읽는다(features/chat/runtimeHost.js).
 //   · 런타임 → 셸 - Chat 의 런타임이 떠서 보기를 열 수 있는가(`ready`)와 화면에 있는 런타임의 보기(`view`, 없으면 null). RuntimeChat 이 놓고 App 이 읽는다:
 //     Inbox · Tasks 를 여는 입구가 런타임에 그 보기를 청할지 옛 전체 화면으로 물러날지, 시작 승인 창이 기다릴지(`view === 'inbox'`). 엔진이 서기 전에 먼저 그린
 //     Chat(D783)은 `ready` 가 아니지만 그 안에서 연 보기는 화면의 사실이라 `view` 로 알린다.
@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { isChatView } from './engineChat.js'
 import { currentOpenRequest, requestOpenView, takeOpenRequest, useLatestOpenSeq } from './openRequest.js'
 
-const NO_COUNTS = Object.freeze({ inbox: 0, live: false })
+const NO_COUNTS = Object.freeze({ inbox: 0, unread: false, live: false })
 const NO_RUNTIME = Object.freeze({ ready: false, view: null })
 
 let counts = NO_COUNTS
@@ -21,21 +21,21 @@ const countListeners = new Set()
 const runtimeListeners = new Set()
 const emit = (listeners) => { for (const fn of [...listeners]) fn() }
 
-/** 런타임에 알릴 수와 점을 놓는다 - `inbox` 는 옛 레일 Inbox 의 수(자르기는 `viewsBadges` 가 한다), `live` 는 도는 Task 가 있는가 */
-export function setViewCounts({ inbox = 0, live = false } = {}) {
-  const next = { inbox: Number.isFinite(inbox) ? inbox : 0, live: live === true }
-  if (next.inbox === counts.inbox && next.live === counts.live) return
+/** 런타임에 알릴 수와 표지를 놓는다 - `inbox` 는 사람의 답을 기다리는 것의 수(자르기는 `viewsBadges` 가 한다), `unread` 는 읽지 않은 소식이 있는가, `live` 는 도는 Task 가 있는가 */
+export function setViewCounts({ inbox = 0, unread = false, live = false } = {}) {
+  const next = { inbox: Number.isFinite(inbox) ? inbox : 0, unread: unread === true, live: live === true }
+  if (next.inbox === counts.inbox && next.unread === counts.unread && next.live === counts.live) return
   counts = Object.freeze(next)
   emit(countListeners)
 }
 
-/** 수와 점이 바뀌면 부른다 - 되돌린 함수로 끊는다 */
+/** 수와 표지가 바뀌면 부른다 - 되돌린 함수로 끊는다 */
 export const subscribeViewCounts = (fn) => { countListeners.add(fn); return () => countListeners.delete(fn) }
 
-/** 지금의 `{inbox, live}` */
+/** 지금의 `{inbox, unread, live}` */
 export const viewCountsNow = () => counts
 
-/** `{inbox, live}` */
+/** `{inbox, unread, live}` */
 export const useViewCounts = () => useSyncExternalStore(subscribeViewCounts, viewCountsNow, viewCountsNow)
 
 function setRuntime(next) {

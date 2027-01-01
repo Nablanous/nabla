@@ -299,6 +299,42 @@ export interface TraitsMenuContentProps {
 
 export type TraitsSelectionInput = TraitsMenuContentProps & TraitsPersistence;
 
+/** Omits fallback labels such as OpenCode's "Unknown" when no option value is selected or reported. */
+export function knownOptionCurrentLabel(
+  descriptor: ProviderOptionDescriptor,
+  selection?: ModelSelection | null,
+  reportedSelection?: ModelSelection | null,
+): string | undefined {
+  if (
+    descriptor.type === "select" &&
+    getDescriptorStringValue(descriptor, selection, reportedSelection) === null
+  ) {
+    return undefined;
+  }
+  return getProviderOptionCurrentLabel(descriptor, selection, reportedSelection);
+}
+
+/** Keeps only descriptors with a known value (or explicit fallback) before building trigger copy. */
+export function knownTriggerDescriptors(input: {
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+  primarySelectDescriptorId: string | null;
+  ultrathinkPromptControlled: boolean;
+  modelSelection: ModelSelection | null;
+  reportedModelSelection: ModelSelection | null | undefined;
+}): ReadonlyArray<ProviderOptionDescriptor> {
+  return input.descriptors.filter((descriptor) => {
+    if (descriptor.type !== "select") return true;
+    if (descriptor.id === "thinking" || descriptor.id === "serviceTier") return true;
+    if (input.ultrathinkPromptControlled && descriptor.id === input.primarySelectDescriptorId) {
+      return true;
+    }
+    return (
+      getDescriptorStringValue(descriptor, input.modelSelection, input.reportedModelSelection) !==
+      null
+    );
+  });
+}
+
 /** The model's traits with their shown values, and writers that persist a change. */
 export function useTraitsSelection({
   provider,
@@ -350,7 +386,7 @@ export function useTraitsSelection({
         ? "ultrathink"
         : (getDescriptorStringValue(descriptor, modelSelection, reportedModelSelection) ?? ""),
     currentLabel: (descriptor: ProviderOptionDescriptor) =>
-      getProviderOptionCurrentLabel(descriptor, modelSelection, reportedModelSelection),
+      knownOptionCurrentLabel(descriptor, modelSelection, reportedModelSelection),
     changeSelect: (
       descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
       value: string,
@@ -498,16 +534,24 @@ export const TraitsPicker = memo(function TraitsPicker({
   if (!traits.hasAnyControls) {
     return null;
   }
-  const { label: triggerLabel } = buildTraitsTriggerDisplay({
-    descriptors: traits.descriptors,
+  const modelSelection =
+    props.instanceId && props.model
+      ? { instanceId: props.instanceId, model: props.model, options: props.modelOptions ?? [] }
+      : null;
+  const { label: displayLabel } = buildTraitsTriggerDisplay({
+    descriptors: knownTriggerDescriptors({
+      descriptors: traits.descriptors,
+      primarySelectDescriptorId: traits.primarySelectDescriptor?.id ?? null,
+      ultrathinkPromptControlled: traits.ultrathinkPromptControlled,
+      modelSelection,
+      reportedModelSelection: props.reportedModelSelection,
+    }),
     primarySelectDescriptorId: traits.primarySelectDescriptor?.id ?? null,
     ultrathinkPromptControlled: traits.ultrathinkPromptControlled,
-    modelSelection:
-      props.instanceId && props.model
-        ? { instanceId: props.instanceId, model: props.model, options: props.modelOptions ?? [] }
-        : null,
+    modelSelection,
     reportedModelSelection: props.reportedModelSelection,
   });
+  const triggerLabel = displayLabel || traits.primarySelectDescriptor?.label || "";
   const isCodexStyle = props.provider === "codex";
 
   return (

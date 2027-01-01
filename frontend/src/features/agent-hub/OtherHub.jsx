@@ -6,6 +6,7 @@ import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import { IconSearch } from '../../components/icons.jsx'
 import { Button, EmptyState, ErrorState, Modal, ModalActions, ModalHeader } from '../../components/ui/index.js'
 import { friendlyModelLabel } from '../../lib/format.js'
+import { hubFaces, membersOf } from '../../lib/hubFaces.js'
 import { activityOf } from '../../lib/useAgentActivity.js'
 import { onThisAccount } from '../../lib/ownComputer.js'
 import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
@@ -36,7 +37,6 @@ const readHub = async (computer) => {
   return { ...hub, agents: hub.agents.map((agent) => ({ ...agent, status: cardStatus(agent.status) })) }
 }
 const modelOf = (agent) => agent.model ? friendlyModelLabel(null, agent.model) : ''
-const membersOf = (team, agents) => team.members.map((member) => agents.get(member.agent) || member)
 
 function Group({ id, title, cards, whole }) {
   const [columns, setColumns] = useState(0)
@@ -102,14 +102,11 @@ export default function OtherHub({ host, visible, needle, onOpenChat }) {
 
 function Cards({ hub, host, visible, needle, onOpenChat }) {
   const [picked, setPicked] = useState(null)
-  const agents = new Map(hub.agents.map((agent) => [agent.id, agent]))
-  // 사진은 이 컴퓨터가 읽는 웹 주소가 될 수 없다. 서버가 검사한 그림 자체만 그린다.
-  const pictures = new Map()
+  const { agents, pictures } = hubFaces(hub)
   const activity = { busyAgents: new Set(), waitingAgents: new Set() }
-  for (const { id, picture, busy, waiting } of hub.agents) {
+  for (const { id, busy, waiting } of hub.agents) {
     if (busy === true) activity.busyAgents.add(id)
     if (waiting === true) activity.waitingAgents.add(id)
-    if (!picture?.image || /^data:image\/(png|jpeg|webp);base64,/.test(picture.image)) pictures.set(id, picture)
   }
   const stateOf = (agent) => agent.enabled
     ? cardState(agent.id, agent.status, activityOf(activity, agent.id))?.el

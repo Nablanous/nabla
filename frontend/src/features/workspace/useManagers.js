@@ -15,7 +15,7 @@ export function useProjectManager(projectId, active, reported = null) {
     if (before.current !== null && before.current !== reported) refresh()
     before.current = reported
   }, [reported])  // eslint-disable-line react-hooks/exhaustive-deps
-  return { known: !!state.doc, manager: state.doc?.manager || null, refresh }
+  return { known: !!state.doc, settled: !active || !!state.doc || !!state.error, manager: state.doc?.manager || null, refresh }
 }
 
 /** 맡긴 프로젝트 전부 `{managers, refresh}` - 아직 모르면 `managers` 가 null 이다 */

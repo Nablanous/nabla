@@ -76,11 +76,18 @@ import {
   NablaOrgClaimsResponse,
   type NablaOrgMessageSendRequest,
   NablaOrgMessageSendResponse,
+  type NablaOrgNoticesAckRequest,
+  NablaOrgNoticesAckResponse,
+  NablaOrgNoticesResponse,
   NablaOrgSessionsResponse,
   NablaOrgThreadsResponse,
+  NablaFilteredReport,
   NablaReportReceipt,
   type NablaReportRequest,
   NablaReportSettings,
+  NablaReportsQueue,
+  type NablaReportUpdateBody,
+  NablaReportUpdateResult,
   NablaOverlay,
   type NablaOverlayRequest,
   type NablaRoutineCreateRequest,
@@ -153,6 +160,8 @@ const TEAM_RUN_REQUEST_TIMEOUT = Duration.seconds(20);
 const NETWORK_INBOX_TIMEOUT = Duration.seconds(35);
 // Nabla reads how much is left of every plan first, and a turn that just ended has nobody waiting.
 const NEXT_PLAN_TIMEOUT = Duration.seconds(20);
+// Nabla asks the server that keeps the reports more than once for one of these.
+const REPORT_REVIEW_TIMEOUT = Duration.seconds(20);
 // A tool may ask a local model, which Nabla gives five minutes; its own refusal should arrive first.
 const TOOL_CALL_TIMEOUT = Duration.seconds(320);
 const requestTimeout = (operation: NablaControlPlaneOperation) => {
@@ -165,6 +174,10 @@ const requestTimeout = (operation: NablaControlPlaneOperation) => {
       return TOOL_CALL_TIMEOUT;
     case "nextPlan":
       return NEXT_PLAN_TIMEOUT;
+    case "reportsQueue":
+    case "reportRead":
+    case "reportUpdate":
+      return REPORT_REVIEW_TIMEOUT;
     default:
       return REQUEST_TIMEOUT;
   }
@@ -203,9 +216,14 @@ const NablaControlPlaneOperation = Schema.Literals([
   "usageReport",
   "reportSettings",
   "reportProblem",
+  "reportsQueue",
+  "reportRead",
+  "reportUpdate",
   "orgThreads",
   "orgSessions",
   "orgMessageSend",
+  "orgNotices",
+  "orgNoticesAck",
   "orgClaims",
   "orgClaim",
   "orgClaimRelease",
@@ -369,6 +387,7 @@ export function routineWriter<Input extends RoutineWrite>(
   function write(input: Input) {
     const canRequest =
       !("turnOff" in input && input.turnOff !== undefined) &&
+      !("rest" in input && input.rest !== undefined) &&
       (input.turnOn || input.permission === "auto");
     return send(input, canRequest ? decodeRoutineResult : decodeRoutineSaved);
   }
@@ -469,6 +488,12 @@ export class NablaControlPlane extends Context.Service<
     readonly reportProblem: (
       request: NablaReportRequest,
     ) => Effect.Effect<typeof NablaReportReceipt.Type, NablaControlPlaneError>;
+    readonly reportsQueue: () => Effect.Effect<NablaReportsQueue, NablaControlPlaneError>;
+    readonly reportRead: (id: string) => Effect.Effect<NablaFilteredReport, NablaControlPlaneError>;
+    readonly reportUpdate: (request: {
+      readonly id: string;
+      readonly body: NablaReportUpdateBody;
+    }) => Effect.Effect<NablaReportUpdateResult, NablaControlPlaneError>;
     /** Interface 4.9: organization session thread ids for tool visibility. */
     readonly orgThreads: () => Effect.Effect<NablaOrgThreadsResponse, NablaControlPlaneError>;
     readonly orgSessions: (
@@ -477,6 +502,12 @@ export class NablaControlPlane extends Context.Service<
     readonly orgMessageSend: (
       request: NablaOrgMessageSendRequest,
     ) => Effect.Effect<NablaOrgMessageSendResponse, NablaControlPlaneError>;
+    readonly orgNotices: (
+      request: NablaOrgCallerRef,
+    ) => Effect.Effect<NablaOrgNoticesResponse, NablaControlPlaneError>;
+    readonly orgNoticesAck: (
+      request: NablaOrgNoticesAckRequest,
+    ) => Effect.Effect<NablaOrgNoticesAckResponse, NablaControlPlaneError>;
     readonly orgClaims: (
       request: NablaOrgClaimsRequest,
     ) => Effect.Effect<NablaOrgClaimsResponse, NablaControlPlaneError>;
@@ -772,15 +803,28 @@ const decodeRunCancel = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaRu
 const decodeUsageReceipt = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaUsageReportReceipt),
 );
-const REPORT_ROUTES = { settings: "/share", reports: "/share/reports" } as const;
+const REPORT_ROUTES = {
+  settings: "/share",
+  reports: "/share/reports",
+  serviceReports: "/service/reports",
+} as const;
 const decodeReportSettings = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaReportSettings));
 const decodeReportReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaReportReceipt));
+const decodeReportsQueue = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaReportsQueue));
+const decodeFilteredReport = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaFilteredReport));
+const decodeReportUpdateResult = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaReportUpdateResult),
+);
 const decodeOrgThreads = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgThreadsResponse));
 const decodeOrgSessions = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaOrgSessionsResponse),
 );
 const decodeOrgMessageSend = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NablaOrgMessageSendResponse),
+);
+const decodeOrgNotices = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgNoticesResponse));
+const decodeOrgNoticesAck = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(NablaOrgNoticesAckResponse),
 );
 const decodeOrgClaims = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgClaimsResponse));
 const decodeOrgClaim = Schema.decodeUnknownEffect(Schema.fromJsonString(NablaOrgClaimResponse));
@@ -1125,7 +1169,28 @@ const make = Effect.gen(function* () {
       return send("toolsCall", postJson("/tools/call", withWireThreadId(request)), decodeToolCall);
     }),
     inboxSubmit: Effect.fn("NablaControlPlane.inboxSubmit")(function (request) {
-      return send("inboxSubmit", postJson("/inbox", withWireThreadId(request)), decodeInboxSubmit);
+      const wire = withWireThreadId(request);
+      // A digest identifies a caller for audit but cannot route a reply back to it.
+      if (request.question !== undefined && wire.threadId !== request.threadId) {
+        return Effect.fail(
+          new NablaControlPlaneHttpError({
+            operation: "inboxSubmit",
+            status: 400,
+            code: "invalid_request",
+            message: "This chat cannot receive Inbox answers. Send a report without a question.",
+          }),
+        );
+      }
+      return send("inboxSubmit", postJson("/inbox", wire), decodeInboxSubmit).pipe(
+        Effect.map((result) =>
+          request.question !== undefined && result.question === undefined
+            ? {
+                ...result,
+                note: "This version of Nabla saved only the report. No question is waiting.",
+              }
+            : result,
+        ),
+      );
     }),
     teamsList: Effect.fn("NablaControlPlane.teamsList")(function () {
       return send("teamsList", HttpClientRequest.get("/teams"), decodeTeams);
@@ -1186,6 +1251,28 @@ const make = Effect.gen(function* () {
     reportProblem: Effect.fn("NablaControlPlane.reportProblem")(function (request) {
       return send("reportProblem", postJson(REPORT_ROUTES.reports, request), decodeReportReceipt);
     }),
+    reportsQueue: Effect.fn("NablaControlPlane.reportsQueue")(function () {
+      return send(
+        "reportsQueue",
+        HttpClientRequest.get(REPORT_ROUTES.serviceReports).pipe(
+          HttpClientRequest.setUrlParams({ view: "queue" }),
+        ),
+        decodeReportsQueue,
+      );
+    }),
+    reportRead: Effect.fn("NablaControlPlane.reportRead")(function* (id) {
+      return yield* send(
+        "reportRead",
+        HttpClientRequest.get(`${REPORT_ROUTES.serviceReports}/${yield* pathSegment(id)}`),
+        decodeFilteredReport,
+      );
+    }),
+    reportUpdate: Effect.fn("NablaControlPlane.reportUpdate")(function* ({ id, body }) {
+      const request = HttpClientRequest.patch(
+        `${REPORT_ROUTES.serviceReports}/${yield* pathSegment(id)}`,
+      ).pipe(HttpClientRequest.bodyJsonUnsafe(body));
+      return yield* send("reportUpdate", request, decodeReportUpdateResult);
+    }),
     orgThreads: Effect.fn("NablaControlPlane.orgThreads")(function () {
       return send("orgThreads", HttpClientRequest.get("/org/threads"), decodeOrgThreads);
     }),
@@ -1200,6 +1287,22 @@ const make = Effect.gen(function* () {
         "orgMessageSend",
         postJson("/org/messages", withWireThreadId(request)),
         decodeOrgMessageSend,
+      );
+    }),
+    orgNotices: Effect.fn("NablaControlPlane.orgNotices")(function ({ threadId, agentId }) {
+      const request = HttpClientRequest.get("/org/notices").pipe(
+        HttpClientRequest.setUrlParams({ threadId: wireThreadId(threadId), agentId }),
+      );
+      return send("orgNotices", request, decodeOrgNotices);
+    }),
+    orgNoticesAck: Effect.fn("NablaControlPlane.orgNoticesAck")(function (request) {
+      return send(
+        "orgNoticesAck",
+        postJson("/org/notices", {
+          ...withWireThreadId(request),
+          runId: wireNullable(request.runId, MAX_RUN_ID_LENGTH),
+        }),
+        decodeOrgNoticesAck,
       );
     }),
     orgClaims: Effect.fn("NablaControlPlane.orgClaims")(function ({

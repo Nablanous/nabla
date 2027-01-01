@@ -1,4 +1,4 @@
-// 개인 에이전트 깨우기의 Inbox 카드(D497 · D499, WP59 둘째) - Inbox 의 `Personal agent wake` 한 구역. 카드는 두 꼴이다.
+// 개인 에이전트 깨우기의 Inbox 카드(D497 · D499, WP59 둘째). 카드는 두 꼴이다.
 //  · 호스트 허락(OQ-W28) - 개인 에이전트(PA)가 처음 보는 callback 호스트로 MCP Events 구독을 맺으려 했고 서버가 `Forbidden`(`callback_host_not_approved`)으로
 //    거절했다. `Allow` 는 그 연결의 구독이 그 호스트로 보내도 되게 하고(PA 가 다시 구독하면 된다), `Dismiss` 는 허락하지 않고 카드를 닫는다(`pa_wake.forget_host`).
 //  · 멈춘 webhook(설계 §9.5) - 사람이 등록한 webhook 이 사건 다섯을 잇달아 실패했거나 한 시간 동안 성공이 없어(또는 받는 쪽이 410 으로 끊어) 멈췄다. `Resume` 이 다시 켜고
@@ -16,9 +16,8 @@ import { api } from '../../api.js'
 import { errorText } from '../../lib/errorText.js'
 import { fmtWhen } from '../../lib/format.js'
 import { wakeCardRows } from '../../lib/waitingDecisions.js'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import ApprovalActions from '../ui/ApprovalActions.jsx'
-import CountTitle from '../CountTitle.jsx'
 
 // 멈춤의 까닭(`pa_wake.SUSPEND_REASONS`) - 모르는 까닭은 일반 문장이다
 const SUSPENDED_WHY = {
@@ -28,7 +27,7 @@ const SUSPENDED_WHY = {
 const text = (value) => (typeof value === 'string' ? value : '')
 
 // 동작 한 번의 상태 - 누르는 동안과 받아들여진 뒤에는 같은 카드로 두 번 누르지 못한다. 성공하든 실패하든 알림을 다시 읽는다(다른 창이 먼저 닫았을 수 있다).
-// 실패 문장은 다른 승인 카드(`Hard-stop approvals` · `Cost approvals`)처럼 서버의 문장 그대로다(읽을 만하지 않으면 고정 문구)
+// 실패 문장은 다른 승인 카드(하드 스톱 · 비용)처럼 서버의 문장 그대로다(읽을 만하지 않으면 고정 문구)
 function useAction(onChanged) {
   const [busy, setBusy] = useState(null)
   const [sent, setSent] = useState(false)
@@ -65,7 +64,7 @@ function HostCard({ alert, onChanged }) {
       {asked && <p className="text-sm text-mut" data-testid="wake-card-when">Asked {asked}</p>}
     </header>
     <p className="text-sm text-mut">Only IDs and times are sent</p>
-    <ErrorNote error={act.error} textTestId="wake-card-error" />
+    <DecisionError error={act.error} textTestId="wake-card-error" />
     {act.sent && <p role="status" className="text-sm text-mut" data-testid="wake-card-sent">Done. Updating the Inbox…</p>}
     <ApprovalActions
       approve={{ label: 'Allow', testId: 'wake-allow', disabled: act.locked, busy: act.busy === 'allow', onClick: () => act.run('allow', () => api.wakeAlerts.allowHost(alert.connection, alert.host)) }}
@@ -85,7 +84,7 @@ function SuspendedCard({ alert, onChanged }) {
       {since && <p className="text-sm text-mut" data-testid="wake-card-when">Suspended {since}</p>}
     </header>
     <p className="text-sm text-mut">The agent catches up on its own</p>
-    <ErrorNote error={act.error} textTestId="wake-card-error" />
+    <DecisionError error={act.error} textTestId="wake-card-error" />
     {act.sent && <p role="status" className="text-sm text-mut" data-testid="wake-card-sent">Done. Updating the Inbox…</p>}
     <div className="flex items-center gap-2 flex-wrap">
       <button type="button" className="btn-primary" data-testid="wake-resume" disabled={act.locked}
@@ -99,7 +98,6 @@ export default function WakeCards({ alerts, error = null, onChanged }) {
   const rows = wakeCardRows(alerts)
   if (!rows.length && !error) return null
   return <section aria-label="Personal agent wake" data-testid="inbox-wake" className="space-y-3">
-    <CountTitle count={rows.length}>Personal agent wake</CountTitle>
     <ErrorNote error={error ? errorText(error, { doing: 'read personal agent wake alerts' }) : null} textTestId="wake-alerts-error" />
     {rows.map((alert) => (alert.kind === 'host'
       ? <HostCard key={`host:${alert.connection}:${alert.host}:${text(alert.last_at)}`} alert={alert} onChanged={onChanged} />

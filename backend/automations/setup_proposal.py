@@ -125,8 +125,12 @@ def review(request, now):
     # 실행 중 바뀌는 상태는 승인 대상에 넣지 않는다. 화면에는 Routines 와 같은 꼴의 줄을 준다.
     baseline = authoring.last_enabled(before) if before and request["turn_on"] else before
     shown = baseline or before
+    raises = _raises(baseline, after)
+    if baseline and baseline is not before:
+        # 카드의 앞쪽은 마지막으로 켜져 있던 값이다. 꺼진 동안 사람이 좁힌 칸을 되돌리는 청은 앞뒤가 같아 보인다
+        raises += [key for key in _raises(before, after) if key not in raises]
     card = {"before": authoring.agent_view(shown, status_state={}) if shown else None,
-            "after": authoring.agent_view(after, status_state={}), "raises": _raises(baseline, after),
+            "after": authoring.agent_view(after, status_state={}), "raises": raises,
             "warnings": warnings}
     if target is None:
         request["target"] = after["id"]

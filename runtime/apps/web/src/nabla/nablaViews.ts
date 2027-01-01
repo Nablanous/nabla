@@ -9,7 +9,8 @@ export type NablaView = "inbox" | "tasks";
 
 /** What Nabla last said about its Inbox and Tasks (the host's `badges`). */
 export interface NablaViewsBadges {
-  readonly inbox: { readonly count: number };
+  /** `count` waits for the person's answer; `unread` is news they have not opened (D900). */
+  readonly inbox: { readonly count: number; readonly unread?: true };
   readonly tasks: { readonly live: boolean };
 }
 
@@ -34,6 +35,12 @@ const NABLA_VIEW_ROUTE_IDS = {
 const nablaViewsAtom = Atom.make<NablaViewsBadges | null>(null).pipe(
   Atom.keepAlive,
   Atom.withLabel("nabla:views"),
+);
+
+// Written by the rows themselves: false while the sidebar is collapsed or not on the page.
+const nablaViewRowsShownAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nabla:view-rows-shown"),
 );
 
 export function isNablaView(value: unknown): value is NablaView {
@@ -106,6 +113,7 @@ export function setNablaViews(views: NablaViewsBadges | null): void {
     (views !== null &&
       current !== null &&
       views.inbox.count === current.inbox.count &&
+      views.inbox.unread === current.inbox.unread &&
       views.tasks.live === current.tasks.live)
   ) {
     return;
@@ -116,3 +124,14 @@ export function setNablaViews(views: NablaViewsBadges | null): void {
 export function useNablaViews(): NablaViewsBadges | null {
   return useAtomValue(nablaViewsAtom);
 }
+
+export function setNablaViewRowsShown(shown: boolean): void {
+  appAtomRegistry.set(nablaViewRowsShownAtom, shown);
+}
+
+/** Whether the person can see the two rows, so that Nabla counts what waits elsewhere when not. */
+export const nablaViewRowsShown = {
+  current: () => appAtomRegistry.get(nablaViewRowsShownAtom),
+  subscribe: (onChange: () => void) =>
+    appAtomRegistry.subscribe(nablaViewRowsShownAtom, () => onChange()),
+};

@@ -52,16 +52,45 @@ export function personalRows(data) {
   return rows.filter((r) => r && typeof r === 'object' && typeof r.connection === 'string' && r.connection && STATUSES.includes(r.status))
 }
 
+export const NO_CONTACT = 'No contact yet'
+
+/** ISO 시각 가운데 유효한 가장 늦은 시각을 돌려준다(없으면 null). */
+export function latestContact(...stamps) {
+  let best = null
+  let bestMs = -Infinity
+  for (const raw of stamps) {
+    if (typeof raw !== 'string' || !raw) continue
+    const ms = Date.parse(raw)
+    if (!Number.isFinite(ms)) continue
+    if (ms > bestMs) {
+      bestMs = ms
+      best = raw
+    }
+  }
+  return best
+}
+
+/** 마지막으로 Nabla 를 부른 시각 → `{ contacted, text, title, at }`. 부른 적이 없으면 `No contact yet`. */
+export function contactInfo(iso, now = Date.now()) {
+  const at = latestContact(iso)
+  const rel = at ? relTime(at, now) : ''
+  return rel
+    ? { contacted: true, text: `Last contact ${rel}`, title: `Last contact ${fmtClock(at)}`, at }
+    : { contacted: false, text: NO_CONTACT, title: 'This agent has not called Nabla yet', at: null }
+}
+
 /**
- * 개요의 줄 하나가 그릴 값 - 카드는 `key` · `name` · `face` 만 쓰고 상세가 나머지(만든 곳 · 권한 상한 · 마지막 보고 · 등록 · 런타임)를 쓴다.
- * 마지막 보고는 서버가 아는 유일한 활동의 흔적이다 - 연결의 접속 시각은 어디에도 추적되지 않는다. `registered` 가 없는 옛 줄은 등록된 것으로 읽는다(그 칸이 생기기 전의 서버).
+ * 개요의 줄 하나가 그릴 값 - 카드는 `key` · `name` · `face` · `contact` 를 쓰고 상세가 나머지(만든 곳 · 권한 상한 · 마지막 보고 · 등록 · 런타임)를 쓴다.
+ * 마지막 연락(`lastContactAt`)은 보고뿐 아니라 어떤 도구든 Nabla 를 부른 시각(`last_contact_at` · `contact` · `last_report_at` 중 최신)이다.
+ * `registered` 가 없는 옛 줄은 등록된 것으로 읽는다(그 칸이 생기기 전의 서버).
  */
-export function personalCard(row) {
+export function personalCard(row, { contact = null, now = Date.now() } = {}) {
   // 서버는 에이전트 문서가 아직 없는 연결의 이름을 연결 id 로 채워 보낸다(`reports.agent_overview`) - 그 글은 이름이 아니라 id 이므로 빈 이름과 같게 본다
   const given = typeof row.name === 'string' ? row.name.trim() : ''
   const name = given && given !== row.connection ? given : FALLBACK_NAME
   const kind = own(SERVICE_LABELS, row.service) || (typeof row.service === 'string' && row.service ? humanizeId(row.service) : SERVICE_LABELS.other)
-  const when = row.last_report_at ? relTime(row.last_report_at) : ''
+  const when = row.last_report_at ? relTime(row.last_report_at, now) : ''
+  const lastContactAt = latestContact(row.last_contact_at, contact, row.last_report_at)
   return {
     key: row.connection,
     name,
@@ -70,6 +99,8 @@ export function personalCard(row) {
     last: when
       ? { text: when, title: `Last report received ${fmtClock(row.last_report_at)}` }
       : { text: 'No reports yet', title: 'This agent has not sent Nabla a report yet' },
+    lastContactAt,
+    contact: contactInfo(lastContactAt, now),
     cap: capChip(row.max_permission),
     registered: row.registered !== false,
     runtimeAgent: typeof row.runtime_agent === 'string' && row.runtime_agent ? row.runtime_agent : null,

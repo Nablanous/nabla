@@ -19,10 +19,15 @@ const clip = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…`
 
 export const NAME_AFTER_SECONDS = 3       // Starting… 에 에이전트 이름이 붙는 때
 
-/** 경과 시간 — `59s` · `1m 5s`. 1분 아래는 초만. */
-export function elapsedText(seconds) {
-  const s = Math.max(0, Math.floor(Number(seconds) || 0))
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+/** 경과 시간 — `59s` · `5m 7s` · `3h 5m` · `1d 0h`. `compact` 면 1분부터 한 시간 아래에서 초를 뺀다(`5m`). */
+export function elapsedText(seconds, options = null) {
+  const raw = Number(seconds)
+  const s = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return options?.compact ? `${m}m` : `${m}m ${s % 60}s`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`
 }
 
 export function startingText(agentName, seconds = 0) {

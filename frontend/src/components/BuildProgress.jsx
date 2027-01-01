@@ -20,6 +20,7 @@ import StateWord from './StateWord.jsx'
 import GateContextNote from './GateContextNote.jsx'
 import Notice from './Notice.jsx'
 import ProgressBar from './ProgressBar.jsx'
+import Skeleton from './Skeleton.jsx'
 
 const LABELS = { idle: 'Not started', queued: 'Queued', running: 'Working', waiting: 'Needs review',
   done: 'Done', failed: 'Failed', usage_limited: USAGE_LIMITED_LABEL_EN, stopped: 'Stopped', skipped: 'Skipped' }
@@ -124,6 +125,25 @@ export default function BuildProgress({ structure, events = [], runDetail = null
   const swarm = rows.length === 1 ? rows[0].swarm : null
   const share = swarm ? progressOf(swarm).value || 0 : rows.length ? finished / rows.length : 0
 
+  // 재부착 직후 첫 스냅샷(run_start · 단계 상태)이 오기 전에 시계와 빈 단계 줄을 먼저 그리지 않는다(1.2초 안에 안 오면 그대로 보인다)
+  const [attachWaited, setAttachWaited] = useState(false)
+  const waitingInitial = live && !events.length && !runDetail && !attachWaited
+  useEffect(() => {
+    if (!live || events.length || runDetail) return undefined
+    const timer = setTimeout(() => setAttachWaited(true), 1200)
+    return () => clearTimeout(timer)
+  }, [live, events.length, runDetail])
+
+  if (waitingInitial) {
+    return (
+      <section className={`shrink-0 ${className}`} data-testid="build-progress" aria-label="Workflow progress">
+        <div className="px-4 py-2 flex items-center gap-2" aria-hidden="true">
+          <Skeleton className="h-7 w-48" />
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section className={`shrink-0 ${className}`} data-testid="build-progress" aria-label="Workflow progress">
       <div className="px-4 py-2 flex items-center flex-wrap gap-x-2.5 gap-y-1.5 text-sm tabular-nums">
@@ -165,10 +185,13 @@ export default function BuildProgress({ structure, events = [], runDetail = null
             const detail = row.swarm ? countText(row.swarm.counts) : stepDetail(row.info, { effState, live })
             return (
               <button key={row.node.id} type="button" onClick={() => (row.swarm && views.includes('map') ? onView('map') : onSelect(row.node.id))} data-testid="progress-task" data-node={row.node.id} data-state={row.info.state}
-                className="min-w-0 rounded-lg px-2 py-1.5 text-left hover:bg-(--btn-hover) flex items-center gap-2.5" title={`Open ${row.title} details`}>
+                className="min-w-0 rounded-lg px-2 py-1.5 text-left hover:bg-(--btn-hover) flex items-center gap-2.5" title={[`Open ${row.title} details`, doer(row)].filter(Boolean).join(' · ')}>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm text-ink truncate">{row.title}{doer(row) && <span className="text-dim ml-2">{doer(row)}</span>}</span>
-                  {detail && <span className="block text-xs text-dim truncate">{detail}</span>}
+                  <span className="flex items-baseline gap-2 min-w-0 text-sm">
+                    <span className="shrink-0 max-w-[55%] truncate text-ink" title={row.title}>{row.title}</span>
+                    {doer(row) && <span className="min-w-0 flex-1 truncate text-dim" title={doer(row)}>{doer(row)}</span>}
+                  </span>
+                  {detail && <span className="block text-xs text-dim truncate" title={detail}>{detail}</span>}
                 </span>
                 {/* 잘 끝난 단계는 조용하다 - 낱말은 숨은 글로만 남는다(D769) */}
                 {row.info.handoffNeeded ? <StateWord tone="waiting" className="shrink-0">Handoff needed</StateWord>

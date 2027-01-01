@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from 'react'
 import { updateDot, updateShown } from './updateStatus.js'
 
-export { UNREACHABLE, justUpdatedInfo, updateBanner, updateDot, updateLine, updateNotes, updateShown, updateTag } from './updateStatus.js'
+export { UNREACHABLE, justUpdatedInfo, restingCount, restingText, updateBanner, updateDot, updateLine, updateNotes, updateShown, updateTag } from './updateStatus.js'
 
 const bridge = () => (typeof window !== 'undefined' && window.nabla && window.nabla.desktop) || null
 
@@ -136,5 +136,8 @@ export const desktopActions = {
   // seen — 사람이 본 목록 {runs: [id], terminals: [id], engine: [스레드#run], unchecked: n}(빈 목록이면 빈 배열, n 은 본 "확인하지 못한 엔진의 차례" 수).
   // 셸은 다시 세어 그 밖의 일이 돌면 설치를 보류한다({held})
   install: (seen) => call((b) => b.quitAndInstall({ confirmed: seen })),
+  // 도는 대화가 걸음을 마치기를 기다리는 동안(D903 결정 4) — 바로 재시작하거나 설치를 물린다
+  restartNow: () => call((b) => (typeof b.restartNow === 'function' ? b.restartNow() : null)),
+  cancelRestart: () => call((b) => (typeof b.cancelRestart === 'function' ? b.cancelRestart() : null)),
   dismissJustUpdated: () => call((b) => (typeof b.dismissJustUpdated === 'function' ? b.dismissJustUpdated() : null)),
 }

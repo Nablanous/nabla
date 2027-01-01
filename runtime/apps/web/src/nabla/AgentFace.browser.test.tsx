@@ -1,11 +1,12 @@
 import "~/index.css";
 
-import { nablaHarnessIconUrl, ProviderDriverKind } from "@nabla-engine/contracts";
+import { EnvironmentId, nablaHarnessIconUrl, ProviderDriverKind } from "@nabla-engine/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeTestNablaHost } from "../../test/nablaHost";
 import { render } from "../../test/render";
 import { Button } from "../components/ui/button";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { AgentFace, AgentModelLine, HarnessMark } from "./AgentFace";
 import type { NablaAgentIdentity } from "./agentNames";
 import { HarnessLogo } from "./harnessLogos";
@@ -16,6 +17,8 @@ import {
   type NablaHostViews,
   type NablaTeamIconProps,
 } from "./native/host";
+
+vi.mock("../state/environments", { spy: true });
 
 const REVIEWER: NablaAgentIdentity = {
   agentId: "code_reviewer",
@@ -97,6 +100,21 @@ it("draws a team with its agents' faces, and with a plain mark where Nabla has n
   expect(drawn(screen.container)).toEqual([0, 1]);
 });
 
+it("draws a team on another computer from the faces it brings along", async () => {
+  const teamIcon = vi.fn((_props: NablaTeamIconProps) => <i data-team-picture="" />);
+  using _host = insideNabla(() => null, { teamIcon });
+  const { profileIcon, profileColor, profileHead } = REVIEWER;
+  const faces = [{ agentId: "critic", driver: "codex", profileIcon, profileColor, profileHead }];
+  const crew = { ...REVIEWER, kind: "team" as const, teamId: "launch", faces };
+  await using screen = await render(<AgentFace agent={{ ...crew, away: true }} size={36} />);
+  expect(teamIcon.mock.lastCall?.[0]).toEqual({ faces, size: 36 });
+  expect(screen.container.querySelectorAll(".lucide-users")).toHaveLength(0);
+
+  // Its own computer knows the team by its id.
+  await screen.rerender(<AgentFace agent={crew} size={36} />);
+  expect(teamIcon.mock.lastCall?.[0]).toEqual({ teamId: "launch", size: 36 });
+});
+
 it("says that an agent is on another computer, and draws no team of this one for a team there", async () => {
   const agentIcon = vi.fn((_props: NablaAgentIconProps) => <i data-host-face="" />);
   const teamIcon = vi.fn((_props: NablaTeamIconProps) => <i data-team-picture="" />);
@@ -110,6 +128,36 @@ it("says that an agent is on another computer, and draws no team of this one for
   expect(agentIcon.mock.lastCall?.[0]).toMatchObject({ agentId: "code_reviewer", away: true });
   expect(teamIcon).not.toHaveBeenCalled();
   expect(screen.container.querySelectorAll(".lucide-users")).toHaveLength(1);
+});
+
+it("draws nothing of this computer's agents for one that is on another", async () => {
+  const here = EnvironmentId.make("here");
+  vi.mocked(usePrimaryEnvironmentId).mockReturnValue(here);
+  using stack = new DisposableStack();
+  stack.defer(() => vi.mocked(usePrimaryEnvironmentId).mockReset());
+  const agentIcon = vi.fn((_props: NablaAgentIconProps) => <i data-host-face="" />);
+  const teamIcon = vi.fn((_props: NablaTeamIconProps) => <i data-team-picture="" />);
+  const agentMark = vi.fn((_props: NablaAgentMarkProps) => <i data-maker="" />);
+  stack.use(insideNabla(agentIcon, { teamIcon, agentMark }));
+  const local = { ...REVIEWER, driverKind: ProviderDriverKind.make("localModel") };
+  const on = (environmentId: EnvironmentId) => (
+    <>
+      <AgentFace agent={{ ...REVIEWER, environmentId }} size={32} />
+      <AgentFace agent={{ ...REVIEWER, environmentId, kind: "team", teamId: "launch" }} size={32} />
+      <HarnessMark agent={{ ...local, environmentId }} />
+    </>
+  );
+  await using screen = await render(on(here));
+  const drawn = () => [
+    agentIcon.mock.lastCall?.[0].away,
+    screen.container.querySelectorAll("[data-team-picture]").length,
+    screen.container.querySelectorAll("[data-maker]").length,
+    screen.container.querySelectorAll('[data-nabla-harness="localModel"]').length,
+  ];
+  expect(drawn()).toEqual([false, 1, 1, 1]);
+  await screen.rerender(on(EnvironmentId.make("desk")));
+  // Nabla draws the look it is given; the team's picture and the maker's logo it knows by id only.
+  expect(drawn()).toEqual([true, 0, 0, 1]);
 });
 
 it("keeps a bot's eyes in place in a button, which sizes and pulls in its own icons", async () => {
@@ -223,7 +271,7 @@ it("asks Nabla for the maker's logo of an agent on a model of the person's own",
   ).toEqual([12, 12]);
 });
 
-it("cuts a long name short, never the harness's logo after it", async () => {
+it("wraps a long name and keeps the harness's logo inside its line", async () => {
   const name = "Reviewer of every migration script in the monorepo";
   await using screen = await render(
     <div style={{ width: 120 }}>

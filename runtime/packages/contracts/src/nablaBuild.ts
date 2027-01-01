@@ -243,8 +243,59 @@ export const NablaBuildAgent = Schema.Struct({
   delegatable: Schema.optional(Schema.Boolean).annotate({
     description: "Other agents may hand it work. A team member needs true.",
   }),
+  check: Schema.optional(
+    Schema.Struct({
+      by: Schema.Literals(["tool", "program", "project", "skill", "again", "person"]),
+      title: line(64),
+      how: text(1_000),
+      id: Schema.optional(line(64)),
+    }),
+  ).annotate({
+    description:
+      "How it checks its result before handing it over. By person: `title` says why nothing else can.",
+  }),
+  leftOut: Schema.optional(Schema.Array(line(64)).check(Schema.isMaxLength(5))).annotate({
+    description: "The person's installed skills that fit this job and that it will not have.",
+  }),
 });
 export type NablaBuildAgent = typeof NablaBuildAgent.Type;
+
+export const AGENT_INSTRUCTIONS_MAX = 8_000;
+const HANDOVER_HEADING = "## Before you hand it over";
+
+/**
+ * The saved instructions for a new agent: appends `check.how` under `## Before you hand it over`
+ * unless only a person can check. Pure and idempotent so Details, save, away cards and matchesAgent
+ * always see the exact same text.
+ */
+export function agentInstructions(agent: Pick<NablaBuildAgent, "instructions" | "check">): string {
+  const { instructions, check } = agent;
+  if (check === undefined || check.by === "person") return instructions;
+  const suffix = `\n\n${HANDOVER_HEADING}\n${check.how.trim()}`;
+  const trimmed = instructions.trimEnd();
+  return trimmed.endsWith(suffix) ? trimmed : `${trimmed}${suffix}`;
+}
+
+/** Whether `check` refers to this card item (ready tools may omit the `studio_tool_` prefix). */
+export function checkMatchesItem(
+  check: NonNullable<NablaBuildAgent["check"]>,
+  item: Pick<NablaBuildItem, "id" | "kind">,
+): boolean {
+  if (check.id === undefined) return false;
+  if (check.by === "tool") {
+    return item.kind === "tool" && (item.id === check.id || item.id === `studio_tool_${check.id}`);
+  }
+  if (check.by === "skill") {
+    return item.kind === "skill" && item.id === check.id;
+  }
+  if (check.by === "program") {
+    return (
+      item.id === check.id ||
+      (item.kind === "skill" && item.id === `use_${check.id.replaceAll("-", "_")}`)
+    );
+  }
+  return false;
+}
 
 export const proposalKey = (item: Pick<NablaBuildItem, "id" | "kind">) => `${item.kind}:${item.id}`;
 
@@ -316,6 +367,7 @@ export function selectedAgent(
   const created = active.filter((item) => item.kind === "skill" && item.mode === "create");
   return {
     ...agent,
+    instructions: agentInstructions(agent),
     items,
     newSkills: (agent.newSkills ?? []).filter((skill) =>
       created.some(({ id }) => id === skill.name),

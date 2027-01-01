@@ -420,7 +420,7 @@ it.effect("show reads the end of a long thread, not its whole history", () =>
     const { messages } = yield* readLatestMessages(tools, threadId, 10);
 
     assert.deepStrictEqual(
-      messages.map((item) => item.itemId),
+      messages.map((item) => item.itemId as string),
       latest(10),
     );
     assert.isBelow(
@@ -440,7 +440,7 @@ it.effect("show widens back to the first item when the thread has fewer messages
     const { messages } = yield* readLatestMessages(tools, threadId, 10);
 
     assert.deepStrictEqual(
-      messages.map((item) => item.itemId),
+      messages.map((item) => item.itemId as string),
       latest(10),
     );
     assert.lengthOf(messages, 5);
@@ -454,7 +454,7 @@ it.effect("show returns a --messages count larger than one call can spread", () 
     const { messages } = yield* readLatestMessages(tools, threadId, 200_000);
 
     assert.deepStrictEqual(
-      messages.map((item) => item.itemId),
+      messages.map((item) => item.itemId as string),
       latest(200_000),
     );
   }),

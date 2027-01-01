@@ -1,7 +1,7 @@
 // 에이전트 handoff 카드의 순수 판정 한 곳 — 서버 기록(`GET /api/agent-handoffs` 의 줄) → 카드가 그리는 꼴 · 단계 · 제목 · 근거 칩 · 승인 본문.
 // React · api.js 를 부르지 않아 node 에서 그대로 돈다(tests/surface/test_handoff_relay_logic.py). 카드 화면은 frontend/tests/inbox-run-handoff.spec.js 가 브라우저로 재고,
 // tests/surface/test_live_usage_refresh.py 는 이 모듈을 가짜로 바꿔 끼운다. 서버 문서는 어떤 칸이 빠져도 던지지 않게 읽는다.
-// 카드의 자리는 Inbox 하나다(D654) - run 이 청한 것(D568)과 대화가 청한 것(Nabla 의 Chat 화면이 있던 때의 Del, TUI 의 Del)이 같은 구역에 선다.
+// 카드의 자리는 Inbox 하나다(D654) - run 이 청한 것(D568)과 대화가 청한 것(Nabla 의 Chat 화면이 있던 때의 Del, TUI 의 Del)이 같은 카드로 선다.
 // 대화 옆 칸(side chat, D604)과 그 중계는 서버에서도 걷었다(D651 3단계) - 그 칸을 청한 옛 기록은 까닭과 Cancel 만, 이미 열렸던 칸은 끝난 것으로 읽는다.
 // 화면 글은 영어다(UI 문구 규칙 C13) — 사용자의 언어로 쓴 것은 요청자(Del)의 사유 · 과제이고 카드는 그것을 데이터로 그린다.
 const text = (v) => (typeof v === 'string' ? v : '')

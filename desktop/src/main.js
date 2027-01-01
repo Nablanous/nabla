@@ -43,6 +43,7 @@ const path = require('node:path')
 const { createAgentSignInBridge } = require('./agent-signin')
 const { createAppSignInBridge } = require('./app-signin')
 const { endProcess, getJson, startBackend } = require('./backend')
+const { connectCloseWaiter, hasCloseFlag, waitForClose } = require('./close-for-install')
 const { finishInstall, unfinished } = require('./finish')
 const { webUserAgent } = require('./browser/policy')
 const { createBrowserTabs } = require('./browser/tabs')
@@ -62,6 +63,7 @@ const { createQuickWindow } = require('./quick-window')
 const { createSignInBridge } = require('./signin')
 const { splashPage } = require('./splash')
 const { createUnsaved } = require('./unsaved')
+const { createRestChoice, installUpdate, seenList } = require('./update-core')
 const { createUpdater } = require('./updater')
 const { createUpgradeLinkBridge } = require('./upgrade-link')
 const { TITLEBAR_THEME, createWindowThemeBridge, windowTitlebarOptions } = require('./window-theme')
@@ -122,12 +124,13 @@ let quick = null              // 작은 창(`quick-window.js`, D841) — 고른 
 let keepAwake = null          // 설치본의 절전 방지(WP49) — Running · Waiting 이 하나라도 있을 때 시스템 절전만 막는다
 let quitConfirmed = false     // 도는 일을 물었고(또는 없었고) 끝내기로 했다 — 창 닫기와 before-quit 이 다시 묻지 않는다
 let updating = false          // 업데이트 설치가 되돌리지 않는 단계에 들어섰다 — 재실행은 설치 프로그램이 띄운다
-let asking = false            // 묻는 창이 떠 있다
+let asking = null             // 묻는 창이 떠 있다 - 그 답의 약속이고, 참이면 앱이 끝난다
 let shutdown = null           // 백엔드 정상 종료 — 한 번만 시작하고 before-quit 와 업데이터가 같은 약속을 기다린다
 let shutdownDone = false
 let relaunchArmed = false
 let quitTentative = false     // 끝내기를 골랐지만 마지막 셈이 아직이다(run 을 멈추는 중) — 새 일이 보이면 거둘 수 있다
 let relaunchWanted = false    // 그 사이에 다시 실행했다 — 끝내기가 정해질 때 relaunch 를 건다
+let installRestChoice = null  // 설치 프로그램의 닫기 요청으로 대화가 쉬기를 기다리는 동안의 선택(창을 닫으면 바로 간다)
 
 function readTestMock() {
   const env = process.env.NABLA_DESKTOP_TEST_MOCK
@@ -199,8 +202,8 @@ function openInTab(url) {
   if (browser) browser.openFromApp(url)
 }
 
-function plural(n, word) {
-  return `${n} ${word}${n === 1 ? '' : 's'}`
+function plural(n, word, many = `${word}s`) {
+  return `${n} ${n === 1 ? word : many}`
 }
 
 function windowAlive() {
@@ -273,21 +276,24 @@ async function countForQuit(running) {
   try {
     const work = await running.busyWork()
     const unchecked = Number.isInteger(work.engineUnchecked) && work.engineUnchecked > 0 ? work.engineUnchecked : 0
-    return { ...work, serverRuns: list(work.serverRuns), terminalIds: list(work.terminalIds), engineTurns: list(work.engineTurns), engineUnchecked: unchecked,
-      unknown: list(work.unknown) }
+    return { ...work, serverRuns: list(work.serverRuns), terminalIds: list(work.terminalIds), engineTurns: list(work.engineTurns),
+      enginePauses: list(work.enginePauses), engineUnchecked: unchecked, unknown: list(work.unknown) }
   } catch (err) {
     log.warn('could not count running work before quitting', String(err && err.message))
-    return { failed: true, serverRuns: [], cliRuns: 0, terminals: 0, terminalIds: [], engineTurns: [], engineUnchecked: 0, unknown: ['runs', 'terminals', 'engine'] }
+    return { failed: true, serverRuns: [], cliRuns: 0, terminals: 0, terminalIds: [], engineTurns: [], enginePauses: [], engineUnchecked: 0,
+      unknown: ['runs', 'terminals', 'engine'] }
   }
 }
 
 // 사람이 본 목록(`seen`)이 지금 센 일을 다 덮는가 — 본 적이 없으면 아무것도 돌지 않고 모르는 쪽도 없을 때만 참이다. 모르는 쪽은 본 목록도 그쪽을 몰랐을 때만 덮인다.
 // 엔진이 확인하지 못한 차례(`engineUnchecked` — 엔진 화면에서 직접 연 대화 등, D659 7)는 본 목록이 그만큼 이상을 말했거나 엔진을 통째로 몰랐을 때만 덮인다.
+// 다시 띄우면 스스로 이어지는 대화(`enginePauses`, D903)도 끝내기에는 도는 일이다 - 앱을 다시 열 때까지 쉰다.
 function quitCovers(work, seen) {
-  if (!seen) return !work.serverRuns.length && !work.terminalIds.length && !(work.engineTurns || []).length && !work.engineUnchecked && !work.unknown.length
+  const chats = (count) => [...(count.engineTurns || []), ...(count.enginePauses || [])]
+  if (!seen) return !work.serverRuns.length && !work.terminalIds.length && !chats(work).length && !work.engineUnchecked && !work.unknown.length
   const has = (list, id) => (list || []).includes(id)
   return work.unknown.every((part) => has(seen.unknown, part)) && work.serverRuns.every((id) => has(seen.serverRuns, id)) &&
-    work.terminalIds.every((id) => has(seen.terminalIds, id)) && (work.engineTurns || []).every((key) => has(seen.engineTurns, key)) &&
+    work.terminalIds.every((id) => has(seen.terminalIds, id)) && chats(work).every((key) => has(chats(seen), key)) &&
     (!work.engineUnchecked || work.engineUnchecked <= (seen.engineUnchecked || 0) || has(seen.unknown, 'engine'))
 }
 
@@ -296,15 +302,17 @@ const UNKNOWN_PART = { runs: 'runs', terminals: 'terminals', engine: 'the chat e
 // 끝내기 물음 하나 — 끝내도 되면 true. `alreadyStopped` 는 이 끝내기에서 사람이 고른 뒤 이미 멈춘 서버 run 의 수다 - 그 뒤 새 일이 보여 다시 묻는 물음은
 // 그 run 이 이미 멈췄다고 말한다(취소해도 그 run 은 `stopped` 로 남는다 - 감사 67 재검토 P3)
 async function askQuit(work, { alreadyStopped = 0 } = {}) {
-  const engineTurns = (work.engineTurns || []).length
+  const cut = (work.engineTurns || []).length
+  const paused = (work.enginePauses || []).length
   const parts = []
   if (work.serverRuns.length) parts.push(`${plural(work.serverRuns.length, 'run')} in progress`)
   if (work.terminalIds.length) parts.push(`${plural(work.terminalIds.length, 'terminal')} open`)
-  if (engineTurns) parts.push(`${plural(engineTurns, 'chat reply')} in progress`)
+  if (cut || paused) parts.push(`${plural(cut + paused, 'chat reply', 'chat replies')} in progress`)
   const effects = []
   if (work.serverRuns.length) effects.push('stops the runs (you can resume them later)')
   if (work.terminalIds.length) effects.push('closes the terminals')
-  if (engineTurns) effects.push('interrupts the chat replies')
+  if (cut) effects.push(paused ? `interrupts ${plural(cut, 'chat reply', 'chat replies')}` : 'interrupts the chat replies')
+  if (paused) effects.push(`pauses ${cut ? 'the other chats' : 'the chat replies'} until you open Nabla again`)
   const lines = []
   if (parts.length) lines.push(`${parts.join(' and ')}. Quitting ${effects.join(' and ')}.`)
   if (work.unknown.length) {
@@ -408,20 +416,24 @@ function relaunch() {
 }
 
 function requestQuit(reason = 'quit') {
+  if (installRestChoice) {
+    installRestChoice.choose('now')
+    return
+  }
   if (asking || quitConfirmed) return
   // 업데이트가 도는 run 을 멈추는 동안(최대 15초)의 창 닫기는 받지 않는다 — 설치가 곧 끝내거나, 취소되면 창이 그대로 남는다
   if (updater && updater.isInstalling()) {
     log.info('quit ignored while an update is being installed')
     return
   }
-  asking = true
-  confirmQuit(reason)
+  asking = confirmQuit(reason)
     .then((ok) => {
-      if (!ok) return
+      if (!ok) return false
       quitConfirmed = true
       app.quit()
+      return true
     })
-    .finally(() => { asking = false })
+    .finally(() => { asking = null })
 }
 
 // 백엔드 정상 종료(수명 신호)를 한 번만 시작한다. `backend` 는 멈춘 **뒤에** 비운다 — 먼저 비우면 멈추는 동안의 두 번째 끝내기가
@@ -476,6 +488,9 @@ function installDeps() {
     backendAlive: () => Boolean(target && target.isAlive()),
     busyWork: () => target.busyWork(),
     stopRuns: (ids, waitMs) => target.stopRuns(ids, waitMs),
+    restStart: (seconds) => target.restStart(seconds),
+    restStatus: () => target.restStatus(),
+    restCancel: () => target.restCancel(),
     // 사람이 멈출 일을 확인한 뒤, 무엇이든 멈추기 전에 — 화면에 저장하지 않은 작업이 있으면 Save / Discard / Cancel 로 묻는다(D492).
     // 취소하면 설치는 미뤄지고 받아 둔 판은 그대로다. 상태 창(기동 실패)에는 앱 문서가 없어 묻지 않는다.
     confirmUnsaved: () => unsaved.check('update'),
@@ -952,7 +967,58 @@ async function boot() {
   }
 }
 
-if (!app.requestSingleInstanceLock()) {
+// 손으로 연 설치 프로그램이 보낸 닫기 요청(D903). 이미 끝내는 중이면 말없이 붙어 있는다 - 앱이 끝나며 줄이 끊긴다. 묻는 창이 이미 떠 있으면 그 답을 따르고,
+// 앱 안의 업데이트가 가는 중이면 그쪽에 맡기고 설치를 물린다. 사람이 허락하지 않은 채로 끊는 길은 앱이 셀 수 없거나 멈추지 못할 때(`unknown`)뿐이다.
+async function closeForInstall(waiter) {
+  focusMainWindow()
+  if (asking) {
+    if (!(await asking.catch(() => false))) waiter.stays()
+    return
+  }
+  if (updating || quitConfirmed) return
+  if (updater && updater.isInstalling()) {
+    waiter.stays()
+    return
+  }
+  asking = quitForInstall().finally(() => { asking = null })
+  const closes = await asking
+  if (closes === false) waiter.stays()
+  if (closes === null) waiter.unknown()
+}
+
+// 앱 안의 업데이트와 같은 차례(`installUpdate`)로 묻고, 대화가 걸음을 마친 뒤 백엔드를 멈추고 끝낸다. 끝내면 true, 사람이 닫지 않기로 했으면 false, 셀 수 없거나
+// 멈추지 못했으면 null 이다. 다시 뜨면 이어지는 대화(`enginePauses`)는 묻는 까닭이 아니라 물음에 넣지 않는다.
+async function quitForInstall() {
+  let confirmed = false
+  try {
+    for (;;) {
+      installRestChoice = createRestChoice()
+      const out = await installUpdate({ ...installDeps(), log, quitAndInstall: () => app.quit() }, { confirmed, choice: installRestChoice })
+      installRestChoice = null
+      if (out.ok) return true
+      if (out.deferred) return false
+      if (!out.held) {
+        log.warn('could not close Nabla for the installer', out)
+        return null
+      }
+      const work = out.work
+      if (!(await askQuit({ ...work, enginePauses: [] }))) return false
+      confirmed = seenList({ runs: work.serverRuns, terminals: work.terminalIds, engine: work.engineTurns, unchecked: work.engineUnchecked })
+    }
+  } catch (err) {
+    log.error('closing Nabla for the installer failed', err)
+    return null
+  } finally {
+    installRestChoice = null
+  }
+}
+
+if (hasCloseFlag(process.argv)) {
+  // 설치 프로그램이 띄운 둘째 실행(D903) — 떠 있는 앱이 끝날 때까지 기다리고 종료 코드로 답한다. 로그 · 설정 · 창에 손대지 않는다.
+  waitForClose((data) => app.requestSingleInstanceLock(data))
+    .then((code) => app.exit(code))
+    .catch(() => app.exit(1))
+} else if (!app.requestSingleInstanceLock()) {
   // 둘째 실행 — 첫 셸이 'second-instance' 로 창을 앞으로 가져온다. 이 프로세스는 로그도 건드리지 않고 끝난다.
   app.quit()
 } else {
@@ -1056,7 +1122,12 @@ if (!app.requestSingleInstanceLock()) {
     contents.on('will-attach-webview', (event) => event.preventDefault())
   })
 
-  app.on('second-instance', (_event, argv = []) => {
+  app.on('second-instance', (_event, argv = [], _cwd, additionalData) => {
+    const waiter = connectCloseWaiter(additionalData)
+    if (waiter) {
+      closeForInstall(waiter)
+      return
+    }
     pairLink.receive(argv)
     if (updating) {
       // 설치 프로그램이 새 판을 띄운다 — 여기서 재실행을 걸면 설치 중인 폴더의 옛 판이 같이 뜬다

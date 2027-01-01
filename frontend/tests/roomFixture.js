@@ -93,14 +93,14 @@ const sleep = (ms) => new Promise((resolve) => { const timer = setTimeout(resolv
 export const said = (id, author, text, over = {}) => ({ id: `rm_${id}`, at: ago(5), author: { id: author.id, name: author.name }, text, mine: author.id === PAT.id, can_delete: true, ...over })
 
 const markOf = (doc) => { let h = 5381; for (const ch of JSON.stringify(doc)) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0; return h.toString(16) }
-/** 팀 방의 읽기(backend/people_room.py 의 `answer`) - `look` 이 지금의 방 `{messages, truncated, sessions, can_share, people, presence_on}` 이다. 화면이 이미 가진 묶음은 싣지 않고,
+/** 팀 방의 읽기(backend/people_room.py 의 `answer`) - `look` 이 지금의 방 `{messages, truncated, sessions, can_share, people, assistants, presence_on}` 이다(`assistants` 는 주인에게만 있다). 화면이 이미 가진 묶음은 싣지 않고,
  *  모두 가졌으면 바뀔 때까지(늦어도 `wait_ms`) 기다린다 */
 export async function teamRoom(url, look) {
   const after = (url.searchParams.get('after') || '').split('.')
   const until = Date.now() + (Number(url.searchParams.get('wait_ms')) || 0)
   for (;;) {
     const now = look()
-    const parts = { messages: { rows: now.messages || [], truncated: now.truncated === true }, sessions: { rows: now.sessions || [], can_share: now.can_share === true }, people: { presence_on: now.presence_on !== false, rows: now.people || [] } }
+    const parts = { messages: { rows: now.messages || [], truncated: now.truncated === true }, sessions: { rows: now.sessions || [], can_share: now.can_share === true }, people: { presence_on: now.presence_on !== false, rows: now.people || [], ...(now.assistants ? { assistants: now.assistants } : {}) } }
     const marks = Object.values(parts).map(markOf)
     if (marks.some((mark, i) => mark !== after[i]) || Date.now() >= until) return { cursor: marks.join('.'), access_version: 'v1', ...Object.fromEntries(Object.entries(parts).filter((_, i) => marks[i] !== after[i])) }
     await sleep(60)
@@ -127,7 +127,7 @@ export function world(over = {}) {
     engine: { state: 'ok', message: null, truncated: false }, targets: TARGETS, targetsStatus: 200, roster: [], chats: [], chatDocs: {}, worktrees: {}, sessionState: { sessions: {}, worktrees: {}, projects: {} },
     tasks: [], activity: {}, sources: SOURCES, job: null, add: null,
     organizations: { personal: { id: 'org_home', name: 'Personal', workspace: { id: 'ws_home', name: 'Personal' } }, organizations: [] }, organizationsStatus: 200,
-    orgProjects: {}, people: PEOPLE(), said: {}, shared: {}, canShare: true, sharedStatus: 200, sharedAgents: [{ id: 'codex', name: 'Codex', permissions: { plan: null, edits: null } }, { id: 'claude', name: 'Claude', permissions: { plan: null, edits: null } }],
+    orgProjects: {}, people: PEOPLE(), assistants: null, said: {}, shared: {}, canShare: true, sharedStatus: 200, sharedAgents: [{ id: 'codex', name: 'Codex', permissions: { plan: null, edits: null } }, { id: 'claude', name: 'Claude', permissions: { plan: null, edits: null } }],
     claims: [], board: { columns: [] }, now: { presence_on: true, people: [], sessions: [] }, messages: [], orgSettings: { member_sessions: false, agent_messages: 'on', claim_idle_minutes: 45, can_edit: true, owner_name: PAT.name },
     storage: {}, on: {}, more: null, lose: [],
     calls: { log: [], starts: [], replies: [], stops: [], archives: [], patches: [], pictures: [], posts: [], folders: 0, shares: [], sends: [], says: [], unsays: [], left: [], rooms: [], claims: [], notes: [], targets: 0 },
@@ -355,14 +355,15 @@ export async function serve(page, state, under = '') {
           const sent = body()
           calls.says.push({ pid, ...sent })
           const { id, name } = state.access.person
-          const row = said(sent.request_id, { id, name }, sent.text, { at: ago(0), mine: true })
+          const called = (sent.calls || []).map((as) => state.assistants.find((one) => one.id === as)).map((one) => ({ id: one.id, name: one.name, service: one.service, state: 'waiting' }))
+          const row = said(sent.request_id, { id, name }, sent.text, { at: ago(0), mine: true, ...(called.length ? { calls: called } : {}) })
           if (!mine().some((m) => m.id === row.id)) mine().push(row)
           return reply({ message: row }, 201)
         }
         if (method === 'DELETE') { const id = decodeURIComponent(talk[2]); calls.unsays.push(id); state.said[pid] = mine().filter((m) => m.id !== id); return reply({ ok: true }) }
         if (state.roomLost) return refuse(state.roomLost, 'Not Found')
         const you = state.access.person?.id
-        return reply(await teamRoom(url, () => ({ messages: mine(), sessions: Object.values(state.shared).filter((s) => s.project_id === pid).map(summary), can_share: state.canShare, presence_on: state.now.presence_on, people: state.people.map((p) => ({ ...p, you: p.id === you })) })))
+        return reply(await teamRoom(url, () => ({ messages: mine(), sessions: Object.values(state.shared).filter((s) => s.project_id === pid).map(summary), can_share: state.canShare, presence_on: state.now.presence_on, people: state.people.map((p) => ({ ...p, you: p.id === you })), assistants: state.assistants })))
       }
       if (/^projects\/[^/]+\/people$/.test(rest)) return reply({ state: 'ok', presence_on: true, ttl_seconds: 30, people: state.people, access_version: 'v1' })
       if (/^projects\/[^/]+\/claims$/.test(rest)) {

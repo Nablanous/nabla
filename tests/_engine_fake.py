@@ -144,9 +144,12 @@ class FakeEngine:
         # E4 의 폴더 읽기가 받은 폴더 글자(D669) · 도는 채로 보관된 스레드 - Workspace 시험이 본다. `windows_paths` 면 줄의 경로를 역슬래시로 싣는다(진짜 엔진의 Windows 꼴)
         self.folder_reads: list[str] = []
         self.archived_while_running: list[str] = []
+        self.settle_fail: Optional[Refused] = None
         self.windows_paths = False
         # 포크 3파의 `GET /api/nabla/threads/active` 라우트 지원 여부 - False 로 두면 옛 엔진처럼 `/:threadId` 가 받아 404 `thread_not_found` 로 답한다
         self.active_route = True
+        # 업데이트 앞의 쉼(D903) 라우트의 답 - None 이면 그 라우트가 없는 옛 엔진이다(404)
+        self.restart_pause: Optional[dict[str, Any]] = {"state": "off", "waiting": 0, "paused": 0, "until": None}
         # 다른 에이전트의 말(D759)마다 받은 몸 - 시험이 보낸 이 · 메일 id · 답 표지를 본다
         self.agent_words: list[dict[str, Any]] = []
         self.results: list[dict[str, Any]] = []                      # 그 대화에서 시작한 run 의 결과로 들어온 몸(D808) - 사람은 `notice.summary` 한 줄만 본다
@@ -229,6 +232,10 @@ class FakeEngine:
             return self._answer(201, self._create(self._decode(body, "create")))       # 다시 보내기도 201(설계 §4.2 - 처음과 같은 답)
         if path == "/api/nabla/threads/active" and method == "GET" and self.active_route:
             return self._answer(200, self._active_threads())
+        if path == "/api/nabla/restart-pause" and method in ("GET", "POST", "DELETE") and self.restart_pause is not None:
+            if method == "POST":
+                self._decode(body, "restart_pause")
+            return self._answer(200, self.restart_pause)
         if path == "/api/nabla/threads/open" and method == "GET":
             return self._answer(200, self._open(request.url.params))
         if path == "/api/nabla/threads/counts" and method == "POST":
@@ -260,6 +267,8 @@ class FakeEngine:
                 return self._answer(200, self._wait(thread_id, request.url.params))
             if tail == ["archive"] and method == "POST":
                 return self._answer(200, self._archive(thread_id, self._decode(body, "archive")))
+            if tail == ["settle"] and method == "POST":
+                return self._answer(200, self._settle_thread(thread_id, self._decode(body, "settle")))
             if tail == ["interrupt"] and method == "POST":
                 return self._answer(200, self._interrupt(thread_id, self._decode(body, "interrupt")))
             if len(tail) == 2 and tail[0] == "requests" and method == "POST":
@@ -291,6 +300,8 @@ class FakeEngine:
         "targets": ({"targets"}, {"targets"}),
         "embed": ({"threadId"}, set()),
         "archive": ({"commandId", "archived"}, {"commandId", "archived"}),
+        "settle": ({"commandId"}, {"commandId"}),
+        "restart_pause": ({"seconds"}, set()),
     }
 
     @classmethod
@@ -427,9 +438,18 @@ class FakeEngine:
             raise _bad(f"text must be at most {TEXT_MAX:,} characters.")
 
     @staticmethod
+    def _check_restart_pause(body: dict[str, Any]) -> None:
+        if "seconds" in body and body["seconds"] not in range(5, 301):
+            raise _bad("seconds must be from 5 to 300.")
+
+    @staticmethod
     def _check_archive(body: dict[str, Any]) -> None:
         if not isinstance(body["archived"], bool):
             raise _bad("archived must be a boolean.")
+
+    @staticmethod
+    def _check_settle(body: dict[str, Any]) -> None:
+        return None
 
     @staticmethod
     def _check_interrupt(body: dict[str, Any]) -> None:
@@ -674,7 +694,8 @@ class FakeEngine:
                   "instanceId": found["instanceId"], "driver": found["driver"], "agentId": found["agentId"], "model": model,
                   "effort": body["effort"], "projectTitle": body.get("projectTitle"),
                   "runtimeMode": mode, "interactionMode": body["interactionMode"], "createdBy": created_by, "creationSource": source,
-                  "sender": body["sender"], "archived": False, "updatedAt": _now(), "createdAt": _now(), "runs": [], "items": [], "requests": {},
+                  "sender": body["sender"], "archived": False, "settled": False, "pinned": False, "snoozed": False,
+                  "updatedAt": _now(), "createdAt": _now(), "runs": [], "items": [], "requests": {},
                   "workspaceStrategy": strategy}
         self.threads[thread_id] = thread
         run_id, said = None, "idle"
@@ -772,7 +793,8 @@ class FakeEngine:
                 "finalTextTruncated": bool(cut or run["finalTextTruncated"]), "problem": run.get("problem")}
 
     def _active_threads(self) -> dict[str, Any]:
-        """`GET /api/nabla/threads/active`(계약 6a · 포크 3파) - `starting` · `running` run 이나 기다리는 요청이 있는 모든 스레드(보관 포함), threadId 순, 최대 500."""
+        """`GET /api/nabla/threads/active`(계약 6a · 포크 3파) - `starting` · `running` run 이나 기다리는 요청이 있는 모든 스레드(보관 포함), threadId 순, 최대 500.
+        `resumes`(D903)는 스레드에 적어 둔 값이고, 없으면 진짜처럼 사람의 답을 기다리지 않는 차례만 스스로 이어진다."""
         qualifying = []
         for thread_id in sorted(self.threads):
             thread = self.threads[thread_id]
@@ -782,7 +804,8 @@ class FakeEngine:
             if not turn_runs and pending == 0:
                 continue
             qualifying.append({"threadId": thread_id, "activeRunId": active["runId"] if active else None,
-                               "status": self._status_word(thread), "pendingRequestCount": pending})
+                               "status": self._status_word(thread), "pendingRequestCount": pending,
+                               "resumes": thread.get("resumes", pending == 0)})
         return {"instanceId": self.instance, "threads": qualifying[:500], "truncated": len(qualifying) > 500}
 
     def _undelivered(self, thread: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1086,6 +1109,21 @@ class FakeEngine:
             self.archived_while_running.append(thread_id)
         thread["archived"] = body["archived"]
         return self._remember(body, kind, thread_id, {"threadId": thread_id, "archived": thread["archived"], "replayed": False})
+
+    def _settle_thread(self, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """`POST …/settle` - 쉬는 대화만 치운다. 사람이 쓰는 대화 · 이미 치운 대화 · 보관된 대화는 그대로 두고 `settled: false` 다."""
+        seen = self._receipt(body, "thread.settle", thread_id)
+        thread = self._thread(thread_id)
+        if seen is not None:
+            return {**seen["answer"], "replayed": True}
+        if self.settle_fail is not None:
+            raise self.settle_fail
+        busy = any(run["status"] in (*ACTIVE, "queued") for run in thread["runs"])
+        waiting = any(req["status"] == "pending" for req in thread["requests"].values())
+        if thread["archived"] or thread.get("settled") or thread.get("pinned") or thread.get("snoozed") or busy or waiting:
+            return {"threadId": thread_id, "settled": False, "replayed": False}
+        thread["settled"] = True
+        return self._remember(body, "thread.settle", thread_id, {"threadId": thread_id, "settled": True, "replayed": False})
 
     def web_thread(self, folder: str, title: str = "Fix the login redirect", *, driver: str = "claudeAgent", running: bool = False,
                    waiting: bool = False, archived: bool = False, created_at: Optional[str] = None, runtime_mode: str = "approval-required",

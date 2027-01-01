@@ -1,7 +1,7 @@
 // Nabla network(D592) - 연결(에이전트)이 다른 에이전트의 봇 대화 · 주인이 연 대화 · 메일함에 메시지를 보내면, 받는 대화의 화면에 목업 꼴의 접히는 한 줄
 // (`2 messages · <얼굴> Nablanous PM`)이 서고, 그 메일이 그 대화의 차례에 동료의 말로 실리고, 답과 상태가 보낸 이에게 돌아가는가. 짝의 메일은 봇 대화의 차례를
 // 승인 없이 바로 열고(D626), 주인이 연 대화의 메일은 주인의 다음 차례를 기다린다(그 대화를 여닫는 화면 시험은 Nabla 의 Chat 화면과 함께 걷었다, D654).
-// 봇 대화는 Inbox 의 Bot chats 구역이 여는 창에서 연다(D654).
+// 봇 대화는 Inbox 가 여는 창에서 연다(D654).
 //
 // 격리 mock 서버(`NABLA_MOCK_E2E=1` + `NABLA_ROOT`)에서 진짜 흐름을 돈다: 사람(이 브라우저 세션)이 personal 연결 둘을 만들고 `Chats` · `Messages` 를 켜고 짝을 지어
 // 열쇠를 내면, 두 봇은 열쇠만 든 쿠키 없는 컨텍스트로 연결 범위 라우트(`/api/connections/<id>/network/*` · `/chat/*` - MCP 도구 `list_team` · `send_message` ·
@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readToken } from './auth.js'
 import { openFolds } from './folds.js'
-import { openInbox, railItem } from './frame.js'
+import { openInbox, openNeed, railItem } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 1440, height: 900 } })
 test.describe.configure({ timeout: 240000 })    // 차례가 mock 지연(`NABLA_MOCK_DELAY`)만큼 걸리고 화면은 5초마다 메일을 다시 읽는다
@@ -140,13 +140,12 @@ function runsFor(sid) {
   return out                                                                                // 차례는 질문 글로 고른다 - 폴더 순서는 시각 순이 아니다
 }
 
-// 봇 대화는 Inbox 의 `Chats to approve` 구역이 여는 창에서 다스린다(D654) - 지시가 승인을 기다리는 대화만 선다
+// 봇 대화는 Inbox 의 카드가 여는 창에서 다스린다(D654) - 지시가 승인을 기다리는 대화만 선다
 async function openOperated(page, sid) {
   await page.goto('/')
   await openInbox(page)                                                                     // Inbox 는 레일에 없다(D660) - 팔레트로 연다
-  const row = page.getByTestId('inbox-bot-chats').locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`)
-  await expect(row).toBeVisible({ timeout: 20000 })
-  await row.click()
+  await openNeed(page, `chat:${sid}`)
+  await page.locator(`[data-testid="inbox-bot-chat"][data-session-id="${sid}"]`).getByRole('button', { name: 'Open chat' }).click()
   const view = page.getByTestId('bot-chat-dialog').locator(`[data-testid="operated-chat"][data-session-id="${sid}"]`)
   await expect(view).toBeVisible()
   return view

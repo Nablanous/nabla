@@ -400,10 +400,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             ),
           )
         : Effect.succeed(false);
+    const linkedThread =
+      admitted.thread !== undefined &&
+      Option.isSome(reports) &&
+      reports.value.reviewEnabled() &&
+      Option.isSome(threads)
+        ? yield* threads.value.getThreadShell(admitted.thread.threadId).pipe(
+            Effect.map((shell) => shell === null || shell.linkOrigin !== undefined),
+            Effect.orElseSucceed(() => true),
+          )
+        : false;
     const base = httpEffect.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...admitted,
         ...(admitted.thread && Option.isSome(reports) ? { reports: reports.value } : {}),
+        ...(linkedThread ? { linkedThread: true } : {}),
         canListActions,
       }),
       Effect.map(normalizeMcpHttpResponse),

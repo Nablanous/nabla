@@ -1,6 +1,6 @@
 """봇 대화 목록(D587 · D595 · D654)의 순수 판정 - `frontend/src/features/bot-chats/botChats.js` 를 node 로 불러 잰다.
 
-이 모듈은 봇 대화의 줄(대화 요약 + 세션 상태)과 순서, 그 가운데 Inbox 의 `Chats to approve` 에 서는 줄(비서가 아닌 앱의 지시가 사람의 승인을 기다린다 -
+이 모듈은 봇 대화의 줄(대화 요약 + 세션 상태)과 순서, 그 가운데 Inbox 에 서는 줄(비서가 아닌 앱의 지시가 사람의 승인을 기다린다 -
 세션 상태의 까닭 `start_approval`)과 레일의 Inbox 알약에 더하는 그 수를 짓는다. 비서는 제 대화에서 물으므로(D763) 여기서 기다리지 않는다.
 화면 연결은 Playwright `frontend/tests/operated-chat.spec.js` 가 잰다.
 """
@@ -94,7 +94,7 @@ def test_rows_are_bot_chats_only_waiting_first_then_running_then_newest(result):
 
 
 def test_inbox_shows_only_chats_whose_instruction_waits_for_approval(result):
-    # 도는 차례의 권한 요청(`awaiting_permission`)은 Inbox 의 Agents waiting for you 에 이미 선다 - 여기 또 서지 않는다
+    # 도는 차례의 권한 요청(`awaiting_permission`)은 에이전트의 줄로 이미 선다 - 여기 또 서지 않는다
     assert result["approve"] == [["waiting", "start_approval", True], ["asks", "awaiting_permission", False], ["running", "", False], ["idle-new", "", False],
                                  ["idle-old", "", False]]
     assert result["approveJunk"] == [False, False, False]
@@ -106,7 +106,7 @@ def test_states_and_their_words(result):
 
 
 def test_the_inbox_count_takes_only_bot_instructions_waiting_for_approval(result):
-    # 권한 요청 · 사람 노드로 기다리는 대화는 Inbox 의 Agents waiting for you 가 이미 센다 - 두 번 세지 않는다. run 열쇠 · 도는 대화도 세지 않는다
+    # 권한 요청 · 사람 노드로 기다리는 대화는 에이전트의 줄로 이미 센다 - 두 번 세지 않는다. run 열쇠 · 도는 대화도 세지 않는다
     assert result["waiting"] == [2, 0, 0, 0]
     assert result["reason"] == "start_approval"
 

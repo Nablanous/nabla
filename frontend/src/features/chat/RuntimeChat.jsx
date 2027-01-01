@@ -12,7 +12,7 @@
 // 손잡이에 한 번 맡기고 걷는다. 런타임이 청한 Create project(D697 - 작성창의 Sources 줄 · 사이드바의 단추)는 탭을 옮기지 않고 이 칸 위에 그 창을 열고, 만든 프로젝트를 런타임에 넘긴다.
 // 데스크톱의 숨긴 제목 줄(데스크톱 앱 · Tauri 셸)에서는 칸이 창 위쪽에 닿는 만큼을 런타임의 제목 줄 여백으로 알린다 - 런타임의 머리가 그 자리에서 창을 끈다(native.css).
 // 화면 부품은 공용의 것(EmptyState · ErrorState)과 CSS 토큰만 쓴다.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../../api.js'
 import { IconChat } from '../../components/icons.jsx'
 import NablaMark from '../../components/brand/NablaMark.jsx'
@@ -32,19 +32,19 @@ import { addSources, clonePath } from '../../lib/projects.js'
 import { useBotChats } from '../bot-chats/useBotChats.js'
 import { openProvider } from '../connect-apps/openStep.js'
 import { syncConnectedHostsToRuntime, useConnectHosts } from '../../lib/connectHosts.js'
-import { setEngineBooting, setRuntimeReady } from '../engine-chat/chatViews.js'
+import { setEngineBooting, setRuntimeReady, useViewCounts } from '../engine-chat/chatViews.js'
 import { MANAGED_START_MS, RECHECK_MS, bootingView, chatProjects, isConfigured, managedPanel, managedStartView, openRequestAction, plainStep, projectCreatedPayload,
   quietRecheck, runtimeView, setupProblems, startupView, withoutCommands } from '../engine-chat/engineChat.js'
 import { readEngineStatus, useEngineStatus } from '../engine-chat/engineStatus.js'
 import { cancelActiveBuildRequest, cancelOpenRequest, openRequestSignal, settleOpenRequest, takeOpenRequest, useOpenRequest } from '../engine-chat/openRequest.js'
 import { chatShownNow, hasPlaceOpener, subscribeChatShown } from '../engine-chat/placeOpener.js'
-import { RUNTIME_VIEWS } from './ChatViews.jsx'
+import { ChatViewProps, RUNTIME_VIEWS } from './ChatViews.jsx'
 import { awayBuilder } from './awayBuilder.js'
 import { awayRoutines } from './awayRoutines.js'
 import { chatBuilder } from './chatBuilder.js'
 import { chatStoodHere, rememberChatStood } from './chatMemory.js'
 import { folderTrust } from './folderTrust.js'
-import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeFolderTrust, provideRuntimeReports, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeOrgMessages,
+import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeFolderTrust, provideRuntimeReports, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeChannels, setRuntimeOrgMessages, setRuntimeOrgOffers,
   setRuntimeComputers, setRuntimeOrgs, setRuntimePlaceHandler, setRuntimeProjectSources, setRuntimeProjects, setRuntimeTitlebar } from './runtimeHost.js'
 import { reportCards } from './reportCards.js'
 import { routineCards } from './routineCards.js'
@@ -73,6 +73,18 @@ function ChatBooting({ testId, label }) {
       <NablaMark size={44} decorative className="text-head nabla-splash-mark" />
       <span role="status" className="sr-only">{label}</span>
     </div>
+  )
+}
+
+/** 엔진이 없는 Chat 에서 Inbox 로 가는 길(D900) - 사이드바의 Inbox 줄이 함께 없으므로 여기에 선다. 수는 그 줄의 것과 같다 */
+function InboxDoor() {
+  const open = useContext(ChatViewProps)?.tasks.onOpenInbox
+  const { inbox } = useViewCounts()
+  if (!open) return null
+  return (
+    <button type="button" className="btn-ghost" onClick={open} data-testid="runtime-chat-inbox">
+      Open Inbox{inbox > 0 && <span className="tabular-nums text-dim">{inbox > 99 ? '99+' : inbox}</span>}
+    </button>
   )
 }
 
@@ -269,9 +281,9 @@ export default function RuntimeChat({ quick = false }) {
   useEffect(() => { if (owner && ready && chatShown) refreshProjects() }, [owner, ready, chatShown])
   useEffect(() => { if (owner) setRuntimeProjects(chatProjects(projects.projects)) }, [owner, projects.projects])
 
-  // 조직 구역과 조직 메시지 표(D675 · D677, Pro) - 확장이 읽어 호스트에 놓는다. 확장이 없으면 슬롯의 기본값이 아무것도 하지 않는다
+  // 조직 구역과 조직 메시지 표(D675 · D677, Pro), 채널의 줄(D910) - 확장이 읽어 호스트에 놓는다. 확장이 없으면 슬롯의 기본값이 아무것도 하지 않는다
   const lists = ready && !quick
-  useRuntimeOrgs({ active: lists, owner, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages })
+  useRuntimeOrgs({ active: lists, owner, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages, setOrgOffers: setRuntimeOrgOffers, setChannels: setRuntimeChannels })
 
   // 이미 연결된 같은 계정의 원격 컴퓨터를 Chat 런타임에 자동으로 짝지어 별도 Settings 방문 없이 Run on 목록에 띄운다
   const { hosts } = useConnectHosts(lists)
@@ -443,16 +455,21 @@ export default function RuntimeChat({ quick = false }) {
       {!View && (shown === 'loading' || ready) && <ChatBooting testId="runtime-chat-loading" label="Loading chat" />}
       {!View && shown === 'starting' && <ChatBooting testId="runtime-chat-starting" label="Starting Chat…" />}
       {shown === 'unreachable' && (
-        <ErrorState page title="Chat isn't responding" detail={detail} onRetry={onRetry} className="flex-nowrap" testId="runtime-chat-unreachable" />
+        <ErrorState page title="Chat isn't responding" detail={detail} onRetry={onRetry} below={<InboxDoor />} className="flex-nowrap" testId="runtime-chat-unreachable" />
       )}
       {shown === 'failed' && (
         <ErrorState page title={step ? `Chat couldn't start. ${step}` : "Chat couldn't start"} detail={detail} onRetry={onRetry}
-          className="flex-nowrap" testId="runtime-chat-failed" />
+          below={<InboxDoor />} className="flex-nowrap" testId="runtime-chat-failed" />
       )}
       {shown === 'off' && (
         <div role="status" className="flex flex-1 min-h-0 flex-col items-center justify-center">
           <EmptyState icon={IconChat} title="Chat is off" testId="runtime-chat-off"
-            action={<button type="button" className="btn-primary" onClick={() => ask(true)} data-testid="runtime-chat-turn-on">Turn Chat on</button>} />
+            action={(
+              <div className="flex flex-col items-center gap-2">
+                <button type="button" className="btn-primary" onClick={() => ask(true)} data-testid="runtime-chat-turn-on">Turn Chat on</button>
+                <InboxDoor />
+              </div>
+            )} />
           {asking.error && asking.repair && <ErrorState title="Couldn't turn Chat on" detail={detail} testId="runtime-chat-action-error" />}
         </div>
       )}

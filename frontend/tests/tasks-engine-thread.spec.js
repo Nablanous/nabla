@@ -6,7 +6,7 @@ import { test, expect } from '@playwright/test'
 import { readToken } from './auth.js'
 import { stubAdoptAll } from './adoptAll.js'
 import { engineSurface, engineViewsReady, runtimeCalls, stubEngineChat } from './engineFixture.js'
-import { openInbox, openTasks, pickTab, quietBotChats } from './frame.js'
+import { needRows, openInbox, openNeed, openTasks, pickTab, quietBotChats } from './frame.js'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -135,13 +135,15 @@ test('the start approval says the task runs in Chat, and a task the engine canno
   await win.getByRole('button', { name: 'Decide later', exact: true }).click()
   await expect(win).toHaveCount(0)
   await openInbox(page)
-  const cards = page.getByTestId('inbox-start-approvals').getByTestId('start-approval-card')
-  await expect(cards).toHaveCount(2)
-  const kimi = cards.filter({ hasText: 'Kimi' })
-  await expect(kimi.getByTestId('start-runner')).toHaveText('Runs in Nabla')
-  await expect(kimi.getByTestId('start-runner')).toHaveAttribute('data-runner', 'nabla')
-  await expect(kimi.getByTestId('start-runner-reason')).toHaveText(DOWN)                  // 엔진이 돌리지 못한 까닭은 서버의 한 문장이다
-  await expect(cards.filter({ hasText: 'Claude Code' }).getByTestId('start-runner')).toHaveText('Runs in Chat')
+  await expect(needRows(page, 'start')).toHaveCount(2)
+  const card = page.getByTestId('start-approval-card')
+  await openNeed(page, `start:${NABLA_ID}`)
+  await expect(card.getByTestId('start-agent')).toHaveText('Kimi')
+  await expect(card.getByTestId('start-runner')).toHaveText('Runs in Nabla')
+  await expect(card.getByTestId('start-runner')).toHaveAttribute('data-runner', 'nabla')
+  await expect(card.getByTestId('start-runner-reason')).toHaveText(DOWN)                  // 엔진이 돌리지 못한 까닭은 서버의 한 문장이다
+  await openNeed(page, `start:${ENGINE_ID}`)
+  await expect(card.getByTestId('start-runner')).toHaveText('Runs in Chat')
 })
 
 test('an engine task waiting for you says it runs in Chat, has no Runs link and sends Needs you to the Inbox', async ({ page }) => {

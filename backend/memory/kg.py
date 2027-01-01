@@ -15,6 +15,7 @@ from typing import Any, Iterable, Optional, Sequence
 BOILERPLATE_TAGS = frozenset({
     "auto-capture", "run-episode", "chat-episode", "auto-curated",
     "personal", "task", "agent", "workspace", "org",
+    "category:decision", "category:fact", "category:procedure",
 })
 
 _WORD_RE = re.compile(r"[0-9A-Za-z가-힣_]+")

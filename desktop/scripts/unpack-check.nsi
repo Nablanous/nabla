@@ -19,7 +19,10 @@ LangString appCannotBeClosed ${LANG_ENGLISH} "unpack-check cannot write its file
 LangString uninstallFailed ${LANG_ENGLISH} "not used here"
 !include "${ASSETS}\installer.nsh"
 
-; 앱이 떠 있는지 재는 두 줄은 제 프로세스의 이름만 읽는다 - 이 PC 의 프로세스를 찾거나 끝내지 않는다
+; 앱이 떠 있는지 재는 줄들은 제 프로세스의 이름만 읽는다 - 이 PC 의 프로세스를 찾거나 끝내지 않는다
+!macroundef closeAppForInstall
+!macro closeAppForInstall
+!macroend
 !macro IS_POWERSHELL_AVAILABLE
 !macroend
 !macro _CHECK_APP_RUNNING

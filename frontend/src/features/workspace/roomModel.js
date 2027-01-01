@@ -2,6 +2,7 @@
 // React · api.js · 브라우저 전역을 쓰지 않는다(node 가 그대로 불러 잰다 - tests/surface/test_project_room_logic.py).
 //
 // 방은 세션 하나를 메시지 하나로 그린다. 차례는 마지막 활동이고 늦은 것이 아래다 - 끝난 세션은 맨 아래, 입력칸 바로 위로 온다. 팀의 방이면 사람이 한 말(D780)도 그 사이에 선다.
+import { elapsedText } from '../../lib/chatStatus.js'
 import { faceOf as botFaceOf } from '../../lib/operatedChat.js'
 import { byActivity, reportRow, saidRow, sessionKey, sessionTable } from '../../lib/projectSessions.js'
 
@@ -55,6 +56,13 @@ export function workLabel(row) {
   return name + ' is working on ' + title
 }
 
+/** 일하는 세션의 경과 시간 — 1분부터 한 시간 아래는 초를 뺀다(`5m`), 시작 시각을 모르거나 잘못된 값이면 빈 글이다. */
+export function workElapsed(since, now = Date.now()) {
+  const start = timeOf(since)
+  if (start === null || !Number.isFinite(now)) return ''
+  return elapsedText((now - start) / 1000, { compact: true })
+}
+
 export function roomAgents(rows) {
   const seen = new Set()
   const agents = []
@@ -79,16 +87,17 @@ export function speakerOf({ agent, lead, bot, title, source }) {
 }
 
 /** 세션의 에이전트가 쓸 얼굴의 재료(`AgentFace`) - 리드가 없는 팀이면 그 팀(`{team}`), 로스터에 있으면 그 줄(`{agent}`), 없으면 하네스나 id(`{agentRef}`)다. 봇 대화는 시작한 봇의 얼굴(`bot` - `BotFace` 의 재료)도 지닌다.
+ *  본인의 다른 컴퓨터의 방은 그곳의 팀들(`teams` - 이름의 멤버, hubFaces.js)을 준다. 그 팀은 이 PC 의 목록에서 찾지 않는다(`{members}`).
  *  `avatars` 는 봇이 보낸 그림의 표(`listAvatars`)다. 보고(`service`)는 개인 에이전트의 얼굴(`sender` - `SenderFace` 의 재료)이다. 같은 에이전트에는 늘 같은 객체를 준다(메시지가 memo 다) */
-export function facesOf(roster = [], avatars = null) {
+export function facesOf(roster = [], avatars = null, teams = null) {
   const known = new Map((Array.isArray(roster) ? roster : []).filter((a) => isObj(a) && a.id).map((a) => [a.id, a]))
   const made = new Map()
   return ({ agent, lead, bot = null, service = null }) => {
     const { id, name, base } = lead || agent
     // 지운 팀은 서버에 이름을 복원할 id 만 남는다. 같은 id 의 에이전트가 있으면 그 얼굴이 먼저다.
     const teamId = lead ? null : agent.teamId || (!known.has(id) && /^(?:nabla-)?(?:team|squad)--(.+)$/.exec(id)?.[1]) || null
-    const key = JSON.stringify([id, base, teamId, bot, service && [service, name]])
-    const who = () => (teamId ? { team: teamId } : known.has(id) ? { agent: known.get(id) } : { agentRef: base || id })
+    const key = JSON.stringify([id, base, teamId, bot, (service || (teams && teamId)) && [service, name]])
+    const who = () => (teamId ? (teams ? { members: teams.get(name) || [] } : { team: teamId }) : known.has(id) ? { agent: known.get(id) } : { agentRef: base || id })
     if (!made.has(key)) made.set(key, service ? { sender: { agent: { service }, name } } : { ...who(), ...(bot ? { bot: botFaceOf(bot, avatars) } : {}) })
     return made.get(key)
   }
@@ -133,7 +142,7 @@ export function flowSlots(rows, held = null) {
 const continues = (before, slot) => !!before && before.row.source === 'said' && slot.row.source === 'said' && !!slot.row.person && before.row.person?.id === slot.row.person.id
   && Math.abs((timeOf(slot.at) ?? 0) - (timeOf(before.at) ?? 0)) < CONT_MS
 
-/** 칸 사이에 날짜 줄을 세운다 - `{type: 'day' | 'new', key, label}` · `{type: 'message', cont, ...칸}`(`cont` 는 앞의 말에 이어서 한 말). 날짜 줄의 열쇠는 그 아래 첫 메시지의 것이다(차례를 붙잡은 동안에는 같은 날이 두 번
+/** 칸 사이에 날짜 줄을 세운다 - `{type: 'day' | 'new', key, label}` · `{type: 'message', cont, quote, ...칸}`(`cont` 는 앞의 말에 이어서 한 말, `quote` 는 비서의 답이 바로 위에 없는 말에 하는 답일 때 그 말의 줄이다 - D911). 날짜 줄의 열쇠는 그 아래 첫 메시지의 것이다(차례를 붙잡은 동안에는 같은 날이 두 번
  *  설 수 있다). 시각을 모르는 메시지는 날짜 줄을 바꾸지 않는다. `news` 는 못 본 동안 `{since, until}`(마지막으로 본 때 · 다시 들어온 때)이고 그 사이의 첫 메시지 앞에 `New` 줄이 하나
  *  선다 - 그 앞에 이미 본 메시지가 있을 때만이다(처음부터 다 새것이면 나눌 것이 없다). 보는 동안 온 메시지와 내가 한 말은 새것이 아니다 */
 export function withDays(slots, now = Date.now(), news = null) {
@@ -141,6 +150,7 @@ export function withDays(slots, now = Date.now(), news = null) {
   let shown = ''
   let marked = false
   let before = null
+  const asked = (row) => (row.replyTo ? slots.find((slot) => slot.row.source === 'said' && slot.row.id === row.replyTo)?.row || null : null)
   for (const slot of slots) {
     const label = dayLabel(slot.at, now)
     // 아직 보내지 못한 말은 언제 썼든 맨 아래다 - 거기에 앞선 날의 줄을 세우지 않는다
@@ -153,7 +163,8 @@ export function withDays(slots, now = Date.now(), news = null) {
       if (slot !== slots[0]) { out.push({ type: 'new', key: 'new', label: 'New' }); before = null }
       marked = true
     }
-    out.push({ type: 'message', cont: continues(before, slot), ...slot })
+    const quote = asked(slot.row)
+    out.push({ type: 'message', cont: continues(before, slot), quote: quote && before?.row !== quote && before?.row.replyTo !== quote.id ? quote : null, ...slot })
     before = slot
   }
   return out

@@ -24,13 +24,14 @@ function Face({ member, size }) {
 function Cell({ member, at, cell, lead = false }) {
   const items = member.items?.length ? member.items : null
   const menu = useContextMenu(items)
+  const openTitle = [member.name, member.title].filter((v, i, arr) => v && !arr.slice(i + 1).some((other) => other?.includes(v))).join(' · ')
   return (
     <li className="shape-cell" data-testid="team-member" data-node-id={member.id} data-lead={lead || undefined} data-tight={cell === SHAPE.tight || undefined}
       style={{ left: at.x, top: at.y, width: cell.w, paddingTop: cell.pad }} {...(items ? menu.rowProps(items) : {})}>
-      {member.onOpen && <button type="button" className="shape-open" onClick={member.onOpen} title={member.title} aria-label={member.sub ? `${member.name} (${member.sub})` : member.name} />}
+      {member.onOpen && <button type="button" className="shape-open" onClick={member.onOpen} title={openTitle} aria-label={member.sub ? `${member.name} (${member.sub})` : member.name} />}
       <span className="shape-face" style={{ height: cell.face }} aria-hidden="true"><Face member={member} size={cell.face} /></span>
-      <span className="shape-name" title={member.onOpen ? undefined : member.title} dir="auto">{member.name}</span>
-      {member.sub && <span className={`shape-sub${member.warn ? ' text-err' : ''}`}>{member.sub}</span>}
+      <span className="shape-name" title={member.name} dir="auto">{member.name}</span>
+      {member.sub && <span className={`shape-sub${member.warn ? ' text-err' : ''}`} title={member.sub}>{member.sub}</span>}
       {items && <span className="shape-more"><IconButton label={member.menuLabel} icon={IconMore} {...menu.buttonProps(items, 'cell', { align: 'start' })} /></span>}
       {menu.element}
     </li>

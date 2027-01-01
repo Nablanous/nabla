@@ -2,14 +2,15 @@
 // `stubEngineChat` 이 진짜 모듈의 요청을 이 파일로 돌린다 - dev 서버가 이 파일을 앱과 같은 React 로 변환해 낸다.
 // 진짜 런타임처럼 Nabla 의 호스트를 받고, Nabla 의 한 번 쓰는 주소(`/api/runtime/…#token=…`)로 로그인하고, 손잡이에 맡긴 일을 `window.__fakeRuntime` 에 남긴다.
 // 채팅은 입력칸 하나다(칸이 다시 마운트되지 않았는가를 잰다). 보기(Inbox · Tasks)는 호스트가 준 Nabla 의 화면을 진짜 런타임의 `/nabla/*` 페이지처럼 그린다 -
-// 처음 연 보기는 숨긴 채 남는다. 동료 세션(`/nabla/team/<id>`)은 호스트의 `views.team` 을 그 세션에 놓고, 떠나면 걷는다. 호스트가 놓은 조직 구역(`orgs`)은
+// 처음 연 보기는 숨긴 채 남는다. 동료 세션(`/nabla/team/<id>`)은 호스트의 `views.team` 을 그 세션에 놓고, 떠나면 걷는다. 채널(`/nabla/channel/<id>`, D910)은 `views.channel` 과 머리 끝의 `views.channelHead` 다. 호스트가 놓은 조직 구역(`orgs`)은
 // 바뀔 때마다 받아 적는다. `window.__FAKE_RUNTIME__ = {ready: 'fail' | 'hold'}` 를 미리 두면 로그인이 실패하거나 `release()` 까지 기다리고,
 // `converse({threads, live})` 는 대화 하나를 연다 - 첫 id 가 그 대화이고 나머지는 그 에이전트가 연 스레드다(입력칸 위에 호스트의 `views.threadRequests` 가 선다, D788).
 // `{ignoreViews: true}` 면 `openView` 를 받아 적기만 하고 그 보기로 가지 않는다(셸이 기다리다 전체 화면으로 물러나는 길). `{remembered: true}` 면 이 브라우저가
 // 엔진이 서기 전에 그릴 만큼을 기억한다(`early` 가 참이다 - 진짜처럼 호스트에 아무것도 청하지 않는다, D783).
+// `draw(view, props)` 는 호스트의 그림 하나(`agentIcon` · `teamIcon`)를 그 props 로 대화 자리에 그린다.
 import { useState, useSyncExternalStore } from 'react'
 
-const fake = { host: null, view: null, visited: [], team: null, signedIn: false, calls: [], version: 0, release: null, waiting: [], talk: null }
+const fake = { host: null, view: null, visited: [], team: null, channel: null, signedIn: false, calls: [], version: 0, release: null, waiting: [], rows: true, shown: null, talk: null, drawn: null }
 const listeners = new Set()
 const changed = () => {
   fake.version += 1
@@ -23,9 +24,10 @@ const record = (name, value) => { fake.calls.push([name, value]) }
 const SIGN_IN = /^\/api\/runtime(?:\/[^#]*)?#token=[^&]+$/
 
 // 진짜 런타임처럼 Nabla 에는 Inbox · Tasks 만 보기로 알린다 - 동료 세션 페이지는 `null` 이다
-function show(view, team = null) {
+function show(view, team = null, channel = null) {
   fake.view = view
   fake.team = team
+  fake.channel = channel
   if (view && !fake.visited.includes(view)) fake.visited = [...fake.visited, view]
   changed()
   fake.host.onView(view)
@@ -39,9 +41,14 @@ window.__fakeRuntime = {
   go,
   // 런타임의 조직 구역에서 동료 세션 한 줄을 누른 것과 같다 - 진짜 런타임은 `orgs` 가 말한 세션만 열지만, 가짜는 Nabla 의 보기를 재려고 아무 id 나 연다
   openTeam: (sessionId) => show(null, sessionId),
+  // 채팅 목록의 `# 채널` 줄을 누른 것과 같다
+  openChannel: (channelId) => show(null, null, channelId),
   release: () => fake.release?.(),
   wait: (threadIds) => { fake.waiting = threadIds; changed() },
+  rows: (shown) => { fake.rows = shown; changed() },
+  showChat: (threadId) => { fake.shown = threadId === null ? null : { threadId, title: '', running: false }; changed() },
   converse: (talk) => { fake.talk = talk; changed() },
+  draw: (view, props) => { fake.drawn = { view, props }; changed() },
 }
 
 let handle = null
@@ -101,6 +108,8 @@ export function startNativeRuntime(host) {
     connectUnpair: async (request) => { record('connectUnpair', request); return { ok: true, environmentId: request.environmentId } },
     hush: () => record('hush', null),
     waitingThreads: { current: () => fake.waiting, subscribe },
+    viewRowsShown: { current: () => fake.rows, subscribe },
+    shownChat: { current: () => fake.shown, subscribe },
   }
   return handle
 }
@@ -111,6 +120,18 @@ function TeamPage({ sessionId }) {
   return (
     <section data-nabla-view="team" data-testid="fake-runtime-team" className="flex flex-1 min-h-0 flex-col">
       <Team key={sessionId} sessionId={sessionId} />
+    </section>
+  )
+}
+
+function ChannelPage({ channelId }) {
+  const { channel: Channel, channelHead: Head } = fake.host.views
+  if (!Channel) return null
+  const row = fake.host.channels.current()?.find((one) => one.id === channelId)
+  return (
+    <section data-testid="fake-runtime-channel" className="flex flex-1 min-h-0 flex-col">
+      <header className="flex items-center gap-3 px-4 py-2"><h1 className="text-sm font-medium"># {row?.name ?? 'Channel'}</h1><div className="ml-auto flex items-center"><Head channelId={channelId} /></div></header>
+      <div data-nabla-view="channel" className="flex min-h-0 w-full flex-1 flex-col overflow-hidden"><Channel key={channelId} channelId={channelId} /></div>
     </section>
   )
 }
@@ -142,6 +163,11 @@ function FoldedGroup() {
   )
 }
 
+function Drawn({ view, props }) {
+  const View = fake.host.views[view]
+  return <span data-testid="fake-runtime-drawn"><View {...props} /></span>
+}
+
 export function RuntimeView({ kind, path }) {
   useSyncExternalStore(subscribe, snapshot, snapshot)
   if (kind !== 'chat') {
@@ -154,8 +180,9 @@ export function RuntimeView({ kind, path }) {
   }
   return (
     <div data-nabla-runtime="" data-testid="fake-runtime" data-runtime-view={fake.view ?? ''} className="flex flex-1 min-h-0 flex-col">
-      <main data-testid="fake-runtime-chat" hidden={fake.view !== null || fake.team !== null}>
+      <main data-testid="fake-runtime-chat" hidden={fake.view !== null || fake.team !== null || fake.channel !== null}>
         {fake.talk && <ThreadRequests {...fake.talk} />}
+        {fake.drawn && <Drawn {...fake.drawn} />}
         <textarea aria-label="Engine message" rows={3} />
       </main>
       {fake.visited.map((view) => {
@@ -167,6 +194,7 @@ export function RuntimeView({ kind, path }) {
         )
       })}
       {fake.team !== null && <TeamPage sessionId={fake.team} />}
+      {fake.channel !== null && <ChannelPage channelId={fake.channel} />}
     </div>
   )
 }

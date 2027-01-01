@@ -48,7 +48,13 @@ export function AgentControls({
   readonly onRuntimeMode: ((mode: RuntimeMode) => void) | undefined;
 }) {
   const copy = useInlineCardCopy();
-  if (loading) return null;
+  if (loading) {
+    const expectsControls =
+      planned.agent.model !== undefined ||
+      planned.agent.provider !== undefined ||
+      planned.agent.effort !== undefined;
+    return expectsControls ? <span aria-hidden className="inline-block h-6" /> : null;
+  }
   const { agent, place, models, model, efforts, effort, invalidEffort } = planned;
   const nameOf = (what: string, value: string) =>
     `${named ? `${cardText(agent.name, agent.id)} ` : ""}${what}: ${value}`;

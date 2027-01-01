@@ -24,7 +24,7 @@ import json
 import logging
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import available_timezones
 
@@ -55,6 +55,8 @@ SCHEDULE_KEYS = (*SCHEDULES, 'timezone')
 NAME_MAX = 120
 DESCRIPTION_MAX = 240
 TASK_MAX = 4000
+REST_MAX_HOURS = 24           # 한 번에 쉬는 가장 긴 시간(D907)
+REST_LOCK_SECONDS = 2         # 스케줄러가 회차를 살피며 `run.lock` 을 쥐는 잠깐을 기다린다
 
 
 def clock():
@@ -521,6 +523,14 @@ class RoutineConflictError(ValueError):
     """잠금 안에서 다시 읽은 Routine 정의가 호출자의 기준 판과 달라졌다 — HTTP 409."""
 
 
+class RoutineForbiddenError(ValueError):
+    """이 Routine 에 그 동작을 부를 자격이 없는 대화다 — HTTP 403."""
+
+
+class RoutineValidationError(ValueError):
+    """Routine 요청의 값이나 대상이 규칙에 맞지 않는다 — HTTP 422."""
+
+
 def _current(ident, author):
     problem = edit_problem(ident, author=author)
     if problem:
@@ -590,7 +600,15 @@ def _carry_turn_off(current, definition):
             definition['turned_off'] = off
 
 
-def _replace(ident, definition, current, now, change, *, strict_history=False, restart=False):
+def _resting(ident):
+    """쉬고 있으면 그 기록(D907), 아니면 None. 상태가 읽히지 않아도 고치기는 막지 않는다."""
+    try:
+        return store.state(ident).get('rest')
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _replace(ident, definition, current, now, change, *, strict_history=False, restart=False, end_rest=True):
     if current is None:
         # 삭제 뒤 정리가 끊겼어도 같은 id 의 옛 정의를 물려받지 않는다.
         atomic_io.unlink(store.path('state', ident, 'last-enabled.json'), missing_ok=True)
@@ -598,8 +616,10 @@ def _replace(ident, definition, current, now, change, *, strict_history=False, r
         _remember_enabled(ident, current)
     _carry_turn_off(current, definition)
     state = None
-    if current is None or restart or definition['trigger'] != current.get('trigger'):
-        next_run = schedule.next_at(definition['trigger'], now)
+    retimed = current is None or restart or definition['trigger'] != current.get('trigger')
+    rest = _resting(ident) if end_rest and not retimed else None
+    if retimed or rest:
+        next_run = schedule.upcoming(definition['trigger'], rest['regular'], now) if rest else schedule.next_at(definition['trigger'], now)
         if restart:
             check_start(definition['trigger'], next_run)
         path = store.path('state', ident, 'state.json')
@@ -608,6 +628,7 @@ def _replace(ident, definition, current, now, change, *, strict_history=False, r
             state = {'state': {}, 'next_run': next_run, 'successes': 0, 'completion': None}
         else:
             state = {**store.state(ident), 'next_run': next_run}
+            state.pop('rest', None)
             if restart:
                 state.pop('trouble', None)
         store.write_state(ident, state)
@@ -763,7 +784,7 @@ def update_with(ident, transform, *, by=None, author=None, now=None, by_agent=Fa
                 return current, store.state(ident), meta
             saved = {**current, 'enabled': False}
             off = _mark_off(saved, by, turn_off, effective_now)
-            return saved, _replace(ident, saved, current, effective_now, off), meta
+            return saved, _replace(ident, saved, current, effective_now, off, end_rest=False), meta
         if not isinstance(doc, dict) or doc.get('id') != ident:
             raise ValueError('The routine ID cannot be changed')
         with _idle(ident):
@@ -794,8 +815,56 @@ def check_start(trigger, next_run):
         raise ValueError('The one-time run is in the past. Choose a new time before turning it on.')
 
 
+def rest(ident, until, reason, *, thread_id, by=None, now=None):
+    """되풀이하는 Chat Routine 을 `until` 까지 쉬게 한다(D907) → `(정의, 상태, 경고)`. 그 Routine 의 대화에서만 부른다. 도는 회차 안에서 부르므로 상태의 `next_run` 과 `rest` 만
+    바꾼다. `regular` 는 쉬지 않았으면 돌았을 때다 - 쉬는 동안 거기서부터 들여다보고, 쉼이 먼저 끝나면 거기서부터 이어 간다."""
+    now = (now or clock()).astimezone(timezone.utc)
+    try:
+        wake = schedule.instant(until)
+    except (AttributeError, TypeError, ValueError):
+        wake = now
+    if wake <= now:
+        raise RoutineValidationError('rest.until must be a future ISO time with a UTC offset, such as 2027-01-01T14:00:00+09:00.')
+    with store.definitions_lock():
+        current = _current(ident, None)
+        trigger = current['trigger']
+        if chat_runs.chat_of(current) is None or not (trigger.get('cron') or trigger.get('every_minutes')):
+            raise RoutineValidationError('Only a recurring routine that runs in Chat can rest.')
+        lease = filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=REST_LOCK_SECONDS)
+        try:
+            lease.__enter__()
+        except TimeoutError:
+            raise ValueError('The routine is being updated. Try again in a moment.') from None
+        try:
+            state = store.state(ident)
+            if not thread_id or thread_id not in [(state.get(key) or {}).get('thread_id') for key in ('active_chat', 'chat')]:
+                raise RoutineForbiddenError("Only the routine's own chat can put it to rest.")
+            if not current.get('enabled'):
+                return current, state, ['This routine is turned off, so it was not put to rest.']
+            before = state.pop('rest', None)
+            regular = schedule.upcoming(trigger, before['regular'] if before else state['next_run'], now)
+            if wake <= schedule.instant(regular):
+                if before:
+                    state['next_run'] = regular
+                    store.write_state(ident, state)
+                return current, state, ['The next scheduled run is already at or after that time, so the routine is not resting.']
+            longest, warnings = now + timedelta(hours=REST_MAX_HOURS), []
+            if wake > longest:
+                wake, warnings = longest, ['Rest is capped at 24 hours, so it was shortened to 24 hours from now.']
+            until = wake.isoformat()
+            state.update(next_run=until, rest={'until': until, 'reason': reason, 'by': by, 'at': now.isoformat(), 'regular': regular})
+            store.write_state(ident, state)
+        finally:
+            lease.__exit__(None, None, None)
+        try:
+            store.event(ident, now.isoformat(), 'automation.resting', until=until, reason=reason, **({'by': by} if by else {}))
+        except (OSError, TimeoutError):
+            log.warning('A routine is resting, but its history could not be updated')
+    return current, state, warnings
+
+
 def _start_from(ident, trigger, now):
-    """다음 때를 지금부터 다시 잰다. 꺼 둔 동안 지나간 때는 놓친 회차가 아니다 - 그대로 두면 며칠 뒤에 켜자마자 돈다. 간격은 켠 때부터 센다. 앞서 알린 탈(`news`)도 잊는다."""
+    """다음 때를 지금부터 다시 잰다. 꺼 둔 동안 지나간 때는 놓친 회차가 아니다 - 그대로 두면 며칠 뒤에 켜자마자 돈다. 간격은 켠 때부터 센다. 앞서 알린 탈(`news`)과 쉼(`rest`)도 잊는다."""
     try:
         next_run = schedule.next_at(trigger, now)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -803,7 +872,7 @@ def _start_from(ident, trigger, now):
     check_start(trigger, next_run)
     try:
         with filelock.exclusive(store.path('state', ident, 'run.lock'), timeout=1):
-            kept = {key: value for key, value in store.state(ident).items() if key != 'trouble'}
+            kept = {key: value for key, value in store.state(ident).items() if key not in ('trouble', 'rest')}
             store.write_state(ident, {**kept, 'next_run': next_run})
     except (TimeoutError, TypeError, ValueError):   # 도는 회차가 쥐고 있거나 읽히지 않는 상태다 - 스위치는 그래도 움직인다
         log.warning('Routine %s was turned on, but its next run could not be set', ident)

@@ -13,6 +13,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
+import { internalSteerFollowUp } from "../nabla/stoppedChat.ts";
 import {
   increment,
   metricAttributes,
@@ -386,6 +387,7 @@ export const layerExecutor: Layer.Layer<
                       .dispatch({
                         type: "message.dispatch",
                         commandId: CommandId.make(`command:steer-follow-up:${effect.id}`),
+                        ...internalSteerFollowUp,
                         threadId: effect.threadId,
                         messageId: message.id,
                         ...(error.steerDeclined ? { steerFollowUpOfRunId: run.id } : {}),

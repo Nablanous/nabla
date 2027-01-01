@@ -77,6 +77,11 @@ class _Agents:
         return _text((reports.get_agent(ident) or {}).get("name")) or _text((tasks.get_connection(ident) or {}).get("name"))
 
 
+def namer() -> Callable[[Any], str]:
+    """한 읽기 안에서 여러 번 부르는 이름 - 에이전트, 팀, 개인 에이전트, 연결의 id 를 받는다. 모르면 빈 글이다."""
+    return _Agents().anyone
+
+
 def with_agent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """잠근 기억의 요청(D785)에 청한 에이전트의 이름을 더한다 — 이름을 모르면 id 다(누구의 청인지는 있어야 답한다)."""
     agents = _Agents()

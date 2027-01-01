@@ -270,8 +270,17 @@ const mergeProviderModels = (
   }
 
   const previousBySlug = new Map(previousModels.map((model) => [model.slug, model] as const));
-  const mergedModels = nextModels.map((model) => {
-    const previousModel = previousBySlug.get(model.slug);
+  const mergedModels = nextModels.map((next) => {
+    const previousModel = previousBySlug.get(next.slug);
+    // An incomplete check can repeat the slug without discovering its inputs.
+    const model =
+      shouldRetainMissingModels &&
+      provider.status !== "ready" &&
+      next.acceptsImages === undefined &&
+      previousModel?.acceptsImages !== undefined &&
+      next.isCustom === previousModel.isCustom
+        ? { ...next, acceptsImages: previousModel.acceptsImages }
+        : next;
     if (
       !previousModel ||
       hasModelCapabilities(model) ||

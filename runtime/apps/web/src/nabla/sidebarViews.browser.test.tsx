@@ -14,8 +14,9 @@ import { useProjects } from "../state/entities";
 import type { Project } from "../types";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import { usePullRequestsSupported } from "../state/environments";
+import { followNablaChannels, setNablaChannels } from "./nablaChannels";
 import { setNablaEmbedded } from "./nablaEmbedded";
-import { setNablaViews } from "./nablaViews";
+import { nablaViewRowsShown, setNablaViews } from "./nablaViews";
 import { setNablaHost } from "./native/host";
 
 vi.mock("../state/entities", { spy: true });
@@ -110,7 +111,7 @@ describe("Nabla's Inbox and Tasks rows in the engine sidebar", () => {
     await expect.element(screen.getByRole("button", { name: /^Tasks/ })).not.toBeInTheDocument();
 
     await act(() => setNablaViews({ inbox: { count: 3 }, tasks: { live: true } }));
-    const inbox = screen.getByRole("button", { name: "Inbox 3" });
+    const inbox = screen.getByRole("button", { name: "Inbox 3 waiting for you" });
     const tasks = screen.getByRole("button", { name: /^Tasks ?, running$/ });
     await expect.element(inbox).toBeVisible();
     await expect.element(tasks).toBeVisible();
@@ -132,7 +133,39 @@ describe("Nabla's Inbox and Tasks rows in the engine sidebar", () => {
     await expect.element(screen.getByRole("button", { name: "Inbox", exact: true })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Tasks", exact: true })).toBeVisible();
     await act(() => setNablaViews({ inbox: { count: 120 }, tasks: { live: false } }));
-    await expect.element(screen.getByRole("button", { name: "Inbox 99+" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Inbox 99+ waiting for you" }))
+      .toBeVisible();
+    await act(() => setNablaViews({ inbox: { count: 0, unread: true }, tasks: { live: false } }));
+    const unread = screen.getByRole("button", { name: /^Inbox ?, unread$/ });
+    await expect.element(unread).toBeVisible();
+    await expect.element(unread).toHaveAttribute("data-unread", "true");
+  });
+
+  it("tells Nabla when the rows are out of sight", async () => {
+    using stack = new DisposableStack();
+    setup(stack);
+    await page.viewport(1600, 1000);
+    const heard: boolean[] = [];
+    stack.defer(nablaViewRowsShown.subscribe(() => heard.push(nablaViewRowsShown.current())));
+    await using screen = await render(shell());
+    await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toBeVisible();
+    // No rows before Nabla reports its views.
+    expect(nablaViewRowsShown.current()).toBe(false);
+    await act(() => setNablaViews({ inbox: { count: 1 }, tasks: { live: false } }));
+    await expect.poll(() => nablaViewRowsShown.current()).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Toggle main sidebar" }));
+    await expect.poll(() => nablaViewRowsShown.current()).toBe(false);
+    // The collapsed sidebar keeps its own toggle in the page, so take the one in the title bar.
+    await userEvent.click(
+      screen.container.querySelector<HTMLElement>(
+        '[data-sidebar-control] [aria-label="Toggle main sidebar"]',
+      )!,
+    );
+    await expect.poll(() => nablaViewRowsShown.current()).toBe(true);
+    await screen.unmount();
+    expect(nablaViewRowsShown.current()).toBe(false);
+    expect(heard).toEqual([true, false, true, false]);
   });
 
   it("closes the mobile sheet when a row opens its page", async () => {
@@ -146,7 +179,7 @@ describe("Nabla's Inbox and Tasks rows in the engine sidebar", () => {
     )!;
     await userEvent.click(fixedToggle);
     const sheet = page.getByRole("dialog");
-    const sheetInbox = sheet.getByRole("button", { name: "Inbox 1" });
+    const sheetInbox = sheet.getByRole("button", { name: "Inbox 1 waiting for you" });
     await expect.element(sheetInbox).toBeVisible();
 
     await userEvent.click(sheetInbox);
@@ -180,10 +213,13 @@ describe("the engine sidebar inside Nabla's Chat tab", () => {
     await expect.element(screen.getByRole("button", { name: "Usage" })).not.toBeInTheDocument();
     const pullRequests = screen.getByRole("button", { name: "Pull requests" });
     await expect.element(pullRequests).toBeVisible();
-    const search = screen.getByRole("combobox", { name: "Search threads" });
-    const searchGroup = search.element().closest('[data-sidebar="group"]')!;
+    // The head is one group: the title, these rows, then what the chats are narrowed to.
+    const title = screen.getByTestId("nabla-sidebar-title");
+    const filters = screen.getByTestId("nabla-chat-filters");
     const rowsGroup = pullRequests.element().closest('[data-sidebar="group"]')!;
-    expect(rowsGroup.previousElementSibling).toBe(searchGroup);
+    expect(rowsGroup.contains(title.element()) && rowsGroup.contains(filters.element())).toBe(true);
+    expect(rect(pullRequests.element()).top).toBeGreaterThan(rect(title.element()).bottom);
+    expect(rect(filters.element()).top).toBeGreaterThan(rect(pullRequests.element()).bottom);
     expect(rect(pullRequests.element()).height).toBe(32);
     const footer = screen.container.querySelector('[data-sidebar="footer"]')!;
     expect(footer.checkVisibility()).toBe(false);
@@ -199,5 +235,105 @@ describe("the engine sidebar inside Nabla's Chat tab", () => {
     await expect.element(pullRequests).toHaveAttribute("aria-current", "page");
     // The utility page's Back button is the footer's only item, so the footer shows again.
     await expect.element(screen.getByRole("button", { name: "Back" })).toBeVisible();
+  });
+
+  it("lists the channels as conversations of their own below its pages", async () => {
+    using stack = new DisposableStack();
+    setup(stack);
+    stack.defer(() => setNablaEmbedded(false));
+    stack.defer(() => setNablaChannels([]));
+    await page.viewport(1600, 1000);
+    await using screen = await render(shell());
+    await act(() => {
+      setNablaEmbedded(true);
+      setNablaViews({ inbox: { count: 0 }, tasks: { live: false } });
+    });
+    const tasks = screen.getByRole("button", { name: "Tasks", exact: true });
+    await expect.element(tasks).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /channel/ })).not.toBeInTheDocument();
+
+    const channel = (id: string, unread = false) => ({ id, name: id, organization: null, unread });
+    await act(() =>
+      setNablaChannels([
+        { id: "web", name: "web", organization: "Acme", unread: true },
+        ...["app", "docs", "ops", "lab"].map((id) => channel(id)),
+        channel("old"),
+        channel("older", true),
+        channel("oldest"),
+      ]),
+    );
+    const web = screen.getByRole("button", { name: /^web ?, unread ?Acme ?channel$/ });
+    await expect.element(web).toBeVisible();
+    await expect.element(web).toHaveAttribute("data-unread", "true");
+    // A long name is cut in its row, so hovering has to say all of it.
+    await expect.element(web).toHaveAttribute("title", "web · Acme");
+    await expect
+      .element(screen.getByRole("button", { name: /^app ?channel$/ }))
+      .toHaveAttribute("title", "app");
+    expect(web.element().closest('[data-sidebar="group"]')).toBe(
+      tasks.element().closest('[data-sidebar="group"]'),
+    );
+    expect(rect(web.element()).height).toBe(32);
+    expect(rect(web.element()).top).toBeGreaterThan(rect(tasks.element()).bottom - 1);
+
+    // Past the first five only the ones with news stay in sight.
+    await expect.element(screen.getByRole("button", { name: /^older/ })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^old ?channel$/ }))
+      .not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "2 more channels" }));
+    await expect.element(screen.getByRole("button", { name: /^oldest ?channel$/ })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Fewer channels" }));
+    await expect.element(screen.getByRole("button", { name: /^oldest/ })).not.toBeInTheDocument();
+
+    await userEvent.click(web);
+    await vi.waitFor(() =>
+      expect(screen.router!.state.location.pathname).toBe("/nabla/channel/web"),
+    );
+  });
+
+  it("keeps its filters in place while the host has not read the channels again", async () => {
+    using stack = new DisposableStack();
+    setup(stack);
+    stack.defer(() => setNablaEmbedded(false));
+    stack.defer(() => setNablaChannels([]));
+    let channels: unknown = [{ id: "store", name: "Store App", organization: null, unread: false }];
+    let changed = () => {};
+    const follow = () =>
+      followNablaChannels(
+        {
+          current: () => channels,
+          subscribe: (listener) => {
+            changed = listener;
+            return () => {};
+          },
+        },
+        () => "env-local",
+      );
+    const says = (next: unknown) =>
+      act(() => {
+        channels = next;
+        changed();
+      });
+    follow();
+
+    // The next start: the host knows nothing yet, and what this browser last saw stands in.
+    const known = channels;
+    channels = null;
+    setNablaChannels([]);
+    follow();
+    setNablaEmbedded(true);
+    setNablaViews({ inbox: { count: 0 }, tasks: { live: false } });
+    await page.viewport(1600, 1000);
+    await using screen = await render(shell());
+    const row = screen.getByRole("button", { name: /^Store App ?channel$/ });
+    await expect.element(row).toBeVisible();
+    const filters = screen.getByTestId("nabla-chat-filters");
+    const before = rect(filters.element()).top;
+    await says(known);
+    expect(rect(filters.element()).top).toBe(before);
+
+    await says([]);
+    await expect.element(row).not.toBeInTheDocument();
   });
 });

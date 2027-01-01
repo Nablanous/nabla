@@ -12,6 +12,7 @@ import {
   AuthOrchestrationOperateScope,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
+  type EnvironmentId,
   type EnvironmentMachineKind,
   type NablaEngineAgent,
   type ProviderInstanceId,
@@ -30,13 +31,16 @@ import {
   SquarePenIcon,
   TerminalIcon,
   Undo2Icon,
+  XIcon,
 } from "lucide-react";
 import {
   memo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type KeyboardEventHandler,
   type MouseEvent as ReactMouseEvent,
+  type MouseEventHandler,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -72,7 +76,6 @@ import { getTriggerDisplayModelName } from "../components/chat/providerIconUtils
 import { makeWorkspaceFileDropHandlers } from "../components/chat/workspaceFileDrop";
 import {
   draftPenClassName,
-  draftSurfaceClassName,
   SIDEBAR_SORTABLE_DRAG_DISABLED,
   type SidebarProviderEntry,
   type SidebarSweepAction,
@@ -81,7 +84,7 @@ import { InlineButton } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import { MiddleTruncate } from "../components/ui/middle-truncate";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { useThreadHasUnsentDraft } from "../composerDraftStore";
+import { type ComposerThreadDraftState, useThreadHasUnsentDraft } from "../composerDraftStore";
 import { useSupportsMultiplePullRequests } from "../hooks/useSupportsMultiplePullRequests";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { cn } from "../lib/utils";
@@ -89,6 +92,11 @@ import { shouldShowInstanceBadge } from "../providerInstances";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useSplitPaneStore } from "../splitPaneStore";
 import { useThreadShell } from "../state/entities";
+import {
+  useEnvironmentIdentities,
+  useEnvironmentMachines,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -102,14 +110,15 @@ import { AgentFace, AgentModelLine } from "./AgentFace";
 import {
   nablaAgentNameForInstance,
   nablaGoneAgentModelName,
-  nablaTeamStart,
+  nablaRowTeam,
   nablaThreadAgent,
   nablaThreadAgentName,
   type NablaAgentIdentity,
 } from "./agentNames";
 import { SCRATCH_PROJECT_TITLE } from "../components/settings/ProjectSettingsPanel.logic";
 import { NablaEnvironmentBadge } from "./NablaEnvironmentBadge";
-import { NablaRowStatus } from "./NablaRowStatus";
+import { NablaRowEnd, NablaRowStatus } from "./NablaRowStatus";
+import { NablaStateWord } from "./NablaStateWord";
 import { nablaThreadState } from "./nablaThreadState";
 import { unlistedModelLabel } from "./unlistedModel";
 import "./nablaSidebar.css";
@@ -127,7 +136,7 @@ function humanizeInstanceId(value: string): string {
 }
 
 /** Resolves a thread's provider driver kind for its logo, even without live entries. */
-function resolveNablaRowDriverKind(
+export function resolveNablaRowDriverKind(
   modelInstanceId: ProviderInstanceId,
   providerEntry: SidebarProviderEntry | null,
   agent: NablaAgentIdentity | null,
@@ -141,7 +150,7 @@ function resolveNablaRowDriverKind(
 }
 
 /** Resolves the bold Line 1 agent or provider label for a Nabla sidebar row. */
-function resolveNablaRowAgentName(
+export function resolveNablaRowAgentName(
   modelInstanceId: ProviderInstanceId,
   providerEntry: SidebarProviderEntry | null,
   agent: NablaAgentIdentity | null,
@@ -165,6 +174,223 @@ function resolveNablaRowAgentName(
   const trimmedRuntime = runtimeProviderName?.trim();
   if (trimmedRuntime) return trimmedRuntime;
   return humanizeInstanceId(modelInstanceId) || modelInstanceId;
+}
+
+const RESTING_SURFACE = "bg-transparent hover:bg-sidebar-row-hover";
+
+/** An open chat's row, whatever kind of chat it is: one size, and a surface for the open one only. */
+export function nablaChatRowClass(active: boolean, surface = RESTING_SURFACE) {
+  return cn(
+    "group/sidebar-row relative flex w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-md px-2.5 py-2 text-left text-sidebar-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    active ? "bg-sidebar-row-active" : surface,
+  );
+}
+
+/** Who answers in a chat, in the rows' 32px column: an agent's face, or a program's bare logo. */
+export function NablaRowFace(props: {
+  readonly agent: NablaAgentIdentity | null;
+  readonly name: string;
+  readonly driverKind: ProviderDriverKind | null;
+  readonly entry: SidebarProviderEntry | null;
+}) {
+  const { agent, driverKind, entry, name } = props;
+  // A team's picture holds up to three faces, so it reaches 2px past the column.
+  if (agent !== null) return <AgentFace agent={agent} size={agent.kind === "team" ? 36 : 32} />;
+  if (driverKind === null) {
+    return (
+      <span className="text-2xs leading-none font-semibold uppercase">
+        {providerInstanceInitials(name) || "?"}
+      </span>
+    );
+  }
+  return (
+    <ProviderInstanceIcon
+      driverKind={driverKind}
+      displayName={name}
+      accentColor={entry?.accentColor}
+      acpRegistryAgentId={entry?.acpRegistryAgentId}
+      acpRegistryIconUrl={entry?.acpRegistryIconUrl}
+      showBadge={false}
+      iconClassName="size-5.5"
+    />
+  );
+}
+
+/**
+ * What the row of an open chat says, wherever the chat runs and whether or not it has started: who
+ * answers, by picture and name, how it stands at the end, what it is about, and one quiet line.
+ */
+export function NablaChatRowContent(props: {
+  readonly face: ReactNode;
+  readonly name: string;
+  /** Beside the name: a pin, or the pen of words not sent yet. */
+  readonly marks?: ReactNode;
+  readonly end: ReactNode;
+  readonly title: string;
+  readonly unread?: boolean;
+  readonly titleBusy?: boolean;
+  /** Stands in the title's place while the chat is renamed. */
+  readonly titleInput?: ReactNode;
+  /** The quiet line, or null when the two above say it all: the row is `data-nabla-two-lines`. */
+  readonly note: ReactNode;
+}) {
+  const { end, face, marks, name, note, title, titleBusy = false, titleInput, unread } = props;
+  return (
+    <>
+      <span
+        aria-hidden
+        data-testid="nabla-row-avatar"
+        className="relative flex size-8 shrink-0 items-center justify-center text-sidebar-foreground"
+      >
+        {face}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col justify-center">
+        <div className="relative flex h-4 min-w-0 items-center gap-1.5">
+          <span
+            data-testid="nabla-row-agent"
+            data-nabla-row-agent=""
+            className="min-w-0 truncate text-xs leading-4 font-medium"
+          >
+            {name}
+          </span>
+          {marks}
+          {end}
+        </div>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {titleInput ?? (
+            <span
+              data-testid="nabla-row-title"
+              data-nabla-row-title=""
+              data-unread={unread ? "true" : undefined}
+              dir={textDirection(title)}
+              className={cn(
+                "min-w-0 flex-1 truncate font-normal text-sidebar-foreground",
+                titleBusy && "opacity-55",
+              )}
+            >
+              {title}
+            </span>
+          )}
+          {titleBusy ? (
+            <span role="status" className="sr-only">
+              Regenerating title
+            </span>
+          ) : null}
+        </div>
+        {note === null ? null : (
+          <div
+            data-testid="nabla-row-meta"
+            data-nabla-row-meta=""
+            className="flex h-4 min-w-0 items-center gap-1 text-sidebar-muted-foreground"
+          >
+            {note}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** A chat not started yet: the row it will have, with `Draft` where its time is going to stand. */
+export function NablaDraftRow(props: {
+  readonly draftId: string;
+  readonly composer: Pick<ComposerThreadDraftState, "activeProvider" | "modelSelectionByProvider">;
+  readonly environmentId: EnvironmentId;
+  readonly agent: NablaAgentIdentity | null;
+  readonly entries: ReadonlyMap<string, SidebarProviderEntry> | undefined;
+  readonly title: string;
+  readonly accessibility: ReturnType<typeof resolveSidebarRowAccessibility>;
+  readonly active: boolean;
+  readonly onClick: () => void;
+  readonly onContextMenu: MouseEventHandler;
+  readonly onKeyDown: KeyboardEventHandler;
+  readonly onDiscard: MouseEventHandler;
+}) {
+  const { accessibility, active, agent, composer, environmentId, title } = props;
+  const here = usePrimaryEnvironmentId();
+  const machine = useEnvironmentMachines().get(environmentId) ?? "server";
+  const computer = useEnvironmentIdentities().find(
+    (known) => known.environmentId === environmentId,
+  );
+  const remote = here !== null && environmentId !== here;
+  const { activeProvider, modelSelectionByProvider } = composer;
+  // Null until a model is picked, by the person or from the last chat.
+  const instanceId =
+    activeProvider === null
+      ? null
+      : (modelSelectionByProvider[activeProvider]?.instanceId ?? activeProvider);
+  const entry = (instanceId && props.entries?.get(instanceId)) || null;
+  const name =
+    instanceId === null ? "New thread" : resolveNablaRowAgentName(instanceId, entry, agent);
+  const team = agent?.teamName;
+  const rowTeam = nablaRowTeam(team, title);
+  const namedComputer = !team || remote ? computer : undefined;
+  const note =
+    rowTeam === null && namedComputer === undefined ? null : (
+      <>
+        {rowTeam === null ? null : <span className="min-w-0 truncate">{rowTeam}</span>}
+        {namedComputer ? (
+          <NablaEnvironmentBadge
+            label={namedComputer.label}
+            machine={machine}
+            isRemote={remote}
+            className="max-w-full min-w-0 shrink"
+          />
+        ) : null}
+      </>
+    );
+  return (
+    <li
+      className="list-none py-0.5"
+      data-nabla-thread-item=""
+      data-nabla-two-lines={note === null ? "" : undefined}
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        data-sidebar-row={`draft:${props.draftId}`}
+        data-testid="sidebar-draft-row"
+        data-nabla-thread-row=""
+        data-active={active ? "true" : undefined}
+        aria-label={accessibility.label}
+        aria-current={accessibility.current}
+        className={nablaChatRowClass(active)}
+        onClick={props.onClick}
+        onContextMenu={props.onContextMenu}
+        onKeyDown={props.onKeyDown}
+      >
+        <NablaChatRowContent
+          face={
+            instanceId === null ? (
+              <SquarePenIcon className="size-5 text-sidebar-muted-foreground" />
+            ) : (
+              <NablaRowFace
+                agent={agent}
+                name={name}
+                driverKind={resolveNablaRowDriverKind(instanceId, entry, agent)}
+                entry={entry}
+              />
+            )
+          }
+          name={name}
+          end={
+            <NablaRowEnd
+              action={{
+                name: "Discard draft",
+                word: "Discard",
+                icon: XIcon,
+                onClick: props.onDiscard,
+              }}
+            >
+              <NablaStateWord word="Draft" />
+            </NablaRowEnd>
+          }
+          title={title}
+          note={note}
+        />
+      </div>
+    </li>
+  );
 }
 
 function terminalProcessLabel(count: number): string {
@@ -309,18 +535,20 @@ function NablaRowHoverCard({
         }
       >
         {projectDisplayName ? (
-          <div className="flex min-w-0 items-center gap-2">
-            {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
-            <div className="min-w-0 truncate text-foreground/75">{projectDisplayName}</div>
+          <div className="flex min-w-0 items-start gap-2">
+            {project ? (
+              <ProjectFavicon project={project} className="mt-0.5 size-3 shrink-0" />
+            ) : null}
+            <div className="min-w-0 wrap-anywhere text-foreground/75">{projectDisplayName}</div>
           </div>
         ) : null}
         {environmentLabel ? (
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-start gap-2">
             <EnvironmentMachineIcon
               kind={environmentMachine}
-              className="size-3 shrink-0 stroke-muted-foreground"
+              className="mt-0.5 size-3 shrink-0 stroke-muted-foreground"
             />
-            <div className="min-w-0 truncate text-foreground/75">{environmentLabel}</div>
+            <div className="min-w-0 wrap-anywhere text-foreground/75">{environmentLabel}</div>
           </div>
         ) : null}
         {thread.branch ? (
@@ -338,13 +566,13 @@ function NablaRowHoverCard({
           </div>
         ) : null}
         {agent !== null ? (
-          <div className="flex min-w-0 items-center gap-2 text-foreground/75">
+          <div className="flex min-w-0 items-start gap-2 text-foreground/75">
             {/* Centred on the 12px icons of the other lines. */}
-            <AgentFace agent={agent} size={16} className="-mx-0.5" />
+            <AgentFace agent={agent} size={16} className="-mx-0.5 mt-px" />
             <AgentModelLine agent={agent} model={agentModel} />
           </div>
         ) : driverKind ? (
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-start gap-2">
             <ProviderInstanceIcon
               driverKind={driverKind}
               displayName={
@@ -356,9 +584,9 @@ function NablaRowHoverCard({
               showBadge={showInstanceBadge && providerEntry?.accentColor !== undefined}
               badgeContent="none"
               badgeClassName="h-2 min-w-2 px-0"
-              iconClassName="size-3 shrink-0 grayscale opacity-60"
+              iconClassName="mt-0.5 size-3 shrink-0 grayscale opacity-60"
             />
-            <div className="min-w-0 truncate text-foreground/75">
+            <div className="min-w-0 wrap-anywhere text-foreground/75">
               {showInstanceBadge && providerEntry
                 ? `${modelLabel} · ${providerEntry.displayName}`
                 : modelLabel}
@@ -366,9 +594,9 @@ function NablaRowHoverCard({
           </div>
         ) : null}
         {previousProviderNames.length > 0 ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <div className="min-w-0 truncate text-foreground/75">
+          <div className="flex min-w-0 items-start gap-2">
+            <ArrowRightLeftIcon className="mt-0.5 size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 wrap-anywhere text-foreground/75">
               Handed off from {previousProviderNames.join(", ")}
             </div>
           </div>
@@ -644,10 +872,9 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
   );
   const state = nablaThreadState(status, isWoke);
   const team = agent?.teamName;
-  const started = nablaTeamStart(thread, agent);
 
   const accessibility = resolveSidebarRowAccessibility({
-    title: started ? `${thread.title}, ${started}` : thread.title,
+    title: thread.title,
     statusLabel: statusAccessibilityLabel(
       status,
       isWoke,
@@ -794,11 +1021,38 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const computer = props.environmentLabel?.trim() ?? "";
+  const rowTeam = nablaRowTeam(team, thread.title);
+  const namesComputer = computer !== "" && (!team || props.isRemoteEnvironment === true);
+  const note =
+    team &&
+    rowTeam === null &&
+    !namesComputer &&
+    terminalProcessCount === 0 &&
+    prBadge === null ? null : (
+      <>
+        <span className="flex min-w-0 flex-1 items-center gap-1">
+          {rowTeam === null ? null : <span className="min-w-0 truncate">{rowTeam}</span>}
+          {namesComputer ? (
+            <NablaEnvironmentBadge
+              label={computer}
+              machine={props.environmentMachine}
+              isRemote={props.isRemoteEnvironment ?? false}
+              className="max-w-full min-w-0 shrink"
+            />
+          ) : team ? null : (
+            <span className="min-w-0 truncate">{props.scratchMachineLabel}</span>
+          )}
+        </span>
+        {terminalStatusIcon}
+        {prBadge}
+      </>
+    );
 
   return (
     <li
       data-thread-item={threadKey}
       data-nabla-thread-item=""
+      data-nabla-two-lines={note === null ? "" : undefined}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       className={cn("list-none py-0.5", sortable?.isDragging && "relative z-20")}
@@ -821,16 +1075,14 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
               aria-current={accessibility.current}
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
-                "group/sidebar-row relative flex w-full cursor-pointer items-center gap-2.5 overflow-hidden rounded-md px-2.5 py-2 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                props.isActive
-                  ? "bg-sidebar-row-active text-sidebar-foreground"
-                  : isSelected || props.sweepAction !== null
-                    ? "bg-sidebar-row-selected text-sidebar-foreground"
-                    : hasUnsentDraft
-                      ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-                      : isSplitOpen
-                        ? "bg-sidebar-row-hover text-sidebar-foreground"
-                        : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+                nablaChatRowClass(
+                  props.isActive,
+                  isSelected || props.sweepAction !== null
+                    ? "bg-sidebar-row-selected"
+                    : isSplitOpen
+                      ? "bg-sidebar-row-hover"
+                      : undefined,
+                ),
                 isFileDragOver && "ring-1 ring-inset ring-primary/70",
                 isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
                 sortable?.isDragging && "bg-sidebar-row-active opacity-100 shadow-lg",
@@ -842,76 +1094,58 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
             />
           }
         >
-          <span
-            aria-hidden
-            data-testid="nabla-row-avatar"
-            className="relative flex size-8 shrink-0 items-center justify-center text-sidebar-foreground"
-          >
-            {agent !== null ? (
-              // A team's picture holds up to three faces, so it reaches 2px past the column.
-              <AgentFace agent={agent} size={agent.kind === "team" ? 36 : 32} />
-            ) : avatarDriverKind !== null ? (
-              <ProviderInstanceIcon
+          <NablaChatRowContent
+            face={
+              <NablaRowFace
+                agent={agent}
+                name={agentDisplayName}
                 driverKind={avatarDriverKind}
-                displayName={agentDisplayName}
-                accentColor={providerEntry?.accentColor}
-                acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
-                acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
-                showBadge={false}
-                iconClassName="size-5.5"
+                entry={providerEntry}
               />
-            ) : (
-              <span className="text-2xs leading-none font-semibold uppercase">
-                {providerInstanceInitials(agentDisplayName) || "?"}
-              </span>
-            )}
-          </span>
-
-          <div className="flex min-w-0 flex-1 flex-col justify-center">
-            <div className="relative flex h-4 min-w-0 items-center gap-1.5">
-              <span
-                data-testid="nabla-row-agent"
-                data-nabla-row-agent=""
-                className="min-w-0 truncate text-xs leading-4 font-medium"
-              >
-                {agentDisplayName}
-              </span>
-              {hasUnsentDraft ? <SquarePenIcon aria-hidden className={draftPenClassName} /> : null}
-              {showPin ? (
-                props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <button
-                          type="button"
-                          aria-label="Unpin thread"
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onClick={handleUnpinClick}
-                          className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-sidebar-muted-foreground/70 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            }
+            name={agentDisplayName}
+            marks={
+              <>
+                {hasUnsentDraft ? (
+                  <SquarePenIcon aria-hidden className={draftPenClassName} />
+                ) : null}
+                {showPin ? (
+                  props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label="Unpin thread"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={handleUnpinClick}
+                            className="group/unpin inline-flex cursor-pointer items-center rounded-sm text-sidebar-muted-foreground/70 outline-none transition-colors hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          />
+                        }
+                      >
+                        <PinIcon
+                          aria-hidden
+                          className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
                         />
-                      }
-                    >
-                      <PinIcon
-                        aria-hidden
-                        className="size-3 shrink-0 group-hover/unpin:hidden group-focus-visible/unpin:hidden"
-                      />
-                      <PinOffIcon
-                        aria-hidden
-                        className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
-                      />
-                    </TooltipTrigger>
-                    <TooltipPopup>Unpin thread</TooltipPopup>
-                  </Tooltip>
-                ) : (
-                  <PinIcon
-                    aria-label="Pinned"
-                    role="img"
-                    className="size-3 shrink-0 text-sidebar-muted-foreground/70"
-                  />
-                )
-              ) : null}
-
-              {sortable?.isDragging ? (
+                        <PinOffIcon
+                          aria-hidden
+                          className="hidden size-3 shrink-0 group-hover/unpin:block group-focus-visible/unpin:block"
+                        />
+                      </TooltipTrigger>
+                      <TooltipPopup>Unpin thread</TooltipPopup>
+                    </Tooltip>
+                  ) : (
+                    <PinIcon
+                      aria-label="Pinned"
+                      role="img"
+                      className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+                    />
+                  )
+                ) : null}
+              </>
+            }
+            end={
+              sortable?.isDragging ? (
                 dragDestination
               ) : props.sweepAction !== null ? (
                 dragDestination
@@ -925,74 +1159,26 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
                 <NablaRowStatus
                   thread={thread}
                   state={state}
-                  showActivityTime
                   onSettle={canSettleThread ? handleSettleClick : undefined}
                   onPointerDown={handleActionPointerDown}
                 />
-              )}
-            </div>
-
-            <div className="flex min-w-0 items-center gap-1.5">
-              {isRenaming ? (
+              )
+            }
+            title={thread.title}
+            unread={isUnread && !props.isActive}
+            titleBusy={isRegeneratingTitle}
+            titleInput={
+              isRenaming ? (
                 <ThreadRenameInput
                   title={renamingTitle}
                   onTitleChange={onRenameTitleChange}
                   onCommit={() => onCommitRename(threadRef, renamingTitle)}
                   onCancel={onCancelRename}
                 />
-              ) : (
-                <span
-                  data-testid="nabla-row-title"
-                  data-nabla-row-title=""
-                  data-unread={isUnread && !props.isActive ? "true" : undefined}
-                  dir={textDirection(thread.title)}
-                  className={cn(
-                    "min-w-0 flex-1 truncate font-normal text-sidebar-foreground",
-                    isRegeneratingTitle && "opacity-55",
-                  )}
-                >
-                  {thread.title}
-                </span>
-              )}
-              {isRegeneratingTitle ? (
-                <span role="status" className="sr-only">
-                  Regenerating title
-                </span>
-              ) : null}
-            </div>
-
-            <div
-              data-testid="nabla-row-meta"
-              data-nabla-row-meta=""
-              className="flex h-4 min-w-0 items-center gap-1 text-sidebar-muted-foreground"
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-1">
-                {team ? (
-                  <>
-                    {team !== thread.title ? (
-                      <span className="min-w-0 truncate">{team}</span>
-                    ) : null}
-                    {started ? (
-                      <time dateTime={thread.createdAt} className="shrink-0 tabular-nums">
-                        {started}
-                      </time>
-                    ) : null}
-                  </>
-                ) : computer ? (
-                  <NablaEnvironmentBadge
-                    label={computer}
-                    machine={props.environmentMachine}
-                    isRemote={props.isRemoteEnvironment ?? false}
-                    className="max-w-full shrink"
-                  />
-                ) : (
-                  <span className="min-w-0 truncate">{props.scratchMachineLabel}</span>
-                )}
-              </span>
-              {terminalStatusIcon}
-              {prBadge}
-            </div>
-          </div>
+              ) : undefined
+            }
+            note={note}
+          />
         </TooltipTrigger>
         <NablaRowHoverCard
           thread={checkoutThread}

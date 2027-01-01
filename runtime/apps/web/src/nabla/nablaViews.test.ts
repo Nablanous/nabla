@@ -160,6 +160,8 @@ describe("Nabla views", () => {
     expect(readNablaViews()).toBe(views);
     setNablaViews({ inbox: { count: 5 }, tasks: { live: true } });
     expect(readNablaViews()).toEqual({ inbox: { count: 5 }, tasks: { live: true } });
+    setNablaViews({ inbox: { count: 5, unread: true }, tasks: { live: true } });
+    expect(readNablaViews()?.inbox.unread).toBe(true);
 
     setNablaViews(null);
     expect(readNablaViews()).toBeNull();

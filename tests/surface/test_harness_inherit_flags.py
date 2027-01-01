@@ -513,7 +513,7 @@ def test_a_built_agent_leaves_the_project_out_like_the_agent_it_is_built_on(monk
     assert cap["env"]["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] == "1"
     cap, result, said = _run_built(monkeypatch, _built("codex", "exec", "--skip-git-repo-check", "-", stdin=True), app)
     assert result.ok and said == line and cap["args"][:3] == ["codex", "exec", "-c"] and cap["args"][3].startswith("projects={") and "be careful" in cap["stdin"]
-    assert not any("approval_policy" in word for word in cap["args"]), "`exec` 는 본디 아무것도 묻지 않는다"
+    assert cap["args"][4:6] == ["-c", "approval_policy=never"], "믿지 않은 폴더에서도 exec 명령이 묻지 않게 승인 정책을 싣는다(#1874)"
     cap, _, _ = _run_built(monkeypatch, _built("codex", "exec", "-c", "project_doc_max_bytes=0", "-", stdin=True), app)
     assert "be careful" not in cap["stdin"], "지시 파일을 읽지 않게 지은 에이전트다"
     for command, env in (("grok", {"GROK_FOLDER_TRUST": "1"}), ("kimi", {"KIMI_CODE_TRUST_WORKSPACE": "0", "KIMI_CODE_WATCH": "0"})):
@@ -545,7 +545,10 @@ def test_a_built_agent_that_cannot_leave_the_project_out_starts_only_when_it_is_
     _answer(app, True)
     cap, result, said = _run_built(monkeypatch, _built(command, *args), app)
     held = cap["args"][1:3] if args[0] == "--setting-sources" else []
-    assert result.ok and said == [] and cap["args"] == [command, *held, *("p" if word == "{prompt}" else word for word in args)]
+    expected = [command, *held, *("p" if word == "{prompt}" else word for word in args)]
+    if command == "codex" and args[0] == "exec":
+        expected[2:2] = ["-c", "approval_policy=never"]
+    assert result.ok and said == [] and cap["args"] == expected
 
 
 def test_claude_hears_the_settings_it_was_given_and_the_projects_refusals_in_one(app):
@@ -736,6 +739,158 @@ def test_codex_does_not_trust_an_untrusted_project_and_still_hears_its_notes(mon
         assert os.name != "nt" or {str(inner).lower(), str(app).lower()} <= set(table)
         assert cap["stdin"].endswith("p") and (("be careful\n\neven more here" in cap["stdin"]) is heard)
     assert not (_fake_home / ".codex").exists(), "사람의 Codex 설정에 적지 않는다"
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("permission, sandbox", [
+    ("full", "danger-full-access"),
+    ("edits", None),
+    ("plan", "read-only"),
+])
+def test_codex_fresh_and_resumed_steps_share_approval_policy_and_keep_sandbox(monkeypatch, app, platform, permission, sandbox):
+    """권한 셋 × 플랫폼 둘에서 새 실행과 이어 하는 실행의 승인 정책이 같고 샌드박스는 종전 그대로다(#1874)."""
+    monkeypatch.setattr(codex_cli, "sys", SimpleNamespace(platform=platform))
+    expected_sandbox = ("danger-full-access" if platform == "win32" else "workspace-write") if sandbox is None else sandbox
+    resumed_stdout = json.dumps({"type": "item.completed", "item": {"id": "a", "type": "agent_message", "text": "OK"}})
+
+    for mode_node in (dict(INHERIT), {"id": "n", "harness_mode": "isolated"}):
+        fresh, ok_fresh, _ = _step(monkeypatch, "codex", mode_node, app, permission=permission)
+        assert ok_fresh.ok
+        f_args, f_cfg = fresh["args"], _after(fresh["args"], "-c")
+        if permission == "full":
+            assert "--dangerously-bypass-approvals-and-sandbox" in f_args and "--sandbox" not in f_args
+            assert "approval_policy=never" not in f_cfg
+        else:
+            assert _after(f_args, "--sandbox") == [expected_sandbox]
+            assert "--dangerously-bypass-approvals-and-sandbox" not in f_args
+            assert f_cfg.count("approval_policy=never") == 1
+
+        session = {**mode_node, "memory": "session"}
+        resumed, ok_resumed, _ = _step(monkeypatch, "codex", session, app, stdout=resumed_stdout, permission=permission,
+                                       resume_token="11111111-2222-3333-4444-555555555555")
+        assert ok_resumed.ok
+        r_args, r_cfg = resumed["args"], _after(resumed["args"], "-c")
+        assert r_args[1:3] == ["exec", "resume"] and "--sandbox" not in r_args and "--dangerously-bypass-approvals-and-sandbox" not in r_args
+        assert f"sandbox_mode={expected_sandbox}" in r_cfg and r_cfg.count("approval_policy=never") == 1
+
+        if mode_node["harness_mode"] == "isolated":
+            for args in (f_args, r_args):
+                assert "--ignore-user-config" in args and "project_doc_max_bytes=0" in _after(args, "-c")
+
+    # 네트워크를 켠 plan 도 approval_policy=never 를 두 번 싣지 않는다
+    from backend.executor.adapters.base import NETWORK_KEY
+    for kw in ({}, {"stdout": resumed_stdout, "resume_token": "11111111-2222-3333-4444-555555555555"}):
+        node = {**INHERIT, NETWORK_KEY: True, **({"memory": "session"} if kw else {})}
+        cap, ok, _ = _step(monkeypatch, "codex", node, app, permission="plan", **kw)
+        assert ok.ok and _after(cap["args"], "-c").count("approval_policy=never") == 1
+
+
+@pytest.mark.parametrize("subcmd", ["exec", "e"])
+def test_a_built_codex_exec_gets_never_policy_whether_the_project_is_trusted_or_not(monkeypatch, app, _fake_home, subcmd):
+    """Studio 와 사람이 지은 Codex exec 줄은 프로젝트 신뢰 여부와 무관하게 승인 정책을 싣는다(#1874)."""
+    plain = _fake_home / "work" / "plain"
+    (plain / ".git").mkdir(parents=True)
+    adapter = _built("codex", subcmd, "--sandbox", "workspace-write", "-", stdin=True)
+
+    # 믿지 않음(ask) · 없이(without) · 믿음(trusted) · 시작할 것 없음(none)
+    cap_ask, res_ask, _ = _run_built(monkeypatch, adapter, app)
+    assert res_ask.ok and _after(cap_ask["args"], "-c").count("approval_policy=never") == 1
+    assert any(v.startswith("projects=") for v in _after(cap_ask["args"], "-c"))
+
+    _answer(app, False)
+    cap_without, res_without, _ = _run_built(monkeypatch, adapter, app)
+    assert res_without.ok and _after(cap_without["args"], "-c").count("approval_policy=never") == 1
+    assert any(v.startswith("projects=") for v in _after(cap_without["args"], "-c"))
+
+    _answer(app, True)
+    cap_trusted, res_trusted, _ = _run_built(monkeypatch, adapter, app)
+    assert res_trusted.ok and _after(cap_trusted["args"], "-c") == ["approval_policy=never"]
+
+    cap_plain, res_plain, _ = _run_built(monkeypatch, adapter, plain)
+    assert res_plain.ok and _after(cap_plain["args"], "-c") == ["approval_policy=never"]
+
+    # non-flag 인자나 `--` 뒤의 문자열은 승인 플래그로 오인하지 않는다
+    non_flag = _built("codex", subcmd, "--add-dir", str(plain), "-c", 'developer_instructions="use --full-auto"', "--", "--full-auto")
+    cap_nf, res_nf, _ = _run_built(monkeypatch, non_flag, plain)
+    assert res_nf.ok and _after(cap_nf["args"], "-c").count("approval_policy=never") == 1
+
+
+@pytest.mark.parametrize("user_flags", [
+    ["-c", "approval_policy=on-request"],
+    ["--config", 'approval_policy="untrusted"'],
+    ["--config=approval_policy=on-request"],
+    ["-capproval_policy=on-request"],
+    ["-c", "approval_policy.reject.sandbox_approval=true"],
+    ["-c", "approvals_reviewer=user"],
+    ["--approvals-reviewer", "auto-review"],
+    ["--approvals-reviewer=user"],
+    ["--ask-for-approval", "on-request"],
+    ["--ask-for-approval=untrusted"],
+    ["-a", "on-request"],
+    ["-auntrusted"],
+    ["--full-auto"],
+    ["--approve-for-me"],
+    ["--dangerously-bypass-approvals-and-sandbox"],
+    ["--yolo"],
+], ids=lambda v: " ".join(v))
+def test_a_built_codex_keeps_the_approval_policy_the_user_wrote_in_args(monkeypatch, app, user_flags):
+    """사람이 명령줄에 승인 정책·심사자·우회를 적어 두었으면 믿지 않은 프로젝트에서도 믿은 프로젝트에서도 덮어쓰지 않는다."""
+    adapter = _built("codex", "exec", *user_flags, "-", stdin=True)
+    for trust in (None, True):
+        if trust is not None:
+            _answer(app, trust)
+        cap, res, _ = _run_built(monkeypatch, adapter, app)
+        assert res.ok and "approval_policy=never" not in _after(cap["args"], "-c")
+
+
+@pytest.mark.parametrize("toml_body", [
+    'approval_policy = "on-request"\n',
+    'approvals_reviewer = "user"\n',
+    '[approval_policy.reject]\nsandbox_approval = true\n',
+    'profile = "strict"\n[profiles.strict]\napproval_policy = "on-request"\n',
+], ids=["policy", "reviewer", "granular", "profile"])
+def test_a_built_codex_respects_config_toml_unless_ignore_user_config_is_set(monkeypatch, app, tmp_path, toml_body):
+    """`config.toml` 에 승인 설정이 있으면 더하지 않고, `--ignore-user-config` 가 있으면 `config.toml` 을 무시하고 더한다."""
+    codex_home = tmp_path / "custom-codex-home"
+    _put(codex_home, "config.toml", toml_body)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    plain_exec = _built("codex", "exec", "--sandbox", "workspace-write", "-", stdin=True)
+    ignored = _built("codex", "exec", "--ignore-user-config", "--sandbox", "workspace-write", "-", stdin=True)
+    ignored_with_cli = _built("codex", "exec", "--ignore-user-config", "-c", "approval_policy=on-request", "-", stdin=True)
+
+    for trust in (None, True):
+        if trust is not None:
+            _answer(app, trust)
+        cap_cfg, res_cfg, _ = _run_built(monkeypatch, plain_exec, app)
+        assert res_cfg.ok and "approval_policy=never" not in _after(cap_cfg["args"], "-c")
+        cap_ign, res_ign, _ = _run_built(monkeypatch, ignored, app)
+        assert res_ign.ok and _after(cap_ign["args"], "-c").count("approval_policy=never") == 1
+        cap_both, res_both, _ = _run_built(monkeypatch, ignored_with_cli, app)
+        assert res_both.ok and _after(cap_both["args"], "-c").count("approval_policy=never") == 0
+
+    # 창(`screen=True`)의 on-request 는 바뀌지 않는다
+    empty_home = tmp_path / "empty-codex-home"
+    empty_home.mkdir()
+    argv_screen, _ = external_cli.in_project("ask", "codex", ["codex", "hi"], {"CODEX_HOME": str(empty_home)}, app, screen=True)
+    assert 'approval_policy="on-request"' in _after(argv_screen, "-c") and "approval_policy=never" not in _after(argv_screen, "-c")
+    argv_trusted_screen, _ = external_cli.in_project("trusted", "codex", ["codex", "hi"], {"CODEX_HOME": str(empty_home)}, app, screen=True)
+    assert argv_trusted_screen == ["codex", "hi"]
+
+
+def test_a_built_codex_checks_layered_profile_and_ignores_unrelated_config_toml(monkeypatch, app, tmp_path):
+    """고른 프로필 파일(`-p <이름>`)의 승인 설정은 존중하고, 승인과 무관한 `config.toml` 은 가로막지 않는다."""
+    codex_home = tmp_path / "profile-codex-home"
+    _put(codex_home, "config.toml", 'model = "gpt-5"\n[profiles.other]\napproval_policy = "on-request"\n')
+    _put(codex_home, "strict.config.toml", 'approval_policy = "on-request"\n')
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    plain, res_plain, _ = _run_built(monkeypatch, _built("codex", "exec", "--sandbox", "workspace-write", "-", stdin=True), app)
+    assert res_plain.ok and _after(plain["args"], "-c").count("approval_policy=never") == 1
+    layered, res_layered, _ = _run_built(monkeypatch, _built("codex", "exec", "-p", "strict", "--sandbox", "workspace-write", "-", stdin=True), app)
+    assert res_layered.ok and "approval_policy=never" not in _after(layered["args"], "-c")
+    ignored, res_ignored, _ = _run_built(monkeypatch, _built("codex", "exec", "--ignore-user-config", "-p", "strict", "--sandbox", "workspace-write", "-", stdin=True), app)
+    assert res_ignored.ok and _after(ignored["args"], "-c").count("approval_policy=never") == 1
 
 
 def test_codex_is_told_about_the_repository_a_worktree_belongs_to(app):

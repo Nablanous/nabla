@@ -8,6 +8,7 @@
 // 노드마다 돌 모델 · 강도는 상세의 `start_view.nodes`(노드 id 로 맞춘다)가 말한다 - 값이 없으면 그 CLI 의 기본이고, 그 칸이 없는 옛 서버는 `—` 다.
 import { Fragment, useEffect, useState } from 'react'
 import { api } from '../../api.js'
+import { useDraft } from '../../features/workspace/drafts.js'
 import { errorText } from '../../lib/errorText.js'
 import { fmtClock, humanizeId } from '../../lib/format.js'
 import { assigneeLabel, engineRequester, engineSource, nodeAgents, nodeLabel, permissionWord, taskStatusWord } from '../../lib/inboxCopy.js'
@@ -17,11 +18,10 @@ import { effortWord, modelWord } from '../../lib/startApproval.js'
 import { useTaskDetail } from '../../lib/useTaskDetail.js'
 import { STALE_LINE, isStale, revisionState, withRevision } from '../../lib/taskRevision.js'
 import { openTaskDetail } from '../../lib/taskBoardNav.js'
-import ErrorNote from './ErrorNote.jsx'
+import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import SenderFace from './SenderFace.jsx'
 import TaskFacts from './TaskFacts.jsx'
 import { ApprovalActions, Button } from '../ui/index.js'
-import CountTitle from '../CountTitle.jsx'
 
 const SHORT = 12            // 지문 · 팀 판은 앞 12자만 보인다
 const TICK_MS = 30_000      // 남은 시간 표시를 다시 그리는 주기
@@ -93,7 +93,7 @@ export default function RunRequestCard({ task, agent, active = true, onOpenTeam 
   // 상세는 보이는 Inbox 에서만 읽고 늘 지금의 것으로 둔다 - `current` 가 아니면(Inbox 가 다시 보이는 중 · 요청이 바뀜 · 마지막 읽기 실패) 승인은 꺼진다
   const { detail, loadError, current, reload } = useTaskDetail(task.id, task.updated_at, active)
   const [share, setShare] = useState(task.share_result !== false)
-  const [reason, setReason] = useState('')
+  const [reason, setReason] = useDraft(`reject:${task.id}`)
   const [busy, setBusy] = useState(null)
   const [sent, setSent] = useState(false)      // 결정이 서버에 받아들여졌다 - 목록이 아직 낡았어도 같은 카드로 두 번 누르지 못하게 잠근다
   const [error, setError] = useState(null)
@@ -120,7 +120,7 @@ export default function RunRequestCard({ task, agent, active = true, onOpenTeam 
   const teamName = view?.team_name
   const assignee = assigneeLabel(merged, roster, teamName)
   // `nodes` 는 상세를 읽어 `run_request_view` 가 있어야 배열이다 - 못 읽었으면 막힌다. `current` 가 아니면(다시 보이는 중 · 마지막 읽기 실패) 화면의 값이 낡았을 수 있으므로 그때도 막는다 (반려 · 철회는 안전한 쪽이라 둔다).
-  // 종량 API 를 쓰는 팀은 비용 승인(Inbox 위쪽의 Cost approvals)이 먼저다 - 서버는 비용 승인 전의 이 승인을 409 로 거절한다. 반려 · 철회는 그대로 열려 있다.
+  // 종량 API 를 쓰는 팀은 비용 승인이 먼저다 - 서버는 비용 승인 전의 이 승인을 409 로 거절한다. 반려 · 철회는 그대로 열려 있다.
   const costWait = isCostWaiting(merged)
   const canApprove = !!nodes && current && !changed && !expired && !closed && !sent && busy === null && !costWait
   const decided = busy !== null || sent
@@ -138,7 +138,7 @@ export default function RunRequestCard({ task, agent, active = true, onOpenTeam 
       if (kind === 'approve') await api.approveTask(task.id, withRevision({ share_result: share }, detail))
       else if (kind === 'reject') await api.rejectTask(task.id, withRevision(reason.trim() ? { comment: reason.trim() } : {}, detail))
       else await api.stopTask(task.id)
-      setSent(true)
+      setSent(true); setReason('')
       await refreshInbox(true)
     } catch (err) {
       if (isStale(err)) { reload(); setError({ line: STALE_LINE, detail: '' }) }
@@ -186,9 +186,9 @@ export default function RunRequestCard({ task, agent, active = true, onOpenTeam 
     <input className="input w-full" aria-label="Reason for rejecting" placeholder="Reason for rejecting (optional)"
       maxLength={REASON_CHARS} value={reason} disabled={decided} onChange={(e) => setReason(e.target.value)} />
 
-    <ErrorNote error={error} textTestId="run-request-error" />
+    <DecisionError error={error} textTestId="run-request-error" />
     {sent && <p role="status" className="text-sm text-mut" data-testid="run-request-sent">Decision sent. Updating the Inbox…</p>}
-    {costWait && !closed && <p role="status" className="text-sm text-warn" data-testid="run-request-cost-wait">Approve its cost under Cost approvals first.</p>}
+    {costWait && !closed && <p role="status" className="text-sm text-warn" data-testid="run-request-cost-wait">Approve its API cost first.</p>}
     <ApprovalActions approve={{ disabled: !canApprove, busy: busy === 'approve', onClick: () => decide('approve') }}
       reject={{ disabled: decided || closed || detailPending, busy: busy === 'reject', onClick: () => decide('reject') }}>
       <Button variant="ghost" disabled={decided || closed} onClick={() => decide('withdraw')}>
@@ -212,18 +212,4 @@ export default function RunRequestCard({ task, agent, active = true, onOpenTeam 
       <p className="mt-2 text-xs text-mut">Approval covers this team version only.</p>
     </details>
   </article>
-}
-
-// Inbox 위쪽의 한 구역 - 승인을 기다리는 팀 실행 요청을 카드로 늘 펼쳐 둔다(접힌 목록에 숨기지 않는다).
-// `total` 은 서버가 센 전체 대기 수다 - 목록이 최근 200건에서 잘렸으면 그 사실을 말한다(조용히 빼지 않는다).
-export function RunRequestList({ tasks, total = tasks.length, agents = [], active = true, onOpenTeam }) {
-  const shown = Math.max(total, tasks.length)
-  return <section aria-label="Team run requests" data-testid="inbox-run-requests" className="space-y-3">
-    <CountTitle count={shown}>Team runs to approve</CountTitle>
-    {shown > tasks.length && <p className="text-xs text-mut" data-testid="run-requests-truncated">{tasks.length
-      ? `Showing the latest ${tasks.length} of ${shown}`
-      : `Refresh to load ${shown === 1 ? 'it' : 'them'}`}</p>}
-    {tasks.map((task) => <RunRequestCard key={task.id} task={task} active={active} onOpenTeam={onOpenTeam}
-      agent={agents.find((a) => a.connection === task.connection)} />)}
-  </section>
 }

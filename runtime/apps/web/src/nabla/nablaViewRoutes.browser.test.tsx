@@ -194,7 +194,7 @@ describe("Nabla's Inbox and Tasks pages on the app's routes", () => {
     await expect.element(page.getByRole("button", { name: /^Inbox/ })).not.toBeInTheDocument();
 
     setNablaViews(readNablaViewsBadges({ inbox: { count: 2 }, tasks: { live: false } }));
-    const inbox = page.getByRole("button", { name: "Inbox 2" });
+    const inbox = page.getByRole("button", { name: "Inbox 2 waiting for you" });
     const tasks = page.getByRole("button", { name: "Tasks", exact: true });
     await expect.element(inbox).toHaveAttribute("data-active", "false");
     await expect.element(tasks).toHaveAttribute("data-active", "false");
@@ -223,7 +223,9 @@ describe("Nabla's Inbox and Tasks pages on the app's routes", () => {
 
     // New counts change the rows, not the report.
     setNablaViews(readNablaViewsBadges({ inbox: { count: 120 }, tasks: { live: true } }));
-    await expect.element(page.getByRole("button", { name: "Inbox 99+" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Inbox 99+ waiting for you" }))
+      .toBeVisible();
     expect(reports()).toHaveLength(4);
   });
 

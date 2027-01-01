@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from _paths import REPO_ROOT
 from backend.automations import answers
 from backend.automations.scheduler import REPORT_SCHEMA
 from backend.automations.team_routines import TEAM_REPORT_SCHEMA
@@ -65,3 +66,43 @@ def test_plain_words_become_a_report_with_their_first_line_as_the_title():
         'title': 'Two tests fail', 'body': '\n## Two tests fail\n\nSee https://example.test/run and https://example.test/run.',
         'links': ['https://example.test/run']}
     assert answers.prose('###', 'Nightly')['title'] == 'Nightly'
+
+
+@pytest.mark.parametrize('answer,title', [
+    ('**Two tests fail.** Both wait for a server.\n\nMore below.', 'Two tests fail. Both wait for a server.'),
+    ('- `__init__.py` is missing, see [the PR](https://example.test/7)', '__init__.py is missing, see the PR'),
+    ('---\n\n> Release **0.7.11** is out', 'Release 0.7.11 is out'),
+    ('```text\n12 passed\n```', '12 passed'),
+    ('#1839 was merged', '#1839 was merged'),
+    ('-5% traffic, 2 ** 3 left', '-5% traffic, 2 ** 3 left'),
+    ('시험 둘이 실패합니다. ' + '서버를 기다리다 멈췄습니다. ' * 9, '시험 둘이 실패합니다. ' + ('서버를 기다리다 멈췄습니다. ' * 6).strip()),
+    ('One long line ' * 20, ('One long line ' * 9)[:119] + '…'),
+    ('`' * 60_000, 'Nightly'),
+], ids=['marks', 'list', 'quote', 'code', 'number', 'plain', 'sentences', 'long', 'only_marks'])
+def test_the_title_is_the_first_line_as_a_person_reads_it(answer, title):
+    report = answers.prose(answer, 'Nightly')
+    assert report['title'] == title and len(title) <= 120
+    assert report['body'] == (answer if len(answer) <= 16_000 else report['body'])
+
+
+@pytest.mark.parametrize('answer,quiet', [
+    ('Nothing new.', True), ('**Nothing new.**\n', True), ('`nothing new`', True),
+    ('Nothing new. The build still fails.', False), ('Nothing new.\n\nMay I delete the branch?', False), ('There is nothing new.', False), ('', False),
+])
+def test_only_the_agreed_words_alone_mean_that_there_is_no_news(answer, quiet):
+    """사람에게 할 말이 한 마디라도 더 있으면 소식이다 - 남의 글에서 소식이 없다는 뜻을 짐작하지 않는다(D900)."""
+    assert answers.nothing_new(answers.prose(answer, 'Nightly')) is quiet
+
+
+def test_a_report_in_the_agreed_form_says_it_in_its_title():
+    def told(**report):
+        return not answers.nothing_new(read({'report': {'links': [], **report}, 'state': {}})[0])
+
+    assert not told(title='Nothing new.', body='') and not told(title='Nothing new', body='Nothing new.')
+    assert told(title='Nothing new.', body='One test is slow.') and told(title='Two tests fail', body='')
+
+
+def test_a_round_in_chat_hears_the_same_words():
+    """Chat 의 회차에 보고의 꼴을 일러 주는 것은 엔진이고, 그 답을 읽는 것은 여기다."""
+    engine = (REPO_ROOT / 'runtime/apps/server/src/nabla/NablaChatStart.ts').read_text(encoding='utf-8')
+    assert f'export const NOTHING_NEW = "{answers.NOTHING_NEW}";' in engine

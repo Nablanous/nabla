@@ -23,13 +23,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PureWindowsPath
 from typing import Any, Callable, Iterable, Optional
 
-from backend import audit, chat_engine, chat_engines, engine_threads, projects, tracking
+from backend import audit, chat_engine, chat_engines, engine_threads, engine_usage, projects, tracking
 from backend.chat_engine import EngineError
 
 ROOTS_MAX = 5                      # 한 프로젝트에서 읽는 클론 폴더의 상한(호출 한 번에 5초까지)
 LIST_LIMIT = 100
 COUNT_TTL = 10.0                   # 프로젝트별로 캐시하고 빠진 프로젝트만 한꺼번에 센다
-STOP_REASON = "Stopped from Workspace"   # 엔진이 이 글로 사람의 Stop 을 알아본다(`stoppedChat.ts` 의 PERSON_STOPS)
+STOP_REASON = "Stopped from Workspace"   # 엔진이 이 글로 사람의 Stop 을 알아본다(`stoppedChat.ts` 의 personStop)
 SESSION_TITLE = "New session"
 RUN_TEXT_MAX = 6_000               # 옆 칸의 답 하나(글자) - 더 긴 답은 Chat 에서 읽는다
 ASK_TEXT_MAX = 2_000               # 그 차례를 연 말
@@ -141,13 +141,23 @@ def _ledger(*, kind: str, since: str, keep, want: Optional[int] = None, raise_er
     return out, more
 
 
-def _usage_thread(row: dict[str, Any], thread_ids: set[str]) -> Optional[str]:
-    """`usage.sample` 행의 엔진 스레드 - Usage 단위(N5)는 `session_id` 를 `chat:<스레드>` 로, payload 에 `thread_id` 를 싣는다. 맨 스레드 id 의 행도 받는다."""
+def _usage_thread_lookup(thread_ids: Iterable[str]) -> dict[str, str]:
+    """보이는 스레드 id 와 그 원장 꼴(`engine_usage._atom`) → 원래 스레드 id. 화면에는 원래 id 만 돌려준다."""
+    lookup = {tid: tid for tid in thread_ids}
+    for tid in list(lookup):
+        lookup.setdefault(engine_usage._atom(tid), tid)
+    return lookup
+
+
+def _usage_thread(row: dict[str, Any], thread_ids: dict[str, str] | set[str]) -> Optional[str]:
+    """`usage.sample` 행의 엔진 스레드 - Usage 단위(N5)는 `session_id` 를 `chat:<스레드>` 로, payload 에 `thread_id` 를 싣는다.
+    원장에 해시(`engine_usage._atom`)로 적힌 스레드도 원래 스레드 id 로 되돌린다."""
+    lookup = thread_ids if isinstance(thread_ids, dict) else _usage_thread_lookup(thread_ids)
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
     session = row.get("session_id")
     for candidate in (session, session[5:] if isinstance(session, str) and session.startswith("chat:") else None, payload.get("thread_id")):
-        if isinstance(candidate, str) and candidate in thread_ids:
-            return candidate
+        if isinstance(candidate, str) and candidate in lookup:
+            return lookup[candidate]
     return None
 
 
@@ -161,12 +171,13 @@ def _usage_by_thread(thread_ids: set[str]) -> tuple[dict[str, dict[str, Any]], d
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=USAGE_DAYS)).isoformat()
     recent = now - timedelta(days=SPEND_DAYS)
-    events, incomplete = _ledger(kind="usage.sample", since=since, keep=lambda row: _usage_thread(row, thread_ids) is not None)
+    lookup = _usage_thread_lookup(thread_ids)
+    events, incomplete = _ledger(kind="usage.sample", since=since, keep=lambda row: _usage_thread(row, lookup) is not None)
     if incomplete:
         return {}, spend, True
     out: dict[str, dict[str, Any]] = {}
     for row in events:
-        thread = _usage_thread(row, thread_ids)
+        thread = _usage_thread(row, lookup)
         payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
         total = _number(payload.get("tokens_total"))
         if total is None:

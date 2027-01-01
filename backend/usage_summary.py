@@ -23,7 +23,7 @@ import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
-from backend import chat_engine, chat_engines, engine_usage, pricing, storage, usage_api_cost, usage_ledger
+from backend import chat_engine, chat_engines, engine_usage, pricing, storage, team_turns, usage_api_cost, usage_ledger
 
 PERIODS = ("today", "7d", "30d", "90d")
 _DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
@@ -169,7 +169,9 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
         agents = list(roster.list_agents())
     except Exception:  # noqa: BLE001 - 로스터 한 편의 손상이 조회를 막지 않는다(이름 없이 id 로 나온다)
         agents = []
-    names = {**chat_engine_leads.team_names(), **{a["id"]: a.get("name") or a["id"] for a in agents if isinstance(a, dict) and a.get("id")}}
+    team_names = chat_engine_leads.team_names()
+    saved_team_ids = chat_engine_leads.team_ids()
+    names = {**team_names, **{a["id"]: a.get("name") or a["id"] for a in agents if isinstance(a, dict) and a.get("id")}}
     for ident in usage_api_cost._PLATFORM_IDS:
         names.setdefault(ident, ident.title())
     owners = usage_ledger._owners(agents)
@@ -226,11 +228,24 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
             add("project", project, project_label(project), **values)
 
     # 엔진 턴 - 보고 하나가 한 턴이다(구독 CLI 라 비용이 없다). Codex 위의 Del 은 중계로 값을 치르므로 구독 턴이 아니다(`relay` - 돈은 아래 중계 줄).
-    # 이름과 그 계정의 에이전트는 이 읽기 하나에 한 번씩만 찾는다(`InstanceReader`)
+    # 이름과 그 계정의 에이전트는 이 읽기 하나에 한 번씩만 찾는다(`InstanceReader`). 부모 스레드와 팀 줄도 보존 창을 한 번만 훑어 묶는다
     source = engine_usage.snapshot(data_root)
     relay_model = engine_usage.relay_model(source=source)
     instances = chat_engines.InstanceReader()
-    for turn in engine_usage.iter_turns(start, end, source=source):
+
+    lineage = team_turns.TeamTurns(saved_team_ids=saved_team_ids, team_names=team_names)
+    turns: list[tuple[dict[str, Any], Optional[tuple[str, str]]]] = []
+    seen_saved_teams: set[str] = set()
+    for turn in engine_usage.iter_turns(None, None, source=source):
+        direct = lineage.observe(turn)
+        if start <= turn["date"] <= end:
+            turns.append((turn, direct))
+            if direct is not None and direct[0] in lineage.saved_team_set:
+                seen_saved_teams.add(direct[0])
+
+    leads = chat_engine_leads.team_leads(seen_saved_teams) if seen_saved_teams else {}
+
+    for turn, direct in turns:
         relayed = turn["agent_id"] in usage_api_cost._PLATFORM_IDS and turn["driver"] == "codex"
         values = {"chat": True, "tokens": turn["tokens_total"], "floor": turn["floor"], "cost": None,
                   "reason": "relay" if relayed else "subscription", "at": turn["at"]}
@@ -238,7 +253,10 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
         if turn["date"] in days:
             days[turn["date"]].add(**values)
         agent = turn["agent_id"]
-        if agent:
+        lead = leads.get(direct[0]) if direct is not None else None
+        if lead is not None:
+            add("agent", lead["id"], {"name": lead["name"], "kind": "agent"}, **values)
+        elif agent:
             add("agent", agent, {"name": names.get(agent) or chat_engine.gone_agent_name(agent), "kind": "agent"}, **values)
         else:
             # 기본 instance 의 행은 연결마다 따로 선다 - 두 번째 엔진(능력 `chat_engine` 을 가진 다른 연결)의 Codex 가 Nabla 자기 엔진의 Codex 와 섞이지 않게.
@@ -254,7 +272,11 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
         # 중계의 Del 은 엔진에 Codex 쪽 이름으로 보고된다 - 중계가 부른 카탈로그 이름의 줄에 세워 돈과 한 줄이 되게 한다
         model = (relay_model or turn["model"]) if relayed else turn["model"]
         add("model", model or "?", {"name": model or "?", "kind": "model"}, **values)
-        add("team", None, {"name": None, "kind": "none"}, **values)
+        team_info = lineage.team_of_turn(turn, direct=direct)
+        if team_info is not None:
+            add("team", team_info[0], {"name": team_info[1], "kind": "team"}, **values)
+        else:
+            add("team", None, {"name": None, "kind": "none"}, **values)
         project = project_ids.get(turn.get("project_id") or "") or turn["project_key"]
         add("project", project, project_label(project), **values)
 

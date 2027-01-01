@@ -182,6 +182,7 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
         # 부분 기동 실패와 정상 종료가 같은 정리 경로를 지나도록 각 자원의 시작 상태를 기록한다.
         task = sources_task = reaper = usage_task = db_task = memory_warm = labs_task = triage_task = None
         sampler_started = notifier_bound = scheduler_started = pa_wake_started = engine_watch_started = thread_delivery_started = False
+        tenancy = None
         system_load_mod = None
         try:
             # 비밀 키 · 승인 정책 · PATH · 씨앗 · 테넌시(`backend/ground.py`) - 복구 · 인덱스 sync · 엔진 띄우기보다 먼저 모두 선다(S19). 데스크톱의 `serve` 는 엔진을
@@ -192,6 +193,8 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
             tenancy = ground.tenancy()
             if hasattr(tenancy, "start_activity_recovery"):
                 tenancy.start_activity_recovery()
+            if hasattr(tenancy, "start_org_asks_watch"):
+                tenancy.start_org_asks_watch()
             # 채팅 엔진의 감독(D659 · D685 M2.5) — 데스크톱 셸이 `--nabla-names` 로 켠 백엔드는 엔진 층의 엔진을, 그 밖의 판(개발 · 상주 · 미리보기)은 이 체크아웃의
             # 내장 런타임(스테이징 층 또는 모노레포 `runtime/` 빌드)을 이 프로세스의 Job 안에 띄운다. 바깥 엔진을 가리킨 판(`NABLA_ENGINE_SERVER_ORIGIN`) · 모의 ·
             # 시험 · 끔(`NABLA_ENGINE_AUTOSTART=0`)은 아무것도 하지 않는다. 감독은 자기 스레드에서 돌아 /health 와 창 열기는 엔진을 기다리지 않는다.
@@ -507,6 +510,11 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
                     await app.state.thread_delivery.close()
                 except Exception as exc:  # noqa: BLE001
                     _log.warning("Thread message delivery shutdown failed (%s)", type(exc).__name__)
+            if hasattr(tenancy, "stop_org_asks_watch"):
+                try:
+                    await asyncio.to_thread(tenancy.stop_org_asks_watch)
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("Organization ask watch shutdown failed (%s)", type(exc).__name__)
             # 엔진의 트리째 멈춤(8초 상한)은 run · 터미널 정리(10초 상한)와 겹쳐 돈다 - 잇달아 돌면 uvicorn 의 정상 종료(5초) · 감사 비우기(2초)까지 더해 셸의
             # 정상 종료 상한(20초)을 넘을 수 있다. 이때는 HTTP 리스너가 이미 닫혀 엔진이 백엔드를 부를 수 없으므로 둘의 차례는 뜻이 없다. 알림 · 감사를 닫기 전에 기다린다
             engine_stopping = asyncio.create_task(stop_chat_engine())

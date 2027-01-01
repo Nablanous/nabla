@@ -3,7 +3,7 @@
 - `frontend/src/features/engine-chat/engineChat.js` - Chat 칸의 상태 여섯(`runtimeView` - 읽는 중 · 시작 중 · 닿지 않음 · 멈춤 · 꺼짐 · 런타임. 구성되지 않은 판과
   상태 길이 없는 옛 서버는 멈춤이다 - 따로 띄우는 준비 안내는 없다), 서버의 까닭(`setupProblems`), 시작 유예(`startupView` - 처음 20초의 닿지 않음은 시작 중이고
   차례마다 다시 묻는다), 관리 모드의 칸(`managedPanel` · `managedStartView`), Chat 에 맡긴 부탁 하나(`openRequestAction` - 로스터 id · 엔진 스레드 id · 보기 둘의
-  꼴, 낡은 부탁은 맡기지 않는다 - Nabla Connect 의 PC 열기만은 낡아도 맡긴다), 런타임이 청한 Nabla 자리(`readOpenMessage`)와 만든 프로젝트(`projectCreatedPayload`), Inbox · Tasks 의 수와 점(`viewsBadges`).
+  꼴, 낡은 부탁은 맡기지 않는다 - Nabla Connect 의 PC 열기만은 낡아도 맡긴다), 런타임이 청한 Nabla 자리(`readOpenMessage`)와 만든 프로젝트(`projectCreatedPayload`), Inbox · Tasks 두 줄의 표지(`viewsBadges`).
   Chat 탭은 Nabla 의 React 트리 안의 런타임이다 - 틀 · 창 사이의 글은 없다(그 판정은 걷었다).
 - `frontend/src/features/agent-hub/engineAgent.js` - Agent Hub 의 Engine 구역이 읽는 엔진 목록의 줄과 거절 까닭(`refusalOf` - 막는 까닭과 막지 않는 `disabled`),
   막는 까닭이 켜기만 막는가(`switchLocked`), 상세 머리의 `Chat` 이 서는가와 그 대신의 까닭(`chatEntry`), New specialized agent 창의 기반 · 모델 후보, 막는 까닭,
@@ -401,11 +401,11 @@ out.openThreadThere = [
   c.openRequestAction(env({ environmentId: '', threadId: uuid }), t0),
 ]
 out.environmentIds = ['env_desk_002', 'x'.repeat(256), 'x'.repeat(257), '', null, ' a', 'a' + nul].map((v) => c.isEnvironmentId(v))
-// Inbox · Tasks 의 런타임 보기(D660 4) - 셸이 놓는 수와 점, 보기 부탁
+// Inbox · Tasks 의 런타임 보기(D660 4) - 셸이 놓는 두 줄의 표지, 보기 부탁
 out.views = {
   messages: [c.viewsBadges({ inbox: 3, live: true }), c.viewsBadges({ inbox: 0, live: false }), c.viewsBadges({ inbox: 12000, live: 'yes' }),
              c.viewsBadges({ inbox: -4, live: 1 }), c.viewsBadges({ inbox: 2.7 }), c.viewsBadges({ inbox: NaN }), c.viewsBadges({ inbox: '7' }),
-             c.viewsBadges()],
+             c.viewsBadges(), c.viewsBadges({ inbox: 0, unread: true }), c.viewsBadges({ inbox: 2, unread: 'yes' }), c.viewsBadges({ unread: 1 })],
   counts: [9999, 10000, Infinity, -Infinity, null, undefined, '12', 0.5, 99, 100].map((n) => c.viewCount(n)),
   max: c.MAX_VIEW_COUNT,
   names: c.CHAT_VIEWS,
@@ -758,19 +758,20 @@ def test_the_project_created_payload_matches_what_the_runtime_reads(result):
     assert result["openRoutine"] == [{"place": "routines"}, {"place": "routines", "routineId": "morning-check"}, None, None, None]
 
 
-def test_the_badges_carry_a_clamped_inbox_count_and_a_strict_live_flag(result):
+def test_the_badges_carry_a_clamped_inbox_count_and_strict_flags(result):
     """호스트의 `badges`(D660 4 - 계약 6절 「Native host API」): Inbox 의 수는 0 ~ 9999 의 정수로 자른다 - 런타임은 그 밖의 값을 통째로 버리므로 큰 수도 줄이 `99+` 로
-    서게. 셀 수 없는 값은 0, Tasks 의 점은 참일 때만 참이다."""
+    서게. 셀 수 없는 값은 0, 읽지 않은 소식의 표지(D900)와 Tasks 의 도는 호는 참일 때만 참이다."""
     views = result["views"]
-    msg = lambda count, live: {"inbox": {"count": count}, "tasks": {"live": live}}  # noqa: E731
-    assert views["messages"] == [msg(3, True), msg(0, False), msg(9999, False), msg(0, False), msg(2, False), msg(0, False), msg(7, False), msg(0, False)]
+    msg = lambda count, live, unread=False: {"inbox": {"count": count, "unread": unread}, "tasks": {"live": live}}  # noqa: E731
+    assert views["messages"] == [msg(3, True), msg(0, False), msg(9999, False), msg(0, False), msg(2, False), msg(0, False), msg(7, False), msg(0, False),
+                                 msg(0, False, True), msg(2, False), msg(0, False)]
     assert views["counts"] == [9999, 9999, 0, 0, 0, 0, 12, 0, 99, 100]
     assert views["max"] == 9999
     assert views["names"] == ["inbox", "tasks"] and views["isView"] == [True, True, False, False, False, False]
 
 
 def test_an_open_view_request_names_one_of_the_two_views(result):
-    """셸의 입구(Needs you · 팔레트 · Open in Tasks …)가 맡긴 보기는 런타임 손잡이의 `openView` 에 간다 - 다른 열기 부탁과 같은 2분 상한이고 둘 밖의 보기는 맡기지 않는다."""
+    """셸의 입구(Open Inbox · 팔레트 · Open in Tasks …)가 맡긴 보기는 런타임 손잡이의 `openView` 에 간다 - 다른 열기 부탁과 같은 2분 상한이고 둘 밖의 보기는 맡기지 않는다."""
     views = result["views"]
     assert views["openView"] == [{"kind": "view", "view": "inbox"}, {"kind": "view", "view": "tasks"}] + [None] * 6
     assert views["request"] == [{"kind": "view", "view": "tasks"}, None, None]

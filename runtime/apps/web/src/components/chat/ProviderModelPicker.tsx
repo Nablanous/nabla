@@ -45,6 +45,7 @@ import { nablaChatAgent } from "../../nabla/agentNames";
 import { selectedAgent } from "../../nabla/agentPicker.logic";
 import { isFixedNablaAgent } from "../../nabla/nablaComposer.logic";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { onlyWhenCut } from "../../nabla/onlyWhenCut";
 import { unlistedModelLabel } from "../../nabla/unlistedModel";
 
 /** Holds the page still behind the open picker; its lifetime is the popup element's. */
@@ -248,7 +249,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const agent =
     props.nablaAgents === undefined
       ? null
-      : nablaChatAgent(activeInstanceId, activeEntry, props.nablaAgents);
+      : nablaChatAgent(
+          activeInstanceId,
+          activeEntry,
+          props.nablaAgents,
+          props.environmentId ?? undefined,
+        );
   const agentName = agent?.name ?? null;
   const dockedModelLabel =
     insideNabla && isFixedNablaAgent(pickedNablaAgent)
@@ -351,11 +357,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || "Choose models"
     : undefined;
   const triggerTooltipContent = [
+    agentName,
+    agent?.teamName,
     props.triggerLabel ?? allModelNames ?? triggerLabel,
     props.triggerDetail,
     shortcutLabel,
   ]
-    .filter(Boolean)
+    .filter((part, index, list): part is string => Boolean(part) && list.indexOf(part) === index)
     .join(" · ");
 
   const triggerText = props.triggerLabel ?? multipleLabel ?? agentName ?? triggerTitle;
@@ -519,14 +527,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               />
             </span>
           ) : null}
-          {props.isComposerOwned ? (
-            <span {...triggerTextProps}>{triggerText}</span>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger render={<span {...triggerTextProps} />}>{triggerText}</TooltipTrigger>
-              <TooltipPopup side="top">{triggerTooltipContent}</TooltipPopup>
-            </Tooltip>
-          )}
+          <Tooltip
+            disabled={isMenuOpen}
+            onOpenChange={props.isComposerOwned ? onlyWhenCut : undefined}
+          >
+            <TooltipTrigger render={<span {...triggerTextProps} />}>{triggerText}</TooltipTrigger>
+            <TooltipPopup side="top">{triggerTooltipContent}</TooltipPopup>
+          </Tooltip>
           {triggerText === agentName ? <HarnessMark agent={agent} /> : null}
           {props.triggerSuffix}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (

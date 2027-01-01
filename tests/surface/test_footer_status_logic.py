@@ -1,6 +1,6 @@
 """레일 아래 묶음(RailFooter)의 순수 판정 - `frontend/src/lib/railStatus.js` 와 사용량 창의 `usageAgents.js` 를 node 로 불러 잰다(app-frame AF2).
 
-화면(`SidebarNeedsYou` · `SidebarUsage` · `UpdateBanner` · `AccountMenu`)은 보이는 때 · 수 · 글 · 호 길이를 전부 이 모듈들에서 받는다. 눈으로는 안 보이는 경계를 표로 잠근다:
+화면(`SidebarUsage` · `UpdateBanner` · `AccountMenu`)은 보이는 때 · 수 · 글 · 호 길이를 전부 이 모듈들에서 받는다. 눈으로는 안 보이는 경계를 표로 잠근다:
 
   · `ringArc` - 사용률 고리와 업데이트 진행 고리가 나눠 쓰는 호 길이(0 은 호 없음 · 1% 도 눈금 · 99% 는 닫히지 않음 · 100 은 닫힌 원).
   · `usageRing` / `usageLabel` / `usageTip` / `usageNote` - 레일 고리(계정 전부의 평균 - 빨강은 모든 계정이 위험일 때만, D576)의 숫자와 색 단계, 트리거 이름,
@@ -9,7 +9,7 @@
     하나이고(`usageBar.subscriptionRows`) 함께 쓰는 에이전트가 둘 이상이면 칸의 글이 `Shared by …` 로 그 이름을 말한다.
   · `agentUse` / `agentLimit` / `agentRows`(usageAgents.js) - 사용량 창의 Agents 칸: 고른 기간에 Chat 과 실행으로 쓴 만큼,
     지금 시각으로 다시 잰 한도(리셋된 창은 걷고, 전부 리셋됐으면 `--`, 묵음은 읽은 뒤 지난 시간까지 더한 나이로) · 순서.
-  · `needsYou` - 옛 `SidebarNeedsYou` 안의 셈(게이트 행 · 승인 행 · 수)을 그대로 옮긴 것.
+  · `waitingText` - 사람의 답을 기다리는 수의 한 줄(Chat 항목의 툴팁과 숨은 알림이 나눠 쓴다, D900).
   · `updateGlyph` / `updateStatusText` / `menuStatus` / `liveText`.
   · `accountShown`(features/profile/profile.js) - 묶음 끝의 계정 얼굴을 세우는가(D710 - 계정 신원이 있을 때만, 아무도 로그인하지 않았으면 얼굴 원이 없다).
 
@@ -365,150 +365,11 @@ out({
     assert out["both"] == "Kimi: Showing data from 12m ago · Claude: Updated 15m ago"
 
 
-# ── needsYou ─────────────────────────────────────────────────────────────────
+# ── 기다리는 수 ───────────────────────────────────────────────────────────────
 
-def test_needs_you_rows_skip_permission_waits_that_the_approval_list_already_shows(tmp_path):
-    """게이트 행 = 권한 요청이 아닌 기다림 중 승인 목록에 없는 것. 승인 행은 그 뒤에 온다(이름은 에이전트, 없으면 `Agent`)."""
-    out = _run(tmp_path, """
-const waitingRuns = [
-  { run_id: 'r1', node: 'a', name: 'Team' },
-  { run_id: 'r1', node: 'b', name: 'Team', reason: 'awaiting_permission' },
-  { run_id: 'r2', node: 'c', name: 'Other' },
-  { run_id: 'r3', node: 'd', name: 'Third' },
-]
-const approvals = [
-  { id: 'ap1', run_id: 'r2', node: 'c', agent: 'codex' },
-  { id: 'ap2', cli_run_id: 'cli1', node: 'w' },
-  { id: 'ap3', cli_run_id: 'r3', node: 'd', agent: 'kimi' },
-]
-const n = rail.needsYou({ waitingRuns, approvals })
-out({ rows: n.rows.map((r) => [r.run_id ?? null, r.node, r.name, r.approval ? r.approval.id : null]), count: n.count })
-""")
-    assert out["rows"] == [
-        ["r1", "a", "Team", None],               # 게이트 - 권한 요청(r1:b)과 승인이 이미 가린 기다림(r2:c · r3:d)은 뺀다
-        ["r2", "c", "codex", "ap1"],
-        [None, "w", "Agent", "ap2"],             # 에이전트 이름이 없으면 `Agent`
-        [None, "d", "kimi", "ap3"],              # cli_run_id 로 맺힌 승인도 같은 기다림을 가린다
-    ]
-    assert out["count"] == 4
-
-
-def test_needs_you_counts_rows_reports_and_tasks_and_splits_team_runs_out(tmp_path):
-    out = _run(tmp_path, """
-const waiting = [{ run_id: 'r1', node: 'a', name: 'T' }, { run_id: 'r2', node: 'b', name: 'U' }]
-const cases = [
-  {},
-  { waitingRuns: waiting },
-  { waitingRuns: waiting, unreadReports: 2, requestedTasks: 3 },
-  { unreadReports: 2, requestedTasks: 3, runRequests: 2 },
-  { requestedTasks: 3, runRequests: 5 },
-  { requestedTasks: 3, runRequests: -4 },
-  { unreadReports: 0, requestedTasks: 0, runRequests: 2 },
-]
-out(cases.map((c) => { const n = rail.needsYou(c); return [n.rows.length, n.inboxCount, n.unreadReports, n.teamRuns, n.plainTasks, n.count] }))
-""")
-    assert out == [
-        [0, 0, 0, 0, 0, 0],      # 아무것도 없다
-        [2, 0, 0, 0, 0, 2],      # 기다리는 run 둘
-        [2, 5, 2, 0, 3, 7],      # 수 = 행 + 보고 + 시작 전 Task
-        [0, 5, 2, 2, 1, 5],      # 팀 실행 요청은 시작 전 Task 안에서 따로 센다 - 일반 Task 는 나머지(수 = 보고 2 + Task 3)
-        [0, 3, 0, 3, 0, 3],      # 요청이 Task 보다 많아도 Task 수를 넘지 않는다
-        [0, 3, 0, 0, 3, 3],      # 음수는 0
-        [0, 0, 0, 0, 0, 0],      # Task 가 없으면 요청도 없다
-    ]
-
-
-def test_needs_you_counts_design_plans_that_wait_for_approval(tmp_path):
-    """채팅 엔진의 Del 이 승인을 청한 계획(D652)은 Inbox 의 Design plans 구역에 서므로 Needs you 의 수에도 든다 - 따로 센다(`designPlans`)."""
-    out = _run(tmp_path, """
-const waiting = [{ run_id: 'r1', node: 'a', name: 'T' }]
-const cases = [{ designPlans: 2 }, { waitingRuns: waiting, unreadReports: 1, requestedTasks: 2, runRequests: 1, designPlans: 1 },
-               { designPlans: -3 }, { designPlans: 'two' }, { designPlans: 1.5 }]
-out(cases.map((c) => { const n = rail.needsYou(c); return [n.designPlans, n.count] }))
-""")
-    assert out == [
-        [2, 2],                  # 계획 둘만
-        [1, 5],                  # 행 1 + 보고 1 + Task 2 + 계획 1
-        [0, 0],                  # 음수 · 숫자가 아닌 값 · 소수는 세지 않는다
-        [0, 0],
-        [0, 0],
-    ]
-
-
-def test_needs_you_counts_chat_engine_requests_that_wait_for_an_answer(tmp_path):
-    """Nabla 가 만든 엔진 스레드에서 사람의 답을 기다리는 요청(D651 3단계 - 설계 §4.8)은 Inbox 의 `Agents waiting for you` 에 엔진 줄로 서므로 Needs you 의 수에도 든다 -
-    따로 센다(`engineRequests`, Inbox 를 여는 한 줄). 0 이상의 정수만 센다."""
-    out = _run(tmp_path, """
-const waiting = [{ run_id: 'r1', node: 'a', name: 'T' }]
-const cases = [{ engineRequests: 2 }, { waitingRuns: waiting, unreadReports: 1, requestedTasks: 2, runRequests: 1, designPlans: 1, engineRequests: 3 },
-               { engineRequests: -1 }, { engineRequests: '2' }, { engineRequests: 0.5 }, {}]
-out(cases.map((c) => { const n = rail.needsYou(c); return [n.engineRequests, n.count] }))
-""")
-    assert out == [
-        [2, 2],                  # 엔진 요청 둘만
-        [3, 8],                  # 행 1 + 보고 1 + Task 2 + 계획 1 + 엔진 요청 3
-        [0, 0],                  # 음수 · 숫자가 아닌 값 · 소수는 세지 않는다
-        [0, 0],
-        [0, 0],
-        [0, 0],
-    ]
-
-
-def test_needs_you_counts_requests_to_read_a_locked_memory(tmp_path):
-    """에이전트가 잠근 기억을 읽게 해 달라고 청한 것(D785 - Inbox 의 Locked memory)도 Needs you 의 수에 든다. 0 이상의 정수만 센다."""
-    out = _run(tmp_path, """
-const cases = [{ memoryRequests: 2 }, { unreadReports: 1, engineRequests: 3, botChats: 1, memoryRequests: 2 }, { memoryRequests: -1 }, { memoryRequests: '2' }, { memoryRequests: 0.5 }, {}]
-out(cases.map((c) => { const n = rail.needsYou(c); return [n.memoryRequests, n.count] }))
-""")
-    assert out == [[2, 2], [2, 7], [0, 0], [0, 0], [0, 0], [0, 0]]
-
-
-def test_needs_you_counts_bot_chats_waiting_for_start_approval(tmp_path):
-    """지시가 사람의 시작 승인을 기다리는 봇 대화(D587 - Inbox 의 Bot chats)도 Needs you 의 수에 든다(D660 6). 레일의 Inbox 항목이 걷혀 엔진이 꺼진 동안 셸에서 그
-    승인을 세는 자리가 여기뿐이라서다. App 이 넘기는 값 그대로 - 세션 상태(WP22)를 `waitingBotChats` 로 센 수 - 를 재고, run 이 아직 없는 기다림이라 게이트 ·
-    승인 행과 겹치지 않는다. 0 이상의 정수만 센다."""
-    bot_chats = (REPO_ROOT / "frontend" / "src" / "features" / "bot-chats" / "botChats.js").as_posix()
-    out = _run(tmp_path, f"""
-const bots = await import(pathToFileURL({json.dumps(bot_chats)}).href)
-const sessions = {{
-  'chat:a': {{ state: 'Waiting', reason: 'start_approval' }},
-  'chat:b': {{ state: 'Waiting', reason: 'start_approval' }},
-  'chat:c': {{ state: 'Waiting', reason: 'awaiting_permission' }},   // 권한 요청은 Agents waiting for you 가 센다
-  'chat:d': {{ state: 'Running', reason: 'start_approval' }},
-  'run:e': {{ state: 'Waiting', reason: 'start_approval' }},          // 봇 대화가 아니다
-}}
-const waiting = [{{ run_id: 'r1', node: 'a', name: 'T' }}]
-const counted = bots.waitingBotChats(sessions)
-const cases = [{{ botChats: counted }}, {{ waitingRuns: waiting, unreadReports: 1, requestedTasks: 2, runRequests: 1, designPlans: 1, engineRequests: 3, botChats: counted }},
-               {{ botChats: -1 }}, {{ botChats: '2' }}, {{ botChats: 0.5 }}, {{}}]
-out({{ counted, cases: cases.map((c) => {{ const n = rail.needsYou(c); return [n.botChats, n.count] }}) }})
-""")
-    assert out["counted"] == 2                   # 시작 승인을 기다리는 봇 대화 둘(chat:a · chat:b)
-    assert out["cases"] == [
-        [2, 2],                  # 봇 대화 둘만
-        [2, 10],                 # 행 1 + 보고 1 + Task 2 + 계획 1 + 엔진 요청 3 + 봇 대화 2
-        [0, 0],                  # 음수 · 숫자가 아닌 값 · 소수는 세지 않는다
-        [0, 0],
-        [0, 0],
-        [0, 0],
-    ]
-
-
-def test_needs_you_tolerates_missing_and_junk_lists(tmp_path):
-    out = _run(tmp_path, """
-out([rail.needsYou(), rail.needsYou({ waitingRuns: null, approvals: null }), rail.needsYou({ waitingRuns: 'x', approvals: {} })].map((n) => [n.rows.length, n.count]))
-""")
-    assert out == [[0, 0], [0, 0], [0, 0]]
-
-
-def test_needs_you_status_names_the_count_only_when_there_is_one(tmp_path):
-    out = _run(tmp_path, "out([0, -1, 1, 7].map((n) => rail.needsYouStatus(n)))")
-    assert out == ["", "", "1 waiting for you", "7 waiting for you"]
-
-
-def test_an_unread_report_is_named_and_does_not_count_as_waiting(tmp_path):
-    out = _run(tmp_path, "out([[0, 0], [1, 1], [3, 3], [5, 2], [2, 1]].map(([count, unread]) => rail.needsYouStatus(count, unread)))")
-    assert out == ["", "1 unread report", "3 unread reports", "3 waiting for you, 2 unread reports", "1 waiting for you, 1 unread report"]
+def test_the_waiting_line_names_the_number_only_when_there_is_one(tmp_path):
+    out = _run(tmp_path, "out([0, -1, 1, 7, undefined, null].map((n) => rail.waitingText(n)))")
+    assert out == ["", "", "1 waiting for you", "7 waiting for you", "", ""]
 
 
 # ── 업데이트 · Menu · 숨은 알림 ───────────────────────────────────────────────
@@ -526,6 +387,7 @@ out({
   downloadingRestart: glyph({ status: 'downloading', progress: 37, restart: true }),
   ready: glyph({ status: 'downloaded', progress: 100 }),
   restarting: glyph({ status: 'downloaded', progress: 100, restart: true }),
+  resting: glyph({ status: 'downloaded', progress: 100, restart: true, resting: { waiting: 2 } }),
   held: glyph({ status: 'downloaded', progress: 100, held: { runs: 1, terminals: 0 } }),
   failed: glyph({ status: 'error', error: 'The download stalled.' }),
   hidden: rail.updateGlyph(update.updateBanner(s({ status: 'not-available', offered: null }))),
@@ -539,6 +401,7 @@ out({
     assert out["downloadingRestart"]["mode"] == "progress"
     assert out["ready"] == {"mode": "idle", "progress": None, "tone": "info"}
     assert out["restarting"] == {"mode": "restarting", "progress": None, "tone": None}
+    assert out["resting"] == {"mode": "restarting", "progress": None, "tone": None}
     assert out["held"] == {"mode": "idle", "progress": None, "tone": "warn"}
     assert out["failed"] == {"mode": "idle", "progress": None, "tone": "err"}
     assert out["hidden"] is None and out["nullView"] is None
@@ -553,6 +416,7 @@ out({
   downloading: text({ status: 'downloading', progress: 42 }),
   restart: text({ status: 'downloading', progress: 37, restart: true }),
   restarting: text({ status: 'downloaded', restart: true }),
+  resting: text({ status: 'downloaded', restart: true, resting: { waiting: 2 } }),
   none: [rail.updateStatusText(null), rail.updateStatusText(undefined)],
 })
 """)
@@ -560,6 +424,7 @@ out({
     assert out["downloading"] == "42% · You can keep working."
     assert out["restart"] == "37% · Nabla restarts when the download finishes."
     assert out["restarting"] == "Closing to install Nabla 0.4.0…"
+    assert out["resting"] == "2 chats are finishing a step. Nabla restarts after that, in 90 seconds at most."
     assert out["none"] == ["", ""]
 
 
@@ -574,9 +439,9 @@ out([[null, ''], [runs, ''], [null, 'dot'], [runs, 'dot'], [runs, 'item'], [null
 
 def test_live_text_joins_what_moved_out_of_the_old_live_regions(tmp_path):
     out = _run(tmp_path, """
-out([{}, { needsCount: 2 }, { awake: true }, { needsCount: 1, awake: true }, { needsCount: 1, unread: 1 }, undefined].map((a) => rail.liveText(a)))
+out([{}, { waiting: 2 }, { awake: true }, { waiting: 1, awake: true }, undefined].map((a) => rail.liveText(a)))
 """)
-    assert out == ["", "2 waiting for you", "Keeping PC awake", "1 waiting for you. Keeping PC awake", "1 unread report", ""]
+    assert out == ["", "2 waiting for you", "Keeping PC awake", "1 waiting for you. Keeping PC awake", ""]
 
 
 # ── 계정 항목을 세우는가(D710, features/profile/profile.js 의 accountShown) ─────────────────────
@@ -655,6 +520,26 @@ out({
         {"text": "4 turns", "tip": "These turns reported no token counts."},
         {"text": "Not used"}]
     assert out["one"] == ["1 turn", "0 tokens"]
+
+
+def test_agent_use_counts_a_team_lead_once_with_direct_chat_and_runs(tmp_path):
+    """팀 리드의 몫이 리드의 `id` 줄에 합쳐질 때, 직접 Chat(`basic:*` + `agent_id`)과 팀 리드 · 실행(`id`)을 더하되 두 번 세지 않는다."""
+    out = _run(tmp_path, """
+const rows = [
+  { id: 'basic:claudeAgent', kind: 'chat', agent_id: 'claude', turns: 2, tokens: 1000, unknown_token_turns: 0, floor_turns: 0 },
+  { id: 'claude', kind: 'agent', turns: 5, tokens: 9000, unknown_token_turns: 0, floor_turns: 1 },
+  { id: 'lead_app', kind: 'agent', turns: 7, tokens: 25000, unknown_token_turns: 0, floor_turns: 0 },
+  { id: 'gemini_coder', kind: 'agent', turns: 3, tokens: 12000, unknown_token_turns: 0, floor_turns: 0 },
+]
+out({
+  claude: agents.agentUse(rows, 'claude'),
+  lead: agents.agentUse(rows, 'lead_app'),
+  gemini: agents.agentUse(rows, 'gemini_coder'),
+})
+""")
+    assert out["claude"] == {"turns": 7, "tokens": 10000, "unknown_token_turns": 0, "floor_turns": 1}
+    assert out["lead"] == {"turns": 7, "tokens": 25000, "unknown_token_turns": 0, "floor_turns": 0}
+    assert out["gemini"] == {"turns": 3, "tokens": 12000, "unknown_token_turns": 0, "floor_turns": 0}
 
 
 def test_agent_rows_take_the_card_limit_mark_it_stale_and_put_the_busiest_first(tmp_path):

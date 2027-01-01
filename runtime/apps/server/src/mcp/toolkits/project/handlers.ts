@@ -267,6 +267,7 @@ const launch = {
             : runtimeMode;
         if (!replaying) {
           yield* NablaDelegation.delegationTargetAgent(modelSelection.instanceId);
+          yield* NablaDelegation.requireRoom(modelSelection);
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
           // Nabla: a launch on an agent runs within the agent's mode ceiling.
           startedRuntimeMode = yield* NablaDelegation.resolveRuntimeMode(

@@ -13,6 +13,7 @@ import type { CSSProperties } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { makeTestNablaHost } from "../../test/nablaHost";
 import { act, render } from "../../test/render";
 import Sidebar from "../components/Sidebar";
 import { Sidebar as SidebarShell, SidebarProvider } from "../components/ui/sidebar";
@@ -20,18 +21,24 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentScope } from "../state/session";
 import { makeThreadFixture } from "../test-fixtures";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import type { Project } from "../types";
-import { NABLA_ORG_REGION_OPEN_KEY, NABLA_ORG_SCOPE_KEY } from "./NablaOrgRegion";
+import {
+  NABLA_ORG_REGION_OPEN_KEY,
+  NABLA_ORG_SCOPE_KEY,
+  NablaThreadOrgBadge,
+} from "./NablaOrgRegion";
 import { NABLA_SETTLED_ROWS } from "./nablaSettledTail";
 import { setNablaEmbedded } from "./nablaEmbedded";
 import { readNablaOrgsPayload, setNablaOrgs, type NablaOrgs } from "./nablaOrgs";
 import { setNablaViews } from "./nablaViews";
-import { setNablaHost } from "./native/host";
+import { setNablaHost, type NablaHost } from "./native/host";
 
 vi.mock("../state/session", { spy: true });
+vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useNowSecond", () => ({
   useNowSecond: () => Date.parse("2026-01-01T00:03:05Z"),
 }));
@@ -214,7 +221,12 @@ function orgsFixture(
 const EMPTY_ORGS: NablaOrgs = { organizations: [], threads: [], sessions: [] };
 
 async function renderSidebar(
-  options: FixtureOptions & { height?: number; rowMenu?: boolean; activeThread?: string } = {},
+  options: FixtureOptions & {
+    height?: number;
+    rowMenu?: boolean;
+    activeThread?: string;
+    host?: NablaHost;
+  } = {},
 ) {
   const stack = new AsyncDisposableStack();
   const style = document.createElement("style");
@@ -236,7 +248,7 @@ async function renderSidebar(
   }
   setNablaOrgs(null);
   setNablaViews(null);
-  setNablaHost(null);
+  setNablaHost(options.host ?? null);
   setNablaEmbedded(true);
   stack.defer(() => {
     setNablaOrgs(null);
@@ -705,7 +717,7 @@ describe("the organization region of the engine sidebar", () => {
       const { stack, screen } = await mount();
       await using _ = stack;
       const path = screen.router!.state.location.pathname;
-      const slot = billing().element().querySelector("[data-nabla-row-settle-slot]");
+      const slot = billing().element().querySelector("[data-nabla-row-action-slot]");
       expect(slot).not.toBeNull();
       expect(getComputedStyle(slot!).opacity).toBe("0");
       await userEvent.hover(billing());
@@ -735,7 +747,7 @@ describe("the organization region of the engine sidebar", () => {
         billing().element().focus();
         await userEvent.keyboard("{ArrowDown}{ArrowUp}");
         expect(document.activeElement).toBe(billing().element());
-        const slot = billing().element().querySelector("[data-nabla-row-settle-slot]");
+        const slot = billing().element().querySelector("[data-nabla-row-action-slot]");
         expect(slot).not.toBeNull();
         expect(getComputedStyle(slot!).opacity).toBe("1");
         await userEvent.keyboard("{Tab}");
@@ -840,7 +852,7 @@ describe("the organization region of the engine sidebar", () => {
       vi.mocked(useQuietThreadShells).mockReturnValue([...threadsFixture({}), remote]);
       await listAway();
       await vi.waitFor(() =>
-        expect(row.element().querySelector("[data-nabla-crew-face] svg")).not.toBeNull(),
+        expect(row.element().querySelector('[data-testid="nabla-row-avatar"] svg')).not.toBeNull(),
       );
       expect(row.element().querySelector(".lucide-monitor")).toBeNull();
       expect(row.element().querySelector("[data-nabla-state-word]")?.textContent).toBe("Needs you");
@@ -854,6 +866,62 @@ describe("the organization region of the engine sidebar", () => {
           search: { thread: "remote-thread" },
         }),
       );
+    });
+
+    it("keeps another computer's threads in the region while it does not answer", async () => {
+      using reset = new DisposableStack();
+      reset.defer(() => vi.mocked(useConnectedEnvironmentIds).mockReset());
+      const connect = (...ids: ReadonlyArray<string>) =>
+        vi
+          .mocked(useConnectedEnvironmentIds)
+          .mockReturnValue(ids.map((id) => EnvironmentId.make(id)));
+      connect("local", "desk");
+      const { stack } = await mount();
+      await using _ = stack;
+      const loaded = ["Newer review", "Older review"].map((title) =>
+        makeThreadFixture({
+          environmentId: EnvironmentId.make("desk"),
+          id: ThreadId.make(title),
+          title,
+        }),
+      );
+      const here = orgsFixture({ sessions: 0 });
+      const orgId = "own:desk/acme";
+      const show = async (problem: string) => {
+        vi.mocked(useQuietThreadShells).mockReturnValue([...threadsFixture({}), ...loaded]);
+        const threads = loaded.map(({ id, title }) => ({
+          threadId: id,
+          title,
+          projectName: "api",
+        }));
+        await act(() =>
+          setNablaOrgs({
+            ...here,
+            organizations: [...here.organizations, { id: orgId, name: "Acme · Desk" }],
+            away: [{ orgId, computer: "Desk", environmentId: "desk", problem, threads }],
+          }),
+        );
+      };
+      const deskRows = () =>
+        [...region()!.querySelectorAll("[data-nabla-org-row]")]
+          .map((row) => row.getAttribute("aria-label")!)
+          .filter((label) => label.includes("review,"))
+          .map((label) => label.split(",")[0]);
+
+      await show("");
+      await vi.waitFor(() => expect(deskRows()).toHaveLength(2));
+      const rows = deskRows();
+      expect(region()!.textContent).not.toContain("Can't reach");
+      // Nabla missed one answer, while Chat still shows the threads live: the list stands still.
+      await show("unreachable");
+      expect(deskRows()).toEqual(rows);
+      expect(region()!.textContent).not.toContain("Can't reach");
+      expect(personalTitles().filter((title) => title.includes("review"))).toEqual([]);
+      // Chat lost it too: the threads stay, with the reason they say nothing new.
+      connect("local");
+      await show("unreachable");
+      expect(deskRows()).toEqual(rows);
+      expect(region()!.textContent).toContain("Can't reach Desk");
     });
 
     it.each(["{Enter}", " "])("opens the focused row with %s", async (key) => {
@@ -883,6 +951,92 @@ describe("the organization region of the engine sidebar", () => {
       expect(row.querySelector("[data-nabla-running-arc]")).not.toBeNull();
       expect(row.querySelector("[data-nabla-row-time]")?.textContent).toBe("3m");
     });
+  });
+
+  it("offers one press for a computer whose organizations Nabla may not see yet", async () => {
+    let rows: unknown = [];
+    const watching = new Set<() => void>();
+    const say = (next: unknown) =>
+      act(() => {
+        rows = next;
+        for (const tell of watching) tell();
+      });
+    const connectOrgs = vi.fn();
+    const { stack, screen } = await renderSidebar({
+      host: makeTestNablaHost({
+        orgOffers: {
+          current: () => rows,
+          subscribe: (tell) => {
+            watching.add(tell);
+            return () => void watching.delete(tell);
+          },
+        },
+        connectOrgs,
+      }),
+    });
+    await using _ = stack;
+    const drawn = () => screen.container.querySelectorAll("[data-nabla-org-offer]").length;
+    await expect.element(screen.getByText("Personal 0")).toBeVisible();
+    expect(drawn()).toBe(0);
+
+    const desk = { id: "dev_desk", computer: "Desk", busy: false, said: "" };
+    // Nothing can be pressed for a row that names no computer.
+    await say([desk, { id: "dev_x", computer: " " }, null]);
+    expect(drawn()).toBe(1);
+    const offer = screen.getByRole("group", { name: "Organizations on Desk" });
+    await expect.element(offer).toBeVisible();
+    await userEvent.click(offer.getByRole("button", { name: "Connect" }));
+    expect(connectOrgs).toHaveBeenCalledExactlyOnceWith("dev_desk");
+
+    await say([{ ...desk, busy: true }]);
+    const button = offer.getByRole("button", { name: "Connecting…" });
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    (button.element() as HTMLButtonElement).click();
+    expect(connectOrgs).toHaveBeenCalledTimes(1);
+
+    await say([{ ...desk, said: "Approve this computer on Desk." }]);
+    await expect
+      .element(offer.getByRole("status"))
+      .toHaveTextContent("Approve this computer on Desk.");
+    await say(null);
+    expect(drawn()).toBe(0);
+  });
+
+  it("names the organization of an open thread by its own computer", async () => {
+    using stack = new DisposableStack();
+    stack.defer(() => {
+      vi.mocked(usePrimaryEnvironmentId).mockReset();
+      setNablaOrgs(null);
+      setNablaEmbedded(false);
+    });
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(ENVIRONMENT);
+    setNablaEmbedded(true);
+    const away = { orgId: "own:desk/acme", computer: "Desk", environmentId: "desk", problem: "" };
+    setNablaOrgs({
+      organizations: [
+        { id: "acme", name: "Acme · Office" },
+        { id: away.orgId, name: "Acme · Desk" },
+      ],
+      threads: [{ threadId: "same", orgId: "acme", projectName: "api" }],
+      away: [{ ...away, threads: [{ threadId: "same", title: "Same", projectName: "web" }] }],
+      sessions: [],
+    });
+    const badge = (environmentId: string) => (
+      <AppAtomRegistryProvider>
+        <NablaThreadOrgBadge
+          threadRef={{
+            environmentId: EnvironmentId.make(environmentId),
+            threadId: ThreadId.make("same"),
+          }}
+        />
+      </AppAtomRegistryProvider>
+    );
+    await using screen = await render(badge(ENVIRONMENT));
+    expect(screen.container.textContent).toBe("Acme · Office · api");
+    await screen.rerender(badge("desk"));
+    expect(screen.container.textContent).toBe("Acme · Desk · web");
+    await screen.rerender(badge("elsewhere"));
+    expect(screen.container.textContent).toBe("");
   });
 
   it("keeps a thread that waits on me visible, folded and unfolded, with its row menu", async () => {
@@ -918,7 +1072,7 @@ describe("the organization region of the engine sidebar", () => {
       name: "Review the API limits, Acme Engineering · api",
     });
     await expect.element(plain).toBeVisible();
-    expect(plain.element().querySelector("[data-nabla-crew-face]")).not.toBeNull();
+    expect(plain.element().querySelector('[data-testid="nabla-row-avatar"] svg')).not.toBeNull();
     expect(
       plain.element().querySelector("[data-nabla-state-word], [data-nabla-running-arc]"),
     ).toBeNull();
@@ -1222,25 +1376,86 @@ describe("the organization region of the engine sidebar", () => {
       .toBeVisible();
   });
 
-  it("rings the open row in light, as the thread list does", async () => {
-    const { stack } = await renderSidebar({ activeThread: "org-acme-1" });
+  it("gives the open row the surface of the thread list's open row", async () => {
+    const surface = (element: Element) => {
+      const { backgroundColor, boxShadow } = getComputedStyle(element);
+      return [backgroundColor, boxShadow];
+    };
+    async function rows(activeThread: string) {
+      const { stack } = await renderSidebar({ activeThread });
+      await using _ = stack;
+      localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
+      await act(() => setNablaOrgs(orgsFixture()));
+      const row = (name: RegExp) => page.getByRole("button", { name });
+      const mine = row(/^Personal 0/);
+      const theirs = row(/^Ship the billing page,/);
+      await expect.element(theirs).toBeVisible();
+      await expect
+        .element(activeThread === "org-acme-1" ? theirs : mine)
+        .toHaveAttribute("aria-current", "page");
+      return { mine: surface(mine.element()), theirs: surface(theirs.element()) };
+    }
+    const first = await rows("org-acme-1");
+    const second = await rows("personal-0");
+    expect(first.theirs).toEqual(second.mine);
+    expect(first.mine).toEqual(second.theirs);
+    expect(first.theirs).not.toEqual(first.mine);
+  });
+
+  it("draws every open chat as the thread list draws its own", async () => {
+    const { stack } = await renderSidebar({ pendingApproval: true });
     await using _ = stack;
     localStorage.setItem(NABLA_ORG_REGION_OPEN_KEY, "true");
-    await act(() => setNablaOrgs(orgsFixture()));
-    const active = page.getByRole("button", {
-      name: "Ship the billing page, Acme Engineering · web-app",
-    });
-    await expect.element(active).toHaveAttribute("aria-current", "page");
-    const other = page.getByRole("button", {
-      name: "Review the API limits, Acme Engineering · api",
-    });
-    const shadow = (element: Element) => getComputedStyle(element).boxShadow;
-    expect(shadow(active.element())).not.toBe("none");
-    expect(shadow(other.element())).toBe("none");
-    // The thread list's ring is for light only; in dark the raised row stands out alone.
-    document.documentElement.classList.add("dark");
-    stack.defer(() => document.documentElement.classList.remove("dark"));
-    await vi.waitFor(() => expect(shadow(active.element())).toBe("none"));
+    await act(() =>
+      setNablaOrgs({
+        ...orgsFixture(),
+        away: [
+          {
+            orgId: "acme",
+            computer: "Desk",
+            environmentId: "desk",
+            problem: "",
+            threads: [{ threadId: "far", title: "Check the far build", projectName: "api" }],
+          },
+        ],
+      }),
+    );
+    const row = (name: string) => page.getByRole("button", { name: new RegExp(`^${name},?`) });
+    await expect.element(row("Check the far build")).toBeVisible();
+    const look = (name: string) => {
+      const element = row(name).element();
+      const part = (id: string) => {
+        const node = element.querySelector(`[data-testid="nabla-row-${id}"]`)!;
+        const { color, fontSize, fontWeight, lineHeight } = getComputedStyle(node);
+        const { height, left, top } = rect(node);
+        const from = rect(element);
+        return [left - from.left, top - from.top, height, fontSize, lineHeight, fontWeight, color];
+      };
+      return {
+        row: [rect(element).left, rect(element).width, rect(element).height],
+        parts: ["avatar", "agent", "title", "meta"].map(part),
+      };
+    };
+    // Mine at rest, mine that waits, a teammate's, and one its computer has not sent yet.
+    const own = look("Personal 0");
+    expect(own.row[2]).toBe(66);
+    for (const name of ["Ship the billing page", "Teammate task 0", "Check the far build"]) {
+      expect(look(name)).toEqual(own);
+    }
+    const words = (name: string) =>
+      ["agent", "title", "meta"].map(
+        (id) => row(name).element().querySelector(`[data-testid="nabla-row-${id}"]`)!.textContent,
+      );
+    expect(words("Teammate task 0")).toEqual([
+      "Mina Kim",
+      "Teammate task 0",
+      "Claude Code · Acme Engineering · web-app",
+    ]);
+    expect(words("Check the far build")).toEqual([
+      "Desk",
+      "Check the far build",
+      "Acme Engineering · api",
+    ]);
   });
 
   it("says each teammate session's state at the row's end, and dims the done one", async () => {
@@ -1260,18 +1475,21 @@ describe("the organization region of the engine sidebar", () => {
     expect(arc("Waiting")).toBeNull();
     expect(word("Waiting")?.textContent).toBe("Waiting");
     expect(word("Waiting")?.dataset.look).toBeUndefined();
-    // Idle and done are in the row's name alone, and the done row is dimmed.
+    // Idle and done are in the row's name alone: the time stands there, and the done row is dimmed.
+    const time = (state: string) => row(state).element().querySelector("[data-nabla-row-time]");
     for (const state of ["Idle", "Done"]) {
       expect(arc(state)).toBeNull();
       expect(word(state)).toBeNull();
+      expect(time(state)?.textContent).toBeTruthy();
     }
+    expect([time("Working"), time("Waiting")]).toEqual([null, null]);
     expect(Number(getComputedStyle(row("Done").element()).opacity)).toBeLessThan(1);
     expect(Number(getComputedStyle(row("Idle").element()).opacity)).toBe(1);
     // Nothing covers the initials: their circle holds them alone.
     const initials = [...row("Waiting").element().querySelectorAll("span")].find(
       (span) => span.textContent === "WMW" && span.childElementCount === 0,
     )!;
-    expect([rect(initials).width, rect(initials).height]).toEqual([20, 20]);
+    expect([rect(initials).width, rect(initials).height]).toEqual([28, 28]);
   });
 
   it("keeps the bar in its place whatever the personal list does, folded and unfolded", async () => {

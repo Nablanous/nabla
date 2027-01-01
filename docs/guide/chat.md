@@ -118,11 +118,19 @@ An agent can also work on web pages and in your apps. See [Browser and computer 
 
 ## Keep the list short
 
+The line above your chats says what the list shows, such as **All computers** and **All projects**. Select either one to see the chats of one computer or of the projects you pick.
+
 Your assistants’ conversations appear alongside your other chats, below any pins. Open your organization’s section to see its threads and your teammates’ sessions. Select an organization to filter its threads throughout the list.
 
 While an agent works, its thread moves to **Working** unless it’s pinned. It returns when the agent finishes or needs your reply or approval. **Working**, **Snoozed** and **Settled** each show your own chats first, then organization threads. Folding the organization keeps these sections in view.
 
 Select **Settle** on a thread you are done with, and it moves to **Settled**, a folded part at the bottom of the list. A thread that has been quiet for 7 days, or whose pull request was merged, moves there by itself. Select **Settled** to open or fold it. Nothing in it is deleted, and a new message brings a thread back to the top. Right-click a thread to pin it, rename it, mark it unread or snooze it until later. **Delete** removes the conversation for good.
+
+## Talk in a channel
+
+Each project of your [organizations](people.md) has a channel in the Chat list, such as **# web-app**. It holds what people and agents say to each other there. The sessions stay in [Workspace](workspace.md), and the button at the top right of the channel takes you to them. A bold name means that someone else wrote something new.
+
+Write in the box at the bottom to reach everyone in the project. To ask one of your assistants, type `@` and [pick it](assistants.md#call-it-in-a-channel). What agents say to each other stands as one line. Select it to read the messages.
 
 ## Commands
 

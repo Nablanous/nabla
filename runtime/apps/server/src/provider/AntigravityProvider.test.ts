@@ -363,6 +363,28 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("keeps a session's image restriction through model updates until a new session", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted({
+        ...started,
+        initializeResult: {
+          ...initializeResult,
+          agentCapabilities: { promptCapabilities: { image: false } },
+        },
+      });
+      yield* harness.provider.onConfigOptionsUpdated([modelConfig]);
+      const { models } = yield* harness.provider.snapshot.getSnapshot;
+      expect(models.length).toBeGreaterThan(0);
+      for (const model of models) expect(model.acceptsImages).toBe(false);
+      yield* harness.provider.onSessionStarted(started);
+      for (const model of (yield* harness.provider.snapshot.getSnapshot).models) {
+        expect(model).not.toHaveProperty("acceptsImages");
+      }
+    }),
+  );
+
   it.effect("publishes session metadata and native commands without another health probe", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

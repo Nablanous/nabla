@@ -49,7 +49,7 @@ Open **Settings › Spend**.
 
 ## Approve a cost
 
-When work would use a paid API, a card appears in the [Inbox](inbox.md) under **Cost approvals**. It shows the models and an estimate. Set the **Approved maximum** and approve. If you started the work yourself, start it again afterwards.
+When work would use a paid API, a card for it waits in the [Inbox](inbox.md) under **Needs you**. It shows the models and an estimate. Set the **Approved maximum** and approve. If you started the work yourself, start it again afterwards.
 
 One approval covers one run. A budget for a conversation lasts until it is used up or expires, or until you select **Revoke**.
 

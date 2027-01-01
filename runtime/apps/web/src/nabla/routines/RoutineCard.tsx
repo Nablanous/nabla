@@ -63,6 +63,11 @@ export function RoutineCard(
     here && request ? host?.routines?.setup?.(request.id, routineId, request.threadId) : undefined;
   const display = useHostSource(setup);
   const review = readRoutineSetup(display, copy.setup.fields, hidden);
+  const revision = review?.state === "pending" ? review.revision : null;
+  // A failed read takes the review off the card. What the person saw of this request outlives it.
+  const [seen, setSeen] = useState({ id: request?.id, revision });
+  if (revision !== null && (seen.revision === null || seen.id !== request?.id))
+    setSeen({ id: request?.id, revision });
   if (request && !here) {
     return <Quiet label={computer ? copy.setup.away(computer.name) : copy.setup.local} />;
   }
@@ -79,6 +84,8 @@ export function RoutineCard(
         review={review}
         display={display}
         source={setup}
+        acknowledged={seen.revision}
+        onAcknowledge={() => setSeen({ id: request.id, revision: review.revision })}
         onDecision={props.onDecision}
       />
     );
@@ -473,21 +480,23 @@ function SetupReview(
     readonly review: PendingSetup;
     readonly display: unknown;
     readonly source: NablaSetupSource;
+    readonly acknowledged: number | null;
+    readonly onAcknowledge: () => void;
   },
 ) {
   const { review, display, source } = props;
   const { routine, revision } = review;
-  const paused = useReviewPause(revision);
+  const changed = props.acknowledged !== revision;
+  const paused = useReviewPause(revision, changed);
   const choices = useSetupChoices();
   const waiting = choices.waiting(source);
   const refusal = choices.error(source);
-  const [acknowledged, setAcknowledged] = useState(revision);
   const { routine: copy, hidden } = useInlineCardCopy();
   const words = copy.setup;
   const [doing, setDoing] = useState<"approve" | "decline" | null>(null);
   const [error, setError] = useState("");
   const decide = async (choice: "approve" | "decline") => {
-    setAcknowledged(revision);
+    props.onAcknowledge();
     props.onDecision?.(choice);
     setDoing(choice);
     setError("");
@@ -507,7 +516,6 @@ function SetupReview(
   };
   const approve = review.turnsOn ? words.approveOn : words.approve;
   const problem = review.redacted ? words.redacted : review.problem || reviewText(error, hidden);
-  const changed = acknowledged !== revision;
   return (
     <RoutineFrame
       routineId={props.routineId}
@@ -671,8 +679,8 @@ export function SetupFields({
 }
 
 // Restart the full delay even for a quick add then remove, or a reversion to an earlier value.
-export function useReviewPause(value: string | number) {
-  const [gate, setGate] = useState({ value, paused: false });
+export function useReviewPause(value: string | number, changed = false) {
+  const [gate, setGate] = useState({ value, paused: changed });
   if (gate.value !== value) setGate({ value, paused: true });
   // oxlint-disable-next-line engine/no-unreasoned-state-sync -- Cancel the review timer on every change or unmount.
   useEffect(() => {

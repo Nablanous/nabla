@@ -105,11 +105,13 @@ def test_the_2026_10_20_report_corrections_are_in_the_catalog():
     # Haiku 4.5 는 effort 미지원(공식 model-config: "Models not listed here do not support effort")
     assert cc["submodel_efforts"]["claude-haiku-4-5"] == [] == ca["submodel_efforts"]["claude-haiku-4-5"]
     assert cc["catalog"]["combos"]["claude-haiku-4-5"]["status"] == "deprecated"          # 잠정 은퇴일(2026-10-15)이 지났다
-    # Codex: 공식 목록 · 라이브 모델 캐시 모두 low 부터 시작하며 none 을 지원하지 않는다
+    # Codex: 공식 목록 · 라이브 모델 캐시 모두 low 부터 시작하며 none 을 지원하지 않는다.
+    # gpt-5.6-terra 는 2026-12-31 확인에서 Codex 가 거절해 retired(retires_on 2026-12-23)로 옮겼다
     codex = ROWS["codex"]["submodel_efforts"]
     assert codex["gpt-6.1-sol"] == ["low", "medium", "high", "xhigh", "max", "ultra"]
     assert all("none" not in levels for levels in codex.values())
-    assert "efforts" in ROWS["codex"]["catalog"]["combos"]["gpt-5.6-terra"]["unverified"]
+    assert ROWS["codex"]["catalog"]["combos"]["gpt-5.6-terra"]["status"] == "retired"
+    assert ROWS["codex"]["catalog"]["combos"]["gpt-5.6-terra"]["retires_on"] == "2026-12-23"
     # opencode: space-bunny-free 는 공식 무료 목록에서 내려갔고 다섯 개가 올라왔다. 그 다섯도 2026-12-13 에는 목록에서 내려가 있었다 -
     # 이번에는 지우지 않고 retired 로 옮겼다(이름을 계속 안다 - `test_the_2026_12_13_refresh_is_in_the_catalog`)
     oc = ROWS["opencode-acp"]["submodels"]
@@ -127,7 +129,7 @@ def test_the_2026_10_20_report_corrections_are_in_the_catalog():
 
 
 def test_every_discontinued_model_is_a_retire_after_entry_not_a_listed_one():
-    gone = {"codex": {"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark"},
+    gone = {"codex": {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark"},
             "deepseek-api": {"deepseek-chat", "deepseek-reasoner"}, "sakana-api": {"fugu-ultra-20260615"}}
     for rid, names in gone.items():
         assert names == set(ROWS[rid]["retire_after"]), rid
@@ -165,19 +167,28 @@ def test_the_2026_12_13_refresh_is_in_the_catalog():
     # 강도 어휘: Codex 의 Persistent mode 가 ultra 다음 단계로 들어왔고 받는 모델은 하나다
     assert CAT.efforts[-2:] == ["ultra", "persistent"]
     assert [(c["harness"], c["model"]) for c in DOC["combos"] if "persistent" in (c.get("efforts") or [])] == [("codex", "gpt-6.3-astra")]
-    # Codex: 벤더 목록의 순서 · 이름 · 강도 · 모델별 기본 강도. 5.6 계열은 목록 끝에 남아 계속 돈다
+    # Codex: 벤더 목록의 순서 · 이름 · 강도 · 모델별 기본 강도. 5.6 계열 중 luna 만 남고 sol · terra 는 2026-12-31 확인 뒤 retired 로 옮겼다
     codex = ROWS["codex"]
-    assert codex["submodels"] == [*CODEX_2026_12_13, "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"]
+    assert codex["submodels"] == [*CODEX_2026_12_13, "gpt-5.6-luna"]
     for name, (label, efforts, default) in CODEX_2026_12_13.items():
         facts = codex["catalog"]["combos"][name]
         assert (codex["submodel_labels"][name], codex["submodel_efforts"][name], facts["effort_default"]) == (label, efforts, default), name
         assert facts["status"] == "active" and "efforts" not in facts["unverified"], name
-    for old, new in {"gpt-5.6-sol": "gpt-6.2-sol", "gpt-5.6-terra": "gpt-6.1-terra"}.items():
-        # 벤더가 2026-12-23 부터 옛 이름을 새 모델로 스스로 옮긴다 - 그래서 은퇴가 아니라 대체 표지와 끝나는 날만 적는다
+    for old in ("gpt-5.6-sol", "gpt-5.6-terra"):
+        # Codex 가 새 실행에서 두 이름을 거절한다(2026-12-31 확인) - 목록에서 빼고 끝난 날(2026-12-23)로 시작 전에 멈춘다
         facts = codex["catalog"]["combos"][old]
-        assert (facts["status"], facts["retires_on"], codex["superseded_by"][old]) == ("deprecated", "2026-12-23", new)
-        assert old not in codex.get("retire_after", {})
-    assert codex["superseded_by"]["gpt-6-sol"] == "gpt-6.2-sol" and codex["superseded_by"]["gpt-5.6-luna"] == "gpt-6-luna"
+        assert (facts["status"], facts["retires_on"], facts["efforts"], facts["verified"]) == ("retired", "2026-12-23", None, "2026-12-31")
+        assert "https://developers.openai.com/codex/changelog" in facts["sources"]
+        assert facts["superseded_by"] is None and old not in codex["superseded_by"]
+        assert old not in codex["submodels"] and codex["retire_after"][old] == "2026-12-23"
+        team = {"graph": {"nodes": [{"id": "n", "model": {"id": "codex", "submodel": old}}]}}
+        said = availability.unavailable_models_in(team, [{**codex, "available": True}], today=date(2026, 12, 31))
+        assert len(said) == 1 and f"model retired ({old}, 2026-12-23 " in said[0] and said[0].endswith("Choose another model")
+        # OpenAI API 키 행은 은퇴 공지가 없어 그대로 둔다
+        api_facts = ROWS["openai-api"]["catalog"]["combos"][old]
+        assert api_facts["status"] == "active" and old in ROWS["openai-api"]["submodels"]
+        assert old not in (ROWS["openai-api"].get("retire_after") or {})
+    assert codex["superseded_by"] == {"gpt-6-sol": "gpt-6.2-sol", "gpt-5.6-luna": "gpt-6-luna"}
     # Claude: 현행 넷이 앞에 서고 Fable 5.2 는 앞 세대와 같은 과금 표지를 단다. 제한 공개 모델은 정적 목록에 없다(발견이 얹는다)
     claude = ROWS["claude-code"]
     assert claude["submodels"][:6] == ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5",
@@ -807,7 +818,7 @@ def test_what_the_row_pinned_wins_but_the_catalog_still_supplies_the_facts():
     out = mc.project_row(raw, CAT)
     assert out["submodels"] == ["gpt-6.1-sol", "gpt-6-luna"]
     assert out["submodel_efforts"]["gpt-6-luna"][-1] == "max" and set(out["submodel_efforts"]) == {"gpt-6.1-sol", "gpt-6-luna"}
-    assert set(out["retire_after"]) == {"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark"}
+    assert set(out["retire_after"]) == {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark"}
     # 은퇴한 이름이 고정한 목록에 되살아 들어오면 불변식이 거절한다
     raw["submodels"].append("gpt-5.5")
     assert any("retiring model 'gpt-5.5'" in e for e in storage.validate_model_entry(mc.project_row(raw, CAT), projected=True))

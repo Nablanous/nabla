@@ -187,6 +187,18 @@ test('a chat engine turn alone holds the install, and only a list that named it 
   assert.equal(calls.filter((c) => c === 'busyWork').length, 2)
 })
 
+// D903 - 다시 뜬 뒤 스스로 이어지는 대화는 설치를 붙잡지 않는다. 묻지 않고 그대로 간다
+test('chats that go on by themselves after the update never hold the install', async () => {
+  const { deps, calls } = fakeDeps({ work: work({ enginePauses: ['thread-a#run-1', 'thread-b#run-2'] }) })
+  assert.deepEqual(await installUpdate(deps), { ok: true })
+  assert.ok(calls.includes('quitAndInstall'))
+  const mixed = fakeDeps({ work: work({ enginePauses: ['thread-a#run-1'], engineTurns: ['thread-c#run-3'] }) })
+  const out = await installUpdate(mixed.deps)
+  assert.equal(out.held, true)
+  assert.deepEqual(core.transition({ ...core.initialStatus('0.3.0'), status: 'downloaded' }, { type: 'install-held', work: out.work }).held,
+    { runs: 0, terminals: 0, engine: 1, unchecked: 0 })   // 카드가 말하는 수도 끊길 대화만이다
+})
+
 // D659 7 - Chat 탭에서 직접 연 대화는 Nabla 의 기록이 없어 백엔드가 그 상태를 확인하지 못한다(계약에 길이 없다). 그 수가 있으면 "아무것도 돌지 않는다" 가 아니다
 test('engine turns the backend could not check hold the install until a person saw at least that many', async () => {
   const busy = work({ engineUnchecked: 2 })
@@ -571,6 +583,8 @@ test('every state the machine can reach keeps its invariants, and no path instal
     { type: 'failure', phase: 'download', kind: 'benign', message: 'cut' },
     { type: 'failure', phase: 'install', kind: 'fatal', message: 'spawn' },
     { type: 'lost' }, { type: 'install' }, { type: 'install-held', work }, { type: 'install-cancelled', message: 'slow' },
+    { type: 'install-cancelled', quiet: true },
+    { type: 'resting', waiting: 2 }, { type: 'resting', waiting: 0 },
   ]
   const start = initialStatus('1.0.0')
   const seen = new Map([[JSON.stringify(start), start]])
@@ -588,10 +602,14 @@ test('every state the machine can reach keeps its invariants, and no path instal
   }
   assert.ok(seen.size > 50 && seen.size < 200_000, `the reachable states are finite and non-trivial (${seen.size})`)
   for (const s of seen.values()) {
-    const shown = `${s.status} restart=${s.restart} held=${JSON.stringify(s.held)}`
+    const shown = `${s.status} restart=${s.restart} held=${JSON.stringify(s.held)} resting=${JSON.stringify(s.resting)}`
     assert.ok(core.STATES.includes(s.status), shown)
     if (s.restart) assert.ok(['downloading', 'downloaded'].includes(s.status), `a request outside download/downloaded: ${shown}`)
-    if (s.held) assert.ok(s.status === 'downloaded' && !s.restart, `a hold without a downloaded update, or together with a request: ${shown}`)
+    if (s.held) assert.ok(s.status === 'downloaded' && !s.restart && !s.resting, `a hold without a downloaded update, or together with a request: ${shown}`)
+    if (s.resting) {
+      assert.ok(s.status === 'downloaded' && !s.held && Number.isInteger(s.resting.waiting) && s.resting.waiting >= 1,
+        `resting outside downloaded or with a hold: ${shown}`)
+    }
     // 요청도 시험 손잡이도 없으면 어느 상태에서도 받기가 설치로 이어지지 않는다
     if (!s.restart) assert.equal(installAfterDownload(s), null, shown)
     if (installAfterDownload(s)) assert.equal(s.status, 'downloaded', shown)
@@ -878,4 +896,141 @@ test('just-updated preserves already-plain notes verbatim and dismiss-just-updat
   const cleared = transition(noted, { type: 'dismiss-just-updated' })
   assert.equal(cleared.justUpdated, null)
   assert.equal(transition(cleared, { type: 'dismiss-just-updated' }), cleared)
+})
+
+// ── 설치 앞에 도는 대화가 걸음을 마치기를 기다린다(D903 결정 4) ─────────────────────────────────────────────────────────────────────────
+
+const said = (state, waiting = 0) => ({ status: 200, json: { state, waiting, paused: 1, until: null } })
+
+// start 와 polls 의 한 답은 값이거나, 답을 내거나 던지는 함수다. polls 의 마지막 답은 되풀이된다
+function restRig({ work: counted = NONE, start = said('rested'), polls = [] } = {}) {
+  const { deps, calls } = fakeDeps({ work: counted })
+  const warned = []
+  const shown = []
+  const answer = async (item) => (typeof item === 'function' ? item() : item)
+  let asked = 0
+  Object.assign(deps, {
+    log: { info: () => {}, warn: (message) => warned.push(message), error: () => {} },
+    flushState: async () => { calls.push('flushState') },
+    restStart: (seconds) => { calls.push(`restStart:${seconds}`); return answer(start) },
+    restStatus: () => { calls.push('restStatus'); return answer(polls[Math.min(asked++, polls.length - 1)]) },
+    restCancel: async () => { calls.push('restCancel'); return said('off') },
+    onResting: (waiting) => shown.push(waiting),
+  })
+  return { deps, calls, warned, shown, count: (what) => calls.filter((call) => call === what).length }
+}
+
+test('the chats finish their steps after everything else is saved and before the work is counted again', async () => {
+  const r = restRig({ work: work({ serverRuns: ['r1'] }), start: said('resting', 2), polls: [said('resting', 2), said('resting', 1), said('rested')] })
+  r.deps.confirmUnsaved = async () => (r.calls.push('confirmUnsaved'), { proceed: true, finish: async () => { r.calls.push('finish') } })
+  assert.deepEqual(await installUpdate(r.deps, { confirmed: { runs: ['r1'], terminals: [] } }), { ok: true })
+  assert.deepEqual(r.calls, [
+    'busyWork', 'confirmUnsaved', `stopRuns:r1:${core.STOP_RUNS_WAIT_MS}`, 'flushState',
+    'restStart:90', 'restStatus', 'restStatus', 'restStatus',
+    'busyWork', 'finish', 'beginQuit', `stopBackend:${core.BACKEND_GRACE_MS}`, 'quitAndInstall',
+  ])
+  assert.deepEqual(r.shown, [2, 2, 1, 0])
+  assert.deepEqual(r.warned, [])
+})
+
+test('chats that rest at once are not waited for, and nothing is shown', async () => {
+  for (const start of [said('rested'), said('off')]) {
+    const r = restRig({ start })
+    assert.deepEqual(await installUpdate(r.deps), { ok: true })
+    assert.deepEqual([r.count('restStatus'), r.count('restCancel'), r.shown], [0, 0, [0]])
+  }
+})
+
+test('an engine that does not say whether the chats rest never blocks the update', async () => {
+  const fails = () => { throw new Error('ECONNREFUSED') }
+  for (const start of [{ status: 404, json: { detail: 'Not Found' } }, { status: 503, json: null }, said('odd'), fails]) {
+    const r = restRig({ start })
+    assert.deepEqual(await installUpdate(r.deps), { ok: true })
+    assert.deepEqual([r.count('restStatus'), r.count('restCancel'), r.warned.length], [0, 0, 1])
+  }
+  // 두 번 놓쳐도 다시 읽히면 계속 기다리고, 세 번 이어서 놓치면 그만 기다린다
+  const r = restRig({ start: said('resting', 2), polls: [fails, { status: 503, json: null }, said('resting', 1), fails] })
+  assert.deepEqual(await installUpdate(r.deps), { ok: true })
+  assert.deepEqual([r.count('restStatus'), r.count('restCancel'), r.shown.at(-2), r.shown.at(-1)], [6, 0, 1, 0])
+})
+
+test('the update goes on ten seconds after the time it gave the chats', async () => {
+  const r = restRig({ start: said('resting', 2), polls: [said('resting', 2)] })
+  assert.deepEqual(await installUpdate(r.deps), { ok: true })
+  assert.equal(r.count('restStatus'), (core.REST_SECONDS * 1000 + core.REST_OVERTIME_MS) / core.REST_POLL_MS)
+  assert.match(r.warned.at(-1), /too long/)
+  assert.deepEqual([r.count('restCancel'), r.shown.at(-1)], [0, 0])
+})
+
+test('Restart now ends the waiting, and Cancel puts the update off without an error', async () => {
+  for (const [pressed, then] of [['now', 'cancel'], ['cancel', 'now']]) {
+    const r = restRig({ start: said('resting', 2) })
+    const choice = core.createRestChoice()
+    r.deps.sleep = () => new Promise(() => {})                  // 사람이 누르기 전에는 끝나지 않는다
+    r.deps.confirmUnsaved = async () => ({ proceed: true, finish: async () => { r.calls.push('finish') } })
+    const installing = installUpdate(r.deps, { choice })
+    await new Promise((resolve) => setImmediate(resolve))
+    choice.choose(pressed)
+    choice.choose(then)                                          // 먼저 누른 것만 듣는다
+    const out = await installing
+    assert.equal(r.shown.at(-1), 0)
+    if (pressed === 'now') {
+      assert.deepEqual(out, { ok: true })
+      assert.deepEqual([r.count('restStatus'), r.count('restCancel'), r.count('quitAndInstall')], [0, 0, 1])
+    } else {
+      assert.deepEqual(out, { ok: false, cancelled: true, work: NONE })
+      assert.deepEqual(r.calls, ['busyWork', 'flushState', 'restStart:90', 'restCancel'])
+    }
+  }
+})
+
+test('every way back lets the chats go on once, and nothing does after the point of no return', async () => {
+  const lost = () => { throw new Error('the answer never came') }
+  const second = (r, answer) => {
+    let counted = 0
+    r.deps.busyWork = async () => (counted++ ? answer() : work())
+  }
+  const back = [
+    ['new work', (r) => second(r, () => work({ engineTurns: ['thread-new#run-1'] })), (out) => out.held === true],
+    ['no count', (r) => second(r, () => work({ unknown: ['engine'] })), (out) => out.ok === false],
+    ['a failed count', (r) => second(r, lost), (out) => out.ok === false],
+  ]
+  // 쉬게 하라는 말의 답을 받지 못했어도 엔진은 받았을 수 있다
+  for (const start of [said('rested'), lost]) for (const [label, prepare, right] of back) {
+    const r = restRig({ start })
+    prepare(r)
+    assert.ok(right(await installUpdate(r.deps)), label)
+    assert.deepEqual([r.count('restCancel'), r.count('beginQuit')], [1, 0], label)
+  }
+
+  const thrown = restRig({ start: said('resting', 1) })
+  thrown.deps.onResting = lost
+  await assert.rejects(() => installUpdate(thrown.deps), /never came/)
+  assert.deepEqual([thrown.count('restCancel'), thrown.count('beginQuit')], [1, 0])
+
+  const late = restRig()
+  late.deps.quitAndInstall = lost
+  await assert.rejects(() => installUpdate(late.deps), /never came/)
+  assert.deepEqual([late.count('restCancel'), late.count('beginQuit')], [0, 1])
+
+  // 다시 잇지 못해도 까닭은 그대로 돌려준다
+  const stuck = restRig()
+  second(stuck, () => work({ unknown: ['engine'] }))
+  stuck.deps.restCancel = lost
+  assert.equal((await installUpdate(stuck.deps)).ok, false)
+  assert.match(stuck.warned.at(-1), /could not let the chats go on/)
+})
+
+test('the window hears how many chats are left only while an update is ready, and a cancelled one is no error', () => {
+  const ready = downloaded(true)
+  assert.equal(ready.resting, null)
+  const waits = transition(ready, { type: 'resting', waiting: 2 })
+  assert.deepEqual(waits.resting, { waiting: 2 })
+  assert.equal(transition(waits, { type: 'resting', waiting: 2 }), waits)                      // 같은 수는 창에 다시 알리지 않는다
+  assert.equal(transition(waits, { type: 'resting', waiting: 0 }).resting, null)
+  assert.equal(transition(ready, { type: 'resting', waiting: 0 }), ready)
+  const off = transition(waits, { type: 'install-cancelled', quiet: true })
+  assert.deepEqual([off.status, off.restart, off.held, off.resting, off.error], ['downloaded', false, null, null, null])
+  const available = offer()
+  assert.equal(transition(available, { type: 'resting', waiting: 1 }), available)
 })

@@ -61,11 +61,11 @@ from backend.memory import budget as budget_book
 from backend.memory import database as memdb
 from backend.memory import embeddings, jobs, korean, locks, policy, revisions
 from backend.memory import settings as memory_settings
-from backend.memory.models import (CORE_SCOPES, READ_ONLY, SEARCH_LIMIT_MAX, Caller, Echo, MemoryConflict, MemoryDenied, MemoryInvalid, MemoryNotFound,
-                                   MemoryQuotaExceeded, MemoryUnavailable, SearchQuery, SemanticUnavailable, TierOff, WriteRequest, body_hash,
-                                   check_agent, check_importance, check_instant, check_kind, check_org_id, check_owner_agent_id, check_place, check_request_id,
-                                   check_scope, check_tags, check_task_id, check_workspace_id, checked_request, echo_normalize, injection_suspect,
-                                   new_id, valid_id)
+from backend.memory.models import (CATEGORY_TAG_PREFIX, CATEGORY_TAGS, CORE_SCOPES, READ_ONLY, SEARCH_LIMIT_MAX, TAGS_MAX, Caller, Echo, MemoryConflict,
+                                   MemoryDenied, MemoryInvalid, MemoryNotFound, MemoryQuotaExceeded, MemoryUnavailable, SearchQuery, SemanticUnavailable,
+                                   TierOff, WriteRequest, body_hash, category_of, check_agent, check_categories, check_importance, check_instant, check_kind,
+                                   check_org_id, check_owner_agent_id, check_place, check_request_id, check_scope, check_tags, check_task_id,
+                                   check_workspace_id, checked_request, echo_normalize, injection_suspect, merge_category_tag, new_id, valid_id)
 
 _log = logging.getLogger("nabla.memory")
 
@@ -663,6 +663,8 @@ class MemoryStore:
         request_target = {**keys, "share_to_task_id": share_task} if share_task else keys
         if lock_name is not None:
             request_target = {**request_target, "lock_name": lock_name}     # 잠그지 않은 첫 쓰기의 답을 잠근 것으로 돌려주지 않는다
+        if req.replaces is not None:
+            request_target = {**request_target, "replaces": req.replaces}
         requested_task = req.task_id or caller.primary_task
         legacy_target = ({**keys, "task_id": requested_task}
                          if req.scope == "task" and requested_task and requested_task != keys.get("task_id") else None)
@@ -673,12 +675,13 @@ class MemoryStore:
             self._require_shared_replay(c, caller, answered)
             return answered, None, True
         locks.refuse_copy(c, caller, " ".join((req.body, *req.tags)))
+        superseded = self._check_replaces(c, caller, req.replaces) if req.replaces is not None else None
         # 날짜를 준 쓰기는 합치지 않는다 — 다른 구간의 주장이다
         found = (
             None if req.valid_from or req.valid_to
             else self._duplicate(
                 c, caller, req, keys, digest, expired, now,
-                include_confirmed=merge_confirmed, exact_match_only=exact_match_only,
+                include_confirmed=merge_confirmed, exact_match_only=exact_match_only, exclude_id=req.replaces,
             )
         )
         if found is not None:
@@ -686,6 +689,15 @@ class MemoryStore:
         else:
             self._check_connection_room(c, caller)
             result = self._insert(c, req, keys, status, digest, prov, now)
+        if superseded is not None:
+            from backend.memory import graph as memory_graph
+
+            if result["id"] == superseded.id:
+                raise MemoryInvalid("A memory cannot supersede itself")
+            link_doc = memory_graph._link_in_tx(c, caller, result["id"], superseded.id, "supersedes", now)
+            self._retire(c, superseded, now, "superseded", operation="supersede", actor=prov)
+            result["replaces"] = superseded.id
+            result["supersedes_link"] = link_doc
         job = self._enqueue_embedding(c, result, target, digest, now)
         self._attach_share(c, caller, result, share_task, now=now, expired=expired)
         if lock_name is not None:
@@ -737,6 +749,10 @@ class MemoryStore:
         self._finish_attached_share(caller, result)
         self._audit("memory_saved", caller, result, summary=f"Memory {'merged' if result['merged'] else 'saved'} "
                     f"({req.scope}, {result['status']})")
+        if result.get("supersedes_link"):
+            from backend.memory import graph as memory_graph
+
+            memory_graph._audit("memory_linked", caller, result["supersedes_link"], summary="Memories linked (supersedes)")
         if lock is not None:
             self._audit("memory_locked", caller, result, summary=f"Memory locked ({req.scope})")
         return {k: v for k, v in result.items() if not k.startswith("_")}
@@ -790,17 +806,31 @@ class MemoryStore:
                 raise MemoryConflict("This memory has changed since you read it. Read it again", current_version=int(head.version))
             shown = revisions.visible(c, head.id, now)
             base = shown if shown is not None else c.execute(sa.select(R).where(R.c.revision_id == head.latest_revision_id)).first()
-            unchanged = req.temporal_mode != "explicit" and shown is not None and shown.body_hash == digest and not ({"tags", "importance"} & req.given)
+            unchanged = req.temporal_mode != "explicit" and shown is not None and shown.body_hash == digest and not ({"tags", "importance", "category"} & req.given)
             if unchanged:
+                cat = category_of(shown.tags)
                 result = {"id": head.id, "scope": head.scope, "status": head.status, "merged": False, "changed": False, "support": int(head.support),
                           "task_id": head.task_id, "version": int(head.version), "revision_id": shown.revision_id,
+                          **({"category": cat} if cat else {}),
                           **_agent_key(head.owner_agent_id), **_team_keys(head.workspace_id, head.org_id)}
             else:
                 prov = self._provenance(caller, head.task_id, prov_time)
                 at = revisions.commit_time(c, head.id, now)
                 version = int(head.version) + 1
                 status = policy.write_status(caller)
-                values = {"body": req.body, "body_hash": digest, "status": status, "tags": req.tags if "tags" in req.given else list(base.tags or []),
+                base_tags = list(base.tags or [])
+                if "tags" in req.given:
+                    if "category" in req.given:
+                        next_tags = list(req.tags)
+                    else:
+                        kept_cat = next((t for t in base_tags if t in CATEGORY_TAGS), None)
+                        has_cat = any(t in CATEGORY_TAGS for t in req.tags)
+                        next_tags = [*req.tags, kept_cat] if kept_cat and not has_cat and len(req.tags) < TAGS_MAX else list(req.tags)
+                elif "category" in req.given:
+                    next_tags = merge_category_tag([t for t in base_tags if t not in CATEGORY_TAGS], req.category)
+                else:
+                    next_tags = base_tags
+                values = {"body": req.body, "body_hash": digest, "status": status, "tags": next_tags,
                           "importance": req.importance if "importance" in req.given else float(base.importance)}
                 if req.temporal_mode == "explicit":
                     start, end, origin = req.valid_from, req.valid_to, "explicit"
@@ -810,8 +840,10 @@ class MemoryStore:
                 revision = revisions.splice(c, head.id, start=start, end=end, version=version, values=values, recorded_at=at, origin=origin, operation="replace", actor=prov)
                 revisions.project(c, head.id, now, revision, version=version, updated_at=now, last_used_at=now)
                 c.execute(sa.insert(S).values(memory_id=head.id, **prov))
+                cat = category_of(next_tags)
                 result = {"id": head.id, "scope": head.scope, "status": status, "merged": False, "changed": True, "support": int(head.support), "task_id": head.task_id,
                           "version": version, "revision_id": revision, "_revision": revision,
+                          **({"category": cat} if cat else {}),
                           **_agent_key(head.owner_agent_id), **_team_keys(head.workspace_id, head.org_id)}
                 job = self._enqueue_embedding(c, result, target, digest, now)
             self._attach_share(c, caller, result, share_task, now=now, expired=expired, source_at=share_at)
@@ -851,6 +883,33 @@ class MemoryStore:
             return False
         return pol.can_forget(caller, head)
 
+    def _may_supersede(self, c: sa.Connection, pol: Any, caller: Caller, head: Any) -> bool:
+        """대체(`replaces`)의 권리 — 지금의 쓰기 · 수정 권한(`_may_change`)을 그대로 지난다.
+        Chat 엔진의 에이전트들(`caller.at_home`)은 연결 하나를 나눠 쓰므로 연결이 같다는 것만으로는 남의 후보를 대신할 수 없다."""
+        if not self._may_change(c, pol, caller, head):
+            return False
+        if caller.is_agent and caller.at_home:
+            same_owner_agent = (head.scope == "agent" and caller.canonical_agent_id is not None
+                                and head.owner_agent_id == caller.canonical_agent_id)
+            if not same_owner_agent and head.by_agent != caller.agent_id:
+                return False
+        return True
+
+    def _check_replaces(self, c: sa.Connection, caller: Caller, replaces_id: str) -> sa.Row:
+        """대체할 옛 기억을 잠그고 권한과 상태를 잰다 — 남의 기억 · 사람이 확정한 기억 · 잠근 기억 · 폐기/지운 기억은 거절한다."""
+        old = self._row(c, replaces_id, lock=True)
+        old_pol = policy.policy(old.scope)
+        old_pol.require_read(caller, old)
+        if not self._may_supersede(c, old_pol, caller, old):
+            raise MemoryDenied(old_pol.change_refusal(caller))
+        if policy.locked(old):
+            raise MemoryInvalid(locks.UNLOCK_FIRST)
+        if old.purged_at is not None:
+            raise MemoryInvalid("A forgotten memory cannot be superseded")
+        if old.status == "retired":
+            raise MemoryInvalid("A retired memory cannot be superseded")
+        return old
+
     # ── 멱등 키 ─────────────────────────────────────────────────────
     @staticmethod
     def _writer_key(caller: Caller) -> str:
@@ -864,9 +923,14 @@ class MemoryStore:
                                                         "workspace_id", "org_id", "memory_id", "expected_version", "temporal_mode")}
         if req.owner_agent_id is not None:
             fields["owner_agent_id"] = req.owner_agent_id
+        if req.category is not None:
+            fields["category"] = req.category
+        if req.replaces is not None:
+            fields["replaces"] = req.replaces
         # 준 것과 주지 않은 것은 다른 요청이다 — 교체는 주지 않은 꼬리표 · 중요도를 이어받는다. 날짜는 시간축의 정밀도로 잰다
         # 서버가 푼 열쇠(`target`)도 내용이다 — 열쇠를 생략한 쓰기는 지금의 소속 · 묶인 과제로 풀리므로, 옮긴 뒤의 재전송은 같은 요청이 아니고 옛 자리의 답을 받지 못한다
-        fields.update(valid_from=_iso_exact(req.valid_from), valid_to=_iso_exact(req.valid_to), given=sorted(req.given & {"tags", "importance"}), target=target or {})
+        given_keys = {"tags", "importance", *({"category"} if "category" in req.given else ())}
+        fields.update(valid_from=_iso_exact(req.valid_from), valid_to=_iso_exact(req.valid_to), given=sorted(req.given & given_keys), target=target or {})
         return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def _prior_answer(self, c: sa.Connection, caller: Caller, req: WriteRequest, target: Optional[dict[str, Any]] = None,
@@ -966,12 +1030,14 @@ class MemoryStore:
 
     def _duplicate(self, c: sa.Connection, caller: Caller, req: WriteRequest, keys: dict[str, Any], digest: str,
                    expired: sa.ColumnElement, now: datetime, *, include_confirmed: bool = True,
-                   exact_match_only: bool = False) -> Optional[sa.Row]:
+                   exact_match_only: bool = False, exclude_id: Optional[str] = None) -> Optional[sa.Row]:
         """합치거나 메아리로 거를 항목 — 같은 (범위, 열쇠, 종류) 안에서 (1) 원문 해시(`body_hash`)가 같거나, (2) 정규화한 본문
         (`echo_normalize`)이 같거나, (3) 뜻 · 기호 · 숫자 · 부정이 바뀌지 않은 근접 중복(`is_echo`)인 살아 있는 항목을 찾는다. 사람의
         쓰기는 원문 해시가 다를 때 미확정 후보(`inferred`)에 삼켜지지 않고 이미 확정된(`confirmed`) 항목의 메아리만 거른다. 행을 잠가
         상태를 지금 판으로 읽는다(P0-2). 쇠퇴 기한이 지난 후보(`expired` — `_expired_clause`)와는 합치지 않는다."""
         same = [*self._same_key(req, keys, now), ~expired]
+        if exclude_id:
+            same.append(E.c.id != exclude_id)
         if not include_confirmed:
             same.extend([E.c.status != "confirmed", ~_has_person_confirmed_revision()])
         if exact_match_only:
@@ -1031,8 +1097,9 @@ class MemoryStore:
                                     valid_from=req.valid_from if dated else now, valid_to=req.valid_to, recorded_at=now,
                                     origin="explicit" if dated else "write_time", operation="add", actor=prov)
         c.execute(sa.update(E).where(E.c.id == mid).values(latest_revision_id=revision))
+        cat = category_of(req.tags)
         return {"id": mid, "scope": req.scope, "status": status, "merged": False, "support": 1, "_revision": revision,
-                "task_id": keys.get("task_id"), **_agent_key(keys.get("owner_agent_id")),
+                "task_id": keys.get("task_id"), **({"category": cat} if cat else {}), **_agent_key(keys.get("owner_agent_id")),
                 **_team_keys(keys.get("workspace_id"), keys.get("org_id"))}
 
     def _merge(self, c: sa.Connection, caller: Caller, target: sa.Row, req: WriteRequest, digest: str,
@@ -1041,28 +1108,34 @@ class MemoryStore:
         support · 꼬리표 · 중요도 · 사용 시각을 갱신하며 사람이 쓴 경우 후보를 확정한다. 정규화 일치 · 근접 중복(`target.body_hash != digest`)
         이거나 이 세션이 이미 꾸러미로 받은 항목을 되쓴 메아리면 새 항목이나 출처를 더하지 않고 기존 `id` 만 돌려준다."""
         if target.body_hash != digest or self._is_injected(caller.session_id, target.id):
+            cat = category_of(target.tags)
             return {"id": target.id, "scope": target.scope, "status": target.status, "merged": True,
-                    "support": int(target.support), "task_id": target.task_id,
+                    "support": int(target.support), "task_id": target.task_id, **({"category": cat} if cat else {}),
                     **_agent_key(target.owner_agent_id), **_team_keys(target.workspace_id, target.org_id)}
         c.execute(sa.insert(S).values(memory_id=target.id, **prov))
         support = int(c.execute(sa.select(sa.func.count(sa.distinct(sa.func.coalesce(
             S.c.session_id, sa.literal("source:") + sa.cast(S.c.id, sa.Text))))).where(S.c.memory_id == target.id)
         ).scalar() or 1)
         status = "confirmed" if (target.status == "inferred" and not caller.is_agent) else target.status
-        tags = list(dict.fromkeys([*(target.tags or []), *req.tags]))[:16]
+        existing_tags = list(target.tags or [])
+        has_cat = any(t in CATEGORY_TAGS for t in existing_tags)
+        incoming = [t for t in req.tags if not (has_cat and t in CATEGORY_TAGS)]
+        tags = list(dict.fromkeys([*existing_tags, *incoming]))[:TAGS_MAX]
         importance = max(float(target.importance), req.importance)
         version = int(target.version) + 1
         revision = target.revision_id
         # 값이 바뀔 때만 새 판이다 — support 와 사용 시각은 머리의 운영 칸이라 과거 판을 만들지 않는다(PRD §5.1)
-        if status != target.status or tags != list(target.tags or []) or importance != float(target.importance):
+        if status != target.status or tags != existing_tags or importance != float(target.importance):
             revision = revisions.snapshot(c, target, recorded_at=revisions.commit_time(c, target.id, now), version=version, operation="merge",
                                           actor=prov, status=status, tags=tags, importance=importance)
         # 같은 사실을 다시 쓴 것은 쓰인 것이다 — 쇠퇴의 시계를 다시 건다
         c.execute(sa.update(E).where(E.c.id == target.id).values(
             support=support, status=status, tags=tags, importance=importance, updated_at=now, last_used_at=now, version=version,
             latest_revision_id=revision))
+        cat = category_of(tags)
         return {"id": target.id, "scope": target.scope, "status": status, "merged": True, "support": support, "_revision": revision,
-                "task_id": target.task_id, **_agent_key(target.owner_agent_id), **_team_keys(target.workspace_id, target.org_id)}
+                "task_id": target.task_id, **({"category": cat} if cat else {}), **_agent_key(target.owner_agent_id),
+                **_team_keys(target.workspace_id, target.org_id)}
 
     def _replace_vector(self, c: sa.Connection, mid: str, model: str, vec: list[float], now: datetime, *, body_hash: str, fingerprint: str) -> bool:
         """그 항목 · 그 모델의 벡터 한 줄을 SAVEPOINT 안에서 바꾼다 — DB 가 그 벡터를 거절해도(검사를 빠져나간 값) 본문 · 출처는 남고 벡터만 빠진다(거짓). 연결 실패는 그대로 올린다(교차 검토 2차 P2-1)."""
@@ -1162,10 +1235,11 @@ class MemoryStore:
         """상태를 바꿀 판 — 지금 유효한 판, 없으면 마지막에 낸 판."""
         return revisions.visible(c, head.id, now) or c.execute(sa.select(R).where(R.c.revision_id == head.latest_revision_id)).first()
 
-    def _retire(self, c: sa.Connection, head: Any, now: datetime, reason: str) -> None:
+    def _retire(self, c: sa.Connection, head: Any, now: datetime, reason: str, *,
+                operation: str = "decay", actor: Optional[Mapping[str, Any]] = None) -> None:
         version = int(head.version) + 1
         revision = revisions.retire_all(c, head.id, self._revision_to_change(c, head, now), recorded_at=revisions.commit_time(c, head.id, now), version=version,
-                                        operation="decay", actor={})
+                                        operation=operation, actor=actor or {})
         c.execute(sa.update(E).where(E.c.id == head.id).values(status="retired", retired_at=now, retired_reason=reason, updated_at=now, version=version,
                                                                latest_revision_id=revision))
 
@@ -1429,14 +1503,33 @@ class MemoryStore:
                 for tag in q.tags:
                     each = sa.func.json_each(R.c.tags).table_valued("value", joins_implicitly=True)
                     out.append(sa.exists(sa.select(sa.literal(1)).select_from(each).where(each.c.value == tag)))
+        categories = check_categories(q.categories)
+        if categories or q.uncategorized:
+            cat_tags = [f"{CATEGORY_TAG_PREFIX}{cat}" for cat in categories] if categories else sorted(CATEGORY_TAGS)
+            if dialect == "postgresql":
+                has_one = sa.or_(*(R.c.tags.op("@>")(sa.cast(sa.literal(json.dumps([t])), JSONB)) for t in cat_tags))
+            else:
+                each = sa.func.json_each(R.c.tags).table_valued("value", joins_implicitly=True)
+                has_one = sa.exists(sa.select(sa.literal(1)).select_from(each).where(each.c.value.in_(cat_tags)))
+            out += [has_one] if categories else [E.c.kind == "semantic", sa.not_(has_one)]
         if q.since:
             out.append(E.c.created_at >= _aware(q.since))
         if q.until:
             out.append(E.c.created_at < _aware(q.until))
         return out
 
-    @_db_errors
     def search(self, caller: Caller, q: SearchQuery, *, skip_decay: bool = False, offset: int = 0) -> dict[str, Any]:
+        """성격(`categories`)으로 거른 에이전트에게는 성격이 적히지 않은 기억도 뒤에 싣는다(D916). 0.7.13 앞의 기억에는 성격이 없어서, 거르기만 하면 그때 정한 것을
+        없는 줄 안다. 사람의 화면은 고른 성격만 보인다."""
+        found = self._search(caller, q, skip_decay=skip_decay, offset=offset)
+        room = max(1, min(int(q.limit or 10), SEARCH_LIMIT_MAX)) - len(found["results"])
+        if caller.is_agent and q.categories and q.mode != "semantic" and room > 0 and not offset:
+            rest = dataclasses.replace(q, categories=None, uncategorized=True, mode="keyword", limit=room)
+            found["results"] += self._search(caller, rest, skip_decay=True)["results"]
+        return found
+
+    @_db_errors
+    def _search(self, caller: Caller, q: SearchQuery, *, skip_decay: bool = False, offset: int = 0) -> dict[str, Any]:
         if q.mode not in ("keyword", "semantic", "hybrid"):
             raise MemoryInvalid("mode must be keyword, semantic or hybrid")
         limit = max(1, min(int(q.limit or 10), SEARCH_LIMIT_MAX))
@@ -1491,6 +1584,8 @@ class MemoryStore:
                     scored = self._graph_expand(c, where, scored, limit)
                 else:
                     scored = scored[:limit]
+            if scored and past is None:
+                scored = self._demote_superseded(c, caller, scored)
             if caller.is_agent:
                 locked_names, locked_more = locks.names(c, caller, q.scopes, terms=_plain_terms(text)[0] if text else ())
         out: dict[str, Any] = {"mode": mode, "semantic": semantic_note or ("ready" if mode in ("semantic", "hybrid") else None),
@@ -1594,7 +1689,9 @@ class MemoryStore:
             w = rel_weight.get(e.relation)
             if not w:
                 continue
-            for src, dst in ((e.source_id, e.target_id), (e.target_id, e.source_id)):
+            # `supersedes` 는 옛 기억(target)이 맞았을 때 새 기억(source)만 끌어올리고, 새 기억에서 옛 기억을 다시 끌어오지 않는다
+            pairs = ((e.target_id, e.source_id),) if e.relation == "supersedes" else ((e.source_id, e.target_id), (e.target_id, e.source_id))
+            for src, dst in pairs:
                 if src in seed_scores and dst not in existing:
                     gain = 0.35 * w * seed_scores[src] / max(1, deg.get(src, 1))
                     propagated[dst] = propagated.get(dst, 0.0) + gain
@@ -1826,12 +1923,20 @@ class MemoryStore:
                              .values(last_used_at=now)).rowcount or 0
 
     def note_found(self, caller: Caller, q: SearchQuery, found: dict[str, Any]) -> None:
-        """에이전트에게 내준 검색 결과를 쓰인 것으로 적는다(D770) — `read` 와 꾸러미의 규칙과 같다. 적지 않으면 늘 찾아 쓰는 사실도 30일 뒤에 쇠퇴가 치운다. 찾는 말이 없는 목록과
-        과거 시점의 조회는 적지 않는다(훑어보기는 쓰임이 아니다). 적지 못해도 검색의 답은 그대로다."""
+        """에이전트에게 내준 검색 결과 가운데 본문이 통째로 보인 항목만 쓰인 것으로 적는다(D908, D770 개정).
+        짧은 기억(`brief.shown_whole`)은 찾은 줄에 글이 전부 실려 열 필요가 없으므로 쓰인 것으로 세고, 긴 기억이
+        대목만 스친 것은 실제로 열었을 때(`read`)만 센다. 찾는 말이 없는 목록과 과거 시점의 조회는 적지 않는다.
+        이미 있는 행의 `last_used_at` 은 지우거나 되돌리지 않으므로 이 변경만으로 한꺼번에 쇠퇴하지 않는다.
+        적지 못해도 검색의 답은 그대로다."""
         if not caller.is_agent or not (q.query or "").strip() or q.as_of or q.known_at:
             return
+        from backend.memory import brief
+
+        whole = [row["id"] for row in found.get("results") or [] if brief.shown_whole(row.get("body"))]
+        if not whole:
+            return
         try:
-            self.mark_used([row["id"] for row in found.get("results") or []], bound=MARK_SECONDS, session_id=caller.session_id)
+            self.mark_used(whole, bound=MARK_SECONDS, session_id=caller.session_id)
         except Exception as exc:  # noqa: BLE001 — 사용 표시는 선택 기능이다
             _log.info("memory: a search could not mark what it returned as used (%s)", type(exc).__name__)
 
@@ -1913,7 +2018,10 @@ class MemoryStore:
         with memdb.writing(eng).begin() as c:
             self._deadline(c, bound)
             # 판을 닫고 더하므로 행마다 돈다 — 잠근 행의 새 판을 다시 잰다(Read Committed 의 재평가). 바뀌지 않은 차례는 아무것도 쓰지 않는다(PRD §5.1)
-            late = self._not_confirmed_since(c, c.execute(sa.select(*_HEAD).where(_expired(now)).limit(DECAY_BATCH).with_for_update()).all())
+            oldest = sa.func.coalesce(E.c.last_used_at, E.c.created_at)
+            late = self._not_confirmed_since(c, c.execute(
+                sa.select(*_HEAD).where(_expired(now)).order_by(oldest, E.c.created_at, E.c.id).limit(DECAY_BATCH).with_for_update()
+            ).all())
             for row in late:
                 self._retire(c, row, now, "decay")
             out["retired"] = len(late)
@@ -1953,9 +2061,38 @@ class MemoryStore:
 
     # ── 꼴 · 감사 ──────────────────────────────────────────────────
     @staticmethod
+    def _demote_superseded(c: sa.Connection, caller: Caller, scored: list[tuple[Any, Optional[float]]]) -> list[tuple[Any, Optional[float]]]:
+        """다른 살아 있는 기억에 의해 대신(`supersedes`)된 항목은 찾기의 답에서 새것 뒤로 내린다(삭제는 하지 않는다)."""
+        ids = [r.id for r, _ in scored]
+        superseded = {r.id for r, _ in scored if getattr(r, "retired_reason", None) == "superseded"}
+        links = c.execute(
+            sa.select(L.c.source_id, L.c.target_id).where(L.c.relation == "supersedes", L.c.target_id.in_(ids))
+        ).all()
+        if links:
+            sources = sorted({row.source_id for row in links})
+            live_sources = c.execute(
+                sa.select(*_HEAD).where(E.c.id.in_(sources), E.c.status != "retired", E.c.purged_at.is_(None))
+            ).all()
+            can_read = policy.row_reader(caller)
+            visible_sources = set()
+            for row in live_sources:
+                try:
+                    if can_read(row):
+                        visible_sources.add(row.id)
+                except Exception:  # noqa: BLE001 - 읽을 수 없는 출처는 없는 것으로 본다
+                    continue
+            for row in links:
+                if row.source_id in visible_sources:
+                    superseded.add(row.target_id)
+        if not superseded:
+            return scored
+        return [item for item in scored if item[0].id not in superseded] + [item for item in scored if item[0].id in superseded]
+
+    @staticmethod
     def _entry(r: sa.Row, now: datetime, *, score: Optional[float] = None,
                sources: Optional[list[sa.Row]] = None) -> dict[str, Any]:
         used = _aware(r.last_used_at or r.updated_at)
+        cat = category_of(r.tags)
         out: dict[str, Any] = {
             "id": r.id, "scope": r.scope, "kind": r.kind, "status": r.status,
             "body": None if r.purged_at else r.body, "tags": list(r.tags or []), "importance": float(r.importance),
@@ -1969,6 +2106,8 @@ class MemoryStore:
             "revision_id": r.revision_id, "valid_from": _iso_exact(r.valid_from), "valid_to": _iso_exact(r.valid_to), "recorded_at": _iso_exact(r.recorded_at),
             "temporal_origin": r.temporal_origin,
         }
+        if cat is not None:
+            out["category"] = cat
         if getattr(r, "not_current", False):
             out["current"] = False
         if policy.locked(r):

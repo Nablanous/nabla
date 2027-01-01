@@ -1,54 +1,23 @@
 import {
   type MessageId,
-  NABLA_BUILD_INPUTS,
   NABLA_HARNESS_DRIVER,
-  teamToolArguments,
   type NablaBuildStep,
   type NablaBuildTeamInput,
-  type NablaBuildToolName,
   type NablaEngineAgent,
   type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2TurnItem,
 } from "@nabla-engine/contracts";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import {
+  buildCallOf,
+  buildToolOf,
+  classifyCardMessage,
+  replyPrefix,
+} from "@nabla-engine/shared/nablaBuildCards";
 
 import type { NablaApp, NablaAppTarget } from "../connectApps/appConnections";
 import { cardText } from "../inlineCard/inlineCard.logic";
 import type { AgentModel, BuilderBase } from "./builderHost";
-import { ASK_PREFIX, AWAY_PREFIX, buildToolOf, REPLY_PREFIX } from "./buildItem";
 
-const call = <Tool extends NablaBuildToolName>(tool: Tool) =>
-  Schema.Struct({ tool: Schema.Literal(tool), input: NABLA_BUILD_INPUTS[tool] });
-
-// The codec the server reads a call with: a model may send null for a field it leaves out.
-const decodeCall = Schema.decodeUnknownOption(
-  Schema.toCodecJson(
-    Schema.Union([
-      call("nabla_build_ask"),
-      call("nabla_build_agent"),
-      call("nabla_change_agents"),
-      call("nabla_build_team"),
-      call("nabla_build_workflow"),
-      call("nabla_build_tools"),
-      call("nabla_build_evals"),
-      call("nabla_build_summary"),
-      call("nabla_build_swarm"),
-      call("nabla_build_test"),
-      call("nabla_build_provider"),
-    ]),
-  ),
-);
-
-/** What a builder row asks for; null when the row isn't one, or doesn't carry its whole call. */
-export const buildCallOf = (item: OrchestrationV2TurnItem | null | undefined) => {
-  if (item?.type !== "dynamic_tool") return null;
-  const tool = buildToolOf(item);
-  if (!tool || !item.input || typeof item.input !== "object" || Array.isArray(item.input))
-    return null;
-  const input = teamToolArguments(tool, item.input as Record<string, unknown>);
-  return Option.getOrNull(decodeCall({ tool, input }));
-};
+export { buildCallOf, replyPrefix };
 
 /** The members that take no work from other agents yet. Approving their team turns that on. */
 export const closedMembers = (
@@ -770,30 +739,24 @@ export function toggled(picked: ReadonlySet<string>, label: string): ReadonlySet
   return next;
 }
 
-/** Marks a message as the reply to one card, so the card knows it was answered. */
-export const replyPrefix = (itemId: string) => `${REPLY_PREFIX}${itemId}:`;
-
 /**
  * What became of a card: the text of its own reply, else the person's last message that closed it,
- * and neither while it waits. Any message of theirs answers a question. A plan closes only on one
- * they wrote where they could have pressed it: not on a phone, in a terminal or on another computer.
- * A request from a card's part answers no card, and neither does a compaction Nabla sent for them.
+ * and neither while it waits. A server-originated message never answers a question; a plan closes
+ * only on a web message where the person could press it.
  */
 export function answerTo(
   rows: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "position" | "item">>,
   card: Pick<OrchestrationV2ProjectedTurnItem, "position" | "item">,
 ): { readonly reply?: string; readonly closedBy?: MessageId } {
-  const question = buildToolOf(card.item) === "nabla_build_ask";
+  const tool = buildToolOf(card.item);
+  if (tool === undefined) return {};
+  const target = { itemId: card.item.id, tool };
   let closedBy: MessageId | undefined;
   for (const { position, item } of rows) {
-    if (position <= card.position || item.type !== "user_message" || item.createdBy !== "user") {
-      continue;
-    }
-    const { messageId } = item;
-    if (messageId.startsWith(ASK_PREFIX) || item.idleCompaction !== undefined) continue;
-    if (messageId.startsWith(replyPrefix(card.item.id))) return { reply: item.text };
-    const beside = item.creationSource === "web" && !messageId.startsWith(AWAY_PREFIX);
-    if (question || beside) closedBy = messageId;
+    if (position <= card.position || item.type !== "user_message") continue;
+    const relation = classifyCardMessage(target, item);
+    if (relation === "reply") return { reply: item.text };
+    if (relation === "other") closedBy = item.messageId;
   }
   return closedBy === undefined ? {} : { closedBy };
 }

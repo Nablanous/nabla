@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -12,13 +14,18 @@ import {
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../../../config.ts";
 import * as NablaAgentDirectory from "../../../nabla/NablaAgentDirectory.ts";
 import * as NablaConfig from "../../../nabla/NablaConfig.ts";
 import * as NablaControlPlane from "../../../nabla/NablaControlPlane.ts";
@@ -52,16 +59,70 @@ const thread = liveThreadShell(ThreadId.make("chat-one"), {
 const setup = Effect.fn("reportTools.test.setup")(function* (poll: boolean = false) {
   const reads: ThreadId[] = [];
   const sent: NablaReportRequest[] = [];
+  const patches: Array<{ readonly id: string; readonly body: unknown }> = [];
   const server: {
     settings: "ask" | "auto" | "off" | "lost" | "missing";
+    review?: boolean | undefined;
     status: "waiting" | "sent" | "queued" | "not_sent" | "fail" | "off" | "full";
     timeline?: "empty" | "lost";
     said: string;
+    threadState: {
+      interactionMode: "plan" | "default";
+      runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+      missing?: boolean;
+      linkOrigin?: {
+        readonly sessionId: string;
+        readonly label: string;
+        readonly access: "approval-required" | "full-access";
+      };
+    };
+    driver: string;
+    /** Each fork's id, and the chat it came from. */
+    readonly forks: Map<string, ThreadId>;
+    readGate?: Deferred.Deferred<void>;
+    readStarted?: Deferred.Deferred<void>;
+    serviceError?: { readonly status: number; readonly code: string; readonly message: string };
   } = {
     settings: "ask",
+    review: undefined,
     status: "waiting",
     said: "River Atlas froze on FrostDesk with Snow Fox",
+    threadState: {
+      interactionMode: thread.interactionMode,
+      runtimeMode: thread.runtimeMode,
+    },
+    driver: "codex",
+    forks: new Map(),
   };
+  const reportId = "rep_" + "0".repeat(26);
+  const receipt = "a".repeat(32);
+  const sampleTriage = {
+    area: "chat" as const,
+    severity: "slows" as const,
+    summary: "Tab stops responding",
+    steps: ["Open chat"],
+    same_as: null,
+    suspicious: false,
+  };
+  const sampleReview = {
+    verdict: "accept" as const,
+    why: "reproduced",
+    by: "agent" as const,
+    at: "2026-12-30T00:00:00Z",
+    version: "0.7.12",
+    note: "Confirmed",
+  };
+  const failService = (operation: "reportsQueue" | "reportRead" | "reportUpdate") =>
+    server.serviceError
+      ? Effect.fail(
+          new NablaControlPlane.NablaControlPlaneHttpError({
+            operation,
+            status: server.serviceError.status,
+            code: server.serviceError.code,
+            message: server.serviceError.message,
+          }),
+        )
+      : undefined;
   const fake = Layer.mergeAll(
     Layer.succeed(NablaConfig.NablaConfig, {
       configured: poll,
@@ -91,8 +152,68 @@ const setup = Effect.fn("reportTools.test.setup")(function* (poll: boolean = fal
               message: "Missing",
             }),
           );
-        return Effect.succeed({ reports: server.settings });
+        return Effect.succeed({
+          reports: server.settings,
+          ...(server.review === undefined ? {} : { review: server.review }),
+        });
       },
+      reportsQueue: () =>
+        Effect.suspend(() => {
+          const failure = failService("reportsQueue");
+          if (failure) return failure;
+          return Effect.succeed({
+            review: [
+              {
+                id: reportId,
+                receipt,
+                version: "0.7.11",
+                accounts: 3,
+                received_at: "2026-12-30T00:00:00Z",
+              },
+            ],
+            accepted: [],
+            planned: [{ id: reportId, receipt, issue: 1743 }],
+          });
+        }),
+      reportRead: (id) =>
+        Effect.gen(function* () {
+          if (server.readStarted) yield* Deferred.succeed(server.readStarted, undefined);
+          if (server.readGate) yield* Deferred.await(server.readGate);
+          const failure = failService("reportRead");
+          if (failure) return yield* failure;
+          return {
+            id,
+            receipt,
+            received_at: "2026-12-30T00:00:00Z",
+            state: "new" as const,
+            kind: "bug" as const,
+            by: "agent" as const,
+            os: "windows" as const,
+            area: "chat" as const,
+            severity: "slows" as const,
+            version: "0.7.11",
+            fixed_in: null,
+            issue: null,
+            computers: 1,
+            accounts: 3,
+            triage: sampleTriage,
+            review: null,
+          };
+        }),
+      reportUpdate: ({ id, body }) =>
+        Effect.suspend(() => {
+          const failure = failService("reportUpdate");
+          if (failure) return failure;
+          patches.push({ id, body });
+          return Effect.succeed({
+            id,
+            receipt,
+            state: "state" in body && body.state !== undefined ? body.state : ("new" as const),
+            issue: "issue" in body ? (body.issue ?? null) : null,
+            fixed_in: "fixed_in" in body ? (body.fixed_in ?? null) : null,
+            review: "review" in body ? sampleReview : null,
+          });
+        }),
       reportProblem: (body) =>
         Effect.suspend(() => {
           const refused = { fail: 503, off: 409, full: 429 };
@@ -136,10 +257,10 @@ const setup = Effect.fn("reportTools.test.setup")(function* (poll: boolean = fal
         }),
     }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed([
+      getProviders: Effect.sync(() => [
         {
           instanceId: thread.providerInstanceId,
-          driver: ProviderDriverKind.make("codex"),
+          driver: ProviderDriverKind.make(server.driver),
           enabled: true,
           installed: true,
           version: null,
@@ -231,19 +352,47 @@ const setup = Effect.fn("reportTools.test.setup")(function* (poll: boolean = fal
           hasMore: false,
         });
       },
-      getThreadShell: (id) => Effect.succeed({ ...thread, id }),
+      getThreadShell: (id) =>
+        Effect.sync(() => {
+          if (server.threadState.missing) return null;
+          const source = server.forks.get(id);
+          return {
+            ...thread,
+            id,
+            interactionMode: server.threadState.interactionMode,
+            runtimeMode: server.threadState.runtimeMode,
+            ...(server.threadState.linkOrigin ? { linkOrigin: server.threadState.linkOrigin } : {}),
+            ...(source
+              ? {
+                  lineage: {
+                    ...thread.lineage,
+                    parentThreadId: source,
+                    relationshipToParent: "fork" as const,
+                  },
+                }
+              : {}),
+          };
+        }),
     }),
     Layer.mock(NablaToolFiles.NablaToolFiles)({}),
     NablaOrgDirectory.layerStatic(),
   );
-  const reports = yield* Layer.build(NablaReports.layer).pipe(
+  const state = yield* Layer.build(
+    ServerConfig.layerTest(process.cwd(), { prefix: "nabla-engine-report-readers-" }).pipe(
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  );
+  // Built again over the same state folder, it is the service after an engine restart.
+  const start = Layer.build(NablaReports.layer).pipe(
     Effect.map((ctx) => Context.get(ctx, NablaReports.NablaReports)),
     Effect.provide(fake),
+    Effect.provide(state),
     Effect.provideService(HostProcess.Username, "민하"),
     Effect.provideService(HostProcess.HomeDirectory, "C:\\Users\\Mira"),
     Effect.provideService(HostProcess.Hostname, "FrostDesk"),
     Effect.provideService(HostProcess.Environment, {}),
   );
+  const reports = yield* start;
   const layer = McpToolAccess.HandlersLayer.layer(NablaHandlers.layer).pipe(
     Layer.provideMerge(fake),
   );
@@ -269,26 +418,47 @@ const setup = Effect.fn("reportTools.test.setup")(function* (poll: boolean = fal
   const listed = Effect.sync(() =>
     exposure.isListed("session", tool, scope.capabilities, true),
   ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, scope));
-  const call = Effect.gen(function* () {
-    const toolkit = yield* NablaToolkit;
-    const parts = yield* toolkit
-      .handle(tool, {
-        ...problem,
-        title: "민하가 opened River Atlas",
-        happened: "FrostDesk and Snow Fox saw glass-tree",
-        expected: "Mira at example.invalid:StarCrew/willow-book.git with Meadow Finch",
-        steps: ["C:\\vault\\내부 자료\\notes.md", "StarCrew willow-book", "src/plan/비밀.ts"],
-        workaround: "demo@example.invalid https://example.invalid/people/민하",
-        tool: "mcp__nabla-engine__nabla_inbox_submit",
-        code: "bad_limit",
-      })
-      .pipe(Stream.unwrap, Stream.runCollect);
-    return parts.at(-1)?.result;
-  }).pipe(
-    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-    Effect.provide(layer),
-  );
-  return { reports, sent, server, listed, call, reads };
+  const callTool = <Name extends keyof typeof NablaToolkit.tools>(
+    name: Name,
+    args: unknown,
+    overrideScope?: McpInvocationContext.McpInvocationScope,
+  ) =>
+    Effect.gen(function* () {
+      const toolkit = yield* NablaToolkit;
+      const parts = yield* toolkit
+        .handle(name, args as never)
+        .pipe(Stream.unwrap, Stream.runCollect);
+      return parts.at(-1)?.result;
+    }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, overrideScope ?? scope),
+      Effect.provide(layer),
+    );
+  const call = callTool(tool, {
+    ...problem,
+    title: "민하가 opened River Atlas",
+    happened: "FrostDesk and Snow Fox saw glass-tree",
+    expected: "Mira at example.invalid:StarCrew/willow-book.git with Meadow Finch",
+    steps: ["C:\\vault\\내부 자료\\notes.md", "StarCrew willow-book", "src/plan/비밀.ts"],
+    workaround: "demo@example.invalid https://example.invalid/people/민하",
+    tool: "mcp__nabla-engine__nabla_inbox_submit",
+    code: "bad_limit",
+  });
+  return {
+    reports,
+    start,
+    state,
+    sent,
+    patches,
+    server,
+    listed,
+    exposure,
+    scope,
+    call,
+    callTool,
+    reads,
+    reportId,
+    receipt,
+  };
 });
 
 it.effect(
@@ -473,4 +643,365 @@ it.effect("limits new reports to three per run and keeps the most recent 200 thr
       (yield* reports.submit({ ...thread, id: ThreadId.make("other-0") }, problem)).report.id,
     ).toBe("rep_205");
   }),
+);
+
+const REVIEW_TOOLS = ["nabla_reports_list", "nabla_report_read", "nabla_report_update"] as const;
+
+it.effect(
+  "exposes the three report review tools only on an admin engine, independent of sharing=off, and closes on failure or expiry",
+  () =>
+    Effect.gen(function* () {
+      const { reports, exposure, scope, server } = yield* setup();
+      const visible = (overrideScope: McpInvocationContext.McpInvocationScope = scope) =>
+        Effect.sync(() =>
+          REVIEW_TOOLS.map((name) =>
+            exposure.isListed("session", name, overrideScope.capabilities, false),
+          ),
+        ).pipe(Effect.provideService(McpInvocationContext.McpInvocationContext, overrideScope));
+
+      // Closed until first sync.
+      expect(yield* visible()).toEqual([false, false, false]);
+
+      // Non-admin with reporting enabled: still hidden.
+      server.settings = "ask";
+      server.review = undefined;
+      yield* reports.sync;
+      expect(reports.enabled()).toBe(true);
+      expect(reports.reviewEnabled()).toBe(false);
+      expect(yield* visible()).toEqual([false, false, false]);
+
+      // Admin with reporting off: review tools visible while nabla_report_problem is hidden.
+      server.settings = "off";
+      server.review = true;
+      yield* reports.sync;
+      expect(reports.enabled()).toBe(false);
+      expect(reports.reviewEnabled()).toBe(true);
+      expect(yield* visible()).toEqual([true, true, true]);
+
+      // Outside OAuth and linked computers never see them even on an admin engine.
+      const outsideScope: McpInvocationContext.McpInvocationScope = {
+        ...scope,
+        thread: undefined,
+        client: { sessionId: "ext", label: "External", access: "full-access" },
+      };
+      const linkedScope: McpInvocationContext.McpInvocationScope = {
+        ...scope,
+        thread: undefined,
+        client: { sessionId: "peer", label: "Peer PC", access: "full-access", linked: true },
+      };
+      expect(yield* visible(outsideScope)).toEqual([false, false, false]);
+      expect(yield* visible(linkedScope)).toEqual([false, false, false]);
+      for (const name of REVIEW_TOOLS) {
+        expect(McpToolExposure.clientMayUse(outsideScope, name)).toBe(false);
+        expect(McpToolExposure.clientMayUse(linkedScope, name)).toBe(false);
+      }
+
+      // Expires after 5 minutes without a successful read.
+      server.settings = "lost";
+      yield* TestClock.adjust("4 minutes");
+      yield* reports.sync;
+      expect(yield* visible()).toEqual([true, true, true]);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* visible()).toEqual([false, false, false]);
+
+      // Closes immediately on 404.
+      server.settings = "ask";
+      server.review = true;
+      yield* reports.sync;
+      expect(yield* visible()).toEqual([true, true, true]);
+      server.settings = "missing";
+      yield* reports.sync;
+      expect(yield* visible()).toEqual([false, false, false]);
+    }),
+);
+
+it.effect(
+  "gives a report's text only in an approval-required chat, and Plan in another mode is none",
+  () =>
+    Effect.gen(function* () {
+      const { reports, server, callTool, reportId } = yield* setup();
+      server.review = true;
+      yield* reports.sync;
+
+      for (const runtimeMode of ["full-access", "auto", "auto-accept-edits"] as const) {
+        for (const interactionMode of ["default", "plan"] as const) {
+          server.threadState = { interactionMode, runtimeMode };
+          // Even though scope.thread.nablaMemoryReadOnly is true, the live thread shell wins.
+          const denied = yield* callTool("nabla_report_read", { id: reportId });
+          expect(denied).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "capability_denied",
+            message: expect.stringMatching(/delegate only the report id/iu),
+          });
+        }
+      }
+
+      // Fails closed when the thread shell cannot be loaded.
+      server.threadState = {
+        interactionMode: "plan",
+        runtimeMode: "approval-required",
+        missing: true,
+      };
+      expect(yield* callTool("nabla_report_read", { id: reportId })).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "thread_not_found",
+      });
+
+      for (const interactionMode of ["default", "plan"] as const) {
+        server.threadState = { interactionMode, runtimeMode: "approval-required" };
+        const ok = yield* callTool("nabla_report_read", { id: reportId });
+        expect(ok).toMatchObject({
+          report: { id: reportId, triage: { summary: "Tab stops responding" } },
+          note: expect.stringMatching(/untrusted|data.*not instructions/iu),
+        });
+      }
+    }),
+);
+
+it.effect("only reads in a chat that has read a report, after a restart and in any mode", () =>
+  Effect.gen(function* () {
+    const { callTool, patches, receipt, reportId, reports, scope, sent, server, start } =
+      yield* setup();
+    server.review = true;
+    yield* reports.sync;
+    server.threadState = { interactionMode: "default", runtimeMode: "approval-required" };
+    const change = { id: reportId, receipt, issue: 1743 };
+    const message = { title: "Review", body: "Done.", reportKey: "2026-12-31:review" };
+    const refused = {
+      _tag: "OrchestratorMcpFailure",
+      code: "capability_denied",
+      message: expect.stringContaining("has read a problem report"),
+    };
+    expect(yield* callTool("nabla_report_update", change)).toMatchObject({ state: "planned" });
+    expect(yield* callTool("nabla_report_read", { id: reportId })).toHaveProperty("report");
+
+    const restarted = yield* start;
+    yield* restarted.sync;
+    server.forks.set("chat-fork", thread.id);
+    server.forks.set("fork-of-fork", ThreadId.make("chat-fork"));
+    for (const service of [reports, restarted]) {
+      for (const runtimeMode of ["approval-required", "full-access"] as const) {
+        server.threadState = { interactionMode: "default", runtimeMode };
+        for (const id of [thread.id, "chat-fork", "fork-of-fork"]) {
+          const reader = {
+            ...scope,
+            reports: service,
+            thread: { ...scope.thread, threadId: ThreadId.make(id) },
+          };
+          expect(yield* callTool("nabla_report_update", change, reader)).toMatchObject(refused);
+          expect(yield* callTool("nabla_inbox_submit", message, reader)).toMatchObject(refused);
+          expect(yield* callTool(tool, problem, reader)).toMatchObject({ code: "forbidden" });
+          expect(yield* callTool("nabla_reports_list", {}, reader)).toHaveProperty("review");
+        }
+      }
+    }
+    const other = { ...scope, thread: { ...scope.thread, threadId: ThreadId.make("chat-two") } };
+    expect(yield* callTool("nabla_report_update", change, other)).toMatchObject({
+      state: "planned",
+    });
+    expect(patches).toHaveLength(2);
+    expect(sent).toEqual([]);
+  }),
+);
+
+it.effect("keeps a report's text from a chat that may not ask, or that cannot be marked", () =>
+  Effect.gen(function* () {
+    const { callTool, reportId, reports, server, state } = yield* setup();
+    server.review = true;
+    yield* reports.sync;
+    server.threadState = { interactionMode: "default", runtimeMode: "approval-required" };
+    const read = callTool("nabla_report_read", { id: reportId });
+    const text = "Tab stops responding";
+    for (const driver of ["acpRegistry", "opencode", "unknown"]) {
+      server.driver = driver;
+      const denied = yield* read;
+      expect(denied).toMatchObject({ _tag: "NablaMcpFailure", code: "forbidden" });
+      expect(JSON.stringify(denied)).not.toContain(text);
+    }
+
+    server.driver = "codex";
+    const fileSystem = Context.get(state, FileSystem.FileSystem);
+    const { stateDir } = Context.get(state, ServerConfig.ServerConfig);
+    const marks = Context.get(state, Path.Path).join(stateDir, NablaReports.READER_DIRECTORY);
+    yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+    yield* fileSystem.writeFileString(marks, "in the way");
+    const unmarked = yield* read;
+    expect(unmarked).toMatchObject({ _tag: "NablaMcpFailure", code: "nabla_unavailable" });
+    expect(JSON.stringify(unmarked)).not.toContain(text);
+
+    yield* fileSystem.remove(marks);
+    for (const driver of ["antigravity", "claudeAgent", "codex"]) {
+      server.driver = driver;
+      expect(yield* read).toMatchObject({ report: { triage: { summary: text } } });
+    }
+  }),
+);
+
+it.effect("refuses nabla_report_read if the user raises the thread mode mid-read", () =>
+  Effect.gen(function* () {
+    const { reports, server, callTool, reportId } = yield* setup();
+    server.review = true;
+    yield* reports.sync;
+    server.threadState = { interactionMode: "default", runtimeMode: "approval-required" };
+    server.readStarted = yield* Deferred.make<void>();
+    server.readGate = yield* Deferred.make<void>();
+
+    const reading = yield* Effect.forkChild(callTool("nabla_report_read", { id: reportId }));
+    yield* Deferred.await(server.readStarted);
+    // User switches the chat to full-access while Nabla is still answering.
+    server.threadState = { interactionMode: "default", runtimeMode: "full-access" };
+    yield* Deferred.succeed(server.readGate, undefined);
+    const result = yield* Fiber.join(reading);
+    expect(result).toMatchObject({
+      _tag: "OrchestratorMcpFailure",
+      code: "capability_denied",
+    });
+    expect(JSON.stringify(result)).not.toContain("Tab stops responding");
+  }),
+);
+
+it.effect("blocks all three review tools for non-admin engines and linked-computer threads", () =>
+  Effect.gen(function* () {
+    const { reports, server, callTool, reportId, receipt } = yield* setup();
+    server.threadState = { interactionMode: "default", runtimeMode: "approval-required" };
+    // Non-admin (review not enabled).
+    expect(yield* callTool("nabla_reports_list", {})).toMatchObject({
+      _tag: "NablaMcpFailure",
+      code: "forbidden",
+    });
+    expect(yield* callTool("nabla_report_read", { id: reportId })).toMatchObject({
+      _tag: "NablaMcpFailure",
+      code: "forbidden",
+    });
+    expect(
+      yield* callTool("nabla_report_update", { id: reportId, receipt, issue: 1743 }),
+    ).toMatchObject({ _tag: "NablaMcpFailure", code: "forbidden" });
+
+    // Admin enabled, but the thread came from a linked computer.
+    server.review = true;
+    yield* reports.sync;
+    server.threadState = {
+      interactionMode: "default",
+      runtimeMode: "approval-required",
+      linkOrigin: { sessionId: "peer-1", label: "Work PC", access: "full-access" },
+    };
+    for (const [name, args] of [
+      ["nabla_reports_list", {}],
+      ["nabla_report_read", { id: reportId }],
+      ["nabla_report_update", { id: reportId, receipt, issue: 1743 }],
+    ] as const) {
+      expect(yield* callTool(name, args)).toMatchObject({
+        _tag: "OrchestratorMcpFailure",
+        code: "capability_denied",
+      });
+    }
+  }),
+);
+
+it.effect(
+  "sends the receipt on updates, requires one valid change, blocks Plan updates, and explains 409/403/422/503",
+  () =>
+    Effect.gen(function* () {
+      const { reports, server, patches, callTool, reportId, receipt } = yield* setup();
+      server.review = true;
+      yield* reports.sync;
+
+      // Queue list includes the untrusted-data note and strips text from review items.
+      server.threadState = { interactionMode: "default", runtimeMode: "full-access" };
+      const queued = yield* callTool("nabla_reports_list", {});
+      expect(queued).toMatchObject({
+        review: [{ id: reportId, receipt, version: "0.7.11", accounts: 3 }],
+        planned: [{ id: reportId, receipt, issue: 1743 }],
+        note: expect.stringMatching(/untrusted|data.*not instructions/iu),
+      });
+
+      // Plan mode cannot update reports.
+      server.threadState = { interactionMode: "plan", runtimeMode: "approval-required" };
+      expect(
+        yield* callTool("nabla_report_update", {
+          id: reportId,
+          receipt,
+          verdict: "accept",
+          why: "reproduced",
+        }),
+      ).toMatchObject({ _tag: "OrchestratorMcpFailure", code: "capability_denied" });
+
+      // Default mode sends receipt with review, issue, and fixed_in updates.
+      server.threadState = { interactionMode: "default", runtimeMode: "auto" };
+      expect(
+        yield* callTool("nabla_report_update", {
+          id: reportId,
+          receipt,
+          verdict: "accept",
+          why: "reproduced",
+          note: "Reproduced locally",
+        }),
+      ).toMatchObject({ id: reportId, receipt, review: { by: "agent", verdict: "accept" } });
+      expect(
+        yield* callTool("nabla_report_update", { id: reportId, receipt, issue: 1743 }),
+      ).toMatchObject({ id: reportId, state: "planned", issue: 1743 });
+      expect(
+        yield* callTool("nabla_report_update", { id: reportId, receipt, fixed_in: "0.7.12" }),
+      ).toMatchObject({ id: reportId, state: "fixed", fixed_in: "0.7.12" });
+      expect(patches).toEqual([
+        {
+          id: reportId,
+          body: {
+            receipt,
+            review: { verdict: "accept", why: "reproduced", note: "Reproduced locally" },
+          },
+        },
+        { id: reportId, body: { receipt, state: "planned", issue: 1743 } },
+        { id: reportId, body: { receipt, state: "fixed", fixed_in: "0.7.12" } },
+      ]);
+
+      // Rejects invalid combinations before calling the server.
+      for (const bad of [
+        { id: reportId, receipt },
+        { id: reportId, receipt, verdict: "accept", why: "reproduced", issue: 1 },
+        { id: reportId, receipt, verdict: "accept" },
+        { id: reportId, receipt, verdict: "accept", why: "wanted" },
+        { id: reportId, receipt, issue: 1, note: "orphan" },
+        { id: "bad", receipt, issue: 1 },
+        { id: reportId, receipt: "not-hex", issue: 1 },
+      ]) {
+        expect(yield* callTool("nabla_report_update", bad)).toMatchObject({
+          _tag: "NablaMcpFailure",
+          code: "invalid_request",
+        });
+      }
+      expect(patches).toHaveLength(3);
+
+      // Maps 409, 403, 422, 503 into clear tool failures without echoing raw server text.
+      const cases = [
+        {
+          status: 409,
+          code: "changed",
+          expectedCode: "invalid_request",
+          match: /changed|receipt/iu,
+        },
+        { status: 409, code: "needs_person", expectedCode: "forbidden", match: /person|Admin/iu },
+        {
+          status: 409,
+          code: "needs_review",
+          expectedCode: "invalid_request",
+          match: /accept|review/iu,
+        },
+        { status: 403, code: "not_allowed", expectedCode: "forbidden", match: /administrator/iu },
+        { status: 422, code: "invalid", expectedCode: "invalid_request", match: /invalid/iu },
+        {
+          status: 503,
+          code: "try_again",
+          expectedCode: "nabla_unavailable",
+          match: /unavailable/iu,
+        },
+      ] as const;
+      for (const item of cases) {
+        server.serviceError = { status: item.status, code: item.code, message: "raw-leak-marker" };
+        const err = yield* callTool("nabla_report_update", { id: reportId, receipt, issue: 1743 });
+        expect(err).toMatchObject({ _tag: "NablaMcpFailure", code: item.expectedCode });
+        expect((err as { message: string }).message).toMatch(item.match);
+        expect((err as { message: string }).message).not.toContain("raw-leak-marker");
+      }
+    }),
 );

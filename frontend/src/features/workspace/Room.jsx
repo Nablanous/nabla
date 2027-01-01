@@ -9,7 +9,7 @@
 //   · 본인의 다른 컴퓨터에 있는 조직의 방(`home`, D885)도 이 방이다. 방의 모든 읽기와 쓰기가 그 컴퓨터로 가고(`HostApi`), 세션은 그 컴퓨터의 Chat 에서 열린다. 폴더 · worktree ·
 //     이름과 사진 · 숨기기 · 초대 · 맡은 개인 에이전트처럼 그 컴퓨터 앞에서 하는 일은 서지 않는다.
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { api, computerApi } from '../../api.js'
+import { api } from '../../api.js'
 import EmptyState from '../../components/EmptyState.jsx'
 import ProjectFace from '../../components/ProjectFace.jsx'
 import Toast from '../../components/Toast.jsx'
@@ -27,6 +27,7 @@ import { RunNavigation } from '../../lib/runNavigation.js'
 import BotChatDialog from '../bot-chats/BotChatDialog.jsx'
 import { canOpenInChatThread, openEnvironmentInChat, openInChat } from '../engine-chat/engineStatus.js'
 import ArchivedSessions from './ArchivedSessions.jsx'
+import HomeHost from './HomeHost.jsx'
 import ManagerPanel, { ManagerButton } from './ManagerPanel.jsx'
 import ProjectActivity from './ProjectActivity.jsx'
 import ProjectPicture from './ProjectPicture.jsx'
@@ -42,7 +43,8 @@ import RoomPanel from './RoomPanel.jsx'
 import RoomTimeline from './RoomTimeline.jsx'
 import RoomViews from './RoomViews.jsx'
 import SessionPanel from './SessionPanel.jsx'
-import { HomeComputer, HostApi, outOfReach, unreachedText, useHomeComputer } from './hostApi.js'
+import { useFacesThere } from './facesThere.js'
+import { outOfReach, unreachedText, useHomeComputer } from './hostApi.js'
 import { wantsPromptTitle } from './managedProject.js'
 import { OLDER_MESSAGES, facesOf, roomFlow } from './roomModel.js'
 import { useFirstPrompts } from './drafts.js'
@@ -60,9 +62,7 @@ const isEngine = (row) => row.source === 'chat' || row.source === 'task'
  *  간다(Chat 이 서지 않았을 때의 다음 걸음). `onBack` 은 방 목록이 곁에 없을 때만 준다 */
 export default function Room({ home = null, ...props }) {
   return (
-    <HostApi.Provider value={home ? computerApi(home.deviceId) : api}>
-      <HomeComputer.Provider value={home}><RoomBody {...props} /></HomeComputer.Provider>
-    </HostApi.Provider>
+    <HomeHost home={home} active={props.active !== false && !props.lost}><RoomBody {...props} /></HomeHost>
   )
 }
 
@@ -76,6 +76,12 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   const tree = model.tree
   const [view, setView] = useState('channel')
   const [panel, setPanel] = useState(null)              // null | {kind: 'session', row, reply} | {kind: 'shared', sid} | {kind: 'report', row, reply} | {kind: 'people' | 'manager' | 'worktrees' | 'activity' | 'archived' | 'settings'}
+  useEffect(() => {
+    if (enter?.board?.project.id !== roomId) return
+    const sid = enter.board.shared
+    setView(sid ? 'channel' : 'tasks')
+    setPanel(sid ? { kind: 'shared', sid } : null)
+  }, [enter, roomId])
   const [focus, setFocus] = useState(0)                 // 입력칸으로 포커스를 보낸 횟수
   const [jump, setJump] = useState(0)
   const [botChat, setBotChat] = useState(null)
@@ -114,7 +120,8 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
   useEffect(() => { setHasChats(chats.length > 0) }, [chats.length])
 
   const { roster } = useLiveRegistry()
-  const faceOf = useMemo(() => (home ? facesOf() : facesOf(roster, listAvatars(sources.chats.rows))), [home, roster, sources.chats.rows])
+  const there = useFacesThere(home?.deviceId, false)       // 읽기는 HomeHost 의 몫이다
+  const faceOf = useMemo(() => (home ? facesOf([...there.agents.values()], null, there.teams) : facesOf(roster, listAvatars(sources.chats.rows))), [home, there, roster, sources.chats.rows])
   const drawn = useRef([])
   const flow = useMemo(() => {
     const agentName = (id) => (DEL_IDS.has(id) ? 'Del' : agentDisplayName((roster || []).find((a) => a.id === id), id))
@@ -233,9 +240,9 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
         {out && !outOnly && <p role="status" className="room-line" data-testid="room-engine">{`${out}, so its sessions don't show here.`}</p>}
         {!main && !home && <p className="room-line" data-testid="room-no-folder">This project has no folder on this computer.</p>}
         {composes && (
-          <RoomComposer projectId={roomId} folderId={projectId} teamAgent={child && project.team?.agent_id} projectName={project.name} orgId={orgId} canShare={shared.canShare} warm={engine === 'ok'} focusKey={focus || null} offline={away}
+          <RoomComposer projectId={roomId} folderId={projectId} teamAgent={child && project.team?.agent_id} projectName={project.name} orgId={orgId} canShare={shared.canShare} shareReady={!orgId || shared.status !== 'loading'} engineReady={room.status !== 'loading'} warm={engine === 'ok'} focusKey={focus || null} offline={away}
             onStart={canStart ? (body, key) => model.act.createSession(projectId, body, key, scope) : null} onStarted={() => { sent(); room.refresh() }}
-            onShared={(detail, { navigated }) => { shared.upsert(detail); if (!navigated) sent() }} onSay={shared.canSay ? (text) => { shared.say(text); sent() } : null} onFirstPrompt={suggestTitle}
+            onShared={(detail, { navigated }) => { shared.upsert(detail); if (!navigated) sent() }} onSay={shared.canSay ? (text, called) => { shared.say(text, called); sent() } : null} assistants={shared.assistants} onFirstPrompt={suggestTitle}
             claims={orgId ? { onOpenThread: (tid) => Boolean(tid && openThread(tid)), canOpenThread: canOpenInChatThread, onOpenShared: openShared } : null} />
         )}
         {/* 입력칸에서 Shift+Tab 은 이전처럼 흐름의 마지막 말로 간다. */}
@@ -266,7 +273,7 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
     <div className="flex flex-col h-full min-h-0" data-testid="project-view" data-project-id={roomId} data-computer={home?.deviceId}>
       <RoomHead rows={flow} faceOf={faceOf} face={home || child ? <ProjectFace id={roomId} name={project.name} size={24} /> : <ProjectPicture project={project} onError={fail} />}
         title={home || child ? <h1 ref={titleRef} tabIndex={-1} className="pane-title truncate min-w-0" aria-current="page">{child ? <span className="truncate" title={project.name}>{project.name}</span> : project.name}</h1> : <ProjectTitle project={project} titleRef={titleRef} />} topic={typeof project.brief === 'string' ? project.brief.trim() : ''} paused={isPaused(project)}
-        people={orgId && RoomPeople ? people || (home ? null : model.peopleOf(projectId)) : null} onPeople={() => toggle('people')} view={view} onView={setView} menu={menu} onBack={onBack}>
+        people={orgId && RoomPeople && managed.settled ? people || (home ? null : model.peopleOf(projectId)) : null} onPeople={() => toggle('people')} view={view} onView={setView} menu={menu} onBack={onBack}>
         {managed.known && <ManagerButton manager={managed.manager} onOpen={() => toggle('manager')} />}
         {ProjectShare && !home && !child && <ProjectShare model={model} project={project} />}
       </RoomHead>
@@ -278,7 +285,7 @@ function RoomBody({ project, model, active = true, lost = '', enter = null, news
           <div className="room" data-panel={kind}>
             <RoomViews view={view} channel={channel} tasks={tasks} />
             {kind === 'session' && (
-              <SessionPanel key={openRow.id} projectId={projectId} row={openRow} face={faceOf(openRow)} active={active} still={away} toSession={(row) => model.toSession(row, projectId)} busy={busy.includes(openRow.id)}
+              <SessionPanel key={openRow.id} projectId={projectId} row={openRow} face={faceOf(openRow)} faceOf={faceOf} sessions={flow} active={active} still={away} toSession={(row) => model.toSession(row, projectId)} busy={busy.includes(openRow.id)}
                 replyKey={panel.reply || null} orgId={orgId} onClose={close} onOpen={open} onStop={stop} onArchive={archive} onRestore={restore} onSend={send} />
             )}
             {kind === 'shared' && SharedSessionPanel && (

@@ -190,6 +190,38 @@ const makeControlPlane = Effect.fn(function* (
 });
 
 describe("NablaControlPlane", () => {
+  it.effect("distinguishes an older Inbox from a question already waiting", () =>
+    Effect.gen(function* () {
+      const report = { id: "r", created: true };
+      const duplicate = { ...report, question: "duplicate", note: "Already waiting." };
+      let older = true;
+      const { controlPlane, sent } = yield* makeControlPlane(() =>
+        Effect.succeed(json(200, older ? report : duplicate)),
+      );
+      const request = {
+        threadId: "thread-1",
+        agentId: "basic:claudeAgent",
+        title: "Review",
+        body: "Ready.",
+        reportKey: "one",
+        question: "Which?",
+      };
+      expect(yield* controlPlane.inboxSubmit(request)).toMatchObject({
+        ...report,
+        note: expect.stringContaining("only the report"),
+      });
+      expect(JSON.parse(sent[0]!.body)).toEqual(request);
+      older = false;
+      expect(yield* controlPlane.inboxSubmit({ ...request, reportKey: "two" })).toEqual(duplicate);
+      // A thread id that the wire would hash cannot be used for a return message.
+      const refused = yield* Effect.flip(
+        controlPlane.inboxSubmit({ ...request, threadId: "x".repeat(154) }),
+      );
+      expect(refused).toMatchObject({ code: "invalid_request" });
+      expect(sent).toHaveLength(2);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("calls each contract route with the trimmed connection key", () =>
     Effect.gen(function* () {
       const answers: Record<string, unknown> = {
@@ -223,7 +255,10 @@ describe("NablaControlPlane", () => {
           state: "waiting",
           note: "A person decides.",
         },
-        [`POST ${PREFIX}/memory`]: { entry },
+        [`POST ${PREFIX}/memory`]: {
+          entry: { ...entry, category: "procedure" },
+          replaces: "mem_0123456789abcdef0123456789abcdef",
+        },
         [`DELETE ${PREFIX}/memory/notes%2F2026`]: { ok: true },
         [`POST ${PREFIX}/memory/start`]: { text: "## Memory\n2 memories.", previousChat: "open" },
         [`POST ${PREFIX}/skills/search`]: {
@@ -241,6 +276,12 @@ describe("NablaControlPlane", () => {
       yield* controlPlane.overlay(overlayRequest);
       const admission = yield* controlPlane.admit(admissionRequest);
       yield* controlPlane.memorySearch({ ...caller, query: "commits", limit: 5 });
+      yield* controlPlane.memorySearch({
+        ...caller,
+        query: "commits",
+        category: "decision",
+        limit: 5,
+      });
       yield* controlPlane.memoryRead({ ...caller, entryId: "notes/2026" });
       const reason = "The launch plan needs its budget.";
       expect(
@@ -253,6 +294,8 @@ describe("NablaControlPlane", () => {
         body: "Split refactors.",
         tags: ["git"],
         kind: "personal",
+        category: "procedure",
+        replaces: "mem_0123456789abcdef0123456789abcdef",
       });
       yield* controlPlane.memoryForget({ ...caller, entryId: "notes/2026" });
       const start = { ...caller, query: "Review the diff", previousThreadId: "thread-0" };
@@ -295,6 +338,7 @@ describe("NablaControlPlane", () => {
         `POST ${ORIGIN}${PREFIX}/overlay`,
         `POST ${ORIGIN}${PREFIX}/admit`,
         `POST ${ORIGIN}${PREFIX}/memory/search`,
+        `POST ${ORIGIN}${PREFIX}/memory/search`,
         `GET ${ORIGIN}${PREFIX}/memory/notes%2F2026${callerQuery}`,
         `POST ${ORIGIN}${PREFIX}/memory/notes%2F2026/ask`,
         `POST ${ORIGIN}${PREFIX}/memory`,
@@ -305,6 +349,21 @@ describe("NablaControlPlane", () => {
         `POST ${ORIGIN}${PREFIX}/skills`,
         `POST ${ORIGIN}${PREFIX}/inbox`,
       ]);
+      expect(JSON.parse(sent[4]!.body)).toEqual({
+        ...caller,
+        query: "commits",
+        category: "decision",
+        limit: 5,
+      });
+      expect(JSON.parse(sent[7]!.body)).toEqual({
+        ...caller,
+        title: "Prefers small commits",
+        body: "Split refactors.",
+        tags: ["git"],
+        kind: "personal",
+        category: "procedure",
+        replaces: "mem_0123456789abcdef0123456789abcdef",
+      });
       for (const request of sent) {
         expect(request.headers["x-nabla-connection-key"]).toBe(KEY);
         expect(request.headers.accept).toBe("application/json");
@@ -679,6 +738,146 @@ describe("NablaControlPlane", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "reads and updates admin reports on /service/reports while stripping unknown fields",
+    () =>
+      Effect.gen(function* () {
+        const reportId = "rep_" + "0".repeat(26);
+        const receipt = "a".repeat(32);
+        const triage = {
+          area: "chat",
+          severity: "minor",
+          summary: "Window moved",
+          steps: ["Open"],
+          same_as: null,
+          suspicious: false,
+        } as const;
+        const review = {
+          verdict: "accept",
+          why: "reproduced",
+          by: "agent",
+          at: "2026-12-30T00:00:00Z",
+          version: "0.7.12",
+          note: "Confirmed",
+        } as const;
+        const { controlPlane, sent } = yield* makeControlPlane((request) => {
+          const url = new URL(request.url);
+          if (url.pathname.endsWith("/share")) {
+            return Effect.succeed(
+              json(200, { reports: "off", review: true, account: "omit@example.invalid" }),
+            );
+          }
+          if (request.method === "GET" && url.pathname.endsWith("/service/reports")) {
+            return Effect.succeed(
+              json(200, {
+                review: [
+                  {
+                    id: reportId,
+                    receipt,
+                    version: "0.7.11",
+                    accounts: 3,
+                    received_at: "2026-12-30T00:00:00Z",
+                    triage,
+                    said: { title: "secret" },
+                  },
+                ],
+                accepted: [
+                  {
+                    id: reportId,
+                    receipt,
+                    version: "0.7.11",
+                    accounts: 3,
+                    triage: { ...triage, extra: "drop" },
+                    review: { ...review, extra: "drop" },
+                    person: { email: "omit@example.invalid" },
+                  },
+                ],
+                planned: [{ id: reportId, receipt, issue: 1743, said: { title: "secret" } }],
+                extra: "drop",
+              }),
+            );
+          }
+          if (request.method === "GET") {
+            return Effect.succeed(
+              json(200, {
+                id: reportId,
+                receipt,
+                received_at: "2026-12-30T00:00:00Z",
+                state: "new",
+                kind: "bug",
+                by: "agent",
+                os: "windows",
+                area: "chat",
+                severity: "minor",
+                version: "0.7.11",
+                fixed_in: null,
+                issue: null,
+                computers: 2,
+                accounts: 2,
+                triage,
+                review: null,
+                said: { title: "secret" },
+                person: { email: "omit@example.invalid" },
+              }),
+            );
+          }
+          return Effect.succeed(
+            json(200, {
+              id: reportId,
+              receipt,
+              state: "planned",
+              issue: 1743,
+              fixed_in: null,
+              review,
+              triage,
+              said: { title: "secret" },
+            }),
+          );
+        });
+
+        expect(yield* controlPlane.reportSettings()).toEqual({ reports: "off", review: true });
+        const queue = yield* controlPlane.reportsQueue();
+        expect(queue).toEqual({
+          review: [
+            {
+              id: reportId,
+              receipt,
+              version: "0.7.11",
+              accounts: 3,
+              received_at: "2026-12-30T00:00:00Z",
+            },
+          ],
+          accepted: [{ id: reportId, receipt, version: "0.7.11", accounts: 3, triage, review }],
+          planned: [{ id: reportId, receipt, issue: 1743 }],
+        });
+        const detail = yield* controlPlane.reportRead(reportId);
+        expect(detail).not.toHaveProperty("said");
+        expect(detail).not.toHaveProperty("person");
+        expect(detail.triage).toEqual(triage);
+        const updated = yield* controlPlane.reportUpdate({
+          id: reportId,
+          body: { receipt, state: "planned", issue: 1743 },
+        });
+        expect(updated).toEqual({
+          id: reportId,
+          receipt,
+          state: "planned",
+          issue: 1743,
+          fixed_in: null,
+          review,
+        });
+        expect(updated).not.toHaveProperty("triage");
+        expect(updated).not.toHaveProperty("said");
+        expect(sent.map(({ method, url }) => [method, url.pathname + url.search])).toEqual([
+          ["GET", PREFIX + "/share"],
+          ["GET", PREFIX + "/service/reports?view=queue"],
+          ["GET", PREFIX + "/service/reports/" + reportId],
+          ["PATCH", PREFIX + "/service/reports/" + reportId],
+        ]);
+        expect(JSON.parse(sent[3]!.body)).toEqual({ receipt, state: "planned", issue: 1743 });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("reads the key file again for every request", () =>
     Effect.gen(function* () {
       const { controlPlane, sent, keyFile } = yield* makeControlPlane(() =>
@@ -806,6 +1005,41 @@ describe("NablaControlPlane", () => {
         operation: "teamRunRequest",
         reason: "timeout",
       });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("waits up to 20 seconds for problem reports, which Nabla gets from its server", () =>
+    Effect.gen(function* () {
+      const arrived = yield* Queue.unbounded<void>();
+      const { controlPlane } = yield* makeControlPlane(() =>
+        Queue.offer(arrived, undefined).pipe(Effect.andThen(Effect.never)),
+      );
+      const id = "rep_" + "0".repeat(26);
+      const asked = [
+        controlPlane.reportsQueue().pipe(Effect.asVoid),
+        controlPlane.reportRead(id).pipe(Effect.asVoid),
+        controlPlane
+          .reportUpdate({
+            id,
+            body: { receipt: "a".repeat(32), state: "planned", issue: 1743 },
+          })
+          .pipe(Effect.asVoid),
+      ];
+
+      const calls = yield* Effect.forEach(asked, (call) =>
+        call.pipe(Effect.flip, Effect.forkScoped),
+      );
+      yield* Queue.takeN(arrived, asked.length);
+      yield* TestClock.adjust(Duration.seconds(5));
+      expect(calls.map((call) => call.pollUnsafe())).toEqual(asked.map(() => undefined));
+      yield* TestClock.adjust(Duration.seconds(15));
+
+      expect(yield* Effect.forEach(calls, Fiber.join)).toMatchObject(
+        ["reportsQueue", "reportRead", "reportUpdate"].map((operation) => ({
+          operation,
+          reason: "timeout",
+        })),
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -1370,6 +1604,51 @@ describe("NablaControlPlane", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("reads and acknowledges pending organization notices", () =>
+    Effect.gen(function* () {
+      const listed = {
+        text: "## Notices from other sessions\n...",
+        ids: ["om_1", "om_2"],
+        notices: [
+          {
+            id: "om_1",
+            kind: "tell" as const,
+            from: { address: "thread:other", agent: "Nabla Engine" },
+            sentAt: "2026-12-31T04:00:00Z",
+            text: "Rebased dev.",
+          },
+        ],
+      };
+      const answers: Record<string, unknown> = {
+        [`GET ${PREFIX}/org/notices`]: listed,
+        [`POST ${PREFIX}/org/notices`]: { told: 2 },
+      };
+      const { controlPlane, sent } = yield* makeControlPlane((request, url) =>
+        Effect.succeed(json(200, answers[`${request.method} ${url.pathname}`] ?? null)),
+      );
+
+      expect(yield* controlPlane.orgNotices(caller)).toEqual(listed);
+      expect(
+        yield* controlPlane.orgNoticesAck({
+          ...caller,
+          runId: "run-1",
+          ids: ["om_1", "om_2"],
+        }),
+      ).toEqual({ told: 2 });
+
+      const callerQuery = "?threadId=thread-1&agentId=basic%3AclaudeAgent";
+      expect(sent.map(({ method, url }) => `${method} ${url.href}`)).toEqual([
+        `GET ${ORIGIN}${PREFIX}/org/notices${callerQuery}`,
+        `POST ${ORIGIN}${PREFIX}/org/notices`,
+      ]);
+      expect(JSON.parse(sent[1]!.body)).toEqual({
+        ...caller,
+        runId: "run-1",
+        ids: ["om_1", "om_2"],
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "sends to-do filters, defaults and revisions and preserves replies including refusals",
     () =>
@@ -1854,11 +2133,12 @@ describe("NablaControlPlane", () => {
         effort: null,
         lastThreadId: "nabla-1",
       };
+      const rest = { until: "2027-01-01T14:00:00+09:00", reason: "Quota resets at 14:00" };
       const answers: Record<string, unknown> = {
-        [`GET ${PREFIX}/routines/morning-brief`]: { routine: inChat },
+        [`GET ${PREFIX}/routines/morning-brief`]: { routine: { ...inChat, rest: null } },
         [`POST ${PREFIX}/routines`]: { routine: detail, warnings: [] },
         [`PUT ${PREFIX}/routines/morning-brief`]: {
-          routine: { ...detail, description: "Updated brief" },
+          routine: { ...detail, description: "Updated brief", rest },
           warnings: [],
         },
       };
@@ -1866,9 +2146,10 @@ describe("NablaControlPlane", () => {
         Effect.succeed(json(200, answers[`${request.method} ${url.pathname}`] ?? null)),
       );
 
-      expect((yield* controlPlane.routineRead({ routineId: "morning-brief" })).routine).toEqual(
-        inChat,
-      );
+      expect((yield* controlPlane.routineRead({ routineId: "morning-brief" })).routine).toEqual({
+        ...inChat,
+        rest: null,
+      });
       expect(
         (yield* controlPlane.routineCreate({
           ...caller,
@@ -1888,10 +2169,18 @@ describe("NablaControlPlane", () => {
           limits: { runtimeSeconds: 14_400 },
         })).routine.description,
       ).toBe("Updated brief");
+      expect(
+        (yield* controlPlane.routineUpdate({
+          ...caller,
+          routineId: "morning-brief",
+          rest,
+        })).routine.rest,
+      ).toEqual(rest);
 
       expect(sent.map(({ method, url }) => `${method} ${url.href}`)).toEqual([
         `GET ${ORIGIN}${PREFIX}/routines/morning-brief`,
         `POST ${ORIGIN}${PREFIX}/routines`,
+        `PUT ${ORIGIN}${PREFIX}/routines/morning-brief`,
         `PUT ${ORIGIN}${PREFIX}/routines/morning-brief`,
       ]);
       expect(JSON.parse(sent[1]!.body)).toMatchObject({
@@ -1907,6 +2196,33 @@ describe("NablaControlPlane", () => {
         description: "Updated brief",
         limits: { runtimeSeconds: 14_400 },
       });
+      expect(JSON.parse(sent[3]!.body)).toEqual({
+        threadId: "thread-1",
+        agentId: "basic:claudeAgent",
+        rest,
+      });
+
+      // rest is never decoded as a setup request even if combined with turnOn or permission: auto.
+      const requestOnly = yield* makeControlPlane(() =>
+        Effect.succeed(
+          json(200, {
+            request: {
+              id: "sur_1",
+              kind: "routine",
+              routineId: "morning-brief",
+              change: "update",
+              state: "pending",
+              turnsOn: true,
+              expiresAt: "2027-01-08T00:00:00Z",
+            },
+            warnings: [],
+          }),
+        ),
+      );
+      const badRest = yield* requestOnly.controlPlane
+        .routineUpdate({ ...caller, routineId: "morning-brief", rest, turnOn: true })
+        .pipe(Effect.flip);
+      expect(badRest._tag).toBe("NablaControlPlaneDecodeError");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

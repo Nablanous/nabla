@@ -24,7 +24,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useEscape } from '../lib/useEscape.js'
-import { useInsidePopover } from '../lib/popoverScope.js'
 import { IconArrowLeft, IconX } from './icons.jsx'
 import IconButton from './IconButton.jsx'
 
@@ -43,9 +42,6 @@ export default function Modal({
   inertBackground = false, size = null, padded = false,
 }) {
   const boxRef = useRef(null)
-  const outerRef = useRef(null)
-  // 레일 팝오버의 몸통이 연 창이면 그 팝오버의 안쪽이다(배경 포함) - 창 안을 누르거나 포커스가 가도 팝오버가 닫히지 않는다. 팝오버 밖에서는 아무 일도 없다
-  useInsidePopover(outerRef)
   // 연 자리 — 첫 렌더에서 잡는다(자식 effect 가 먼저 안쪽으로 포커스를 옮기기 전)
   const [opener] = useState(() => (typeof document !== 'undefined' ? document.activeElement : null))
   const mountedRef = useRef(false)
@@ -107,7 +103,7 @@ export default function Modal({
   // 여백 유틸을 겹쳐 쓰지 않는다 - 늦게 들어오는 Chat 엔진의 스타일시트에도 `.p-4` 가 있어 `pt-[10vh]` 를 덮고 창이 뛰었다
   const place = align === 'top' ? 'items-start px-4 pb-4 pt-[10vh]' : 'items-center p-4'
   const node = (
-    <div ref={outerRef} className={`fixed inset-0 ${z} flex ${place} justify-center ${backdropClassName}`} data-testid={testId}
+    <div className={`fixed inset-0 ${z} flex ${place} justify-center ${backdropClassName}`} data-testid={testId}
       onMouseDown={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose() }}>
       <div ref={boxRef} id={boxId} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown}
         data-testid={boxTestId}

@@ -204,3 +204,15 @@ async def import_structure(
         raise HTTPException(409, "This Repository is being edited. Try again")
     except ValueError as e:
         raise HTTPException(400, _import_detail(e))
+
+
+@router.get("/structures/{structure_id}/review")
+def review_structure(structure_id: str, period: str = "7d"):
+    from backend import team_review
+
+    try:
+        return team_review.review(structure_id, period)
+    except KeyError:
+        raise HTTPException(404, "Structure not found")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))

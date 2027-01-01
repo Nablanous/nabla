@@ -17,6 +17,7 @@ import { TextGenerationError } from "@nabla-engine/contracts";
 
 import { isLocalModelDriver, ownOpenCodeModel } from "../nabla/localWords.ts";
 import * as NablaAdmission from "../nabla/NablaAdmission.ts";
+import { withTextGenerationFallback } from "../nabla/textGenerationFallback.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
@@ -187,13 +188,28 @@ export const make = Effect.gen(function* () {
       });
     }
     // Nabla: admitted on the final selection, after any fallback.
-    yield* nablaAdmission.admitTextGeneration({ operation, selection, transport: "cli" });
-    return yield* installationGate.execute(
-      selection.instanceId,
-      resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) => invoke(service, selection)),
-      ),
-    );
+    const admit = (candidate: ModelSelection) =>
+      nablaAdmission.admitTextGeneration({ operation, selection: candidate, transport: "cli" });
+    const run = (candidate: ModelSelection) =>
+      installationGate.execute(
+        candidate.instanceId,
+        resolveInstance(registry, operation, candidate.instanceId).pipe(
+          Effect.flatMap((service) => invoke(service, candidate)),
+        ),
+      );
+    yield* admit(selection);
+    return yield* withTextGenerationFallback({
+      operation,
+      selection,
+      local,
+      snapshots,
+      now,
+      projectId,
+      chatModelSelection,
+      getSettings: serverSettings.getSettings,
+      admit,
+      run,
+    });
   });
   return TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {

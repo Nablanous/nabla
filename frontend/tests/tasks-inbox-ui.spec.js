@@ -1,5 +1,4 @@
-// D600 - Tasks 의 팀 줄 얼굴(그 팀에 등록된 멤버의 공식 얼굴 + 바로 아래의 팀 이름), 연 보고의 자동 읽음. Chats 아래의 Inbox · Tasks 탭 줄은 Nabla 의 Chat
-// 화면과 함께 걷었고 Inbox · Tasks 는 레일의 주 탭이다(D654) - 보고 목록은 Inbox 본문에 선다.
+// Tasks 의 한 줄(D900)과 연 보고의 자동 읽음.
 // `/api/**` 는 chatFixture.js 의 가짜 서버와 이 파일의 route 가 답하고(로그인 상태 읽기만 서버로 간다) 아무것도 쓰지 않는다. 보고 · 팀 · 일은 지어낸 값이다.
 // 그림은 켤 때만 찍는다(밝은 · 어두운 판, 데스크톱 1440 · 좁은 창 700):
 //   python scripts/browser_tests.py tasks-inbox-ui.spec.js --pictures <출력 폴더>
@@ -7,7 +6,7 @@ import { test, expect } from './nablaTest.js'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { fixture, stubOwnerName } from './chatFixture.js'
-import { accountItem, inboxCount, openInbox, openRailPopover, openTasks, railItem } from './frame.js'
+import { accountItem, inboxUnread, needRows, openInbox, openNeed, openTasks, railItem } from './frame.js'
 
 const SHOTS = process.env.NABLA_TASKS_INBOX_UI_SHOTS || ''
 
@@ -50,23 +49,24 @@ const TASKS = [
   task('run-7', 'Explain the cache layer', { kind: 'agent', id: 'claude', name: 'Claude Code' }, 'running'),
 ]
 
-const report = (i, title, body, state) => ({ id: `rpt_${i}`, personal_agent: 'jason', duty: 'coding', title, body_preview: body, body_truncated: false,
-  state, received_at: `2026-11-04T0${i}:30:00Z`, connection: 'conn-hermes' })
+// 보낸 이마다 한 줄이다(D900) - 줄이 여럿인 판은 보낸 이가 여럿인 판이다
+const report = (i, from, title, body, state) => ({ id: `rpt_${i}`, personal_agent: 'jason', duty: 'coding', title, body_preview: body, body_truncated: false,
+  state, received_at: `2026-11-04T0${i}:30:00Z`, connection: 'conn-hermes', sender: { id: `personal:${from.toLowerCase()}`, name: from } })
 const REPORTS = [
-  report(1, 'Nightly build failed', 'The login test timed out twice.', 'unread'),
-  report(2, 'Your morning digest', 'Three customer calls today.', 'unread'),
-  report(3, 'Weekly summary', 'Five fixes merged this week.', 'read'),
+  report(1, 'Jason', 'Nightly build failed', 'The login test timed out twice.', 'unread'),
+  report(2, 'Mina', 'Your morning digest', 'Three customer calls today.', 'unread'),
+  report(3, 'Lee', 'Weekly summary', 'Five fixes merged this week.', 'read'),
 ]
 // 아주 긴 보고 - 대기 카드를 화면 밖으로 밀어낸다(면적 비율로는 맨 위가 보여도 몇 % 가 안 된다)
-const LONG_REPORT = report(9, 'Long incident write-up', Array.from({ length: 240 }, (_, i) => `Paragraph ${i + 1} of the incident timeline.`).join('\n\n'), 'unread')
-// 사람의 승인을 기다리는 일 - Inbox 본문에서 고른 보고의 아래에 선다
+const LONG_REPORT = report(9, 'Watch', 'Long incident write-up', Array.from({ length: 240 }, (_, i) => `Paragraph ${i + 1} of the incident timeline.`).join('\n\n'), 'unread')
+// 사람의 승인을 기다리는 일 - `Needs you` 의 줄이다
 const requestedTask = (i) => ({ id: `task_${String(i + 1).padStart(32, '0')}`, status: 'requested', source: 'connection', connection: 'conn-hermes',
   brief: { task: `Look into flaky test ${i + 1} and report back.`, context: 'From the nightly run.', completion_criteria: ['A short report.'] },
   assignee: { kind: 'agent', agent_id: 'codex' }, permission: 'plan', workspace_ref: 'Scratch folder', runs: [], created_at: '2026-11-04T09:00:00Z' })
 
 /** 가짜 서버 - 보고의 상태 바꾸기(`POST …/state`)를 적고 그 보고의 상태를 바꿔 다음 읽기에 보인다.
  *  `hold: { id, state, apply }` - 그 보고 · 그 상태의 첫 POST 를 `release()` 까지 붙잡는다. `apply` 가 `arrival` 이면 서버가 도착할 때 상태를 바꾸고(답만 늦다),
- *  `release` 면 놓을 때 바꾼다(그사이의 읽기는 옛 상태다). `fail` 이면 놓을 때 500 으로 답하고 상태를 바꾸지 않는다. `requested` - 승인을 기다리는 일의 수(보고 위의 카드).
+ *  `release` 면 놓을 때 바꾼다(그사이의 읽기는 옛 상태다). `fail` 이면 놓을 때 500 으로 답하고 상태를 바꾸지 않는다. `requested` - 승인을 기다리는 일의 수.
  *  메모(`POST …/notes`)도 `posted` 에 `{ id, note }` 로 적는다 */
 async function stub(page, { theme = 'light', tasks = TASKS, reports: given = REPORTS, requested = 0, hold = null } = {}) {
   const posted = []
@@ -77,6 +77,7 @@ async function stub(page, { theme = 'light', tasks = TASKS, reports: given = REP
   let holding = !!hold
   const waiting = Array.from({ length: requested }, (_, i) => requestedTask(i))
   const full = (r) => ({ ...r, body: r.body_preview, actions: [], links: [], notes: r.notes || [], suggested_tasks: [] })
+  const written = ({ sender: _sender, ...r }) => full(r)                                       // 쓰기의 답에는 보낸 이가 없다(진짜 서버와 같다)
   await stubOwnerName(page)                                                             // fixture 보다 먼저 건다(chatFixture.js)
   await fixture(page, { sessions: SESSIONS, roster: ROSTER, settings: { theme } })
   await page.route('**/api/session-state', (route) => route.fulfill({ json: { sessions: {}, worktrees: {}, projects: {} } }))
@@ -86,8 +87,9 @@ async function stub(page, { theme = 'light', tasks = TASKS, reports: given = REP
     facets: { projects: [], teams: [], kinds: {} } } }))
   await page.route('**/api/inbox/overdue', (route) => route.fulfill({ json: { overdue: [] } }))
   await page.route(/\/api\/inbox\/reports\?/, (route) => {
-    const state = new URL(route.request().url()).searchParams.get('state')
-    const rows = reports.filter((r) => !state || r.state === state)
+    const query = new URL(route.request().url()).searchParams
+    const [state, sender] = [query.get('state'), query.get('sender')]
+    const rows = reports.filter((r) => (!state || r.state === state) && (!sender || r.sender.id === sender))
     return route.fulfill({ json: { reports: rows, total: rows.length } })
   })
   await page.route(/\/api\/inbox\/reports\/[^/?]+$/, (route) => {
@@ -111,14 +113,14 @@ async function stub(page, { theme = 'light', tasks = TASKS, reports: given = REP
     if (holding && hold.id === id && hold.state === state) {
       holding = false
       if (hold.apply === 'arrival') applyState()
-      const answer = full({ ...row })
+      const answer = written({ ...row })
       await held
       if (hold.fail) return route.fulfill({ status: 500, json: { detail: 'Could not save the state' } })
       if (hold.apply !== 'arrival') applyState()
-      return route.fulfill({ json: hold.apply === 'arrival' ? answer : full(row) })
+      return route.fulfill({ json: hold.apply === 'arrival' ? answer : written(row) })
     }
     applyState()
-    return route.fulfill({ json: full(row) })
+    return route.fulfill({ json: written(row) })
   })
   await page.route(/\/api\/inbox\/reports\/[^/?]+\/notes$/, (route) => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2))
@@ -127,7 +129,7 @@ async function stub(page, { theme = 'light', tasks = TASKS, reports: given = REP
     const row = reports.find((r) => r.id === id)
     if (!row) return route.fulfill({ status: 404, json: { detail: 'No such report' } })
     row.notes = [...(row.notes || []), { text, at: '2026-11-08T00:00:00Z' }]
-    return route.fulfill({ json: full(row) })
+    return route.fulfill({ json: written(row) })
   })
   await page.route(/\/api\/tasks\?/, (route) => {
     const url = new URL(route.request().url())
@@ -151,62 +153,26 @@ async function boot(page, opts = {}) {
   return seen
 }
 
-// Chats 아래의 얇은 Inbox · Tasks 탭 줄의 꼴 · 키를 재던 묶음은 그 줄과 함께 걷었다(D654 - 레일 항목은 rail.spec.js 가 잰다)
-
-test.describe('a team task row shows its own agents with the team name right below (D600)', () => {
-  test('member faces come from the team, the name sits under them, and a team without one shows its initials - never an empty face', async ({ page }) => {
+test.describe('Tasks uses the same 24px faces as the rest of the app (D900)', () => {
+  test('one line names the team once and keeps every face inside its column', async ({ page }) => {
     await boot(page)
-    await openView(page, 'Tasks')
-    await expect(taskRow(page, 'Fix the login race')).toBeVisible()
-    // 등록된 에이전트 셋 - 24px 팀 아이콘에 셋이 앉고(D855 - 작은 상자는 셋까지, `+n` 칩이 없다) 바로 아래 이름. 얼굴은 Agent Hub 팀 타일과 같은 아이콘이고
-    // 툴팁은 앉은 멤버의 역할 이름이다
-    const crew = taskRow(page, 'Fix the login race').getByTestId('task-row-team')
-    await expect(crew).toHaveAttribute('data-faces', '3')
-    await expect(crew.locator('.agent-face')).toHaveCount(3)
-    await expect(crew.locator('.chip')).toHaveCount(0)
-    await expect(crew).not.toContainText('+')
-    await expect(crew.locator('[role="img"]')).toHaveAttribute('title', 'Builder, Tester and Checker')
-    // 아이콘은 얼굴 칸 안에 든다 - 넘쳐 옆 칸(제목)에 닿지 않는다
-    const [stack, column] = [await crew.locator('[role="img"]').boundingBox(), await crew.boundingBox()]
-    expect(stack.x).toBeGreaterThanOrEqual(column.x - 0.5)
-    expect(stack.x + stack.width).toBeLessThanOrEqual(column.x + column.width + 0.5)
-    await expect(crew.getByTestId('task-row-team-name')).toHaveText('Review crew')
-    const [face, name] = [await crew.locator('[role="img"]').boundingBox(), await crew.getByTestId('task-row-team-name').boundingBox()]
-    expect(name.y).toBeGreaterThanOrEqual(face.y + face.height - 1)                             // 이름은 얼굴 바로 아래다
-    expect(Math.abs((name.x + name.width / 2) - (face.x + face.width / 2))).toBeLessThanOrEqual(4)
-    // 짧은 이름은 잘리지 않는다
-    expect(await crew.getByTestId('task-row-team-name').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-    // 모델 노드와 사람 노드 - 실제 얼굴이 서는 것은 모델 하나다(사람의 중립 얼굴을 세우지 않는다)
-    const launch = taskRow(page, 'Launch the beta on Friday').getByTestId('task-row-team')
-    await expect(launch).toHaveAttribute('data-faces', '1')
-    await expect(launch.locator('.agent-face')).toHaveCount(1)
-    await expect(launch.locator('[role="img"]')).toHaveAttribute('title', 'Prepare')
-    // 사람 노드뿐인 팀 · 목록에 없는 팀 - 빈 얼굴 대신 이름의 머리글자
-    await expect(taskRow(page, 'Approve the pricing page').getByTestId('task-row-team-initials')).toHaveText('OS')
-    await expect(taskRow(page, 'Rename the env helper').getByTestId('task-row-team-initials')).toHaveText('AT')
-    await expect(taskRow(page, 'Rename the env helper').getByTestId('task-row-team-name')).toHaveText('Archived team')
-    // 긴 이름은 말줄임이고 온 이름은 툴팁이다 - 이름 칸은 줄의 누름 덮개 위라 그 자리의 맨 위 요소다(툴팁에 손이 닿는다)
-    const long = taskRow(page, 'Localize the pricing copy').getByTestId('task-row-team-name')
-    await expect(long).toHaveAttribute('title', LONG)
-    const lb = await long.boundingBox()
-    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-testid=task-row-team-name]') != null,
-      { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 })).toBe(true)
-    expect(await long.evaluate((el) => [getComputedStyle(el).textOverflow, el.scrollWidth > el.clientWidth])).toEqual(['ellipsis', true])
-    // 줄 단추의 설명이 팀 이름이다(얼굴은 장식이다) - 이름은 그대로 일의 제목과 상태다
-    const button = taskRow(page, 'Fix the login race').getByRole('button').first()
-    await expect(button).toHaveAccessibleName('Fix the login race — Running')
-    await expect(button).toHaveAccessibleDescription('Review crew')
-    // 에이전트 줄은 얼굴 하나 그대로이고 이름 줄이 없다
-    const agent = taskRow(page, 'Refactor the settings page')
-    await expect(agent.getByTestId('task-row-team')).toHaveCount(0)
-    await expect(agent.getByTestId('task-row-face').locator('.agent-face')).toHaveCount(1)
-    await expect(agent.getByRole('button').first()).not.toHaveAttribute('aria-describedby', /.+/)
-    // 제목은 모든 줄이 같은 자리에서 선다
-    const lefts = await board(page).getByTestId('task-row-title').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)))
-    expect(lefts).toHaveLength(TASKS.length)
-    expect(new Set(lefts).size).toBe(1)
-    // 이름 칸을 눌러도 그 줄이 열린다(줄 단추의 자식이다)
-    await long.click()
+    await openTasks(page)
+    const crew = taskRow(page, 'Fix the login race')
+    await expect(crew.getByTestId('task-row-team').locator('.agent-face')).toHaveCount(3)
+    await expect(crew.getByTestId('task-row-assignee')).toHaveText('Review crew')
+    await expect(crew.getByTestId('task-row-team-name')).toHaveCount(0)
+    await expect(taskRow(page, 'Rename the env helper').getByTestId('task-row-assignee')).toHaveText('Archived team')
+    const long = taskRow(page, 'Localize the pricing copy')
+    await expect(long.getByRole('button')).toHaveAttribute('title', new RegExp(LONG))
+    const boxes = await board(page).getByTestId('task-row').evaluateAll(rows => rows.map(row => {
+      const face = row.querySelector('[data-testid=task-row-face]').getBoundingClientRect()
+      const title = row.querySelector('[data-testid=task-row-title]').getBoundingClientRect()
+      return { width: face.width, gap: title.left - face.right, left: title.left }
+    }))
+    expect(boxes).toHaveLength(TASKS.length)
+    expect(new Set(boxes.map(b => b.left)).size).toBe(1)
+    expect(boxes.every(b => b.width === 24 && b.gap === 12)).toBe(true)
+    await long.getByTestId('task-row-assignee').click()
     await expect(board(page)).toHaveCount(0)
   })
 
@@ -221,6 +187,7 @@ test.describe('a team task row shows its own agents with the team name right bel
     ]
     await boot(page, { tasks: [...TASKS, ...work] })
     await openView(page, 'Tasks')
+    await board(page).getByRole('button', { name: '2 more' }).click()
     const faces = async (title) => {
       const row = taskRow(page, title)
       await expect(row.getByTestId('task-row-face')).toBeVisible()
@@ -229,7 +196,7 @@ test.describe('a team task row shows its own agents with the team name right bel
     }
     expect(await faces('Write three help pages')).toEqual([2, 0])
     expect(await faces('Read the shop as a first buyer')).toEqual([1, 0])
-    await expect(taskRow(page, 'Read the shop as a first buyer').getByTestId('task-row-assignee')).toHaveText('Shop words · Routine')
+    await expect(taskRow(page, 'Read the shop as a first buyer').getByTestId('task-row-assignee')).toHaveText('Shop words')
     await expect(taskRow(page, 'Rename this PC everywhere').getByTestId('task-row-team-initials')).toHaveText('PW')     // 아직 아무도 일하지 않았다
     const lefts = await board(page).getByTestId('task-row-title').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)))
     expect(new Set(lefts).size).toBe(1)
@@ -251,7 +218,7 @@ test.describe('a team task row shows its own agents with the team name right bel
     await boot(page, { tasks: [swarm, ...TASKS.filter((t) => t.assignee.kind !== 'team')] })
     await openView(page, 'Tasks')
     await expect(board(page).getByTestId('task-row')).toHaveCount(3)
-    await expect(board(page).getByTestId('task-row-face')).toHaveCount(0)
+    await expect(board(page).getByTestId('tasks-project-filter')).toHaveCount(0)
     await expect(board(page).getByTestId('task-row-where')).toHaveCount(0)
     expect((await taskRow(page, 'Write three help pages').locator('.team-icon').boundingBox()).width).toBe(24)
   })
@@ -260,7 +227,7 @@ test.describe('a team task row shows its own agents with the team name right bel
     await boot(page, { tasks: TASKS.filter((t) => t.assignee.kind !== 'team') })
     await openView(page, 'Tasks')
     await expect(board(page).getByTestId('task-row')).toHaveCount(2)
-    await expect(board(page).getByTestId('task-row-face')).toHaveCount(0)
+    await expect(board(page).getByTestId('tasks-project-filter')).toHaveCount(0)
     const row = taskRow(page, 'Refactor the settings page')
     const [face, title] = [await row.locator('.agent-face').first().boundingBox(), await row.getByTestId('task-row-title').boundingBox()]
     expect(face.width).toBe(24)
@@ -282,7 +249,7 @@ test.describe('a team task row shows its own agents with the team name right bel
   })
 })
 
-// D651 3단계 - 엔진 스레드에서 도는 위임 Task 의 기다림은 엔진의 승인 · 질문이다. 서버의 `waiting.where: engine` 은 Inbox 의 Agents waiting for you(엔진 줄)로 보낸다
+// D651 3단계 - 엔진 스레드에서 도는 위임 Task 의 기다림은 엔진의 승인 · 질문이다. 서버의 `waiting.where: engine` 은 Inbox 의 엔진 줄로 보낸다
 test.describe('a task waiting in a Chat thread sends you to the Inbox (D651 3단계)', () => {
   test('Needs you on a delegated task that runs in the chat engine opens the Inbox, and the run history has no Runs link', async ({ page }) => {
     const ref = 'task_' + 'e'.repeat(32)
@@ -311,84 +278,39 @@ test.describe('a task waiting in a Chat thread sends you to the Inbox (D651 3단
 })
 
 test.describe('opening a report saves it as read once its content shows (D600)', () => {
-  test('entering the Inbox saves nothing; opening an unread report saves read once, the count follows, and a read report is left alone', async ({ page }) => {
+  const detail = (page) => page.getByTestId('report-detail')
+  const newsRow = (page, title) => panel(page).getByTestId('news-row').filter({ hasText: title })
+  const saved = (page, title, state) => expect(newsRow(page, title)).toHaveAttribute('data-state', state)
+
+  test('entering the Inbox saves nothing; opening an unread report saves read once, a read report is left alone, and the Inbox row stops being bold after the last one', async ({ page }) => {
     const { posted } = await boot(page)
-    await expect.poll(() => inboxCount(page)).toBe(2)
+    await expect.poll(() => inboxUnread(page)).toBe(true)
     await openView(page, 'Inbox')
-    await expect(page.getByTestId('inbox-tab')).toBeVisible()
-    const rows = panel(page).getByTestId('report-row')
-    await expect(rows).toHaveCount(REPORTS.length)
+    await expect(panel(page).getByTestId('news-row')).toHaveCount(REPORTS.length)
     await page.waitForTimeout(800) // 목록만 볼 때 지연된 읽음 쓰기도 없어야 한다.
     expect(posted).toEqual([])
-    await rows.filter({ hasText: 'Nightly build failed' }).click()
-    const detail = page.getByTestId('report-detail')
-    await expect(detail).toContainText('The login test timed out twice.')
+    await newsRow(page, 'Nightly build failed').click()
+    await expect(detail(page)).toContainText('The login test timed out twice.')
     await expect.poll(() => posted).toEqual([{ method: 'POST', id: 'rpt_1', state: 'read', if_state: 'unread' }])
-    await expect(detail.getByLabel('Report state')).toHaveValue('read')
-    await expect.poll(() => inboxCount(page)).toBe(1)                  // 수가 따라온다
-    await expect(rows.filter({ hasText: 'Nightly build failed' })).not.toContainText('Unread')
-    await expect(rows.filter({ hasText: 'Your morning digest' })).toContainText('Unread')      // 열지 않은 보고는 그대로다
+    await saved(page, 'Nightly build failed', 'read')
+    await saved(page, 'Your morning digest', 'unread')                 // 열지 않은 보고는 그대로다
     // 이미 읽은 보고를 열면 아무것도 저장하지 않고, 읽은 보고로 돌아와도 다시 저장하지 않는다
-    await rows.filter({ hasText: 'Weekly summary' }).click()
-    await expect(detail).toContainText('Five fixes merged this week.')
-    await rows.filter({ hasText: 'Nightly build failed' }).click()
-    await expect(detail).toContainText('The login test timed out twice.')
+    await newsRow(page, 'Weekly summary').click()
+    await expect(detail(page)).toContainText('Five fixes merged this week.')
+    await newsRow(page, 'Nightly build failed').click()
+    await expect(detail(page)).toContainText('The login test timed out twice.')
     await page.waitForTimeout(800) // 다시 열어도 읽음 쓰기가 중복되지 않아야 한다.
     expect(posted).toHaveLength(1)
-  })
-})
-
-test.describe('the person decides over the automatic read (D600, cross review 1 - 4)', () => {
-  const detail = (page) => page.getByTestId('report-detail')
-  const reportRow = (page, title) => panel(page).getByTestId('report-row').filter({ hasText: title })
-  const stateAnswer = (page, id, state) => page.waitForResponse((r) => r.request().method() === 'POST'
-    && r.url().endsWith(`/api/inbox/reports/${id}/state`) && r.request().postDataJSON()?.state === state)
-
-  test('setting a report back to Unread on the same opening is kept and not saved as read again', async ({ page }) => {
-    const { posted } = await boot(page)
-    await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
-    await detail(page).getByLabel('Report state').selectOption('unread')
-    await expect.poll(() => posted.map((x) => x.state)).toEqual(['read', 'unread'])
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('unread')
-    await expect.poll(() => inboxCount(page)).toBe(2)
-    await page.waitForTimeout(800) // D600: IO → GET → POST 의 자동 읽음이 늦게 다시 나오는지 확인한다.
-    expect(posted.map((x) => x.state)).toEqual(['read', 'unread'])
-  })
-
-  test('a state the person picks while the automatic read is in flight goes after it and wins, on the server too', async ({ page }) => {
-    const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'release' } })
-    await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
-    await expect.poll(() => seen.posted.length).toBe(1)                                      // 읽음이 붙잡혔다
-    await detail(page).getByLabel('Report state').selectOption('archived')
-    await page.waitForTimeout(400) // 읽음 응답을 쥔 동안 보관 요청이 먼저 나가지 않아야 한다.
-    expect(seen.posted.map((x) => x.state)).toEqual(['read'])                                // 사람의 쓰기는 읽음의 답을 기다린다(서버에 같은 차례로 닿는다)
-    const chosen = stateAnswer(page, 'rpt_1', 'archived')
-    seen.release()
-    await chosen
-    expect(seen.posted.map((x) => x.state)).toEqual(['read', 'archived'])
-    expect(seen.reports.find((r) => r.id === 'rpt_1').state).toBe('archived')               // 서버의 마지막 값도 사람의 것이다
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('archived')
-  })
-
-  test('a report that was already read and set back to Unread stays unread', async ({ page }) => {
-    const seen = await boot(page)
-    await openView(page, 'Inbox')
-    await reportRow(page, 'Weekly summary').click()
-    await expect(detail(page)).toContainText('Five fixes merged this week.')
-    await detail(page).getByLabel('Report state').selectOption('unread')
-    await expect.poll(() => seen.posted.map((x) => x.state)).toEqual(['unread'])
-    await page.waitForTimeout(800) // D600: IO → GET → POST 의 자동 읽음이 새 Unread 를 뒤늦게 덮는지 확인한다.
-    expect(seen.posted.map((x) => x.state)).toEqual(['unread'])
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('unread')
+    expect(await inboxUnread(page)).toBe(true)                         // 하나가 아직 안 읽혔다
+    await newsRow(page, 'Your morning digest').click()
+    await expect.poll(() => posted.length).toBe(2)
+    await expect.poll(() => inboxUnread(page)).toBe(false)
   })
 
   test('a note added while the automatic read is in flight goes after it and does not set the report back to unread', async ({ page }) => {
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'release' } })
     await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect.poll(() => seen.posted.length).toBe(1)
     await detail(page).getByLabel('Add a note').fill('Follow up tomorrow.')
     await detail(page).getByRole('button', { name: 'Add note' }).click()
@@ -396,82 +318,42 @@ test.describe('the person decides over the automatic read (D600, cross review 1 
     expect(seen.posted).toHaveLength(1)                                                       // 메모는 읽음의 답을 기다린다
     seen.release()
     await expect.poll(() => seen.posted.map((x) => x.state || x.note)).toEqual(['read', 'Follow up tomorrow.'])
-    await expect(detail(page)).toContainText('Follow up tomorrow.')
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
+    await expect(detail(page).getByTestId('report-note')).toHaveText('Follow up tomorrow.')
+    await expect(detail(page).getByTestId('report-sender')).toHaveText('Jason')               // 쓰기의 답에는 보낸 이가 없다 - 연 보고의 것이 남는다
+    await saved(page, 'Nightly build failed', 'read')
   })
 
   test('when the read from an earlier opening fails, reopening the report reads it again', async ({ page }) => {
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', fail: true } })
     await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect.poll(() => seen.posted.length).toBe(1)
-    await reportRow(page, 'Weekly summary').click()
+    await newsRow(page, 'Weekly summary').click()
     await expect(detail(page)).toContainText('Five fixes merged this week.')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect(page.getByText('Loading report…')).toBeVisible()
     expect(seen.posted.filter((x) => x.id === 'rpt_1')).toHaveLength(1)
     seen.release()                                                                            // 앞 열기의 읽음이 실패한다 - 다시 연 조회가 안 읽음을 받는다
     await expect.poll(() => seen.posted.filter((x) => x.id === 'rpt_1').length).toBe(2)
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
+    await saved(page, 'Nightly build failed', 'read')
   })
 
   test('reopening a report while its read is in flight waits for it and shows the saved state without a second send', async ({ page }) => {
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'release' } })
     await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect.poll(() => seen.posted.filter((x) => x.id === 'rpt_1').length).toBe(1)
-    await reportRow(page, 'Your morning digest').click()
+    await newsRow(page, 'Your morning digest').click()
     await expect(detail(page)).toContainText('Three customer calls today.')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect(page.getByText('Loading report…')).toBeVisible()                             // 조회가 붙잡힌 읽음 뒤에 선다 - 옛 상태를 앞질러 받지 않는다
     seen.release()
     await expect(detail(page)).toContainText('The login test timed out twice.')
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')                 // 본문과 목록이 같은 말을 한다
-    await expect(reportRow(page, 'Nightly build failed')).not.toContainText('Unread')
+    await saved(page, 'Nightly build failed', 'read')
     expect(seen.posted.filter((x) => x.id === 'rpt_1')).toHaveLength(1)                      // 두 번 보내지 않았다
   })
 
-  test('after a failed read the reopened report is read again, and a state the person then picks still wins on the server', async ({ page }) => {
-    const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', fail: true } })
-    await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
-    await expect.poll(() => seen.posted.length).toBe(1)
-    await reportRow(page, 'Weekly summary').click()
-    await expect(detail(page)).toContainText('Five fixes merged this week.')
-    await reportRow(page, 'Nightly build failed').click()
-    seen.release()
-    await expect.poll(() => seen.posted.filter((x) => x.id === 'rpt_1').length).toBe(2)
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
-    const picked = stateAnswer(page, 'rpt_1', 'archived')
-    await detail(page).getByLabel('Report state').selectOption('archived')
-    await picked
-    expect(seen.posted.filter((x) => x.id === 'rpt_1').map((x) => x.state)).toEqual(['read', 'read', 'archived'])
-    expect(seen.reports.find((r) => r.id === 'rpt_1').state).toBe('archived')
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('archived')
-  })
-
-  test('reopening a report while a state choice by the person is in flight shows that choice and never reads it on top', async ({ page }) => {
-    const seen = await boot(page, { hold: { id: 'rpt_3', state: 'archived', apply: 'release' } })
-    await openView(page, 'Inbox')
-    await reportRow(page, 'Weekly summary').click()
-    await expect(detail(page)).toContainText('Five fixes merged this week.')
-    const back = stateAnswer(page, 'rpt_3', 'unread')
-    await detail(page).getByLabel('Report state').selectOption('unread')
-    await back
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('unread')
-    await detail(page).getByLabel('Report state').selectOption('archived')                   // 서버가 아직 저장하지 않았다(붙잡힘)
-    await expect.poll(() => seen.posted.filter((x) => x.id === 'rpt_3').length).toBe(2)
-    await reportRow(page, 'Nightly build failed').click()
-    await expect(detail(page)).toContainText('The login test timed out twice.')
-    await reportRow(page, 'Weekly summary').click()
-    await expect(page.getByText('Loading report…')).toBeVisible()                             // 조회가 보관 쓰기 뒤에 선다
-    seen.release()
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('archived')
-    expect(seen.posted.filter((x) => x.id === 'rpt_3').map((x) => x.state)).toEqual(['unread', 'archived'])   // 읽음을 얹지 않았다
-    expect(seen.reports.find((r) => r.id === 'rpt_3').state).toBe('archived')
-  })
-
-  test('when another window archives the report while this window is hidden, the automatic read leaves it archived and shows that', async ({ page }) => {
+  test('when another window archives the report while this window is hidden, the automatic read leaves it archived', async ({ page }) => {
     const seen = await boot(page)
     await openView(page, 'Inbox')
     const show = (state) => page.evaluate((value) => {
@@ -479,13 +361,13 @@ test.describe('the person decides over the automatic read (D600, cross review 1 
       document.dispatchEvent(new Event('visibilitychange'))
     }, state)
     await show('hidden')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect(detail(page)).toContainText('The login test timed out twice.')
     await page.waitForTimeout(800)
     expect(seen.posted).toEqual([])
     seen.reports.find((r) => r.id === 'rpt_1').state = 'archived'                             // 다른 창이 보관했다
     await show('visible')
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('archived')              // 조건부 쓰기(`if_state: unread`)라 보관이 덮이지 않고 그대로 돌아온다
+    await saved(page, 'Nightly build failed', 'archived')              // 조건부 쓰기(`if_state: unread`)라 보관이 덮이지 않고 그대로 돌아온다
     expect(seen.posted).toEqual([{ method: 'POST', id: 'rpt_1', state: 'read', if_state: 'unread' }])
     expect(seen.reports.find((r) => r.id === 'rpt_1').state).toBe('archived')
   })
@@ -493,29 +375,30 @@ test.describe('the person decides over the automatic read (D600, cross review 1 
   test('when another window archives the report while auto-mark-as-read is in flight, archived is never reverted to read (UI-3)', async ({ page }) => {
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'release' } })
     await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect.poll(() => seen.posted.length).toBe(1)
     expect(seen.posted[0]).toEqual({ method: 'POST', id: 'rpt_1', state: 'read', if_state: 'unread' })
     seen.reports.find((r) => r.id === 'rpt_1').state = 'archived'                             // 다른 창이 저장 직전에 보관했다
     seen.release()
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('archived')
+    await saved(page, 'Nightly build failed', 'archived')
     expect(seen.reports.find((r) => r.id === 'rpt_1').state).toBe('archived')
   })
 
   test('openings left while a write is in flight are skipped, so only the last one reads the report', async ({ page }) => {
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'release' } })
     await openView(page, 'Inbox')
-    await reportRow(page, 'Nightly build failed').click()
+    await newsRow(page, 'Nightly build failed').click()
     await expect.poll(() => seen.posted.length).toBe(1)                                      // 읽음이 붙잡혔다
     const before = seen.reads.filter((id) => id === 'rpt_1').length
     for (let i = 0; i < 3; i += 1) {
-      await reportRow(page, 'Weekly summary').click()
+      await newsRow(page, 'Weekly summary').click()
       await expect(detail(page)).toContainText('Five fixes merged this week.')
-      await reportRow(page, 'Nightly build failed').click()
+      await newsRow(page, 'Nightly build failed').click()
       await expect(page.getByText('Loading report…')).toBeVisible()
     }
     seen.release()
-    await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
+    await expect(detail(page)).toContainText('The login test timed out twice.')
+    await saved(page, 'Nightly build failed', 'read')
     expect(seen.reads.filter((id) => id === 'rpt_1').length - before).toBe(1)                 // 지난 열기 셋 가운데 마지막 하나만 읽었다
   })
 
@@ -524,47 +407,53 @@ test.describe('the person decides over the automatic read (D600, cross review 1 
     const seen = await boot(page, { hold: { id: 'rpt_1', state: 'read', apply: 'arrival' } })  // 서버는 읽음을 저장했고 답만 늦다
     try {
       await openView(page, 'Inbox')
-      await reportRow(page, 'Nightly build failed').click()
+      await newsRow(page, 'Nightly build failed').click()
       await expect.poll(() => seen.posted.length).toBe(1)
-      await reportRow(page, 'Weekly summary').click()
+      await newsRow(page, 'Weekly summary').click()
       await expect(detail(page)).toContainText('Five fixes merged this week.')
       const reopened = Date.now()
-      await reportRow(page, 'Nightly build failed').click()
+      await newsRow(page, 'Nightly build failed').click()
       await expect(page.getByText('Loading report…')).toBeVisible()
       await expect(detail(page)).toContainText('The login test timed out twice.', { timeout: 25_000 })
       const waited = Date.now() - reopened
       expect(waited).toBeGreaterThanOrEqual(14_000)                                           // 상한까지는 앞선 쓰기를 기다렸다
       expect(waited).toBeLessThan(25_000)
-      await expect(detail(page).getByLabel('Report state')).toHaveValue('read')
-      await detail(page).getByLabel('Report state').selectOption('unread')
+      await detail(page).getByLabel('Add a note').fill('Ask Mina.')
+      await detail(page).getByRole('button', { name: 'Add note' }).click()
       await page.waitForTimeout(600) // 열기 마감이 지나도 보류 중인 읽음 쓰기 뒤에 서야 한다.
-      expect(seen.posted.map((x) => x.state)).toEqual(['read'])                              // 사람의 쓰기는 늦은 답을 기다린다 - 상한은 열기에만 있다
-      const picked = stateAnswer(page, 'rpt_1', 'unread')
+      expect(seen.posted.map((x) => x.state || x.note)).toEqual(['read'])                    // 사람의 쓰기는 늦은 답을 기다린다 - 상한은 열기에만 있다
       seen.release()
-      await picked
-      expect(seen.posted.map((x) => x.state)).toEqual(['read', 'unread'])
-      expect(seen.reports.find((r) => r.id === 'rpt_1').state).toBe('unread')
-      await expect(detail(page).getByLabel('Report state')).toHaveValue('unread')            // 늦게 온 읽음의 답이 사람의 값을 덮지 않았다
+      await expect.poll(() => seen.posted.map((x) => x.state || x.note)).toEqual(['read', 'Ask Mina.'])
+      await expect(detail(page).getByTestId('report-note')).toHaveText('Ask Mina.')          // 늦게 온 읽음의 답이 메모를 덮지 않았다
     } finally { seen.release() }
   })
+})
 
-  test('a selected report opens above the waiting requests and is saved as read, and Back to requests brings them up again', async ({ page }) => {
+test.describe('one thing at a time (D900)', () => {
+  const detail = (page) => page.getByTestId('report-detail')
+  const newsRow = (page, title) => panel(page).getByTestId('news-row').filter({ hasText: title })
+
+  test('an opened report takes the place of the waiting request, starts at its top, and the request comes back from its row', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 640 })
     const seen = await boot(page, { reports: [...REPORTS, LONG_REPORT], requested: 10 })
     await openView(page, 'Inbox')
-    const requests = page.getByTestId('inbox-tasks')
-    await requests.getByTestId('inbox-task').last().scrollIntoViewIfNeeded()
-    await reportRow(page, 'Long incident write-up').click()
+    await expect(needRows(page)).toHaveCount(10)
+    const request = page.getByTestId('inbox-task')
+    await expect(request).toHaveCount(1)                                                      // 기다리는 일이 열이어도 카드는 하나다
+    await expect(request).toContainText('Look into flaky test 1 and report back.')
+    await newsRow(page, 'Long incident write-up').click()
     await expect(detail(page)).toContainText('Paragraph 1 of the incident timeline.')
     await expect(detail(page).getByRole('heading', { name: 'Long incident write-up' })).toBeInViewport()
-    await expect(requests).not.toBeInViewport()
+    await expect(request).toBeHidden()
     await expect.poll(() => seen.posted).toEqual([{ method: 'POST', id: 'rpt_9', state: 'read', if_state: 'unread' }])
-    await page.getByRole('button', { name: 'Back to requests' }).click()
+    await detail(page).getByText('Paragraph 200 of the incident timeline.').scrollIntoViewIfNeeded()
+    await openNeed(page, `task:${requestedTask(4).id}`)
     await expect(detail(page)).toHaveCount(0)
-    await expect(requests.getByRole('heading', { name: /^Tasks/ })).toBeInViewport()
+    await expect(request).toContainText('Look into flaky test 5 and report back.')
+    await expect(request).toBeInViewport()                                                    // 긴 보고를 내려 읽은 자리에서 시작하지 않는다
   })
 
-  test('entering Inbox from a Needs you approval notice clears a previously opened report, while normal re-entry keeps it', async ({ page }) => {
+  test('entering Inbox from an Open Inbox button clears a previously opened report, while normal re-entry keeps it', async ({ page }) => {
     const runReq = {
       ...requestedTask(0),
       source: { kind: 'run_request', connection: 'conn-hermes' },
@@ -579,19 +468,18 @@ test.describe('the person decides over the automatic read (D600, cross review 1 
     })
     await page.route(new RegExp(`/api/tasks/${runReq.id}$`), (route) => route.fulfill({ json: runReq }))
     await openView(page, 'Inbox')
-    await reportRow(page, 'Long incident write-up').click()
+    await newsRow(page, 'Long incident write-up').click()
     await expect(detail(page)).toContainText('Paragraph 1 of the incident timeline.')
     // Normal re-entry (leave to Workspace, then re-open Inbox via palette) keeps the selected report.
     await railItem(page, 'Workspace').click()
     await openView(page, 'Inbox')
     await expect(detail(page)).toContainText('Paragraph 1 of the incident timeline.')
-    // Entering from a Needs you approval notice clears the report so the approval card is right at the top.
-    await railItem(page, 'Workspace').click()
-    const popover = await openRailPopover(page, 'Needs you')
-    await popover.getByTestId('needs-you-run-requests').click()
+    // Entering from a button that says what waits (here the page of a Chat without its engine) clears the report so the request stands in its place.
+    await railItem(page, 'Chat').click()
+    await page.getByTestId('runtime-chat-inbox').click()
     await expect(panel(page)).toBeVisible()
     await expect(detail(page)).toHaveCount(0)
-    await expect(panel(page).getByTestId('inbox-run-requests')).toBeInViewport()
+    await expect(page.getByTestId('run-request-card')).toBeInViewport()
   })
 })
 
@@ -627,7 +515,7 @@ test.describe('a chat engine run request names the engine agent and its thread i
   const asked = task(`task_${'e'.repeat(32)}`, 'Run the billing checks', crew, 'waiting', { source: 'delegated', waiting_on: 'run_request', requester: ENGINE })
   const untitled = task(`task_${'f'.repeat(32)}`, 'Run the release checks', crew, 'done', { source: 'delegated', requester: { ...ENGINE, thread_title: null } })
 
-  test('the row and the Requested fact say which agent asked and in which thread, never the engine connection', async ({ page }) => {
+  test('the tooltip and the Requested fact say which agent asked and in which thread, never the engine connection', async ({ page }) => {
     await boot(page, { tasks: [asked, untitled] })
     await page.route(new RegExp(`/api/task-board/${asked.ref}$`), (route) => route.fulfill({ json: {
       ...asked, schema: 'nabla.task_board/1', steps: [], history: [], code: null, waiting: null, result: { available: false, text: '' },
@@ -635,9 +523,8 @@ test.describe('a chat engine run request names the engine agent and its thread i
       task: { id: asked.ref, permission: 'plan', connection: 'chat-engine', service: 'other', source: 'run_request', share_result: null,
         conversation_ref: null, start_error: null, approval: { state: 'pending', by: null, at: null, reason: null } } } }))
     await openView(page, 'Tasks')
-    await expect(taskRow(page, 'Run the billing checks').getByTestId('task-row-assignee'))
-      .toContainText('Review crew · From Code reviewer in Chat, in “Ship the billing fix”')
-    await expect(taskRow(page, 'Run the release checks').getByTestId('task-row-assignee')).toContainText('From Code reviewer in Chat, in an engine thread')
+    await expect(taskRow(page, 'Run the billing checks').getByRole('button')).toHaveAttribute('title', /From Code reviewer in Chat, in “Ship the billing fix”/)
+    await expect(taskRow(page, 'Run the release checks').getByRole('button')).toHaveAttribute('title', /From Code reviewer in Chat, in an engine thread/)
     await expect(board(page)).not.toContainText('chat-engine')
     await taskRow(page, 'Run the billing checks').getByRole('button').first().click()
     const facts = page.getByTestId('task-detail-facts')
@@ -667,9 +554,10 @@ for (const theme of ['light', 'dark']) {
       await shot('tasks')
       await openView(page, 'Inbox')
       await expect(page.getByTestId('inbox-tab')).toBeVisible()
-      await page.getByTestId('inbox-tab').getByTestId('report-row').filter({ hasText: 'Nightly build failed' }).first().click()
+      const news = page.getByTestId('inbox-tab').getByTestId('news-row').filter({ hasText: 'Nightly build failed' })
+      await news.click()
       await expect(page.getByTestId('report-detail')).toContainText('The login test timed out twice.')
-      await expect(page.getByTestId('report-detail').getByLabel('Report state')).toHaveValue('read')
+      await expect(news).toHaveAttribute('data-state', 'read')
       await shot('inbox-report')
     })
   }

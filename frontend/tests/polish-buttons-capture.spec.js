@@ -27,7 +27,7 @@ const CLAUDE_INVENTORY = {
 async function prepare(page, theme, viewport) {
   test.skip(!output, 'Opt-in screenshots - the data on screen is invented')
   mkdirSync(output, { recursive: true })
-  // 스텁이 안 받는 API 는 실제 서버로 가지 않는다 - 레일의 Inbox · Needs you 배지까지 빈 값이다. 로그인 상태만 서버의 것이다. 먼저 걸어 뒤의 스텁이 이긴다
+  // 스텁이 안 받는 API 는 실제 서버로 가지 않는다 - 레일의 배지까지 빈 값이다. 로그인 상태만 서버의 것이다. 먼저 걸어 뒤의 스텁이 이긴다
   await page.route('**/api/**', (route) => (new URL(route.request().url()).pathname.startsWith('/api/auth/') ? route.continue() : route.fulfill({ json: [] })))
   await page.setViewportSize(viewport)
   await stubOwnerName(page)

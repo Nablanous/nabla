@@ -9,7 +9,7 @@
 // 구성되지 않은 판(공개판 포함)에는 묶음째 없다. 사람 여럿 · 요금제 · 설계 어시스턴트 · 팀 화면은 등록부 슬롯(lib/extensions.js)으로만 부른다 - 그 폴더가 없는 판에는 그 줄이 없다.
 // 옛 모달의 자리 옮김(설계 3.3): Connections 의 구독 · 개인 에이전트 · Agents(설치된 도구) · Usage accounts · Design assistant 는 Agent Hub 의 Providers 화면,
 // 이 PC 의 사람(Members)은 Account 절의 People on this computer(D674 - 조직은 Workspace 에 있다), API 키는 API keys, 원격 MCP · 연결 열쇠 · 에이전트 신원 · 개인 에이전트 깨우기는 Agent access 다.
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../../api.js'
 import { Button, useAsk } from '../ui/index.js'
 import {
@@ -19,7 +19,7 @@ import {
 import './settings.css'
 import Kbd from '../Kbd.jsx'
 import PrivateText, { PrivateInline } from '../PrivateText.jsx'
-import Skeleton from '../Skeleton.jsx'
+import Skeleton, { useHold } from '../Skeleton.jsx'
 import { reopenSignInPage, signInAttemptView, signInReopenLabel, signInToNablaAccount, signOutOfNablaAccount, useConnectAccount, useSignInAttemptExpiry } from '../../lib/connectAccount.js'
 import { isConfigured } from '../../features/engine-chat/engineChat.js'
 import { useEngineStatus } from '../../features/engine-chat/engineStatus.js'
@@ -105,8 +105,7 @@ function Sub({ title, children, testId, fill = false, frame = false }) {
 // Nabla Connect - 이 PC 주인의 Nabla Connect 계정(Nabla Account, lib/connectAccount.js). 계정 메뉴의 Sign in · Sign out 과 같은 상태 · 같은 길이고 바꾸면 다른 자리에 알린다.
 // 제목은 `Nabla Connect` 다 - Pro 판의 요금제 카드(`Nabla account`, 라이선스)와 같은 이름의 두 카드가 Sign out 을 따로 보이지 않게.
 // 여기의 Sign out 은 그 계정에서만 나간다 - 이 브라우저를 잠그는 것은 아래 This browser 다. 상태를 못 읽는 판(그 계정이 없다)에는 서지 않는다
-function NablaAccountCard() {
-  const account = useConnectAccount(true)
+function NablaAccountCard({ account }) {
   const [waiting, setWaiting] = useState(false)
   const [attempt, setAttempt] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -190,6 +189,14 @@ function AccountSection({ member, role }) {
   const people = !member && MembersSettings && canManagePeople(access)
   const plan = usePlan()
   const { askConfirm, askEl } = useAsk()
+  const hasPlan = !member && Boolean(PlanSettings)
+  const hasConnect = !member && !access?.remote
+  const connectAccount = useConnectAccount(hasConnect)
+  const [planReady, setPlanReady] = useState(!hasPlan)
+  useEffect(() => { if (!hasPlan) setPlanReady(true) }, [hasPlan])
+  // 플랜과 Nabla Connect 가 자리를 정하기 전에는 아래 단추(Sign in · Sign out of this browser)를 그리지 않는다 - 늦은 답에 단추가 뛰지 않게.
+  // 공유 모드의 People on this computer(`people`)는 등급 응답 전에도 목록과 초대 칸을 곧바로 보이므로 플랜 응답을 기다리지 않는다.
+  const settled = useHold((!hasPlan || planReady || people) && (!hasConnect || connectAccount !== undefined))
   return (
     <div className="space-y-5">
       {member && memberAccessLines && (
@@ -197,24 +204,107 @@ function AccountSection({ member, role }) {
           {memberAccessLines(role).map((line) => <p key={line} className="text-sm text-mut">{line}</p>)}
         </Sub>
       )}
-      {!member && PlanSettings && <PlanSettings />}
-      {!member && !access?.remote && <NablaAccountCard />}
-      {people && (
-        <Sub title="People on this computer" testId="settings-people">
-          <MembersSettings askConfirm={askConfirm} shared={isOwnerSession(access)} plan={plan} />
-        </Sub>
-      )}
-      <Sub title="This browser" testId="settings-access">
-        <div className="settings-group">
-          <div className="settings-row">
-            <p className="min-w-0 text-sm text-mut">Other browsers stay signed in.</p>
-            <button type="button" className="btn-secondary btn-sm shrink-0" onClick={signOut}><IconSignOut />Sign out of this browser</button>
-          </div>
+      {hasPlan && <PlanSettings onReady={() => setPlanReady(true)} />}
+      {!settled ? (
+        <div className="space-y-3 py-2" data-testid="settings-account-loading" aria-hidden="true">
+          <Skeleton className="h-20 w-full rounded-xl" />
         </div>
-        {err && <div role="alert" className="text-sm text-err">{err}</div>}
-      </Sub>
+      ) : (
+        <>
+          {hasConnect && <NablaAccountCard account={connectAccount} />}
+          {people && (
+            <Sub title="People on this computer" testId="settings-people">
+              <MembersSettings askConfirm={askConfirm} shared={isOwnerSession(access)} plan={plan} />
+            </Sub>
+          )}
+          <Sub title="This browser" testId="settings-access">
+            <div className="settings-group">
+              <div className="settings-row">
+                <p className="min-w-0 text-sm text-mut">Other browsers stay signed in.</p>
+                <button type="button" className="btn-secondary btn-sm shrink-0" onClick={signOut}><IconSignOut />Sign out of this browser</button>
+              </div>
+            </div>
+            {err && <div role="alert" className="text-sm text-err">{err}</div>}
+          </Sub>
+        </>
+      )}
       {askEl}
     </div>
+  )
+}
+
+// 절 안의 여러 비동기 묶음이 첫 읽기를 끝낼 때까지 한꺼번에 감췄다가 한 번에 보인다 - 위 묶음이 늦게 서며 아래 단추를 밀지 않게 한다.
+// 묶음은 모두 `hidden` 아래에 마운트되어 병렬로 읽으므로 추가 호출이나 직렬 지연을 만들지 않는다. 묶음 하나가 답하지 않아도 절은 선다(`useHold`).
+function useSectionReady(needed) {
+  const [done, setDone] = useState(() => new Set())
+  const mark = useCallback((key) => {
+    setDone((prev) => (prev.has(key) ? prev : new Set([...prev, key])))
+  }, [])
+  return [useHold(needed.every((key) => done.has(key))), mark]
+}
+
+function NotificationsSection({ engine, frame }) {
+  const [ready, mark] = useSectionReady(['channels'])
+  return (
+    <>
+      {!ready && SECTION_LOADING}
+      <div className={ready ? STACK : 'hidden'} hidden={!ready}>
+        <NotificationChannels onReady={() => mark('channels')} />
+        {engine && <Sub title="Chat threads" frame fill>{frame('notifications')}</Sub>}
+      </div>
+    </>
+  )
+}
+
+function AgentAccessSection({ account, mcp, active, askConfirm }) {
+  const needed = [!account && 'teamLimit', !account && 'trust', 'keys', !account && mcp && 'wake', !account && 'identities'].filter(Boolean)
+  const [ready, mark] = useSectionReady(needed)
+  return (
+    <>
+      {!ready && SECTION_LOADING}
+      <div className="space-y-5" hidden={!ready}>
+        {/* Chat 의 에이전트가 청할 수 있는 팀 run 의 상한(D701 · 설계 D15) - 엔진이 구성된 판에만 선다 */}
+        {!account && <EngineTeamLimitRow active={active} onReady={() => mark('teamLimit')} />}
+        {/* 같은 주인의 믿는 에이전트(D741) - 짝 없는 메시지의 스위치 하나(Accept 없는 인계는 D750 로 늘 켜짐). PC 주인의 줄이다 */}
+        {!account && <AgentTrustSettings onReady={() => mark('trust')} />}
+        {/* 다른 AI 앱을 붙이는 길이 붙어 있는 연결의 목록보다 먼저 선다(D772) - 에이전트마다 한 줄인 신원의 목록은 맨 끝이다.
+            원격 MCP 와 Personal agent wake(D499)는 MCP 꾸러미의 몫이다 - 없는 설치(공개판, lib/features.js)에는 그 줄이 없다 */}
+        {mcp && <ConnectSettings parts={['remote']} title={null} testId="settings-remote-mcp" />}
+        <ConnectionKeys askConfirm={askConfirm} onReady={() => mark('keys')} />
+        {!account && mcp && <WakeSettings askConfirm={askConfirm} onReady={() => mark('wake')} />}
+        {/* Agent identities(D589) - 계정 세션에는 서버가 닫는 길이다 */}
+        {!account && <AgentIdentities onReady={() => mark('identities')} />}
+      </div>
+    </>
+  )
+}
+
+function MemorySection({ account, member, active, onClose, TeamMemory }) {
+  const needed = [
+    !account && !member && 'memory',
+    !account && !member && 'embeddings',
+    !account && !member && 'automation',
+    !account && !member && 'notes',
+    TeamMemory && 'team',
+  ].filter(Boolean)
+  const [ready, mark] = useSectionReady(needed)
+  return (
+    <section id="settings-memory" data-testid="settings-memory" className="space-y-5">
+      {!ready && SECTION_LOADING}
+      <div className="space-y-5" hidden={!ready}>
+        {/* 동료(계정 세션)와 멤버 앱은 개인 · 과제 기억과 임베딩 설정에 닿지 않는다 - 팀 기억만 둔다(D543) */}
+        {!account && !member && (
+          <>
+            <Memory active={active} onLeave={onClose} onReady={() => mark('memory')}>
+              <MemoryEmbeddingSettings active={active} onReady={() => mark('embeddings')} />
+            </Memory>
+            <MemoryAutomation active={active} onReady={() => mark('automation')} />
+            <AgentNotes active={active} onReady={() => mark('notes')} />
+          </>
+        )}
+        {TeamMemory && <TeamMemory onReady={() => mark('team')} />}
+      </div>
+    </section>
   )
 }
 
@@ -360,12 +450,7 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
       case 'privacy':
         return <PrivacySection active={current === 'privacy'} />
       case 'notifications':
-        return (
-          <div className={STACK}>
-            <NotificationChannels />
-            {engine && <Sub title="Chat threads" frame fill>{frame('notifications')}</Sub>}
-          </div>
-        )
+        return <NotificationsSection engine={engine} frame={frame} />
       case 'chat': case 'voice': case 'new-threads': case 'diffs': case 'projects-git': case 'scheduled-prompts': case 'computer-use':
         return frame(meta.engine, { title: meta.title })
       case 'shortcuts':
@@ -394,35 +479,9 @@ export default function SettingsPane({ section = null, last = null, pairLink = n
       case 'api-keys':
         return <ConnectSettings parts={['keys']} title={null} testId="settings-api-keys" onKeysChanged={onKeysChanged} />
       case 'agent-access':
-        return (
-          <div className="space-y-5">
-            {/* Chat 의 에이전트가 청할 수 있는 팀 run 의 상한(D701 · 설계 D15) - 엔진이 구성된 판에만 선다 */}
-            {!account && <EngineTeamLimitRow active={current === 'agent-access'} />}
-            {/* 같은 주인의 믿는 에이전트(D741) - 짝 없는 메시지의 스위치 하나(Accept 없는 인계는 D750 로 늘 켜짐). PC 주인의 줄이다 */}
-            {!account && <AgentTrustSettings />}
-            {/* 다른 AI 앱을 붙이는 길이 붙어 있는 연결의 목록보다 먼저 선다(D772) - 에이전트마다 한 줄인 신원의 목록은 맨 끝이다.
-                원격 MCP 와 Personal agent wake(D499)는 MCP 꾸러미의 몫이다 - 없는 설치(공개판, lib/features.js)에는 그 줄이 없다 */}
-            {mcp && <ConnectSettings parts={['remote']} title={null} testId="settings-remote-mcp" />}
-            <ConnectionKeys askConfirm={askConfirm} />
-            {!account && mcp && <WakeSettings askConfirm={askConfirm} />}
-            {/* Agent identities(D589) - 계정 세션에는 서버가 닫는 길이다 */}
-            {!account && <AgentIdentities />}
-          </div>
-        )
+        return <AgentAccessSection account={account} mcp={mcp} active={current === 'agent-access'} askConfirm={askConfirm} />
       case 'memory':
-        return (
-          <section id="settings-memory" data-testid="settings-memory" className="space-y-5">
-            {/* 동료(계정 세션)와 멤버 앱은 개인 · 과제 기억과 임베딩 설정에 닿지 않는다 - 팀 기억만 둔다(D543) */}
-            {!account && !member && (
-              <>
-                <Memory active={current === 'memory'} onLeave={onClose}><MemoryEmbeddingSettings active={current === 'memory'} /></Memory>
-                <MemoryAutomation active={current === 'memory'} />
-                <AgentNotes active={current === 'memory'} />
-              </>
-            )}
-            {TeamMemory && <TeamMemory />}
-          </section>
-        )
+        return <MemorySection account={account} member={member} active={current === 'memory'} onClose={onClose} TeamMemory={TeamMemory} />
       case 'connect':
         return (
           <div className={STACK}>

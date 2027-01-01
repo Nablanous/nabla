@@ -36,9 +36,9 @@ function chatState(status) {
 }
 
 /** 한 일의 줄들 `[{key, kind, at, …}]`, 최근 것부터. 읽지 못한 것은 없는 것으로 둔다 - 하나가 실패해도 나머지는 선다 */
-async function readRecent({ id, pcCaller, bot }) {
+async function readRecent({ id, reportsAs, pcCaller, bot }) {
   const [sessions, tasks, reports, live, network, log] = await Promise.allSettled([
-    api.chatSessions(), api.inboxTasks(), api.inboxReports(), api.sessionState(), pcCaller ? null : api.networkActivity(id),
+    api.chatSessions(), api.inboxTasks(), api.senderReports(`personal:${pcCaller ? `remote:${pcCaller.id}` : reportsAs}`), api.sessionState(), pcCaller ? null : api.networkActivity(id),
     pcCaller ? api.connect.pcHomeCallerActivity(pcCaller.id) : api.connectionActivity(id),
   ])
   if ([sessions, tasks, reports].every((result) => result.status === 'rejected')) throw sessions.reason
@@ -91,8 +91,8 @@ function Line({ row, onOpen, facts }) {
   )
 }
 
-/** `id` 는 이 PC 의 연결 id(원격 앱이면 그 앱의 id), `pcCaller` 는 PC Home 으로 온 원격 앱의 줄, `bot` 은 그 연결을 나눠 쓰는 봇이다 */
-export default function PersonalRecent({ id, pcCaller = null, bot = null, roster = [], active = true }) {
+/** `id` 는 이 PC 의 연결 id(원격 앱이면 그 앱의 id), `reportsAs` 는 그 연결에 묶인 비서의 id(보고에 적히는 보낸 이), `pcCaller` 는 PC Home 으로 온 원격 앱의 줄, `bot` 은 그 연결을 나눠 쓰는 봇이다 */
+export default function PersonalRecent({ id, reportsAs = id, pcCaller = null, bot = null, roster = [], active = true }) {
   const [rows, setRows] = useState(null)
   const [error, setError] = useState(null)
   const [all, setAll] = useState(false)
@@ -101,8 +101,8 @@ export default function PersonalRecent({ id, pcCaller = null, bot = null, roster
   const callerId = pcCaller?.id || null
   const load = useCallback(() => {
     setError(null)
-    return readRecent({ id, pcCaller, bot }).then(setRows, (e) => setError({ line: "Couldn't load recent work", detail: e?.message }))
-  }, [id, callerId, bot?.id])  // eslint-disable-line react-hooks/exhaustive-deps
+    return readRecent({ id, reportsAs, pcCaller, bot }).then(setRows, (e) => setError({ line: "Couldn't load recent work", detail: e?.message }))
+  }, [id, reportsAs, callerId, bot?.id])  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (active) load() }, [active, load])
 
   const agentName = (agent) => (!agent || agent === 'default' ? '' : displayName(roster.find((one) => one?.id === agent)?.name || '') || humanizeId(agent))

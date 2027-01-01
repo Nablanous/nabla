@@ -15,6 +15,10 @@ const ENGINE_GONE_WAIT_MS = 5_000                 // 되돌리지 않는 단계 
 const ENGINE_END_WAIT_MS = 12_000                 // 그 상한을 넘긴 엔진을 셸이 끝내는 데 주는 상한(B08) — 끝나지 않는 종료 시도가 설치를 붙잡지 않게
 const ENGINE_END_GONE_WAIT_MS = 3_000             // 끝낸 엔진이 사라졌는지 다시 보는 상한
 const FLUSH_STATE_WAIT_MS = 3_000                 // 되돌리지 않는 단계 앞 — 셸이 지닌 것(웹 탭의 탭 파일 · 쿠키, D188)을 적는 상한
+const REST_SECONDS = 90                           // 업데이트 앞에 도는 대화가 하던 걸음을 마치기를 기다리는 상한(D903 결정 4)
+const REST_POLL_MS = 500                          // 그동안 상태를 다시 읽는 간격
+const REST_OVERTIME_MS = 10_000                   // 엔진이 그 상한을 넘기고도 다 쉬었다고 하지 않을 때 더 기다리는 시간
+const REST_MISSES = 3                             // 상태를 이만큼 이어서 읽지 못하면 더 기다리지 않는다
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const noop = () => {}
@@ -417,12 +421,13 @@ function parseReleaseNotes(raw, options) {
 // held — 설치를 시도했더니 도는 일이 있어 보류됐다: {runs, terminals, engine, unchecked}(센 개수 - engine 은 채팅 엔진에서 도는 차례, unchecked 는 엔진이 확인하지
 //        못한 차례(Chat 탭에서 직접 연 대화 등), D659 7). 사람이 목록을 보고 `Stop and update` 로 확인해야 넘어간다.
 //        `restart` 와 함께 참일 수 없다(보류는 시도의 끝이고, 다시 누르면 새 시도가 이 칸을 비운다).
+// resting — 설치 앞에 도는 대화가 하던 걸음을 마치기를 기다리는 동안만 있다(D903 결정 4): {waiting}(아직 마치지 않은 대화의 수, 1 이상)
 // releaseNotes — 새 판의 변경 사항 평문 목록(HTML · 릴리스 꼬리표 제거, 최대 12줄).
 // justUpdated — 직전 업데이트가 방금 설치된 첫 기동에만 채워진다: {from, to, notes}. 사람이 닫으면 null.
 // before · beforeError — 확인 전의 상태와 사유(조용한 실패가 되돌릴 자리, 창에는 보내지 않는다).
 function initialStatus(current, { disabled = false } = {}) {
   return { status: 'idle', current, offered: null, progress: null, error: null, checkedAt: null, failedAt: null, disabled,
-    restart: false, held: null, releaseNotes: [], justUpdated: null, before: null, beforeError: null }
+    restart: false, held: null, resting: null, releaseNotes: [], justUpdated: null, before: null, beforeError: null }
 }
 
 const countOf = (list) => (Array.isArray(list) ? list.length : 0)
@@ -442,9 +447,11 @@ function clampPercent(p) {
 //   failure          {phase: check|download|install, kind: benign|fatal|expired, message, manual}
 //   lost             받아 둔 설치 파일이 사라졌다 — 오류로, 받을 판은 남겨 다시 받게
 //   install          설치를 시작한다(앞 시도의 사유와 보류 표시를 지운다)
+//   resting          {waiting} — 도는 대화가 걸음을 마치기를 기다린다(0 이면 다 기다렸다)
 //   install-held     도는 일이 있어 보류됐다 — 받은 판은 그대로, 센 개수만 남기고 요청은 거둔다(사람이 목록을 보고 확인해야 한다)
-//   install-cancelled  되돌릴 수 있는 단계에서 취소됐다 — 받은 판은 그대로, 사유 한 줄
-// 불변식: `restart` 는 `downloading` · `downloaded` 에서만 참이고, `held` 는 `downloaded` 에서만 있으며 `restart` 와 함께 있지 않다.
+//   install-cancelled  되돌릴 수 있는 단계에서 취소됐다 — 받은 판은 그대로, 사유 한 줄(quiet: true 면 사람의 취소라 오류가 아니다)
+// 불변식: `restart` 는 `downloading` · `downloaded` 에서만 참이고, `held` 는 `downloaded` 에서만 있으며 `restart` · `resting` 과 함께 있지 않다.
+//         `resting` 도 `downloaded` 에서만 있다.
 function transition(s, ev) {
   switch (ev && ev.type) {
     case 'check':
@@ -454,14 +461,14 @@ function transition(s, ev) {
       if (['downloading', 'downloaded'].includes(s.status)) return s
       return { ...s, status: 'available', offered: ev.version || null, releaseNotes: parseReleaseNotes(ev.releaseNotes),
         checkedAt: ev.at ?? s.checkedAt, failedAt: null, error: null,
-        restart: false, held: null, before: null, beforeError: null }
+        restart: false, held: null, resting: null, before: null, beforeError: null }
     case 'not-available':
       if (['downloading', 'downloaded'].includes(s.status)) return s
       return { ...s, status: 'not-available', offered: null, releaseNotes: [], checkedAt: ev.at ?? s.checkedAt, failedAt: null, error: null,
-        restart: false, held: null, before: null, beforeError: null }
+        restart: false, held: null, resting: null, before: null, beforeError: null }
     case 'download':
       if (!(s.status === 'available' || (s.status === 'error' && s.offered))) return s
-      return { ...s, status: 'downloading', progress: 0, error: null, restart: ev.restart === true, held: null }
+      return { ...s, status: 'downloading', progress: 0, error: null, restart: ev.restart === true, held: null, resting: null }
     case 'restart':
       // 받을 것도 설치할 것도 없는 상태에서는 요청이 설 자리가 없다 — 몰래 남았다가 다음 판에 걸리지 않게 받지 않는다
       if (s.status !== 'downloading' && s.status !== 'downloaded') return s
@@ -476,14 +483,14 @@ function transition(s, ev) {
       const notes = ev.releaseNotes !== undefined ? parseReleaseNotes(ev.releaseNotes) : null
       return { ...s, status: 'downloaded', offered: ev.version || s.offered,
         releaseNotes: notes && notes.length ? notes : s.releaseNotes,
-        progress: 100, error: null, held: null, before: null }
+        progress: 100, error: null, held: null, resting: null, before: null }
     }
     case 'failure':
       // 시간 초과로 업데이터를 교체하면 이전 제안은 받을 수 없다. 자동 확인은 조용히 비우고 수동 확인은 사유를 보인다.
       if (ev.phase === 'check' && ev.kind === 'expired') {
         if (s.status !== 'checking') return s
         return { ...s, status: ev.manual ? 'error' : 'idle', error: ev.manual ? ev.message : null,
-          offered: null, releaseNotes: [], progress: null, restart: false, held: null,
+          offered: null, releaseNotes: [], progress: null, restart: false, held: null, resting: null,
           before: null, beforeError: null, failedAt: ev.at ?? s.failedAt }
       }
       // 확인 단계의 조용한 실패는 확인 전 상태와 사유로 되돌린다(뒤에 backoff 로 다시 확인한다) — 그 밖은 보이는 오류다. 사람이 누른
@@ -495,28 +502,33 @@ function transition(s, ev) {
       }
       if (s.status === 'downloaded') {
         // 받아 둔 판은 설치될 때까지 머문다 — 받은 뒤의 정리(blockmap 복사 등)가 실패해도 그 판을 지우지 않는다
-        if (ev.phase === 'install') return { ...s, error: ev.message || 'The update could not be installed.', restart: false, held: null }
+        if (ev.phase === 'install') return { ...s, error: ev.message || 'The update could not be installed.', restart: false, held: null, resting: null }
         if (ev.phase === 'download') return s
       }
       // 확인이 실패하면 앞에서 본 판을 받지 않는다 — 피드가 더는 내지 않는 판일 수 있다. 실패한 요청은 거둔다(다시 눌러야 한다).
       return { ...s, status: 'error', error: ev.message || 'The update failed.', progress: null, before: null, beforeError: null,
-        restart: false, held: null, offered: ev.phase === 'check' ? null : s.offered,
+        restart: false, held: null, resting: null, offered: ev.phase === 'check' ? null : s.offered,
         releaseNotes: ev.phase === 'check' ? [] : s.releaseNotes }
     case 'lost':
       if (s.status !== 'downloaded') return s
       return { ...s, status: 'error', error: ev.message || 'The downloaded update is missing. Download it again.', progress: null,
-        restart: false, held: null }
+        restart: false, held: null, resting: null }
     case 'install':
-      if (s.status !== 'downloaded' || (s.error === null && s.held === null)) return s
-      return { ...s, error: null, held: null }
+      if (s.status !== 'downloaded' || (s.error === null && s.held === null && s.resting === null)) return s
+      return { ...s, error: null, held: null, resting: null }
+    case 'resting': {
+      const waiting = s.status === 'downloaded' && ev.waiting > 0 ? ev.waiting : 0
+      if (waiting === (s.resting ? s.resting.waiting : 0)) return s
+      return waiting ? { ...s, resting: { waiting }, held: null, error: null } : { ...s, resting: null }
+    }
     case 'install-held':
       if (s.status !== 'downloaded') return s
-      return { ...s, error: null, restart: false,
+      return { ...s, error: null, restart: false, resting: null,
         held: { runs: countOf(ev.work && ev.work.serverRuns), terminals: countOf(ev.work && ev.work.terminalIds),
           engine: countOf(ev.work && ev.work.engineTurns), unchecked: uncheckedOf(ev.work) } }
     case 'install-cancelled':
       if (s.status !== 'downloaded') return s
-      return { ...s, error: ev.message || 'The update was cancelled.', restart: false, held: null }
+      return { ...s, error: ev.quiet === true ? null : (ev.message || 'The update was cancelled.'), restart: false, held: null, resting: null }
     case 'just-updated': {
       const to = String(ev.to || '').trim().slice(0, 40)
       if (!to) return s
@@ -615,10 +627,64 @@ const COUNT_FAILED = 'Nabla could not check what is running, so the update was n
 const INSTALLER_MISSING = 'The downloaded update is missing, so it was not installed. Download it again.'
 const UNSAVED_UNKNOWN = 'Nabla could not check for unsaved work, so the update was not installed. Try again.'
 
+// 대화가 쉬기를 기다리는 동안 사람이 고른 것 하나(`now` = Restart now, `cancel` = Cancel) — 먼저 누른 것만 듣는다
+function createRestChoice() {
+  let made = null
+  let wake = null
+  const pressed = new Promise((resolve) => { wake = resolve })
+  return { pressed, get made() { return made }, choose: (what) => { made = made || what; wake() } }
+}
+
+// 도는 대화를 걸음 사이에서 쉬게 하고, 하던 걸음(명령 · 도구)이 끝나기를 REST_SECONDS 까지 기다린다(D903 결정 4). 쉬게 하지 못하거나 상태를 읽지 못하면 적고
+// 이어 간다: 업데이트가 이것 때문에 막히지 않고, 끊긴 걸음은 다시 뜬 엔진이 대화에 알린다. 요청마다 제 시간 상한이 있다(`backend.js`).
+// 사람이 Cancel 을 골랐을 때만 거짓이다
+async function restChats(deps, { choice, log, now, sleep }) {
+  const show = deps.onResting || noop
+  const ask = async (send) => {
+    let why
+    try {
+      const { status, json } = await send()
+      if (status === 200 && json && ['off', 'resting', 'rested'].includes(json.state)) return json
+      why = `status ${status}`
+    } catch (err) {
+      why = String((err && err.message) || err)
+    }
+    log.warn('could not read whether the chats rest before the update', why)
+    return null
+  }
+  const deadline = now() + REST_SECONDS * 1000 + REST_OVERTIME_MS
+  let reply = await ask(() => deps.restStart(REST_SECONDS))
+  let misses = 0
+  while (reply && reply.state === 'resting' && misses < REST_MISSES && !choice.made) {
+    if (now() >= deadline) {
+      log.warn('the chats took too long to rest; updating anyway')
+      break
+    }
+    show(reply.waiting)
+    await Promise.race([sleep(REST_POLL_MS), choice.pressed])
+    if (choice.made) break
+    const next = await ask(() => deps.restStatus())
+    misses = next ? 0 : misses + 1
+    reply = next || reply
+  }
+  show(0)
+  return choice.made !== 'cancel'
+}
+
+// 쉬던 대화를 다시 잇는다. 이것마저 닿지 않으면 엔진이 제 시한 뒤에 스스로 잇는다(`restartPause.ts`)
+async function wakeChats(deps, log) {
+  try {
+    await deps.restCancel()
+  } catch (err) {
+    log.warn('could not let the chats go on after the update was put off', String((err && err.message) || err))
+  }
+}
+
 // 두 단계 설치. 의존성은 접착층이 주입한다(시험은 가짜로):
 //   busyWork() → {serverRuns: [id], cliRuns: n, terminalIds: [id], engineTurns: [열쇠], engineUnchecked: n, unknown: ['runs'|'terminals'|'engine']}
 //               engineTurns 는 채팅 엔진에서 도는 차례(D659) — 셸은 그 차례를 멈추지 않고, 백엔드가 끝나면 감독이 엔진을 끝내 끊긴다. 그래서 사람이 본 목록에 든
-//               차례만 끊는다. 엔진이 답하지 않으면 `unknown` 의 'engine' 이고 설치하지 않는다. engineUnchecked 는 엔진이 확인하지 못한 차례 수(Chat 탭에서
+//               차례만 끊는다. 다시 뜬 뒤 스스로 이어지는 대화(`enginePauses`, D903)는 여기 없고 설치를 붙잡지 않는다. 엔진이 답하지 않으면 `unknown` 의
+//               'engine' 이고 설치하지 않는다. engineUnchecked 는 엔진이 확인하지 못한 차례 수(Chat 탭에서
 //               직접 연 대화 등, D659 7) — 사람이 그 수 이상을 본 목록(`confirmed.unchecked`)이어야 끊는다
 //   backendAlive() → bool        installerReady() → bool(받아 둔 설치 파일이 아직 있나)
 //   stopRuns(ids, waitMs) → bool(목록이 비었나)
@@ -641,7 +707,7 @@ const UNSAVED_UNKNOWN = 'Nabla could not check for unsaved work, so the update w
 // {ok: false, reason, work}(셀 수 없거나 · 서버 run 이 시간 안에 멈추지 않아 취소 — 창 · 백엔드는 그대로) ·
 // {ok: false, reason, work, deferred: true}(저장하지 않은 작업을 사람이 남겨 두었거나 · 저장하지 못했거나 · 화면이 답하지 않아 미룸 — 창 · 백엔드 · 도는 일은 그대로) ·
 // {ok: false, reason, missing: true}(설치 파일이 사라졌다 — 다시 받아야 한다) · {ok: true}
-async function installUpdate(deps, { confirmed = false } = {}) {
+async function installUpdate(deps, { confirmed = false, choice = createRestChoice() } = {}) {
   const log = deps.log || quietLog
   const sleep = deps.sleep || delay
   const now = deps.now || Date.now
@@ -691,27 +757,37 @@ async function installUpdate(deps, { confirmed = false } = {}) {
       log.warn('could not save the shell state before the update', String((err && err.message) || err))
     }
   }
-  // 다시 세기 — 정리와 되돌리지 않는 단계 바로 앞이다. 첫 셈 뒤(사람이 목록을 보고 · 저장 물음에 답하고 · run 이 멈추고 · 셸이 상태를 적는 동안 - 마지막은
-  // FLUSH_STATE_WAIT_MS 까지 걸린다)에 시작된 일을 본 목록과 맞댄다. 엔진의 차례는 셸이 멈추지 않으므로 본 목록 밖의 차례가 보이면 아무것도 끝내지 않고 보류한다
-  // (앞에서 멈춘 서버 run 은 `stopped` 라 다음에 재개된다). 셀 수 없으면 취소한다. Discard 의 정리는 이 셈 뒤라, 보류 · 취소되면 아무것도 버려지지 않는다(D492 5).
-  // 남는 틈은 셈 자체, 정리(FLUSH_STATE_WAIT_MS 까지), 백엔드가 멈추는 동안(BACKEND_GRACE_MS)에 엔진이 받아들인 차례다(D659 7)
-  if (alive) {
-    let again = null
-    try {
-      again = await deps.busyWork()
-    } catch (err) {
-      log.warn('could not count running work again before the update', String((err && err.message) || err))
+  // 도는 대화를 쉬게 하고(D903 결정 4) 그 뒤에 다시 센다 — 그래야 기다리는 사이에 생긴 일을 본다. 설치로 가지 않는 모든 길은 쉬던 대화를 다시 잇게 한다:
+  // 앱은 떠 있는데 대화만 서 있으면 안 된다
+  const rests = Boolean(alive && deps.restStart)
+  let going = false
+  try {
+    if (rests && !await restChats(deps, { choice, log, now, sleep })) return { ok: false, cancelled: true, work }
+    // 다시 세기 — 정리와 되돌리지 않는 단계 바로 앞이다. 첫 셈 뒤(사람이 목록을 보고 · 저장 물음에 답하고 · run 이 멈추고 · 셸이 상태를 적고 · 대화가 쉬는 동안)에
+    // 시작된 일을 본 목록과 맞댄다. 엔진의 차례는 셸이 멈추지 않으므로 본 목록 밖의 차례가 보이면 아무것도 끝내지 않고 보류한다(앞에서 멈춘 서버 run 은 `stopped`
+    // 라 다음에 재개된다). 셀 수 없으면 취소한다. Discard 의 정리는 이 셈 뒤라, 보류 · 취소되면 아무것도 버려지지 않는다(D492 5).
+    // 남는 틈은 셈 자체, 정리(FLUSH_STATE_WAIT_MS 까지), 백엔드가 멈추는 동안(BACKEND_GRACE_MS)에 엔진이 받아들인 차례다(D659 7)
+    if (alive) {
+      let again = null
+      try {
+        again = await deps.busyWork()
+      } catch (err) {
+        log.warn('could not count running work again before the update', String((err && err.message) || err))
+      }
+      if (!again || (again.unknown && again.unknown.length)) return { ok: false, reason: COUNT_FAILED, work: again }
+      if (workIsBusy(again) && !approves(confirmed, again)) return { held: true, work: again }
     }
-    if (!again || (again.unknown && again.unknown.length)) return { ok: false, reason: COUNT_FAILED, work: again }
-    if (workIsBusy(again) && !approves(confirmed, again)) return { held: true, work: again }
-  }
-  // Discard 를 고른 작업의 정리는 마지막 셈과 되돌리지 않는 단계 사이다 — 앞의 단계(run 정지 · 다시 세기)가 취소 · 보류되면 아무것도 버려지지 않아야 한다. 오래 걸리면 그냥 간다.
-  if (unsaved && unsaved.finish) {
-    try {
-      await Promise.race([Promise.resolve().then(() => unsaved.finish()), sleep(FLUSH_STATE_WAIT_MS)])
-    } catch (err) {
-      log.warn('could not finish discarding the unsaved work before the update', String((err && err.message) || err))
+    // Discard 를 고른 작업의 정리는 마지막 셈과 되돌리지 않는 단계 사이다 — 앞의 단계(run 정지 · 다시 세기)가 취소 · 보류되면 아무것도 버려지지 않아야 한다. 오래 걸리면 그냥 간다.
+    if (unsaved && unsaved.finish) {
+      try {
+        await Promise.race([Promise.resolve().then(() => unsaved.finish()), sleep(FLUSH_STATE_WAIT_MS)])
+      } catch (err) {
+        log.warn('could not finish discarding the unsaved work before the update', String((err && err.message) || err))
+      }
     }
+    going = true
+  } finally {
+    if (rests && !going) await wakeChats(deps, log)
   }
   // 되돌리지 않는 단계
   if (deps.beginQuit) deps.beginQuit()
@@ -800,6 +876,10 @@ module.exports = {
   ENGINE_END_WAIT_MS,
   ENGINE_END_GONE_WAIT_MS,
   FLUSH_STATE_WAIT_MS,
+  REST_SECONDS,
+  REST_POLL_MS,
+  REST_OVERTIME_MS,
+  REST_MISSES,
   MAX_RELEASE_NOTES,
   MAX_RELEASE_NOTE_CHARS,
   MAX_RELEASE_NOTES_INPUT_CHARS,
@@ -807,6 +887,7 @@ module.exports = {
   parseReleaseNotes,
   _createReleaseNotesStats,
   sanitizePlainNotes,
+  createRestChoice,
   initialStatus,
   transition,
   installAfterDownload,

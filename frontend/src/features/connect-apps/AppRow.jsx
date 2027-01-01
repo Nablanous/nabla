@@ -18,8 +18,8 @@ function Line({ icon, name, line, problem = '', faded = false, autoFocus = false
       {icon}
       {problem ? <ErrorState title={problem} className="min-w-0 flex-1" /> : (
         <div className="min-w-0 flex-1">
-          <button type="button" autoFocus={autoFocus} onClick={onOpen} className="block max-w-full truncate rounded-md text-left text-sm text-ink after:absolute after:inset-0">{name}</button>
-          {line && <p className="truncate text-xs text-dim">{line}</p>}
+          <button type="button" autoFocus={autoFocus} onClick={onOpen} title={name} className="block max-w-full truncate rounded-md text-left text-sm text-ink after:absolute after:inset-0">{name}</button>
+          {line && <p className="line-clamp-2 text-xs text-dim" title={line}>{line}</p>}
         </div>
       )}
       {children}

@@ -19,6 +19,8 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as NablaAdmission from "../nabla/NablaAdmission.ts";
+import { isMailboxMessage } from "../nabla/mailboxSteer.ts";
+import { fromAnotherAgent, redeliversAgentSteers } from "../nabla/stoppedChat.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -318,12 +320,28 @@ export const layer: Layer.Layer<
                 : { requestedAt: input.subagent.requestedAt }),
             });
           }
+          // This effect runs after the interrupt request commits. Match its run, not a later turn.
+          const attemptId = loaded.providerTurn.runAttemptId;
+          let redelivers = false;
+          if (attemptId !== null && loaded.providerTurn.status === "running") {
+            const projection = yield* projections.getThreadRecords(
+              input.threadId,
+              ["attempts", "turnItems"],
+              {
+                attemptIds: [attemptId],
+                turnItemTypes: ["run_interrupt_request"],
+              },
+            );
+            const runId = projection.attempts[0]?.runId;
+            redelivers = runId !== undefined && redeliversAgentSteers(projection, runId);
+          }
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
               requestRuntimeRestart: true,
+              ...(redelivers ? { redeliversAgentSteers: true as const } : {}),
             })
             .pipe(
               Effect.catchTags({
@@ -481,6 +499,9 @@ export const layer: Layer.Layer<
             );
           yield* loaded.session.value
             .steerTurn({
+              ...(fromAnotherAgent(message) || isMailboxMessage(message)
+                ? { unreadNoticeOwner: "orchestrator" as const }
+                : {}),
               threadId: input.threadId,
               runId: run.id,
               providerThread: loaded.providerThread,

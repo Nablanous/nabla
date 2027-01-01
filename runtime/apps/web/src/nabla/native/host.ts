@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 
+import type { NablaTeamMemberFace } from "../agentNames";
 import type { NablaBuilder } from "../builder/builderHost";
 import type { NablaReports } from "../reports/reportCard.logic";
 import type { NablaOpenRequest } from "../nablaOpen";
@@ -64,9 +65,21 @@ export interface NablaThreadRequestsProps {
   readonly live: boolean;
 }
 
+/** Props for drawing the face of an assistant outside the chats, such as Claude Duet. */
+export interface NablaAssistantIconProps {
+  /** Its address on the Nabla network, as a message names its sender: `pa:<id>` or `chat:<id>`. */
+  readonly address: string;
+  /** What the message calls it; a service without a picture shows its initials. */
+  readonly name: string;
+  readonly size?: number;
+}
+
 /** Props for rendering a team's picture, its members' faces in one group, inside the runtime tree. */
 export interface NablaTeamIconProps {
-  readonly teamId: string;
+  /** A team saved on this computer. */
+  readonly teamId?: string | undefined;
+  /** Instead of `teamId`, for a team on another computer: the faces to draw, its lead's first. */
+  readonly faces?: ReadonlyArray<NablaTeamMemberFace> | undefined;
   readonly size?: number;
 }
 
@@ -78,8 +91,14 @@ export interface NablaHostViews {
   readonly team: ComponentType<{ readonly sessionId: string }> | null;
   /** A personal-assistant bot chat session rendered full-pane inside Chat. */
   readonly botChat?: ComponentType<{ readonly sessionId: string }> | null;
+  /** The channel of an organization project (Pro): what people and agents say to each other there. */
+  readonly channel?: ComponentType<{ readonly channelId: string }> | null;
+  /** The end of that channel's header: the people in it and the way to its project. */
+  readonly channelHead?: ComponentType<{ readonly channelId: string }> | null;
   /** An agent's face: its photo, else its 3D bot, else its harness's logo. Never on a plate. */
   readonly agentIcon?: ComponentType<NablaAgentIconProps> | null;
+  /** An assistant's face beside a message it sent or got; without it a plain bot. */
+  readonly assistantIcon?: ComponentType<NablaAssistantIconProps> | null;
   /** A saved team's picture, wherever the chat shows a team; without it a plain Users mark. */
   readonly teamIcon?: ComponentType<NablaTeamIconProps> | null;
   /**
@@ -159,10 +178,21 @@ export interface NablaHost {
   readonly projects: NablaHostSource<unknown>;
   /** Organization region payload (Pro, `readNablaOrgsPayload`); null without one. */
   readonly orgs: NablaHostSource<unknown>;
+  /**
+   * The person's other computers whose organizations wait for one press here (Pro,
+   * `readNablaOrgOffers`), and that press. Both are missing in an older host.
+   */
+  readonly orgOffers?: NablaHostSource<unknown>;
+  readonly connectOrgs?: (id: string) => void;
   /** Organization message table (Pro, `readNablaOrgMessagesPayload`); null without one. */
   readonly orgMessages: NablaHostSource<unknown>;
   /** Personal-assistant bot threads shown in the Chat sidebar (`readNablaBotChatsPayload`). */
   readonly botChats?: NablaHostSource<unknown>;
+  /**
+   * The channels of the person's organization projects (Pro, `readNablaChannelsPayload`); null
+   * before Nabla knows them.
+   */
+  readonly channels?: NablaHostSource<unknown>;
   /** The person's other computers whose Nabla this one can ask (`readNablaComputers`). */
   readonly computers?: NablaHostSource<unknown>;
   readonly titlebar: NablaHostSource<NablaTitlebarState>;

@@ -244,3 +244,115 @@ def test_a_corrupt_chat_engines_file_fails_closed_across_control_and_owner_route
     restored = client.get(f"/api/connections/{CONN}/engine/engines", headers={connection_keys.HEADER: key}).json()
     by = {row["instanceId"]: row for row in restored["engines"]}
     assert restored["keepAwake"] is True and by["codex"]["enabled"] is False and by["claudeAgent"]["enabled"] is True
+
+
+def test_engine_claude_usage_flows_to_usage_api_and_agent_kit_when_oauth_returns_429(
+    client, root, engine, monkeypatch, unsealed_usage_snapshot
+):
+    """백엔드 OAuth 조회가 429 로 실패해도 엔진 목록의 30% 남음 값이 `/api/usage` 와 `nabla_agent_kit` swarm 줄에 `30% left` 로 나온다."""
+    import urllib.error
+    from datetime import datetime, timedelta, timezone
+    from backend import usage, usage_ledger, usage_sources
+    from _optional import has
+
+    now = datetime(2026, 12, 31, 4, 54, 0, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(usage, "datetime", FixedDateTime)
+    monkeypatch.setattr(usage.time, "monotonic", lambda: now.timestamp())
+    monkeypatch.setattr(usage, "_FORCE_MIN_INTERVAL", 0.0)
+    second_dir = account("claude-2", root)
+    default_creds = root.parent / "home" / ".claude" / ".credentials.json"
+    for folder, sign_in in ((default_creds.parent, "default"), (second_dir, "second")):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": sign_in}}), encoding="utf-8")
+    monkeypatch.setattr(usage, "_claude_creds_path", lambda: default_creds)
+    monkeypatch.setattr(usage, "_official_claude_email", lambda *a, **kw: None)
+    monkeypatch.setattr(usage_ledger, "aggregate", lambda agents: {"by_agent": {}, "by_model": {}, "days": []})
+    for name in ("codex", "kimi", "grok", "antigravity"):
+        monkeypatch.setattr(usage, name + "_usage", lambda force=False: {"status": "no_data", "windows": []})
+    for name in ("cursor", "gemini"):
+        monkeypatch.setattr(usage_sources, name + "_usage", lambda force=False: {"status": "no_data", "windows": []})
+    monkeypatch.setattr(usage_sources, "grok_billing", lambda: {"status": "ok"})
+
+    oauth_calls = []
+
+    def fail_429(token):
+        oauth_calls.append(token)
+        raise urllib.error.HTTPError("https://example.invalid", 429, "rate limited", {"Retry-After": "3600"}, None)
+
+    monkeypatch.setattr(usage, "_fetch_claude_usage", fail_429)
+
+    checked_at = (now - timedelta(minutes=3)).isoformat()
+    resets = (now + timedelta(days=3)).isoformat()
+    listing_with_usage = {
+        **LISTING,
+        "instances": [
+            *LISTING["instances"],
+            {
+                "instanceId": "claudeAgent", "driver": "claudeAgent", "kind": "default", "displayName": None,
+                "enabled": True, "installed": True, "version": "2.1.314", "status": "ready", "checkedAt": checked_at,
+                "message": None, "auth": "authenticated", "authLabel": "Claude Max", "signInInChat": False,
+                "running": False, "listed": True, "pendingEnabled": None,
+                "usageLimits": {
+                    "checkedAt": checked_at,
+                    "windows": [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}],
+                },
+            },
+            {
+                "instanceId": "hub-claude-2", "driver": "claudeAgent", "kind": "second", "displayName": "Claude Code (claude-2)",
+                "enabled": True, "installed": True, "version": "2.1.314", "status": "ready", "checkedAt": checked_at,
+                "message": None, "auth": "authenticated", "authLabel": "Claude Max", "signInInChat": False,
+                "running": False, "listed": True, "pendingEnabled": None,
+                "usageLimits": {
+                    "checkedAt": checked_at,
+                    "windows": [{"id": "seven_day", "label": "Weekly", "usedPercent": 70, "resetsAt": resets}],
+                },
+            },
+        ],
+    }
+    monkeypatch.setitem(globals(), "LISTING", listing_with_usage)
+
+    resp = client.get("/api/usage", headers=TOKEN)
+    assert resp.status_code == 200, resp.text
+    accounts = {a["id"]: a for a in resp.json()["accounts"]}
+    assert accounts["claude"]["status"] == "ok" and accounts["claude"]["windows"][0]["percent"] == 70.0
+    assert accounts["claude:agent-claude-2"]["status"] == "ok" and accounts["claude:agent-claude-2"]["windows"][0]["percent"] == 70.0
+    assert oauth_calls == []
+    reads_after_live = engine.reads
+    assert reads_after_live == 1
+
+    # cached=1 은 바깥(엔진·OAuth)을 부르지 않고 같은 값을 낸다.
+    cached_resp = client.get("/api/usage?cached=1", headers=TOKEN)
+    assert cached_resp.status_code == 200
+    assert engine.reads == reads_after_live and oauth_calls == []
+    cached_accounts = {a["id"]: a for a in cached_resp.json()["accounts"]}
+    assert cached_accounts["claude:agent-claude-2"]["windows"][0]["percent"] == 70.0
+
+    if has("backend.agent_kit", "backend.swarm_launch"):
+        from backend import agent_kit
+
+        kit = agent_kit.recommend(["Review the pull request"], for_swarm=True)
+        swarm_agents = {a["id"]: a for a in kit["swarm"]["agents"]}
+        assert "30% left" in swarm_agents["claude-2"]["usage"], swarm_agents
+        assert "30% left" in swarm_agents["claude"]["usage"], swarm_agents
+        assert engine.reads == reads_after_live and oauth_calls == []
+
+    # 구독이 끝나 거절된 계정은 창에 여유가 있어도 일을 받지 못한다(D906) - 팀과 스웜이 읽는 여유도 그 말을 따른다
+    from backend import agent_profiles, roster
+
+    def state(agent_id: str) -> tuple[str, str | None]:
+        doc = roster.get_agent(agent_id)
+        room = agent_profiles._build_capacity_section(doc, roster.model_entry(doc), agent_profiles.snapshot_data(usage_snapshot=usage.snapshot(True), outcomes={}),
+                                                      computed_at=now.isoformat())
+        return room["state"], room["why"]
+
+    assert state("claude-2") == state("claude") == ("warning", None)
+    listing_with_usage["instances"][-1]["closed"] = {"why": "refused", "until": None}
+    assert state("claude-2") == ("exhausted", "usage_limited") and state("claude") == ("warning", None)
+    del listing_with_usage["instances"][-1]["closed"]
+    assert state("claude-2") == ("warning", None)

@@ -482,7 +482,7 @@ async def test_an_approval_the_policy_keeps_for_the_web_points_there_and_can_be_
         rid = fake.ask(tid)
         await until(pilot, lambda: app.pending_requests)
         await submit(pilot, "y")
-        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox › Agents waiting for you)" in screen_text(app))
+        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox)" in screen_text(app))
         card = app.query_one(RequestCard)
         assert app.pending_requests == [card] and "settled" not in card.classes   # 다시 열렸다 - 거절(n)은 토큰으로도 된다
         del fake.refuse["answer"]
@@ -576,7 +576,7 @@ async def test_a_plan_the_policy_keeps_for_the_inbox_points_there_and_reject_sen
         fake.finish(tid, "Plan above.")
         await until(pilot, lambda: app.pending_plan is not None)
         await submit(pilot, "/approve")
-        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox › Design plans)" in screen_text(app))
+        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox)" in screen_text(app))
         assert app.pending_plan is not None and not fake.sent                         # 승인이 서지 않았으니 지으라고 보내지 않는다
         await submit(pilot, "/reject")
         await until(pilot, lambda: len(fake.decisions) == 2)
@@ -1098,7 +1098,7 @@ async def test_an_engine_request_the_policy_keeps_for_a_session_points_to_the_we
         rid = fake.ask(tid)
         await until(pilot, lambda: app.pending_requests)
         await submit(pilot, "y")
-        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox › Agents waiting for you)" in screen_text(app))
+        await until(pilot, lambda: "Approve this in the web app: http://localhost:5194 (Inbox)" in screen_text(app))
         assert fake.threads[tid]["requests"][rid]["status"] == "pending"
         await submit(pilot, "n")
         await until(pilot, lambda: fake.threads[tid]["requests"][rid]["status"] == "resolved")

@@ -1,5 +1,4 @@
 import type { NablaBuildToolName } from "@nabla-engine/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import { CheckIcon, CircleAlertIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -12,6 +11,7 @@ import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import type { NablaComputer } from "../nablaComputers";
 import { openInNabla } from "../nablaOpen";
 import { nablaViewPath } from "../nablaViews";
+import { useChatRouter } from "../native/chatRouter";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
 import { outcomeMark } from "./buildCard.logic";
 import type { NablaSwarmHost, SwarmAccess, SwarmCardRef, SwarmLook, SwarmRun } from "./builderHost";
@@ -132,14 +132,14 @@ export function PressFailed(props: {
  */
 export function ApproveCost({ computer }: { readonly computer: NablaComputer | null }) {
   const { swarm } = useInlineCardCopy();
-  const navigate = useNavigate();
+  const router = useChatRouter();
   if (computer !== null) return <Note title={swarm.approveOn(computer.name)} />;
   return (
     <Note title={swarm.approve}>
       <Button
         variant="outline"
         size="sm"
-        onClick={() => void navigate({ to: nablaViewPath("inbox") })}
+        onClick={() => void router.navigate({ to: nablaViewPath("inbox") })}
       >
         {swarm.openInbox}
       </Button>

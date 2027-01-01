@@ -58,6 +58,9 @@ contextBridge.exposeInMainWorld('nabla', {
     // confirmed — 사람이 본 목록 {runs: [id], terminals: [id], engine: [스레드#run], unchecked: n}(n 은 본 "확인하지 못한 채팅 엔진의 차례" 수).
     // 셸이 다시 세어 그 밖의 일이 돌면 설치를 보류한다
     quitAndInstall: (options) => ipcRenderer.invoke('updater:quitAndInstall', { confirmed: (options && options.confirmed) || false }),
+    // 도는 대화가 걸음을 마치기를 기다리는 동안(D903 결정 4) — 바로 재시작하거나 기다리기와 설치를 물린다
+    restartNow: () => ipcRenderer.invoke('updater:restartNow'),
+    cancelRestart: () => ipcRenderer.invoke('updater:cancelRestart'),
     dismissJustUpdated: () => ipcRenderer.invoke('updater:dismissJustUpdated'),
     // 설치본만 지원한다. working 은 Running · Waiting 세션이 하나라도 있는가의 합성값이며, 차단기의 실제 상태는 셸이 돌려준다.
     keepAwake: {

@@ -35,7 +35,9 @@ export function fallbackOverview(memories) {
   const rows = Array.isArray(memories) ? memories : []
   const byTag = new Map()
   const memNodes = rows.map((m) => {
-    const tags = Array.isArray(m?.tags) ? m.tags.filter((t) => typeof t === 'string' && !BOILERPLATE_TAGS.has(t.toLowerCase())) : []
+    const tags = Array.isArray(m?.tags)
+      ? m.tags.filter((t) => typeof t === 'string' && !BOILERPLATE_TAGS.has(t.toLowerCase()) && !t.toLowerCase().startsWith('category:'))
+      : []
     const body = String(m?.body || '')
     const firstLine = body.split('\n').map((s) => s.trim()).find(Boolean) || 'Memory'
     const label = firstLine.length > 44 ? `${firstLine.slice(0, 43).trimEnd()}…` : firstLine
@@ -46,6 +48,7 @@ export function fallbackOverview(memories) {
       body,
       scope: m.scope || 'personal',
       kind: m.kind || 'semantic',
+      ...(m.category ? { category: m.category } : {}),
       status: m.status || 'confirmed',
       tags: Array.isArray(m?.tags) ? m.tags : [],
       concepts: tags,

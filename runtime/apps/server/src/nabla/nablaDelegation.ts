@@ -4,6 +4,7 @@ import {
   isNablaHarness,
   isNablaHubInstanceId,
   isNablaInstanceId,
+  isProviderAvailable,
   isRuntimeModeAbove,
   type ModelSelection,
   NABLA_HARNESS_DRIVER,
@@ -22,7 +23,12 @@ import {
   type ServerProvider,
   type ThreadId,
 } from "@nabla-engine/contracts";
-import { currentModelSlug, getProviderOptionDescriptors } from "@nabla-engine/shared/model";
+import {
+  currentModelSlug,
+  getProviderOptionDescriptors,
+  isAllowedAgentModel,
+} from "@nabla-engine/shared/model";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -31,24 +37,36 @@ import { readThread, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { isEffortOption, ownSelection } from "./agentSelection.ts";
+import { accountNames, type Closed, type ClosedFor, NablaAccountRoom } from "./NablaAccountRoom.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
+import { NablaNextPlan } from "./NablaNextPlan.ts";
 import * as NablaTaskThreads from "./NablaTaskThreads.ts";
 import * as NablaThreadLaunches from "./NablaThreadLaunches.ts";
 
 /**
- * The selection a child or launched thread inherits. A Nabla agent hands down its base driver's
- * default instance, never itself: agents reach an agent only by naming it (interface section 8).
+ * The selection a child or launched thread inherits. A Nabla agent hands down the account it runs
+ * on, never itself: agents reach an agent only by naming it (interface section 8). Where no
+ * instance of the user's is on that account, its base driver's default instance takes the child.
  */
 export const inheritedSelection = (
   selection: ModelSelection,
-  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">>,
+  providers: ReadonlyArray<ServerProvider>,
 ): ModelSelection => {
   if (!isNablaInstanceId(selection.instanceId)) return selection;
-  const driver = providers.find((provider) => provider.instanceId === selection.instanceId)?.driver;
+  const agent = providers.find((provider) => provider.instanceId === selection.instanceId);
   // A harness has no default instance, and nothing on it takes a child's work: its own name refuses.
-  return driver === undefined || driver === NABLA_HARNESS_DRIVER
-    ? selection
-    : { ...selection, instanceId: defaultInstanceIdForDriver(driver) };
+  if (agent === undefined || agent.driver === NABLA_HARNESS_DRIVER) return selection;
+  const usual = defaultInstanceIdForDriver(agent.driver);
+  const accountOf = accountNames(providers);
+  const onItsAccount = providers.filter(
+    (provider) =>
+      provider.enabled &&
+      !isNablaInstanceId(provider.instanceId) &&
+      accountOf(provider) === accountOf(agent),
+  );
+  const instance =
+    onItsAccount.find((provider) => provider.instanceId === usual) ?? onItsAccount[0];
+  return { ...selection, instanceId: instance?.instanceId ?? usual };
 };
 
 /** The agents that speak ACP have options of their own, and one may end their questions (`yolo`). */
@@ -59,6 +77,13 @@ const agentDefaults = (agent: NablaEngineAgent, provider: ServerProvider) => {
   const own = ownSelection(agent, provider.instanceId, provider.models);
   return own && { ...own, model: currentModelSlug(provider.models, own.model) };
 };
+
+const allowedAgentModels = (
+  agent: Pick<NablaEngineAgent, "allowedModels">,
+  models: ServerProvider["models"],
+): ReadonlyArray<string> => [
+  ...new Set(agent.allowedModels.map((entry) => currentModelSlug(models, entry))),
+];
 
 /** The options of `model` that an agent caller may choose: of an ACP agent only the effort. */
 export const optionsForAgents = (
@@ -76,8 +101,9 @@ export const optionsForAgents = (
 };
 
 /**
- * What an agent caller's selection becomes. An ACP agent's own options are the user's to choose:
- * what `current` holds for the same agent stays, and any other value is refused.
+ * What an agent caller's selection becomes. A registered agent runs only on its allowed models,
+ * and an ACP agent's own options are the user's to choose: what `current` holds for the same
+ * agent stays, and any other value is refused.
  */
 export const selectionForAgents = Effect.fn("NablaDelegation.selectionForAgents")(function* (
   requested: ModelSelection,
@@ -88,15 +114,26 @@ export const selectionForAgents = Effect.fn("NablaDelegation.selectionForAgents"
   const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const known =
     providers ?? (Option.isNone(registry) ? undefined : yield* registry.value.getProviders);
-  const provider = known?.find(({ instanceId }) => instanceId === requested.instanceId);
-  if (provider === undefined) return requested;
   const { instanceId, model } = requested;
-  const isEffort = ({ id }: ProviderOptionSelection) => isEffortOption(provider.models, model, id);
+  const provider = known?.find((candidate) => candidate.instanceId === instanceId);
+  const models = provider?.models ?? [];
+  const agent = Option.getOrUndefined(yield* listedAgent(instanceId));
+  if (agent !== undefined && agent.allowedModels.length > 0) {
+    const allowed = allowedAgentModels(agent, models);
+    if (!isAllowedAgentModel(allowed, currentModelSlug(models, model))) {
+      const choice = allowed.length === 1 ? "that model" : "one of those models";
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Agent "${agent.name}" (${instanceId}) runs only on ${allowed.join(", ")}, not ${model}. Name ${choice}, or give the work to another target.`,
+      });
+    }
+  }
+  if (provider === undefined) return requested;
+  const isEffort = ({ id }: ProviderOptionSelection) => isEffortOption(models, model, id);
   // A delegation may already carry inherited options even when the caller supplied none.
-  const agent = optionsOmitted ? Option.getOrUndefined(yield* listedAgent(instanceId)) : undefined;
-  const own = agent && agentDefaults(agent, provider);
+  const own = optionsOmitted && agent !== undefined ? agentDefaults(agent, provider) : undefined;
   const selection =
-    own?.options && own.model === currentModelSlug(provider.models, model)
+    own?.options && own.model === currentModelSlug(models, model)
       ? {
           instanceId,
           model,
@@ -200,9 +237,134 @@ export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(
     if (!isNablaInstanceId(provider.instanceId)) return [{ provider }];
     const agent = findNablaAgent(agents, "instanceId", provider.instanceId);
     if (agent?.delegatable !== true) return [];
-    const own = agentDefaults(agent, provider);
-    return [own === null ? { provider } : { provider, own }];
+    const allowed = allowedAgentModels(agent, provider.models);
+    const scoped =
+      allowed.length === 0
+        ? provider
+        : {
+            ...provider,
+            models: provider.models.filter((model) => isAllowedAgentModel(allowed, model.slug)),
+          };
+    const own = agentDefaults(agent, scoped);
+    return [own === null ? { provider: scoped } : { provider: scoped, own }];
   });
+});
+
+/** An instance of the user's that can run and has room for some model. */
+const hasRoom = (provider: ServerProvider, closedFor: ClosedFor) =>
+  !isNablaInstanceId(provider.instanceId) &&
+  !isNablaHarness(provider) &&
+  provider.enabled &&
+  provider.installed &&
+  isProviderAvailable(provider) &&
+  provider.status !== "error" &&
+  provider.status !== "disabled" &&
+  provider.auth.status !== "unauthenticated" &&
+  provider.models.some(({ slug }) => closedFor(provider, slug) === undefined);
+
+const closedReason = ({ why, until }: Closed) => {
+  const time = until === null ? null : DateTime.formatIso(DateTime.makeUnsafe(until));
+  if (why === "limit") {
+    return `Its account has used up its plan${time === null ? "" : ` until ${time}`}.`;
+  }
+  return `Its provider turned this account away at its last run. ${
+    time === null
+      ? "It opens again once a run on it completes or its usage can be read."
+      : `It can be tried again at ${time}.`
+  }`;
+};
+
+/**
+ * Refuses a child for an account that is closed (D906), and names the accounts that have room.
+ * Nothing moves by itself: which account pays for the work is for the caller to say.
+ */
+export const refuseClosed = Effect.fn("NablaDelegation.refuseClosed")(function* (
+  { instanceId, model }: Pick<ModelSelection, "instanceId" | "model">,
+  providers: ReadonlyArray<ServerProvider>,
+): Effect.fn.Return<void, OrchestratorMcpFailure> {
+  const closedFor = yield* (yield* NablaAccountRoom).closedFor;
+  const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+  const closed = provider && closedFor(provider, model);
+  if (provider === undefined || closed === undefined) return;
+  const open = providers
+    .filter((candidate) => hasRoom(candidate, closedFor))
+    .map((candidate) =>
+      candidate === provider
+        ? `${instanceId} with another model`
+        : `${candidate.instanceId} (${candidate.displayName ?? candidate.driver})`,
+    );
+  const elsewhere = isNablaInstanceId(instanceId)
+    ? "Only the user can give this agent another account, in Agent Hub."
+    : open.length === 0
+      ? "No other account has room now."
+      : `With room now: ${open.join(", ")}.`;
+  return yield* new OrchestratorMcpFailure({
+    code: "provider_unavailable",
+    message: `${provider.displayName ?? provider.driver} (${instanceId}) cannot take work on ${model} now. ${closedReason(closed)} ${elsewhere}`,
+  });
+});
+
+/**
+ * The same for the tools that take a selection as it is. It looks at the account again before it
+ * refuses, and leaves a thread alone that is there already.
+ */
+export const requireRoom = Effect.fn("NablaDelegation.requireRoom")(function* (
+  selection: ModelSelection,
+  current?: ModelSelection,
+): Effect.fn.Return<void, OrchestratorMcpFailure> {
+  const { instanceId, model } = selection;
+  if (current?.instanceId === instanceId && current.model === model) return;
+  const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  if (Option.isNone(registry)) return;
+  yield* refuseClosed(selection, yield* registry.value.getProviders).pipe(
+    Effect.catch(() =>
+      Effect.flatMap(registry.value.refreshInstance(instanceId), (providers) =>
+        refuseClosed(selection, providers),
+      ),
+    ),
+  );
+});
+
+/** A driver alone goes to an account with room, as long as there is one. */
+export const withRoom = Effect.fn("NablaDelegation.withRoom")(function* (
+  candidates: ReadonlyArray<ServerProvider>,
+  modelOn: (candidate: ServerProvider) => string | undefined,
+) {
+  const closedFor = yield* (yield* NablaAccountRoom).closedFor;
+  const open = candidates.filter(
+    (candidate) => closedFor(candidate, modelOn(candidate) ?? "") === undefined,
+  );
+  return open.length === 0 ? candidates : open;
+});
+
+/** What a lead reads of a closed account: that it takes no work, or which models it has room for. */
+export const closedConstraints = Effect.fn("NablaDelegation.closedConstraints")(function* (
+  providers: ReadonlyArray<ServerProvider>,
+) {
+  const closedFor = yield* (yield* NablaAccountRoom).closedFor;
+  const roomElsewhere = providers.some((provider) => hasRoom(provider, closedFor));
+  return (provider: ServerProvider, own?: ModelSelection) => {
+    const listed = own === undefined ? provider.models.map(({ slug }) => slug) : [own.model];
+    const models = listed.length === 0 ? [""] : listed;
+    const closed = models.flatMap((model) => {
+      const stop = closedFor(provider, model);
+      return stop === undefined ? [] : [{ model, reason: closedReason(stop) }];
+    });
+    const byReason = [...Map.groupBy(closed, ({ reason }) => reason)];
+    const constraints = byReason.map(([reason, rows]) =>
+      rows.length === models.length
+        ? reason
+        : `Not on ${rows.map(({ model }) => model).join(", ")}: ${reason}`,
+    );
+    if (closed.length < models.length) return { closed: false, constraints };
+    // `moveToRoom` asks Nabla first, so an agent is out of reach only when no account has room.
+    return isNablaInstanceId(provider.instanceId) && roomElsewhere
+      ? {
+          closed: false,
+          constraints: [...constraints, "Delegating to it asks Nabla to move it to one with room."],
+        }
+      : { closed: true, constraints };
+  };
 });
 
 /** The broadest mode Nabla lets an agent's turns run at (interface 4.3), when it sets one. */
@@ -418,6 +580,26 @@ export const scheduledTaskTarget = Effect.fn("NablaDelegation.scheduledTaskTarge
   );
 });
 
+/**
+ * An agent whose account is closed moves before its work starts, where Nabla would move it once its
+ * turn had ended at the limit (interface 4.14). Returns the instances as they are after the move.
+ */
+const moveToRoom = Effect.fn("NablaDelegation.moveToRoom")(function* (
+  agent: NablaEngineAgent,
+  requestedModel: string | undefined,
+  { parent, providers }: DelegationTargetInput,
+) {
+  const provider = providers.find(({ instanceId }) => instanceId === agent.instanceId);
+  const registry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  if (provider === undefined || Option.isNone(registry)) return undefined;
+  const closedFor = yield* (yield* NablaAccountRoom).closedFor;
+  const model = requestedModel ?? agent.model ?? provider.models[0]?.slug ?? "";
+  const closed = closedFor(provider, model);
+  if (closed === undefined) return undefined;
+  const moved = yield* (yield* NablaNextPlan).moveAgent({ agent, closed, thread: parent.thread });
+  return moved ? yield* registry.value.refreshInstance(agent.instanceId) : undefined;
+});
+
 interface DelegationTargetInput {
   readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
   readonly target: OrchestratorMcpTarget | undefined;
@@ -428,18 +610,35 @@ interface DelegationTargetInput {
 /**
  * OrchestratorMcpService's target request under interface section 8: a child of an agent
  * inherits its base instance, a driver alone never resolves to an agent, and a named agent must
- * take delegated work, on its bound model unless the request names one.
+ * take delegated work, on its bound model unless the request names an allowed one.
  */
 export const delegationTarget = Effect.fn("NablaDelegation.delegationTarget")(function* (
   input: DelegationTargetInput,
 ): Effect.fn.Return<DelegationTargetInput, OrchestratorMcpFailure> {
   const target = input.target;
   if (target?.providerInstanceId !== undefined) {
-    const agent = yield* delegationTargetAgent(target.providerInstanceId);
+    let agent = yield* delegationTargetAgent(target.providerInstanceId);
+    let providers = input.providers;
+    if (Option.isSome(agent) && target.model !== undefined) {
+      yield* selectionForAgents(
+        { instanceId: target.providerInstanceId, model: target.model },
+        undefined,
+        providers,
+        false,
+      );
+    }
+    if (Option.isSome(agent) && input.skipProjectEnablementFilter !== true) {
+      const moved = yield* moveToRoom(agent.value, target.model, input);
+      if (moved !== undefined) {
+        providers = moved;
+        // Another account may bring another model.
+        agent = yield* delegationTargetAgent(target.providerInstanceId);
+      }
+    }
     const model = Option.isSome(agent) ? agent.value.model : null;
     return model === null || target.model !== undefined
-      ? input
-      : { ...input, target: { ...target, model } };
+      ? { ...input, providers }
+      : { ...input, providers, target: { ...target, model } };
   }
   const thread = input.parent.thread;
   // A child inherits its parent's instance, and a harness does not take that work either.
